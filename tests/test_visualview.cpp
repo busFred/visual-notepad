@@ -433,6 +433,11 @@ private Q_SLOTS:
     void unfocusedRendersEverything();
     void lockedRendersEverything();
     void inverseMapping();
+    void picturesInTextMapToTheirSource();
+    void hiddenMarkupIsNotTakenForAPicture();
+    void pointingPastInlineMath_data();
+    void pointingPastInlineMath();
+    void backspaceAfterInlineMath();
     void dragSelectsAcrossRenderedBlocks();
     void selectionIsPainted();
     void editableDragDefersExpansion();
@@ -1465,6 +1470,169 @@ void TestVisualView::inverseMapping()
     QCOMPARE(renderedOffsetFor(rendered, source, source.size()), int(rendered.size()));
     // Soft line breaks match a space.
     QCOMPARE(renderedOffsetFor(QStringLiteral("one two"), QStringLiteral("one\ntwo"), 4), 4);
+}
+
+
+// A picture in a line (inline math, an image) renders as one object
+// replacement character, which stands for all of its source.
+void TestVisualView::picturesInTextMapToTheirSource()
+{
+    const QChar object = QChar::ObjectReplacementCharacter;
+    struct Case
+    {
+        QString source;
+        QString picture; // The source the object stands for.
+    };
+    const Case cases[] = {
+        {QStringLiteral("Alpha beta $x^2$ gamma."), QStringLiteral("$x^2$")},
+        {QStringLiteral("Set $k^*(x) = K + 1$ and go."), QStringLiteral("$k^*(x) = K + 1$")},
+        {QStringLiteral("Sum $$\\sum_i a_i$$ here."), QStringLiteral("$$\\sum_i a_i$$")},
+        {QStringLiteral("Costs \\$5 and $x$ too."), QStringLiteral("$x$")},
+        {QStringLiteral("See ![a [b] c](pic.png \"t\") now."), QStringLiteral("![a [b] c](pic.png \"t\")")},
+        {QStringLiteral("See ![logo][ref] now."), QStringLiteral("![logo][ref]")},
+        {QStringLiteral("See <img src=\"a.png\"> now."), QStringLiteral("<img src=\"a.png\">")},
+    };
+    for (const Case &c : cases) {
+        const int at = int(c.source.indexOf(c.picture));
+        QVERIFY(at > 0);
+        QString before = c.source.left(at);
+        before.replace(QStringLiteral("\\$"), QStringLiteral("$"));
+        const QString rendered = before + object + c.source.mid(at + c.picture.size());
+        const int k = int(before.size()); // The object's index.
+        const int after = int(at + c.picture.size());
+        // Before the object, at it, after it.
+        QCOMPARE(sourceOffsetFor(rendered.left(k + 1), c.source), after);
+        QCOMPARE(caretSourceOffset(rendered, c.source, k + 1), after);
+        QCOMPARE(caretSourceOffset(rendered, c.source, k + 2), after + 1);
+        QCOMPARE(renderedOffsetFor(rendered, c.source, after), k + 1);
+        QCOMPARE(renderedOffsetFor(rendered, c.source, at), k);
+        QCOMPARE(renderedOffsetFor(rendered, c.source, int(c.source.size())), int(rendered.size()));
+        for (int i = 0; i <= rendered.size(); ++i)
+            QCOMPARE(renderedOffsetFor(rendered, c.source, sourceOffsetFor(rendered.left(i), c.source)), i);
+    }
+}
+
+// While a picture waits to be matched, the walk passes over Markdown that
+// never shows (a link's destination and title, quoted attributes), and math
+// is found as the parser finds it.
+void TestVisualView::hiddenMarkupIsNotTakenForAPicture()
+{
+    const QChar object = QChar::ObjectReplacementCharacter;
+    struct Case
+    {
+        QString source;
+        QString rendered;
+        QString picture; // The source the object stands for.
+    };
+    const Case cases[] = {
+        // A $ in a link's destination is not math.
+        {QStringLiteral("[link]($url$)$x$ after"), QStringLiteral("link") + object + QStringLiteral(" after"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("[a](u$1$2)![i](p.png) after"), QStringLiteral("a") + object + QStringLiteral(" after"),
+         QStringLiteral("![i](p.png)")},
+        // A ) in a quoted title, a > in a quoted attribute.
+        {QStringLiteral("See ![i](p.png \"a)b\") now"), QStringLiteral("See ") + object + QStringLiteral(" now"),
+         QStringLiteral("![i](p.png \"a)b\")")},
+        {QStringLiteral("See <img alt=\"a>b\" src=\"p.png\"> now"), QStringLiteral("See ") + object + QStringLiteral(" now"),
+         QStringLiteral("<img alt=\"a>b\" src=\"p.png\">")},
+        // $...$ closes at the first $ with no backslash before it: not at
+        // the one after \\ (comrak's scan_to_closing_dollar).
+        {QStringLiteral("$a\\\\$ b$ c"), object + QStringLiteral(" c"), QStringLiteral("$a\\\\$ b$")},
+        // A $ before a space does not open math.
+        {QStringLiteral("Pay $ 5 and $x$ ok"), QStringLiteral("Pay $ 5 and ") + object + QStringLiteral(" ok"),
+         QStringLiteral("$x$")},
+        // A <...> destination, a reference label, an apostrophe in a path.
+        {QStringLiteral("[a](<p)$u$.png>)$x$ after"), QStringLiteral("a") + object + QStringLiteral(" after"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("[a][r$1$]$x$ after"), QStringLiteral("a") + object + QStringLiteral(" after"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("See ![i](o'brien.png) now"), QStringLiteral("See ") + object + QStringLiteral(" now"),
+         QStringLiteral("![i](o'brien.png)")},
+        // A no-break space after $ still opens math (CommonMark's spaces are ASCII).
+        {QStringLiteral("A $\u00a0x$ b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$\u00a0x$")},
+        // $$...$$ ends at the next $$, escapes or not.
+        {QStringLiteral("A $$x\\$$ b"), QStringLiteral("A ") + object + QStringLiteral(" b"), QStringLiteral("$$x\\$$")},
+    };
+    for (const Case &c : cases) {
+        const int at = int(c.source.lastIndexOf(c.picture));
+        QVERIFY2(at >= 0, qPrintable(c.source));
+        const int k = int(c.rendered.indexOf(object));
+        const int after = int(at + c.picture.size());
+        QCOMPARE(caretSourceOffset(c.rendered, c.source, k + 1), after);
+        QCOMPARE(sourceOffsetFor(c.rendered.left(k + 1), c.source), after);
+        QCOMPARE(renderedOffsetFor(c.rendered, c.source, after), k + 1);
+    }
+    // A U+FFFC typed into the source is itself.
+    const QString typed = QStringLiteral("a") + object + QStringLiteral("b c");
+    QCOMPARE(caretSourceOffset(typed, typed, 2), 2);
+    QCOMPARE(renderedOffsetFor(typed, typed, int(typed.size())), int(typed.size()));
+}
+
+void TestVisualView::pointingPastInlineMath_data()
+{
+    QTest::addColumn<bool>("locked");
+    QTest::newRow("editing") << false;
+    QTest::newRow("locked") << true;
+}
+
+// Clicks and drags past an equation land past it, not at the end of the paragraph.
+void TestVisualView::pointingPastInlineMath()
+{
+    QFETCH(bool, locked);
+    const QString line = QStringLiteral("Alpha beta $x^2$ gamma delta epsilon zeta.");
+    setDocument(QStringLiteral("Title\n\n") + line + QStringLiteral("\n\nEnd\n"), 0);
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(4)));
+    m_view->setReadOnly(locked);
+    const int y = yOfLine(2, 30);
+    QVERIFY(y >= 0);
+    const int formulaEnd = int(line.indexOf(QLatin1String("$ ")) + 1);
+    // Clicks along the line: positions rise, and past the formula they land
+    // between it and the end, each word in its own place.
+    int last = -1;
+    QSet<int> pastFormula;
+    for (int x = 10; x < 420; x += 12) {
+        QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, QPoint(x, y));
+        const QTextCursor c = m_view->textCursor();
+        QCOMPARE(c.blockNumber(), 2);
+        const int at = c.positionInBlock();
+        QVERIFY2(at >= last, qPrintable(QStringLiteral("x %1: %2 after %3").arg(x).arg(at).arg(last)));
+        last = at;
+        if (at >= formulaEnd && at < line.size())
+            pastFormula.insert(at);
+    }
+    QVERIFY2(pastFormula.size() >= 10, qPrintable(QString::number(pastFormula.size())));
+    // A drag from the start to just past "gamma" selects up to there.
+    const int start = yOfLine(2, 2);
+    QVERIFY(start >= 0);
+    int gammaX = -1;
+    for (int x = 10; x < 420 && gammaX < 0; x += 2) {
+        QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, QPoint(x, y));
+        if (m_view->textCursor().positionInBlock() == line.indexOf(QLatin1String(" delta")))
+            gammaX = x;
+    }
+    QVERIFY(gammaX > 0);
+    QTest::mousePress(m_view->viewport(), Qt::LeftButton, {}, QPoint(2, y));
+    for (int x = 12; x <= gammaX; x += 10)
+        QTest::mouseMove(m_view->viewport(), QPoint(x, y));
+    QTest::mouseMove(m_view->viewport(), QPoint(gammaX, y));
+    QTest::mouseRelease(m_view->viewport(), Qt::LeftButton, {}, QPoint(gammaX, y));
+    QCOMPARE(m_view->textCursor().selectedText(), QStringLiteral("Alpha beta $x^2$ gamma"));
+}
+
+// Backspace right after an equation takes it whole, as one character.
+void TestVisualView::backspaceAfterInlineMath()
+{
+    setDocument(QStringLiteral("Title\n\nAlpha $x^2$ gamma.\n\nEnd\n"), 0);
+    const int y = yOfLine(2, 30);
+    QVERIFY(y >= 0);
+    QTextCursor c(m_doc->findBlockByNumber(2));
+    c.setPosition(c.position() + int(QStringLiteral("Alpha $x^2$").size()));
+    m_view->setTextCursor(c);
+    QTest::keyClick(m_view, Qt::Key_Backspace);
+    QCOMPARE(m_doc->findBlockByNumber(2).text(), QStringLiteral("Alpha  gamma."));
+    QTest::keyClick(m_view, Qt::Key_Z, Qt::ControlModifier);
+    QCOMPARE(m_doc->findBlockByNumber(2).text(), QStringLiteral("Alpha $x^2$ gamma."));
 }
 
 void TestVisualView::dragSelectsAcrossRenderedBlocks()

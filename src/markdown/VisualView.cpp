@@ -144,19 +144,163 @@ bool isLineBreak(QChar c)
     return c == u'\n' || c == QChar::ParagraphSeparator || c == QChar::LineSeparator;
 }
 
+// Whether source[at] is escaped by an odd number of backslashes.
+bool escapedAt(const QString &source, int at)
+{
+    int slashes = 0;
+    while (at - slashes > 0 && source.at(at - slashes - 1) == u'\\')
+        ++slashes;
+    return slashes % 2 == 1;
+}
+
+// CommonMark's whitespace: ASCII only (a no-break space is text).
+bool asciiSpace(QChar c)
+{
+    return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f' || c == u'\v';
+}
+
+// After the bracketed run that opens at source[at] ('[' or '('), nested
+// pairs and escapes skipped, or -1 when it does not close. In parentheses
+// (a link's destination and title) a <...> destination and a quoted title
+// after whitespace are skipped too.
+int closingAfter(const QString &source, int at)
+{
+    const QChar open = source.at(at);
+    const QChar close = open == u'[' ? u']' : u')';
+    int depth = 0;
+    QChar quote;
+    for (int i = at; i < source.size(); ++i) {
+        const QChar c = source.at(i);
+        if (escapedAt(source, i))
+            continue;
+        if (!quote.isNull()) {
+            if (c == quote)
+                quote = QChar();
+        } else if (open == u'(' && i == at + 1 && c == u'<') {
+            quote = u'>';
+        } else if (open == u'(' && (c == u'"' || c == u'\'') && asciiSpace(source.at(i - 1))) {
+            quote = c;
+        } else if (c == open) {
+            ++depth;
+        } else if (c == close && --depth == 0) {
+            return i + 1;
+        }
+    }
+    return -1;
+}
+
+// After the tag that opens at source[at] ('<'), quoted attributes skipped,
+// or -1 when it does not close.
+int tagEnd(const QString &source, int at)
+{
+    QChar quote;
+    for (int i = at + 1; i < source.size(); ++i) {
+        const QChar c = source.at(i);
+        if (!quote.isNull()) {
+            if (c == quote)
+                quote = QChar();
+        } else if (c == u'"' || c == u'\'') {
+            quote = c;
+        } else if (c == u'>') {
+            return i + 1;
+        }
+    }
+    return -1;
+}
+
+// A picture in a line of text (inline math, an image, a raw <img>) renders
+// as one object replacement character: where the source of one that starts
+// at source[at] ends, or -1 when none starts there.
+int objectEnd(const QString &source, int at)
+{
+    const QChar c = source.at(at);
+    if (c == u'$' && !escapedAt(source, at)) {
+        // As comrak's math_dollars: $$...$$ up to the next $$; $...$ opens
+        // before a non-space and closes at the next $ with no backslash
+        // before it.
+        const bool display = at + 1 < source.size() && source.at(at + 1) == u'$';
+        if (display) {
+            const int close = int(source.indexOf(QLatin1String("$$"), at + 2));
+            return close < 0 ? -1 : close + 2;
+        }
+        if (at + 1 >= source.size() || asciiSpace(source.at(at + 1)))
+            return -1;
+        for (int i = at + 1; i < source.size(); ++i) {
+            if (source.at(i) == u'$' && source.at(i - 1) != u'\\')
+                return i + 1;
+        }
+        return -1;
+    }
+    if (c == u'!' && at + 1 < source.size() && source.at(at + 1) == u'[' && !escapedAt(source, at)) {
+        // ![alt](url "title") or ![alt][ref]; ![alt] alone is a shortcut reference.
+        const int alt = closingAfter(source, at + 1);
+        if (alt < 0)
+            return -1;
+        if (alt < source.size() && (source.at(alt) == u'(' || source.at(alt) == u'[')) {
+            const int end = closingAfter(source, alt);
+            if (end > 0)
+                return end;
+        }
+        return alt;
+    }
+    if (c == u'<' && QStringView(source).mid(at, 4).compare(QLatin1String("<img"), Qt::CaseInsensitive) == 0)
+        return tagEnd(source, at);
+    return -1;
+}
+
+// Where the source of rendered character c ends, if it starts at source[at];
+// else -1. A character is one source character (a typographic one is
+// matched with its first), a picture its whole source.
+int matchEnd(QChar c, const QString &source, int at)
+{
+    if (c == QChar::ObjectReplacementCharacter) {
+        const int end = objectEnd(source, at);
+        if (end >= 0)
+            return end;
+        // (One typed into the source as it is.)
+    }
+    return sameChar(c, source.at(at)) ? at + 1 : -1;
+}
+
+// Where the walk goes on after source[at], which rendered character c did
+// not match: while a picture waits, past a link's destination and title or
+// its reference label, which never show, so nothing in them is taken for
+// the picture.
+int skipHidden(QChar c, const QString &source, int at)
+{
+    if (c == QChar::ObjectReplacementCharacter && source.at(at) == u']' && at + 1 < source.size()
+        && (source.at(at + 1) == u'(' || source.at(at + 1) == u'[') && !escapedAt(source, at)) {
+        const int end = closingAfter(source, at + 1);
+        if (end > 0)
+            return end - 1;
+    }
+    return at;
+}
+
+// The source span [start, end) rendered character `index` was matched with
+// (as sourceOffsetFor matches them), or {-1, -1}.
+std::pair<int, int> spanOf(const QString &rendered, const QString &source, int index)
+{
+    int r = 0;
+    for (int s = 0; s < source.size() && r <= index; ++s) {
+        const int end = matchEnd(rendered.at(r), source, s);
+        if (end < 0) {
+            s = skipHidden(rendered.at(r), source, s);
+            continue;
+        }
+        if (r == index)
+            return {s, end};
+        ++r;
+        s = end - 1;
+    }
+    return {-1, -1};
+}
+
 // The source index of the character rendered character `index` was matched
 // with (as sourceOffsetFor matches them), or -1.
 int matchOf(const QString &rendered, const QString &source, int index)
 {
-    int r = 0;
-    for (int s = 0; s < source.size() && r <= index; ++s) {
-        if (sameChar(rendered.at(r), source.at(s))) {
-            if (r == index)
-                return s;
-            ++r;
-        }
-    }
-    return -1;
+    return spanOf(rendered, source, index).first;
 }
 
 // Where the line break after a list item's rendered text is in its source
@@ -590,7 +734,7 @@ int caretSourceOffset(const QString &rendered, const QString &source, int k)
         return m >= 0 ? m : int(source.size());
     }
     k = qMin(k, n);
-    const int before = matchOf(rendered, source, k - 1);
+    const auto [before, beforeEnd] = spanOf(rendered, source, k - 1);
     if (before < 0)
         return int(source.size());
     // After a line or paragraph break (a source line break, rendered as one
@@ -600,7 +744,7 @@ int caretSourceOffset(const QString &rendered, const QString &source, int k)
         if (m >= 0)
             return m;
     }
-    int after = before + 1;
+    int after = beforeEnd;
     const QChar typed = typedAs(rendered.at(k - 1));
     for (int i = 0; i < typedExtra(rendered.at(k - 1)) && after < source.size() && source.at(after) == typed; ++i)
         ++after;
@@ -613,8 +757,13 @@ int sourceOffsetFor(const QString &renderedPrefix, const QString &source)
     for (int s = 0; s < source.size(); ++s) {
         if (r >= renderedPrefix.size())
             return s;
-        if (sameChar(renderedPrefix.at(r), source.at(s)))
-            ++r;
+        const int end = matchEnd(renderedPrefix.at(r), source, s);
+        if (end < 0) {
+            s = skipHidden(renderedPrefix.at(r), source, s);
+            continue;
+        }
+        ++r;
+        s = end - 1;
     }
     return int(source.size());
 }
@@ -624,8 +773,13 @@ int renderedOffsetFor(const QString &rendered, const QString &source, int source
     int r = 0;
     const int end = qMin(sourceOffset, int(source.size()));
     for (int s = 0; s < end && r < rendered.size(); ++s) {
-        if (sameChar(rendered.at(r), source.at(s)))
-            ++r;
+        const int matched = matchEnd(rendered.at(r), source, s);
+        if (matched < 0) {
+            s = skipHidden(rendered.at(r), source, s);
+            continue;
+        }
+        ++r;
+        s = matched - 1;
     }
     return r;
 }
@@ -4410,8 +4564,19 @@ QString removeRendered(const QString &rendered, const QString &source, int from,
     std::vector<bool> removed(source.size(), false);
     int r = 0;
     for (int s = 0; s < source.size() && r < to; ++s) {
-        if (!sameChar(rendered.at(r), source.at(s)))
+        const int end = matchEnd(rendered.at(r), source, s);
+        if (end < 0) {
+            s = skipHidden(rendered.at(r), source, s);
             continue;
+        }
+        if (end > s + 1) {
+            // A picture: all of its source.
+            for (int i = s; i < end && r >= from; ++i)
+                removed[i] = true;
+            ++r;
+            s = end - 1;
+            continue;
+        }
         if (r >= from) {
             removed[s] = true;
             if (s > 0 && source.at(s - 1) == u'\\' && isAsciiPunctuation(source.at(s)))
