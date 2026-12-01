@@ -583,6 +583,9 @@ void TextView::setCommentMarker(const QString &marker)
 
 void TextView::setReadOnly(bool on)
 {
+    // Text typed into a table cell so far goes in before the lock.
+    if (on && !m_readOnly)
+        tableTargetEditing();
     m_readOnly = on;
     rowsMayHaveChanged();
     updateScrollBars();

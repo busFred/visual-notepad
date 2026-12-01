@@ -158,6 +158,8 @@ QList<Command> build()
         {QStringLiteral("view.modeSource"), view, tr("&Source"), {}},
         {QStringLiteral("view.modeSplit"), view, tr("Source / &Visual"), {k("Ctrl+K, V")}},
         {QStringLiteral("view.modeVisual"), view, tr("Visual &Editor"), {}},
+        // The Visual Editor, locked.
+        {QStringLiteral("view.modeViewOnly"), view, tr("View Onl&y"), {}},
         {QStringLiteral("view.splitEditor"), view, tr("Spl&it Editor"), {k("Ctrl+\\")}},
         // VS Code binds all four to Ctrl+K Ctrl+\ (editorActions.ts
         // SplitEditorLeftAction etc.), which clash with each other and with

@@ -18,7 +18,6 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTimer>
-#include <QToolButton>
 
 using namespace vn;
 
@@ -444,10 +443,7 @@ void TestIndentation::convertSkipsReadOnly()
     DocumentTab tab;
     QVERIFY(tab.load(write("ro.md", "a\n\tb\n")));
     tab.setViewMode(DocumentTab::ViewMode::Visual);
-    for (QToolButton *button : tab.findChildren<QToolButton *>()) {
-        if (button->toolTip() == QStringLiteral("Read-only"))
-            button->click();
-    }
+    tab.setVisualLocked(true);
     QVERIFY(tab.isReadOnly());
     tab.convertIndentation(true);
     QCOMPARE(tab.text(), QStringLiteral("a\n\tb\n"));

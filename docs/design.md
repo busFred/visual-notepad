@@ -70,11 +70,12 @@ no bevels. Values live in `src/Theme.h`.
   desktop; no command palette.
 - Outline: left panel, Markdown only, toggled by View > Outline or Ctrl+Shift+B;
   hidden for other files.
-- Tab strip, right end: Split Editor (opens an empty right group) and a mode
-  dropdown showing an icon plus the current mode. Items: Source,
-  Source / Visual, Visual Editor; no icons, a check on the current one. The
-  default mode is a setting.
-- Lock/pencil pill (read-only vs edit) floats top-right, below the tab strip.
+- Tab strip, right end: Split Editor (opens an empty right group).
+- Markdown modes: four icon buttons in the status bar, left of Scroll |
+  Columns, for the active group's tab: Source, Source / Visual, Visual
+  Editor, View Only (the Visual Editor, read-only). The View menu has the
+  same four. Beside the source the visual half is always a read-only
+  preview. The default mode is a setting.
 - Find bar: VS Code style, docked top-right of the editor.
 - Tabs can be dragged out into a new window; also a tab menu item
   "Move to New Window" (Ctrl+K O).

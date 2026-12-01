@@ -24,7 +24,6 @@
 #include "markdown/VisualView.h"
 #include <QApplication>
 #include <QElapsedTimer>
-#include <QToolButton>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -174,10 +173,7 @@ int main(int argc, char **argv)
             vn::VisualView *visual = tab.visualView();
             visual->grab();
             lap.restart();
-            for (QToolButton *button : tab.findChildren<QToolButton *>()) {
-                if (button->toolTip() == QLatin1String("Read-only"))
-                    button->click();
-            }
+            tab.setVisualLocked(true);
             tab.setColumns(true);
             visual->grab();
             // (A large document shows its columns once its parse is in.)

@@ -161,7 +161,15 @@ private Q_SLOTS:
     void readPopupFollowsColumnsButtonWhenStatusChanges();
     void columnsResolvePreferenceOnce_data();
     void columnsResolvePreferenceOnce();
-    void viewSwitchComesFirstAndHides();
+    void viewSwitchComesFirstAndGreys();
+    void modeButtonsSetTheModeAndStayInPlace();
+    void modeButtonsAndMenuStayInSync();
+    void viewOnlyDefaultLocksOpenedFiles();
+    void splitFromVisualTypesInTheSource();
+    void languageChangeInReadModeKeepsTheTab();
+    void modeButtonsFollowTheActiveGroup();
+    void nonMarkdownTabsShowNoModeButtons();
+    void modeScreenshots();
     void columnsMenuItemMirrorsTheSwitch();
     void columnsArePerTabAndNotSaved();
     void lockNoLongerForcesColumns();
@@ -176,10 +184,17 @@ private:
     // A Markdown file of many paragraphs in a tab of the window, in Visual
     // mode, locked, in Columns: read mode.
     vn::DocumentTab *readingTab(vn::MainWindow &window, const QString &name);
+    // The Visual Editor's lock: in the Visual Editor of its window's current
+    // tab by the status bar's View Only / Visual Editor button, as a user would.
     static void setLocked(vn::DocumentTab *tab, bool locked);
+    // The status bar's mode button with this tooltip.
+    static QToolButton *modeButton(vn::MainWindow &window, const QString &tip);
+    // The status bar's four mode buttons, left to right.
+    static QList<QToolButton *> modeButtons(vn::MainWindow &window);
     // The Scroll or Columns button of the status bar's view switch.
     static QToolButton *viewButton(vn::MainWindow &window, bool columns);
-    // The status cells shown, left to right (the switch is "ViewSwitch").
+    // The status cells shown, left to right (the switches are "ModeSwitch"
+    // and "ViewSwitch").
     static QStringList shownCells(vn::MainWindow &window);
     // A Python file of `lines` lines in a tab of the window.
     vn::DocumentTab *codeTab(vn::MainWindow &window, const QString &name, int lines);
@@ -1320,10 +1335,35 @@ vn::DocumentTab *TestMainWindow::readingTab(vn::MainWindow &window, const QStrin
 
 void TestMainWindow::setLocked(vn::DocumentTab *tab, bool locked)
 {
-    for (QToolButton *button : tab->findChildren<QToolButton *>()) {
-        if (button->toolTip() == (locked ? QStringLiteral("Read-only") : QStringLiteral("Editing")))
-            button->click();
+    auto *window = qobject_cast<vn::MainWindow *>(tab->window());
+    if (window && window->currentTab() == tab && tab->viewMode() == vn::DocumentTab::ViewMode::Visual) {
+        QToolButton *button = modeButton(*window, locked ? QStringLiteral("View Only") : QStringLiteral("Visual Editor"));
+        QVERIFY(button);
+        button->click();
+    } else {
+        tab->setVisualLocked(locked);
     }
+    QCOMPARE(tab->isVisualLocked(), locked);
+}
+
+QToolButton *TestMainWindow::modeButton(vn::MainWindow &window, const QString &tip)
+{
+    for (QToolButton *button : modeButtons(window)) {
+        // (A shortcut, if any, follows in parentheses.)
+        if (button->toolTip() == tip || button->toolTip().startsWith(tip + QStringLiteral(" (")))
+            return button;
+    }
+    return nullptr;
+}
+
+QList<QToolButton *> TestMainWindow::modeButtons(vn::MainWindow &window)
+{
+    auto *modes = window.statusBar()->findChild<QWidget *>(QStringLiteral("ModeSwitch"));
+    if (!modes)
+        return {};
+    QList<QToolButton *> buttons = modes->findChildren<QToolButton *>();
+    std::sort(buttons.begin(), buttons.end(), [](QToolButton *a, QToolButton *b) { return a->x() < b->x(); });
+    return buttons;
 }
 
 // The status bar in read mode: the view switch, the zoom, the lines on
@@ -1703,10 +1743,11 @@ vn::DocumentTab *TestMainWindow::codeTab(vn::MainWindow &window, const QString &
     return window.currentTab();
 }
 
-// Scroll | Columns is the first cell of the status bar's right-aligned row,
-// the zoom next to it, in every view; where columns cannot show (the Visual
-// Editor unlocked, Source / Visual) it is hidden and the zoom comes first.
-void TestMainWindow::viewSwitchComesFirstAndHides()
+// Scroll | Columns is the first cell of the status bar's right-aligned row
+// for other files, the zoom next to it; for Markdown the mode buttons come
+// before it. Where columns cannot show (Source / Visual) it is greyed, not
+// hidden, so nothing moves.
+void TestMainWindow::viewSwitchComesFirstAndGreys()
 {
     vn::MainWindow window;
     window.resize(1200, 600);
@@ -1731,31 +1772,321 @@ void TestMainWindow::viewSwitchComesFirstAndHides()
     vn::DocumentTab *md = window.currentTab();
     md->setViewMode(vn::DocumentTab::ViewMode::Visual);
     setLocked(md, false);
-    QTRY_COMPARE(shownCells(window).value(0), QStringLiteral("ViewSwitch"));
+    const QStringList markdownCells = {QStringLiteral("ModeSwitch"), QStringLiteral("ViewSwitch"),
+                                       QStringLiteral("ZoomStatus")};
+    QTRY_COMPARE(shownCells(window).mid(0, 3), markdownCells);
     QVERIFY(md->canShowColumns());
+    QVERIFY(scroll->isEnabled() && columns->isEnabled());
     QVERIFY(scroll->isChecked() && !md->showsColumns());
     columns->click();
     QTRY_VERIFY(md->isReadMode());
     QVERIFY(md->isReadOnly());
     QVERIFY(columns->isChecked());
+    // Locking for columns shows on the mode buttons.
+    QVERIFY(modeButton(window, QStringLiteral("View Only"))->isChecked());
     // Unlocked again: Scroll, editing.
     setLocked(md, false);
     QTRY_VERIFY(!md->showsColumns());
     QVERIFY(scroll->isChecked());
     md->setColumns(false);
-    // Source / Visual hides it.
+    // Source / Visual greys it, in its place.
     md->setViewMode(vn::DocumentTab::ViewMode::SourceVisual);
-    QTRY_COMPARE(shownCells(window).value(0), QStringLiteral("ZoomStatus"));
-    // Source, and the Visual Editor locked, show it.
+    QTRY_VERIFY(!scroll->isEnabled());
+    QVERIFY(!columns->isEnabled());
+    QVERIFY(scroll->isVisible() && columns->isVisible());
+    QCOMPARE(shownCells(window).mid(0, 3), markdownCells);
+    QVERIFY(!actionFor(window, QStringLiteral("view.columns"))->isEnabled());
+    // Source, and the Visual Editor locked, can use it.
     md->setViewMode(vn::DocumentTab::ViewMode::Source);
-    QTRY_COMPARE(shownCells(window).value(0), QStringLiteral("ViewSwitch"));
+    QTRY_VERIFY(scroll->isEnabled() && columns->isEnabled());
+    QCOMPARE(shownCells(window).mid(0, 3), markdownCells);
     md->setViewMode(vn::DocumentTab::ViewMode::Visual);
     setLocked(md, true);
-    QTRY_COMPARE(shownCells(window).value(0), QStringLiteral("ViewSwitch"));
+    QTRY_VERIFY(scroll->isEnabled() && columns->isEnabled());
+    QCOMPARE(shownCells(window).mid(0, 3), markdownCells);
     QVERIFY(scroll->isChecked());
     // Another tab shows its own.
     window.mainGroup()->setCurrentIndex(0);
     QTRY_VERIFY(scroll->isChecked());
+    QTRY_COMPARE(shownCells(window).value(0), QStringLiteral("ViewSwitch"));
+}
+
+// The four mode buttons, left of Scroll | Columns: each sets the tab's mode
+// and lock and is the only one checked; the visual half of Source + Visual
+// is a read-only preview. Nothing in the status bar moves between modes.
+void TestMainWindow::modeButtonsSetTheModeAndStayInPlace()
+{
+    vn::MainWindow window;
+    window.resize(1200, 600);
+    QVERIFY(window.openFile(write(QStringLiteral("modes.md"), "# Title\n\nSome *text*.\n")));
+    vn::DocumentTab *tab = window.currentTab();
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QList<QToolButton *> buttons = modeButtons(window);
+    QCOMPARE(buttons.size(), 4);
+    QStringList tips;
+    for (QToolButton *button : buttons) {
+        tips << button->toolTip();
+        QCOMPARE(button->objectName(), QStringLiteral("IconButton"));
+        QCOMPARE(button->size(), QSize(20, 20));
+        QCOMPARE(button->iconSize(), QSize(14, 14));
+        QCOMPARE(button->focusPolicy(), Qt::NoFocus);
+        QVERIFY(button->isCheckable());
+        QVERIFY(button->isVisible());
+    }
+    // Each with its shortcut, if any: Source / Visual has Ctrl+K, V.
+    const QString split = actionFor(window, QStringLiteral("view.modeSplit"))->shortcut().toString(QKeySequence::NativeText);
+    QVERIFY(!split.isEmpty());
+    QCOMPARE(tips, (QStringList{QStringLiteral("Source"), QStringLiteral("Source / Visual (%1)").arg(split),
+                                QStringLiteral("Visual Editor"), QStringLiteral("View Only")}));
+    // Right before Scroll | Columns.
+    QToolButton *scroll = viewButton(window, false);
+    QVERIFY(buttons.last()->mapTo(&window, QPoint()).x() < scroll->mapTo(&window, QPoint()).x());
+
+    using Mode = vn::DocumentTab::ViewMode;
+    struct Expected
+    {
+        Mode mode;
+        bool locked;
+        bool visualReadOnly;
+        bool tabReadOnly;
+    };
+    const QList<Expected> expected = {{Mode::Source, false, false, false},
+                                      {Mode::SourceVisual, false, true, false},
+                                      {Mode::Visual, false, false, false},
+                                      {Mode::Visual, true, true, true}};
+    const auto positions = [&window, &buttons, scroll] {
+        QList<int> xs;
+        for (QWidget *widget : buttons)
+            xs << widget->mapTo(&window, QPoint()).x();
+        xs << scroll->mapTo(&window, QPoint()).x();
+        xs << window.findChild<QLabel *>(QStringLiteral("ZoomStatus"))->mapTo(&window, QPoint()).x();
+        return xs;
+    };
+    QList<int> first;
+    // Twice round, so each mode is also reached from another.
+    for (int round = 0; round < 2; ++round) {
+        for (int i = 0; i < buttons.size(); ++i) {
+            buttons.at(i)->click();
+            QCOMPARE(tab->viewMode(), expected.at(i).mode);
+            if (expected.at(i).mode == Mode::Visual)
+                QCOMPARE(tab->isVisualLocked(), expected.at(i).locked);
+            QCOMPARE(tab->isReadOnly(), expected.at(i).tabReadOnly);
+            if (expected.at(i).mode != Mode::Source)
+                QCOMPARE(tab->visualView()->isReadOnly(), expected.at(i).visualReadOnly);
+            if (expected.at(i).mode != Mode::Visual)
+                QVERIFY(!tab->sourceView()->isReadOnly());
+            for (int j = 0; j < buttons.size(); ++j)
+                QCOMPARE(buttons.at(j)->isChecked(), i == j);
+            // Clicking the checked one keeps it.
+            buttons.at(i)->click();
+            QVERIFY(buttons.at(i)->isChecked());
+            QApplication::processEvents();
+            const QList<int> now = positions();
+            if (first.isEmpty())
+                first = now;
+            QCOMPARE(now, first);
+        }
+    }
+}
+
+// The View menu's four mode items and the status bar's buttons show and do
+// the same.
+// Default mode View Only: a file opened from disk opens locked; a new
+// document does not (it is for writing).
+void TestMainWindow::viewOnlyDefaultLocksOpenedFiles()
+{
+    vn::Settings::instance().setValue(vn::key::defaultMode, QStringLiteral("view"));
+    vn::Settings::instance().setValue(vn::key::newFileLanguage, QStringLiteral("markdown"));
+    const auto restore = qScopeGuard([] {
+        vn::Settings::instance().reset(vn::key::defaultMode);
+        vn::Settings::instance().reset(vn::key::newFileLanguage);
+    });
+    vn::MainWindow window;
+    QVERIFY(window.openFile(write(QStringLiteral("viewonly.md"), "# Title\n")));
+    QVERIFY(window.currentTab()->isVisualLocked());
+    QVERIFY(window.currentTab()->isReadOnly());
+    actionFor(window, QStringLiteral("file.new"))->trigger();
+    vn::DocumentTab *fresh = window.currentTab();
+    QVERIFY(fresh->isMarkdown());
+    QCOMPARE(fresh->viewMode(), vn::DocumentTab::ViewMode::Visual);
+    QVERIFY(!fresh->isVisualLocked());
+    QVERIFY(!fresh->isReadOnly());
+}
+
+// From the Visual Editor to Source / Visual, the caret and the typing go
+// to the source: the preview beside it takes none.
+void TestMainWindow::splitFromVisualTypesInTheSource()
+{
+    vn::MainWindow window;
+    QVERIFY(window.openFile(write(QStringLiteral("splitfocus.md"), "# Title\n\nSome text.\n")));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.activateWindow();
+    vn::DocumentTab *tab = window.currentTab();
+    tab->setViewMode(vn::DocumentTab::ViewMode::Visual);
+    QCOMPARE(tab->editor(), static_cast<vn::TextView *>(tab->visualView()));
+    QTextCursor c(tab->document()->findBlockByNumber(2));
+    c.movePosition(QTextCursor::EndOfBlock);
+    tab->visualView()->setTextCursor(c);
+    modeButton(window, QStringLiteral("Source / Visual"))->click();
+    QCOMPARE(tab->editor(), tab->sourceView());
+    QCOMPARE(tab->sourceView()->textCursor().position(), c.position());
+    QTRY_VERIFY(tab->sourceView()->hasFocus());
+    QTest::keyClicks(tab->sourceView(), QStringLiteral(" More"));
+    QCOMPARE(tab->document()->findBlockByNumber(2).text(), QStringLiteral("Some text. More"));
+}
+
+// View Only in columns (read mode), then another language: the visual view
+// goes, with its read mode, and the tab carries on.
+void TestMainWindow::languageChangeInReadModeKeepsTheTab()
+{
+    vn::MainWindow window;
+    window.resize(1000, 600);
+    vn::DocumentTab *tab = readingTab(window, QStringLiteral("readlang.md"));
+    QVERIFY(tab);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_VERIFY(tab->isReadMode());
+    tab->setLanguage(QStringLiteral("Python"));
+    QVERIFY(!tab->isMarkdown());
+    QVERIFY(!tab->visualView());
+    QVERIFY(!tab->isReadMode());
+    QVERIFY(!window.grab().isNull());
+    tab->setColumns(false);
+    tab->setColumns(true);
+    QVERIFY(tab->showsColumns());
+}
+
+void TestMainWindow::modeButtonsAndMenuStayInSync()
+{
+    vn::MainWindow window;
+    window.resize(1200, 600);
+    QVERIFY(window.openFile(write(QStringLiteral("sync.md"), "# Title\n\ntext\n")));
+    vn::DocumentTab *tab = window.currentTab();
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QStringList ids = {QStringLiteral("view.modeSource"), QStringLiteral("view.modeSplit"),
+                             QStringLiteral("view.modeVisual"), QStringLiteral("view.modeViewOnly")};
+    QCOMPARE(vn::command(ids.last())->menuText, QStringLiteral("View Onl&y"));
+    QVERIFY(vn::command(ids.last())->defaults.isEmpty());
+    // In the View menu, after Visual Editor.
+    QMenu *view = nullptr;
+    for (QAction *menu : window.menuBar()->actions()) {
+        if (menu->text() == QStringLiteral("&View"))
+            view = menu->menu();
+    }
+    QVERIFY(view);
+    const QList<QAction *> items = view->actions();
+    const int visual = items.indexOf(actionFor(window, ids.at(2)));
+    QVERIFY(visual >= 0);
+    QCOMPARE(items.value(visual + 1), actionFor(window, ids.at(3)));
+
+    const QList<QToolButton *> buttons = modeButtons(window);
+    QCOMPARE(buttons.size(), 4);
+    // From the menu.
+    for (int i : {3, 0, 2, 1, 3, 2}) {
+        QAction *action = actionFor(window, ids.at(i));
+        QVERIFY(action && action->isEnabled());
+        action->trigger();
+        for (int j = 0; j < ids.size(); ++j) {
+            QCOMPARE(actionFor(window, ids.at(j))->isChecked(), i == j);
+            QCOMPARE(buttons.at(j)->isChecked(), i == j);
+        }
+    }
+    QCOMPARE(tab->viewMode(), vn::DocumentTab::ViewMode::Visual);
+    QVERIFY(!tab->isVisualLocked());
+    // From the buttons, and from the tab itself (columns lock it).
+    buttons.at(3)->click();
+    QVERIFY(actionFor(window, ids.at(3))->isChecked());
+    buttons.at(2)->click();
+    QVERIFY(actionFor(window, ids.at(2))->isChecked());
+    tab->setColumns(true);
+    QVERIFY(tab->isVisualLocked());
+    QVERIFY(actionFor(window, ids.at(3))->isChecked());
+    QVERIFY(buttons.at(3)->isChecked());
+}
+
+// The status bar is shared: its mode buttons show the active group's tab.
+void TestMainWindow::modeButtonsFollowTheActiveGroup()
+{
+    vn::MainWindow window;
+    window.resize(1400, 600);
+    QVERIFY(window.openFile(write(QStringLiteral("left.md"), "# Left\n\ntext\n")));
+    vn::DocumentTab *left = window.currentTab();
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.splitEditor(vn::MainWindow::SplitDirection::Right);
+    QCOMPARE(window.groups().size(), 2);
+    vn::DocumentTab *right = window.currentTab();
+    QVERIFY(right && right != left);
+    QToolButton *source = modeButton(window, QStringLiteral("Source"));
+    QToolButton *viewOnly = modeButton(window, QStringLiteral("View Only"));
+    QVERIFY(source && viewOnly);
+    viewOnly->click();
+    QVERIFY(right->isVisualLocked() && right->viewMode() == vn::DocumentTab::ViewMode::Visual);
+    window.activateGroup(window.groupOf(left));
+    source->click();
+    QCOMPARE(left->viewMode(), vn::DocumentTab::ViewMode::Source);
+    QCOMPARE(right->viewMode(), vn::DocumentTab::ViewMode::Visual);
+    QVERIFY(source->isChecked() && !viewOnly->isChecked());
+    window.activateGroup(window.groupOf(right));
+    QVERIFY(viewOnly->isChecked() && !source->isChecked());
+    window.activateGroup(window.groupOf(left));
+    QVERIFY(source->isChecked() && !viewOnly->isChecked());
+    // A change in the group not active leaves the buttons alone.
+    right->setVisualLocked(false);
+    QVERIFY(source->isChecked());
+    window.activateGroup(window.groupOf(right));
+    QVERIFY(modeButton(window, QStringLiteral("Visual Editor"))->isChecked());
+}
+
+// Other files have no modes: no mode buttons, and none of the mode items.
+void TestMainWindow::nonMarkdownTabsShowNoModeButtons()
+{
+    vn::MainWindow window;
+    window.resize(1200, 600);
+    QVERIFY(window.openFile(write(QStringLiteral("modes.md"), "# Title\n")));
+    vn::DocumentTab *code = codeTab(window, QStringLiteral("modes.py"), 5);
+    QVERIFY(code);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    auto *modes = window.statusBar()->findChild<QWidget *>(QStringLiteral("ModeSwitch"));
+    QVERIFY(modes);
+    QTRY_VERIFY(!modes->isVisible());
+    QVERIFY(!actionFor(window, QStringLiteral("view.modeViewOnly"))->isEnabled());
+    QVERIFY(!actionFor(window, QStringLiteral("view.modeViewOnly"))->isChecked());
+    window.mainGroup()->setCurrentIndex(0);
+    QTRY_VERIFY(modes->isVisible());
+    QVERIFY(actionFor(window, QStringLiteral("view.modeViewOnly"))->isEnabled());
+    // Markdown no more: they go.
+    window.currentTab()->setLanguage(QStringLiteral("Python"));
+    QTRY_VERIFY(!modes->isVisible());
+}
+
+// The window in each mode, for a look; only with VN_SCREENSHOT_DIR set.
+void TestMainWindow::modeScreenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("VN_SCREENSHOT_DIR not set");
+    QVERIFY(QDir().mkpath(dir));
+    vn::MainWindow window;
+    window.resize(1200, 700);
+    QVERIFY(window.openFile(write(QStringLiteral("look.md"),
+                                  "# Modes\n\nSome *text* with **bold** and `code`.\n\n- one\n- two\n\n"
+                                  "| a | b |\n|---|---|\n| 1 | 2 |\n")));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QStringList names = {QStringLiteral("source"), QStringLiteral("source-visual"), QStringLiteral("visual"),
+                               QStringLiteral("view-only")};
+    const QList<QToolButton *> buttons = modeButtons(window);
+    QCOMPARE(buttons.size(), names.size());
+    for (int i = 0; i < buttons.size(); ++i) {
+        buttons.at(i)->click();
+        QTest::qWait(200);
+        QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("mode-%1.png").arg(names.at(i)))));
+    }
 }
 
 // View > Columns (checkable, no shortcut, between Word Wrap and Status
@@ -1992,10 +2323,8 @@ void TestMainWindow::sourceColumnsStatusBarAndEditing()
     auto *bar = window.findChild<QFrame *>(QStringLiteral("ReadPopup"));
     QVERIFY(bar && bar->isVisible());
     bar->close();
-    for (QToolButton *button : tab->findChildren<QToolButton *>()) {
-        if (button->toolTip() == QStringLiteral("Read-only"))
-            QVERIFY(!button->isVisible());
-    }
+    // No Markdown modes, nor their lock.
+    QVERIFY(!window.statusBar()->findChild<QWidget *>(QStringLiteral("ModeSwitch"))->isVisible());
     if (const QString file = qEnvironmentVariable("VN_SCREENSHOT"); !file.isEmpty())
         window.grab().save(QString(file).replace(QStringLiteral(".png"), QStringLiteral("-code-columns.png")));
     // A page on, and the status follows.

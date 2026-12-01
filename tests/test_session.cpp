@@ -707,6 +707,7 @@ void TestSession::neverShownTabsKeepTheirSession()
     w->tabs().at(1)->goToLine(2);
     w->tabs().at(1)->setLanguage(QStringLiteral("Markdown"));
     w->tabs().at(1)->setViewMode(Mode::Visual);
+    w->tabs().at(1)->setVisualLocked(true); // View Only.
     w->tabs().at(2)->goToLine(3);
     w->tabs().at(2)->setViewMode(Mode::Source);
     w->setCurrentTabIndex(0);
@@ -747,6 +748,7 @@ void TestSession::neverShownTabsKeepTheirSession()
     SessionManager::instance().windows().at(0)->setCurrentTabIndex(1);
     QCOMPARE(cursorLine(tabs.at(1)), 1);
     QCOMPARE(tabs.at(1)->viewMode(), Mode::Visual);
+    QVERIFY(tabs.at(1)->isVisualLocked());
     QVERIFY(tabs.at(1)->languageOverridden());
     SessionManager::instance().windows().at(0)->setCurrentTabIndex(2);
     QCOMPARE(cursorLine(tabs.at(2)), 2);

@@ -210,9 +210,9 @@ private:
     // Stops this window tracking the tab and removes it from its group; the
     // tab is neither closed nor deleted.
     void detachTab(DocumentTab *tab);
-    QToolButton *createModeButton(EditorGroup *group);
     void createSplitButton(EditorGroup *group);
-    QAction *modeAction(DocumentTab::ViewMode mode) const;
+    // The mode action that shows how `tab` is shown (its mode and lock).
+    QAction *modeAction(const DocumentTab *tab) const;
     void openWithDialog();
     bool save(DocumentTab *tab);
     bool saveAs(DocumentTab *tab);
@@ -234,7 +234,8 @@ private:
     void showEncodingMenu();
     void showLanguageMenu();
     bool reopenWithEncoding(DocumentTab *tab, const DocumentTab::Encoding &encoding);
-    void setViewMode(DocumentTab::ViewMode mode);
+    // locked: the Visual Editor's lock (View Only), for the Visual mode.
+    void setViewMode(DocumentTab::ViewMode mode, bool locked = false);
     void zoom(int steps);
     void showZoomPopup();
     void goToLine();
@@ -346,11 +347,11 @@ private:
     QList<std::shared_ptr<PendingOpen>> m_pendingOpens;
     int m_restoreOrder = 0;
 
-    QHash<EditorGroup *, QToolButton *> m_modeButtons;
     QActionGroup *m_modeGroup;
     QAction *m_modeSource;
     QAction *m_modeSourceVisual;
     QAction *m_modeVisual;
+    QAction *m_modeViewOnly; // The Visual Editor, locked.
     QAction *m_outlineAction;
     QAction *m_splitAction;
     QAction *m_wrapAction;
@@ -360,7 +361,9 @@ private:
     QMenu *m_recentMenu = nullptr;
     QMenu *m_insertTableMenu = nullptr;
 
-    // Scroll | Columns: the first cell of the status bar's row.
+    // The mode buttons (Markdown only), then Scroll | Columns: the first
+    // cells of the status bar's row. The mode buttons show the mode actions.
+    QWidget *m_modeSwitch;
     QWidget *m_viewSwitch;
     QToolButton *m_scrollButton;
     QToolButton *m_columnsButton;

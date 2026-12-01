@@ -770,7 +770,8 @@ void PreferencesDialog::buildMarkdownPage()
     addCombo(tr("Default mode"), key::defaultMode,
              {{tr("Source"), QStringLiteral("source")},
               {tr("Source / Visual"), QStringLiteral("split")},
-              {tr("Visual Editor"), QStringLiteral("visual")}});
+              {tr("Visual Editor"), QStringLiteral("visual")},
+              {tr("View Only"), QStringLiteral("view")}});
     addSwitch(tr("Highlight the block being edited"), key::highlightActiveBlock);
     // Which line stays level in both halves of Source / Visual when one scrolls.
     addCombo(tr("Line up Source and Visual at"), key::syncAnchor,

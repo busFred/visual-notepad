@@ -455,6 +455,7 @@ private Q_SLOTS:
     void mergedHtmlCellsOpenTheCellClicked();
     void insertedTableOpensItsFirstCell();
     void clickingATableCellEditsIt();
+    void lockingKeepsTheCellBeingTyped();
     void cellEditorKeysMoveBetweenCells();
     void cellEditorOnlyInEditableViews();
     void doubleAndTripleClick();
@@ -1806,6 +1807,19 @@ QPlainTextEdit *clickCell(VisualView *view, int row, int col)
 }
 
 } // namespace
+
+// Locking while a cell is being typed in keeps the text typed so far.
+void TestVisualView::lockingKeepsTheCellBeingTyped()
+{
+    m_view->setReadOnly(false);
+    m_view->setMarkdownEditing(true);
+    QPlainTextEdit *editor = clickCell(m_view, 1, 0);
+    QVERIFY(editor && editor->hasFocus());
+    QTest::keyClicks(editor, QStringLiteral(" Mint"));
+    m_view->setReadOnly(true);
+    QVERIFY(!cellEditor(m_view->viewport()));
+    QVERIFY(m_doc->findBlockByNumber(26).text().startsWith(QLatin1String("| Linux Mint |")));
+}
 
 void TestVisualView::clickingATableCellEditsIt()
 {

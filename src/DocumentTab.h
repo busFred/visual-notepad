@@ -1,4 +1,4 @@
-// A tab showing an open file: the editor plus its floating lock/pencil pill.
+// A tab showing an open file: the source view and, for Markdown, the visual view.
 #pragma once
 
 #include "Encodings.h"
@@ -23,7 +23,6 @@ class QTextDocument;
 
 namespace vn {
 
-class EditorPill;
 class FindBar;
 class TextView;
 class VisualView;
@@ -121,6 +120,11 @@ public:
 
     ViewMode viewMode() const { return m_viewMode; }
     void setViewMode(ViewMode mode);
+    // The Visual Editor's lock: locked, it is View Only. The tab keeps it
+    // while in the other modes. Beside the source (Source / Visual) the
+    // visual view is always a read-only preview, whatever this says.
+    bool isVisualLocked() const { return m_visualLocked; }
+    void setVisualLocked(bool locked);
     // Whether the source view is shown (always for a file that is not Markdown).
     bool showsSource() const;
     // The lines (first, last) the source view has on screen, or (-1, -1).
@@ -161,13 +165,13 @@ public:
     // chooses for itself: it opens in Scroll and nothing is saved. They show
     // in Source (TextView::setColumnsShown) and, locked, in the Visual Editor:
     // read mode (VisualView::setReadMode); choosing them in the Visual Editor
-    // while editing locks it. Where they cannot (the Visual Editor unlocked,
+    // while editing locks it (View Only). Where they cannot (the Visual Editor unlocked,
     // Source / Visual) the tab shows Scroll, keeping the same
     // line at the top and the caret at its start, and keeps the wish: columns
     // come back, from the caret's line, where they can again. The Columns
     // popup sets the number of columns and their width; those are this tab's,
     // not saved; Preferences give where a new tab starts.
-    // The switch shows (not in Source / Visual).
+    // The switch can be used (not in Source / Visual, where it is greyed).
     bool canShowColumns() const;
     // Columns show if wished: Source, or the Visual Editor locked.
     bool columnsShowNow() const;
@@ -216,7 +220,10 @@ protected:
 private:
     void onDefinitionChanged();
     void resetCarets();
-    void updatePill();
+    // switched: locked to show columns asked for just now (see updateColumns).
+    void setVisualLocked(bool locked, bool switched);
+    // The visual view's read-only state for the mode and the lock.
+    bool visualReadOnly() const;
     void placeOverlays();
     void applySettings();
     void applyDiagnostics();
@@ -253,7 +260,6 @@ private:
     TextView *m_active = nullptr;
     bool m_syncingScroll = false;
     bool m_mirroringSelection = false;
-    EditorPill *m_pill;
     FindBar *m_findBar = nullptr;
     QWidget *m_goToLine = nullptr;
     QLineEdit *m_goToLineEdit = nullptr;
@@ -271,9 +277,7 @@ private:
     // The source half's font, to skip a font change that is already applied.
     QFont m_appliedFont;
     ViewMode m_viewMode = ViewMode::Source;
-    // Whether the visual view is read-only, per mode: beside the source it is
-    // a preview, on its own an editor.
-    bool m_splitLocked = true;
+    // Whether the Visual Editor is locked (View Only).
     bool m_visualLocked = false;
     int m_readColumns = 0;
     int m_readChars = 75;
@@ -282,7 +286,6 @@ private:
     TextView *m_columnsView = nullptr;
     // Whether columns could show, as the status bar last heard.
     bool m_couldShowColumns = true;
-    bool m_lockingForColumns = false; // The switch is locking the Visual Editor.
 };
 
 } // namespace vn

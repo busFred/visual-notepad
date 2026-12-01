@@ -99,18 +99,24 @@ void makePrivate(QFileDevice &file)
 
 using ViewMode = DocumentTab::ViewMode;
 
-QString modeToString(ViewMode mode)
+// As key::defaultMode: "view" is the Visual Editor, locked (View Only).
+QString modeToString(const DocumentTab *tab)
 {
-    return mode == ViewMode::Source ? QStringLiteral("source")
+    const ViewMode mode = tab->viewMode();
+    return mode == ViewMode::Source         ? QStringLiteral("source")
            : mode == ViewMode::SourceVisual ? QStringLiteral("split")
+           : tab->isVisualLocked()          ? QStringLiteral("view")
                                             : QStringLiteral("visual");
 }
 
-ViewMode modeFromString(const QString &text)
+void applyMode(DocumentTab *tab, const QString &text)
 {
-    return text == QLatin1String("source")  ? ViewMode::Source
-           : text == QLatin1String("split") ? ViewMode::SourceVisual
-                                            : ViewMode::Visual;
+    const ViewMode mode = text == QLatin1String("source")  ? ViewMode::Source
+                          : text == QLatin1String("split") ? ViewMode::SourceVisual
+                                                           : ViewMode::Visual;
+    if (mode == ViewMode::Visual)
+        tab->setVisualLocked(text == QLatin1String("view"));
+    tab->setViewMode(mode);
 }
 
 QJsonArray readWindows()
@@ -593,7 +599,7 @@ QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &sk
             }
             entry[QStringLiteral("encoding")] = tab->encoding();
             entry[QStringLiteral("crlf")] = tab->lineEnding() == DocumentTab::LineEnding::CRLF;
-            entry[QStringLiteral("mode")] = modeToString(tab->viewMode());
+            entry[QStringLiteral("mode")] = modeToString(tab);
             if (tab->languageOverridden())
                 entry[QStringLiteral("language")] = tab->definitionName();
             if (tab->indentationOverridden()) {
@@ -773,7 +779,7 @@ bool SessionManager::restore()
                     window->restoreLater(id, file, path, entry, [entry, second](DocumentTab *tab) {
                         if (!second)
                             applyFileSettings(tab, entry);
-                        tab->setViewMode(modeFromString(entry.value(QStringLiteral("mode")).toString()));
+                        applyMode(tab, entry.value(QStringLiteral("mode")).toString());
                         restoreView(tab, entry);
                     });
                     continue;
@@ -795,7 +801,7 @@ bool SessionManager::restore()
                 tab->setDeferred(entry, [entry, createdHere](DocumentTab *loaded) {
                     if (createdHere)
                         applyFileSettings(loaded, entry);
-                    loaded->setViewMode(modeFromString(entry.value(QStringLiteral("mode")).toString()));
+                    applyMode(loaded, entry.value(QStringLiteral("mode")).toString());
                     restoreView(loaded, entry);
                 });
                 restored.insert(id, tab);
@@ -835,7 +841,7 @@ bool SessionManager::restore()
                 }
                 applyFileSettings(tab, entry);
             }
-            tab->setViewMode(modeFromString(entry.value(QStringLiteral("mode")).toString()));
+            applyMode(tab, entry.value(QStringLiteral("mode")).toString());
             restored.insert(id, tab);
             entries.insert(tab, entry);
         }

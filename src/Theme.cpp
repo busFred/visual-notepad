@@ -323,11 +323,6 @@ QTabBar::close-button { image: url(:/vn/icons/close.svg); subcontrol-position: r
 QTabBar::close-button:hover { image: url(:/vn/icons/close-hover.svg); }
 QTabBar QToolButton { background: @tabStrip; border: none; }
 
-QToolButton#ModeButton { color: @text; padding: 2px 12px 2px 6px; border: 1px solid transparent; border-radius: 3px; }
-QToolButton#ModeButton:hover { background: @panelTitle; }
-QToolButton#ModeButton:open { background: @panelTitle; }
-QToolButton#ModeButton::menu-indicator { image: url(:/vn/icons/chevron-down.svg); subcontrol-origin: padding;
-                                         subcontrol-position: right center; right: 3px; }
 QToolButton#IconButton { border: none; border-radius: 3px; }
 QToolButton#IconButton:hover { background: @panelTitle; }
 QToolButton#IconButton:checked { background: @panelTitle; }
@@ -340,10 +335,6 @@ QTreeWidget { background: @sideBar; border: none; outline: 0; }
 QTreeWidget::item { padding: 2px 0; color: @text; }
 QTreeWidget::item:hover, QTreeWidget::branch:hover { background: @sideBarHover; }
 QTreeWidget::item:selected, QTreeWidget::branch:selected { background: @selection; color: @selectionText; }
-
-#Pill QToolButton { border: none; border-radius: 12px; background: transparent; }
-#Pill QToolButton:hover { background: @panelTitle; }
-#Pill QToolButton:checked { background: @accent; }
 
 #FindBar { background: @sideBar; border: 1px solid @divider; border-top: none; }
 #FindInput { background: @editor; border: 1px solid @divider; border-radius: 2px; }

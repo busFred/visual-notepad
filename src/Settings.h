@@ -38,7 +38,7 @@ inline constexpr char autoClose[] = "editor/autoClose";     // brackets and quot
 inline constexpr char autoSurround[] = "editor/autoSurround"; // wrap selections when typing a bracket or quote
 inline constexpr char multiCursorModifier[] = "editor/multiCursorModifier"; // "alt" | "ctrl"
 // Markdown
-inline constexpr char defaultMode[] = "markdown/defaultMode"; // "source" | "split" | "visual"
+inline constexpr char defaultMode[] = "markdown/defaultMode"; // "source" | "split" | "visual" | "view" (View Only)
 inline constexpr char highlightActiveBlock[] = "markdown/highlightActiveBlock";
 inline constexpr char syncAnchor[] = "markdown/syncAnchor"; // where Source and Visual line up: "top" | "middle"
 inline constexpr char blocksStartCollapsed[] = "markdown/blocksStartCollapsed"; // tables, figures, equations, code

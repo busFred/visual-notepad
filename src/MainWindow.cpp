@@ -196,6 +196,32 @@ private:
     std::function<void()> m_handler;
 };
 
+// Status bar group of icon buttons, with a divider on its left like a
+// StatusCell's when another group comes before it.
+class StatusGroup : public QWidget
+{
+public:
+    using QWidget::QWidget;
+
+    void setDivider(bool divider)
+    {
+        if (m_divider == divider)
+            return;
+        m_divider = divider;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        if (m_divider)
+            QPainter(this).fillRect(QRect(0, 0, 1, height()), theme::color(theme::Role::divider));
+    }
+
+private:
+    bool m_divider = false;
+};
+
 // The read popup's glyphs, in the text colour: two columns, or a width
 // between two bars.
 class ReadBarIcon : public QWidget
@@ -651,17 +677,31 @@ void MainWindow::createActions()
     });
     m_statusBarAction = bindSetting(QStringLiteral("view.statusBar"), key::statusBar);
 
+    // The tooltips are the status bar buttons' (see createStatusBar).
     m_modeGroup = new QActionGroup(this);
-    const auto addMode = [this](const QString &id, const char *icon, DocumentTab::ViewMode mode) {
-        QAction *a = makeAction(id, [this, mode] { setViewMode(mode); });
+    const auto addMode = [this](const QString &id, const char *icon, const char *tip, DocumentTab::ViewMode mode,
+                                bool locked) {
+        QAction *a = makeAction(id, [this, mode, locked] { setViewMode(mode, locked); });
         a->setIcon(QIcon(QStringLiteral(":/vn/icons/%1.svg").arg(QLatin1String(icon))));
+        // With its shortcut, if any (they can be changed: kept up to date).
+        const auto showTip = [a, tip] {
+            const QString keys = a->shortcut().toString(QKeySequence::NativeText);
+            a->setToolTip(keys.isEmpty() ? tr(tip) : tr("%1 (%2)").arg(tr(tip), keys));
+        };
+        showTip();
+        connect(a, &QAction::changed, a, showTip);
         a->setCheckable(true);
         m_modeGroup->addAction(a);
         return a;
     };
-    m_modeSource = addMode(QStringLiteral("view.modeSource"), "source", DocumentTab::ViewMode::Source);
-    m_modeSourceVisual = addMode(QStringLiteral("view.modeSplit"), "source-visual", DocumentTab::ViewMode::SourceVisual);
-    m_modeVisual = addMode(QStringLiteral("view.modeVisual"), "visual", DocumentTab::ViewMode::Visual);
+    m_modeSource = addMode(QStringLiteral("view.modeSource"), "source", QT_TR_NOOP("Source"),
+                           DocumentTab::ViewMode::Source, false);
+    m_modeSourceVisual = addMode(QStringLiteral("view.modeSplit"), "source-visual", QT_TR_NOOP("Source / Visual"),
+                                 DocumentTab::ViewMode::SourceVisual, false);
+    m_modeVisual = addMode(QStringLiteral("view.modeVisual"), "visual", QT_TR_NOOP("Visual Editor"),
+                           DocumentTab::ViewMode::Visual, false);
+    m_modeViewOnly = addMode(QStringLiteral("view.modeViewOnly"), "view-only", QT_TR_NOOP("View Only"),
+                             DocumentTab::ViewMode::Visual, true);
 
     // workbench.editor.openSideBySideDirection's default, "right".
     m_splitAction = makeAction(QStringLiteral("view.splitEditor"), [this] { splitEditor(SplitDirection::Right); });
@@ -838,7 +878,7 @@ void MainWindow::createMenus()
     });
 
     QMenu *view = menuBar()->addMenu(menus.at(4));
-    add(view, {"view.outline", "-", "view.modeSource", "view.modeSplit", "view.modeVisual", "-", "view.splitEditor",
+    add(view, {"view.outline", "-", "view.modeSource", "view.modeSplit", "view.modeVisual", "view.modeViewOnly", "-", "view.splitEditor",
                "view.splitEditorUp", "view.splitEditorDown", "view.splitEditorLeft", "view.splitEditorRight",
                "view.focusNextGroup", "view.focusPreviousGroup", "view.moveToNewWindow", "view.copyToNewWindow", "-", "view.collapseAll", "view.expandAll", "view.wordWrap", "view.columns", "view.statusBar", "edit.changeLanguage", "-", "view.zoomIn", "view.zoomOut",
                "view.zoomReset", "view.fullScreen"});
@@ -864,32 +904,13 @@ void MainWindow::createSplitButton(EditorGroup *group)
     group->addAction(split);
 }
 
-QToolButton *MainWindow::createModeButton(EditorGroup *group)
+QAction *MainWindow::modeAction(const DocumentTab *tab) const
 {
-    // Mode dropdown: icon plus the current mode's name; items have no icons.
-    // Each group has its own button, bound to that group's current tab; the
-    // menu shares the actions, so opening it first activates the group.
-    auto *button = new QToolButton(group);
-    button->setObjectName(QStringLiteral("ModeButton"));
-    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    button->setPopupMode(QToolButton::InstantPopup);
-    button->setIconSize({14, 14});
-    auto *modeMenu = new QMenu(button);
-    modeMenu->addActions(m_modeGroup->actions());
-    connect(modeMenu, &QMenu::aboutToShow, this, [this, group] { activateGroup(group); });
-    button->setMenu(modeMenu);
-    group->addAction(button);
-    m_modeButtons.insert(group, button);
-    return button;
-}
-
-QAction *MainWindow::modeAction(DocumentTab::ViewMode mode) const
-{
-    switch (mode) {
+    switch (tab->viewMode()) {
     case DocumentTab::ViewMode::SourceVisual:
         return m_modeSourceVisual;
     case DocumentTab::ViewMode::Visual:
-        return m_modeVisual;
+        return tab->isVisualLocked() ? m_modeViewOnly : m_modeVisual;
     case DocumentTab::ViewMode::Source:
         break;
     }
@@ -919,8 +940,6 @@ void MainWindow::wireGroup(EditorGroup *group)
             current->ensureLoaded();
         if (group == m_activeGroup)
             onCurrentTabChanged();
-        else
-            updateModeControls();
     });
     connect(group, &EditorGroup::tabCloseRequested, this, [this, group](int index) { closeTab(group, index); });
     connect(group, &EditorGroup::commandRequested, this, [this, group](const QString &id) {
@@ -997,9 +1016,25 @@ void MainWindow::createStatusBar()
 {
     statusBar()->setSizeGripEnabled(false);
     statusBar()->setContentsMargins(0, 0, 0, 0);
-    // The view cells come first, as Word's view shortcuts: Scroll | Columns,
-    // then the zoom.
-    m_viewSwitch = new QWidget(this);
+    // The view cells come first, as Word's view shortcuts: the Markdown
+    // modes, Scroll | Columns, then the zoom. The mode buttons show the
+    // mode actions, which follow the active group's tab.
+    m_modeSwitch = new QWidget(this);
+    m_modeSwitch->setObjectName(QStringLiteral("ModeSwitch"));
+    auto *modeLayout = new QHBoxLayout(m_modeSwitch);
+    modeLayout->setContentsMargins(6, 0, 6, 0);
+    modeLayout->setSpacing(2);
+    for (QAction *mode : m_modeGroup->actions()) {
+        auto *button = new QToolButton(m_modeSwitch);
+        button->setObjectName(QStringLiteral("IconButton"));
+        button->setDefaultAction(mode);
+        button->setIconSize({14, 14});
+        button->setFixedSize(20, 20);
+        button->setFocusPolicy(Qt::NoFocus);
+        modeLayout->addWidget(button);
+    }
+    statusBar()->addPermanentWidget(m_modeSwitch);
+    m_viewSwitch = new StatusGroup(this);
     m_viewSwitch->setObjectName(QStringLiteral("ViewSwitch"));
     auto *switchLayout = new QHBoxLayout(m_viewSwitch);
     switchLayout->setContentsMargins(6, 0, 6, 0);
@@ -1112,7 +1147,6 @@ EditorGroup *MainWindow::createGroup()
 {
     auto *group = new EditorGroup;
     wireGroup(group);
-    createModeButton(group);
     createSplitButton(group);
     return group;
 }
@@ -1179,7 +1213,6 @@ void MainWindow::removeGroupIfEmpty(EditorGroup *group)
     QWidget *focus = QApplication::focusWidget();
     const bool hadFocus = !focus || isAncestorOf(focus);
     m_groupHistory.removeAll(group);
-    m_modeButtons.remove(group);
     if (m_activeGroup == group) {
         m_activeGroup = nullptr;
         EditorGroup *next = nullptr;
@@ -1435,7 +1468,6 @@ void MainWindow::restoreGrid(const QJsonObject &grid, const QMap<int, DocumentTa
         for (const QJsonValue &child : children)
             restoreNode(child.toObject(), m_root, tabs, placed);
         m_groupHistory.removeAll(initial);
-        m_modeButtons.remove(initial);
         if (m_activeGroup == initial)
             m_activeGroup = nullptr;
         initial->setParent(nullptr);
@@ -1696,6 +1728,7 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
     connect(tab, &DocumentTab::textChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::modificationChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::formatChanged, &session, &SessionManager::markDirty);
+    connect(tab, &DocumentTab::viewModeChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::indentationChanged, &session, &SessionManager::markDirty);
     session.markDirty();
 
@@ -2560,10 +2593,15 @@ MainWindow *MainWindow::moveTabsToNewWindow(const QList<DocumentTab *> &tabs, st
     return window;
 }
 
-void MainWindow::setViewMode(DocumentTab::ViewMode mode)
+void MainWindow::setViewMode(DocumentTab::ViewMode mode, bool locked)
 {
-    if (auto *tab = currentTab())
+    if (auto *tab = currentTab()) {
+        // The lock first: a locked Visual Editor shows its columns, if wished,
+        // as it comes.
+        if (mode == DocumentTab::ViewMode::Visual)
+            tab->setVisualLocked(locked);
         tab->setViewMode(mode);
+    }
     updateModeControls();
 }
 
@@ -2682,13 +2720,18 @@ void MainWindow::updateStatus()
     // With no file open the columns (and their dividers) are hidden.
     for (QLabel *label : cells)
         label->setVisible(tab != nullptr);
-    m_viewSwitch->setVisible(tab && tab->canShowColumns());
+    // Scroll | Columns shows for every file (other files always have the
+    // choice). Where a Markdown tab has none it is greyed, not hidden, so
+    // the mode buttons before it stay in place.
+    const bool markdown = tab && tab->isMarkdown();
+    m_modeSwitch->setVisible(markdown);
+    m_viewSwitch->setVisible(tab != nullptr);
+    m_viewSwitch->setEnabled(tab && tab->canShowColumns());
+    static_cast<StatusGroup *>(m_viewSwitch)->setDivider(markdown);
     m_columnsAction->setEnabled(tab && tab->canShowColumns());
     m_columnsAction->setChecked(tab && tab->showsColumns());
     if (!tab)
         return;
-    // Where the tab has no choice the switch is hidden, not greyed: the zoom
-    // is the first cell then.
     m_scrollButton->setChecked(!tab->showsColumns());
     m_columnsButton->setChecked(tab->showsColumns());
     const TextView *editor = tab->editor();
@@ -2723,7 +2766,8 @@ void MainWindow::updateStatus()
                                                                              : tr("Unix (LF)"));
     m_encoding->setText(tab->encodingName());
     m_language->setText(tab->languageName());
-    // The first cell shown has no line on its left.
+    // The first cell shown has no line on its left. Scroll | Columns, before
+    // the cells, has one only after the mode buttons (StatusGroup).
     bool leading = !m_viewSwitch->isVisibleTo(statusBar());
     for (QLabel *label : cells) {
         if (!label->isVisibleTo(statusBar()))
@@ -3070,17 +3114,8 @@ void MainWindow::insertTable()
 
 void MainWindow::updateModeControls()
 {
-    // Every group's button shows its own tab; the menu actions follow the
+    // The mode actions, and so the status bar's mode buttons, follow the
     // active tab.
-    for (auto it = m_modeButtons.cbegin(); it != m_modeButtons.cend(); ++it) {
-        const DocumentTab *tab = it.key()->currentTab();
-        it.value()->setVisible(tab && tab->isMarkdown());
-        if (tab && tab->isMarkdown()) {
-            QAction *shown = modeAction(tab->viewMode());
-            it.value()->setIcon(shown->icon());
-            it.value()->setText(shown->iconText()); // Without the menu mnemonic.
-        }
-    }
     DocumentTab *tab = currentTab();
     const bool markdown = tab && tab->isMarkdown();
     action(QStringLiteral("edit.format"))->setEnabled(markdown);
@@ -3105,7 +3140,7 @@ void MainWindow::updateModeControls()
         m_modeGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::Exclusive);
         return;
     }
-    modeAction(tab->viewMode())->setChecked(true);
+    modeAction(tab)->setChecked(true);
 }
 
 } // namespace vn

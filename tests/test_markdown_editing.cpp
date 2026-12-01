@@ -25,7 +25,6 @@
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTimer>
-#include <QToolButton>
 #include <QToolTip>
 #include <QUrl>
 
@@ -51,6 +50,7 @@ private Q_SLOTS:
     void visualViewContinuesLists();
     void splitIsTheDefaultMode();
     void splitLocksOnlyThePreview();
+    void viewOnlyDefaultMode();
     void lineSpacingSetting();
     void syncAnchorMiddleKeepsTheSameLine();
     void tabIndentsItem();
@@ -269,44 +269,65 @@ void TestMarkdownEditing::splitIsTheDefaultMode()
 void TestMarkdownEditing::splitLocksOnlyThePreview()
 {
     DocumentTab *tab = makeTab({}, QStringLiteral("# Title\n\ntext"));
-    const auto pillButton = [tab](const QString &tip) {
-        for (QToolButton *button : tab->findChildren<QToolButton *>()) {
-            if (button->toolTip() == tip)
-                return button;
-        }
-        return static_cast<QToolButton *>(nullptr);
-    };
-    QToolButton *lock = pillButton(QStringLiteral("Read-only"));
-    QToolButton *pen = pillButton(QStringLiteral("Editing"));
-    QVERIFY(lock && pen);
 
     // Beside the source, the visual view is a locked preview.
     tab->setViewMode(DocumentTab::ViewMode::SourceVisual);
     QVERIFY(tab->visualView()->isReadOnly());
-    QVERIFY(lock->isChecked());
     QVERIFY(!tab->sourceView()->isReadOnly());
     QVERIFY(!tab->isReadOnly());
     // On its own it is an editor.
     tab->setViewMode(DocumentTab::ViewMode::Visual);
+    QVERIFY(!tab->isVisualLocked());
     QVERIFY(!tab->visualView()->isReadOnly());
-    QVERIFY(pen->isChecked());
     QVERIFY(!tab->isReadOnly());
 
-    // Each mode remembers its own choice.
-    lock->click();
+    // Locked, it is View Only, and stays so through the other modes.
+    tab->setVisualLocked(true);
     QVERIFY(tab->visualView()->isReadOnly());
     QVERIFY(tab->isReadOnly());
     tab->setViewMode(DocumentTab::ViewMode::SourceVisual);
-    pen->click();
-    QVERIFY(!tab->visualView()->isReadOnly());
+    QVERIFY(tab->visualView()->isReadOnly());
+    QVERIFY(!tab->isReadOnly());
     tab->setViewMode(DocumentTab::ViewMode::Visual);
     QVERIFY(tab->visualView()->isReadOnly());
+    // The preview cannot be unlocked: the lock is the Visual Editor's only.
     tab->setViewMode(DocumentTab::ViewMode::SourceVisual);
+    tab->setVisualLocked(false);
+    QVERIFY(tab->visualView()->isReadOnly());
+    QVERIFY(!tab->sourceView()->isReadOnly());
+    tab->setViewMode(DocumentTab::ViewMode::Visual);
     QVERIFY(!tab->visualView()->isReadOnly());
     // The source view never locks, not even after Visual mode was locked.
+    tab->setVisualLocked(true);
     tab->setViewMode(DocumentTab::ViewMode::Source);
     QVERIFY(!tab->sourceView()->isReadOnly());
     QVERIFY(!tab->isReadOnly());
+    // Another view of it (a new window's copy) is View Only too.
+    tab->setViewMode(DocumentTab::ViewMode::Visual);
+    std::unique_ptr<DocumentTab> copy(tab->openAnotherView());
+    QCOMPARE(copy->viewMode(), DocumentTab::ViewMode::Visual);
+    QVERIFY(copy->isVisualLocked());
+    QVERIFY(copy->isReadOnly());
+    QVERIFY(copy->visualView()->isReadOnly());
+}
+
+// The "View Only" default: new tabs open in the Visual Editor, locked.
+void TestMarkdownEditing::viewOnlyDefaultMode()
+{
+    Settings::instance().setValue(key::defaultMode, QStringLiteral("view"));
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::defaultMode); });
+    // A new document is for writing: View Only is only for files from disk
+    // (see TestMainWindow::viewOnlyDefaultLocksOpenedFiles).
+    DocumentTab tab;
+    QVERIFY(tab.isMarkdown());
+    QCOMPARE(tab.viewMode(), DocumentTab::ViewMode::Visual);
+    QVERIFY(!tab.isVisualLocked());
+    QVERIFY(!tab.isReadOnly());
+    Settings::instance().setValue(key::defaultMode, QStringLiteral("visual"));
+    DocumentTab editing;
+    QCOMPARE(editing.viewMode(), DocumentTab::ViewMode::Visual);
+    QVERIFY(!editing.isVisualLocked());
+    QVERIFY(!editing.isReadOnly());
 }
 
 void TestMarkdownEditing::lineSpacingSetting()

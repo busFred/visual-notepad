@@ -22,89 +22,22 @@
 #include <QFrame>
 #include <QGraphicsDropShadowEffect>
 #include <QFileInfo>
-#include <QButtonGroup>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
-#include <QPainterPath>
 #include <QSlider>
 #include <QSplitter>
 #include <QTextBlock>
 #include <QTextDocument>
-#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace vn {
 
 namespace {
 
-constexpr int pillMarginRight = 12;
-constexpr int pillMarginTop = 8;
 constexpr int findBarMarginRight = 24;
-
-QIcon pillIcon(const QString &name)
-{
-    QIcon icon;
-    icon.addFile(QStringLiteral(":/vn/icons/%1-off.svg").arg(name), {}, QIcon::Normal, QIcon::Off);
-    icon.addFile(QStringLiteral(":/vn/icons/%1-on.svg").arg(name), {}, QIcon::Normal, QIcon::On);
-    return icon;
-}
-
-} // namespace
-
-// Floating read-only (lock) / editing (pencil) switch, top-right of the
-// editor, shown for Markdown in the visual modes.
-class EditorPill : public QWidget
-{
-public:
-    explicit EditorPill(QWidget *parent)
-        : QWidget(parent)
-        , m_lock(new QToolButton(this))
-        , m_pen(new QToolButton(this))
-    {
-        setObjectName(QStringLiteral("Pill"));
-        auto *layout = new QHBoxLayout(this);
-        layout->setContentsMargins(3, 3, 3, 3);
-        layout->setSpacing(2);
-        auto *group = new QButtonGroup(this);
-        for (auto [button, icon, tip] : {std::tuple{m_lock, "lock", QT_TR_NOOP("Read-only")},
-                                         std::tuple{m_pen, "pen", QT_TR_NOOP("Editing")}}) {
-            button->setIcon(pillIcon(QString::fromLatin1(icon)));
-            button->setIconSize({14, 14});
-            button->setFixedSize(24, 24);
-            button->setCheckable(true);
-            button->setToolTip(DocumentTab::tr(tip));
-            group->addButton(button);
-            layout->addWidget(button);
-        }
-        m_pen->setChecked(true);
-        adjustSize();
-    }
-
-    QToolButton *lockButton() const { return m_lock; }
-    QToolButton *penButton() const { return m_pen; }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        QPainterPath path;
-        const QRectF r = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        path.addRoundedRect(r, r.height() / 2, r.height() / 2);
-        painter.fillPath(path, theme::color(theme::Role::sideBar));
-        painter.setPen(theme::color(theme::Role::divider));
-        painter.drawPath(path);
-    }
-
-private:
-    QToolButton *m_lock;
-    QToolButton *m_pen;
-};
-
-namespace {
 
 // The 2 px line along the bottom of the half in use. It is a child of the
 // half, so it follows it however the splitter moves.
@@ -159,14 +92,17 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     m_splitter->addWidget(m_editor);
     m_active = m_editor;
     m_sourceAccent = new AccentLine(m_editor);
-    m_pill = new EditorPill(this);
     // The find bar and the go-to-line field are built on first use: most
     // tabs never show them, and a restored session creates many tabs.
 
+    // "view" is the Visual Editor, locked (View Only).
     const QString defaultMode = Settings::instance().text(key::defaultMode);
     m_viewMode = defaultMode == QLatin1String("source")  ? ViewMode::Source
                  : defaultMode == QLatin1String("split") ? ViewMode::SourceVisual
                                                          : ViewMode::Visual;
+    // Only for a file from disk: a new document (or one that becomes
+    // Markdown later) is for writing.
+    m_visualLocked = defaultMode == QLatin1String("view") && !m_file->path().isEmpty();
     m_sourceZoom = m_visualZoom = Settings::instance().number(key::zoom);
     m_readColumns = qBound(0, Settings::instance().number(key::readColumns), 99);
     setReadChars(Settings::instance().number(key::readChars));
@@ -177,14 +113,6 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->addWidget(m_splitter);
 
-    connect(m_pill->lockButton(), &QToolButton::toggled, this, [this](bool locked) {
-        (m_viewMode == ViewMode::SourceVisual ? m_splitLocked : m_visualLocked) = locked;
-        if (m_visual)
-            m_visual->setReadOnly(locked);
-        // (Locked by the switch: the line at the top stays there, as when
-        // columns are switched on.)
-        updateColumns(m_lockingForColumns);
-    });
     connect(m_editor, &TextView::scrolled, this, [this] { syncScroll(m_editor, m_visual); });
     connect(m_editor, &TextView::selectionChanged, this, [this] { mirrorSelection(m_editor, m_visual); });
     m_editor->installEventFilter(this);
@@ -252,8 +180,7 @@ DocumentTab *DocumentTab::openAnotherView(QWidget *parent) const
     // The copy takes this tab's caret, view state and text.
     const_cast<DocumentTab *>(this)->ensureLoaded();
     auto *tab = new DocumentTab(m_file, parent);
-    tab->m_splitLocked = m_splitLocked;
-    tab->m_visualLocked = m_visualLocked;
+    tab->setVisualLocked(m_visualLocked);
     tab->setViewMode(m_viewMode);
     tab->m_sourceZoom = m_sourceZoom;
     tab->m_visualZoom = m_visualZoom;
@@ -356,8 +283,8 @@ TextView *DocumentTab::editor() const
 
 bool DocumentTab::isReadOnly() const
 {
-    // Only Visual mode can be locked; the source view is editable (in
-    // columns too).
+    // Only Visual mode can be locked (View Only); the source view is editable
+    // (in columns too), also beside the preview of Source / Visual.
     if (isMarkdown() && m_viewMode == ViewMode::Visual)
         return m_visualLocked;
     if (isMarkdown() && m_viewMode == ViewMode::SourceVisual)
@@ -382,7 +309,7 @@ void DocumentTab::ensureVisualView()
         return;
     m_visual = new VisualView(m_file->markdownModel(), m_splitter);
     m_splitter->addWidget(m_visual);
-    m_visual->setReadOnly(m_viewMode == ViewMode::SourceVisual ? m_splitLocked : m_visualLocked);
+    m_visual->setReadOnly(visualReadOnly());
     m_visual->setTextCursor(QTextCursor(m_doc));
     applyViewSettings(m_visual);
     m_visual->installEventFilter(this);
@@ -468,6 +395,9 @@ void DocumentTab::updateViews()
             m_editor->setTextCursor(m_visual->textCursor());
             setActiveView(m_editor);
         }
+        // (Read mode goes with it; updateColumns would read the view.)
+        if (m_columnsView == m_visual)
+            m_columnsView = nullptr;
         delete m_visual;
         m_visual = nullptr;
         m_visualAccent = nullptr;
@@ -495,7 +425,8 @@ void DocumentTab::updateViews()
     setActiveView(active);
     if (mode == ViewMode::SourceVisual)
         mirrorSelection(active, active == m_editor ? static_cast<TextView *>(m_visual) : m_editor);
-    updatePill();
+    if (m_visual)
+        m_visual->setReadOnly(visualReadOnly());
     updateAccent();
     updateColumns();
     Q_EMIT zoomChanged();
@@ -522,9 +453,9 @@ void DocumentTab::setColumns(bool on)
     if (on && isMarkdown() && m_viewMode == ViewMode::Visual && !m_visualLocked) {
         // Columns from the Visual Editor, editing: read mode, locked.
         m_wantsColumns = true;
-        m_lockingForColumns = true;
-        m_pill->lockButton()->setChecked(true); // (Its handler shows them.)
-        m_lockingForColumns = false;
+        // (Locked to show them: the line at the top stays there, as when
+        // columns are switched on.)
+        setVisualLocked(true, true);
         return;
     }
     if (m_wantsColumns == on)
@@ -707,21 +638,39 @@ void DocumentTab::setViewMode(ViewMode mode)
 {
     if (m_viewMode == mode)
         return;
+    const ViewMode old = m_viewMode;
     m_viewMode = mode;
     updateViews();
+    // From the Visual Editor to Source / Visual: typing goes on in the
+    // source, beside the preview (which takes none).
+    if (old == ViewMode::Visual && mode == ViewMode::SourceVisual && m_visual && m_active == m_visual) {
+        m_editor->setTextCursor(m_visual->textCursor());
+        setActiveView(m_editor);
+    }
     editor()->setFocus();
     Q_EMIT viewModeChanged();
 }
 
-void DocumentTab::updatePill()
+void DocumentTab::setVisualLocked(bool locked)
 {
-    // The pill locks the visual view; each mode remembers its own state.
-    const bool locked = m_viewMode == ViewMode::SourceVisual ? m_splitLocked : m_visualLocked;
-    if (m_pill->lockButton()->isChecked() != locked)
-        (locked ? m_pill->lockButton() : m_pill->penButton())->setChecked(true);
-    m_pill->setVisible(isMarkdown() && m_viewMode != ViewMode::Source);
-    m_pill->raise();
-    placeOverlays();
+    setVisualLocked(locked, false);
+}
+
+void DocumentTab::setVisualLocked(bool locked, bool switched)
+{
+    if (m_visualLocked == locked)
+        return;
+    m_visualLocked = locked;
+    if (m_visual)
+        m_visual->setReadOnly(visualReadOnly());
+    updateColumns(switched);
+    Q_EMIT viewModeChanged();
+}
+
+bool DocumentTab::visualReadOnly() const
+{
+    // Beside the source it is always a preview; on its own, as locked.
+    return m_viewMode == ViewMode::SourceVisual || m_visualLocked;
 }
 
 void DocumentTab::resizeEvent(QResizeEvent *event)
@@ -764,12 +713,10 @@ bool DocumentTab::eventFilter(QObject *watched, QEvent *event)
 
 void DocumentTab::placeOverlays()
 {
-    m_pill->move(width() - m_pill->width() - pillMarginRight, pillMarginTop);
-    // The find bar hangs from the top edge, clear of the scroll bar and pill.
-    int right = m_pill->isVisible() ? m_pill->width() + pillMarginRight * 2 : findBarMarginRight;
+    // The find bar hangs from the top edge, clear of the scroll bar.
     if (m_findBar) {
         m_findBar->adjustSize();
-        m_findBar->move(qMax(0, width() - m_findBar->width() - right), 0);
+        m_findBar->move(qMax(0, width() - m_findBar->width() - findBarMarginRight), 0);
     }
     if (m_goToLine) {
         m_goToLine->adjustSize();
@@ -1015,8 +962,6 @@ FindBar *DocumentTab::findBar() const
         shadow->setColor(QColor(0, 0, 0, 40));
         m_findBar->setGraphicsEffect(shadow);
         m_findBar->installEventFilter(self);
-        // Under the pill, which updatePill() keeps raised over it.
-        m_findBar->stackUnder(m_pill);
     }
     return m_findBar;
 }
