@@ -89,6 +89,11 @@ public:
     // page"). A chip height of 0: pictures do not move.
     virtual int chipHeight() { return 0; }
     virtual int noteHeight() { return 0; }
+    // A forced page break before the row (printing: a new page before each
+    // top heading, or at each thematic break): the screen ends before it,
+    // its other columns left empty, unless nothing is on the screen yet.
+    // Then the row starts the next screen. Read mode has none.
+    virtual bool breaksPageBefore(int row) { Q_UNUSED(row); return false; }
 
     // The source line shown at a place in a row, and the place that shows a
     // source line. The defaults spread the row's source lines evenly over its
@@ -275,7 +280,9 @@ private:
     bool keepable(Position position) const;
     Position keptStart(Position end, int lines, int *count = nullptr) const;
 
-    Position fillColumn(Position position, Column &column, int &pending) const;
+    // *pageBreak: the column ended at a forced break (RowSource::breaksPageBefore);
+    // `onScreen`: something is on the screen in the columns before.
+    Position fillColumn(Position position, Column &column, int &pending, bool onScreen, bool *pageBreak) const;
     int placePictures(int row, Column &column, bool page, bool lastColumn) const;
     bool canMove(int row) const;
     void trimColumn(Column &column, int &row, int &y) const;

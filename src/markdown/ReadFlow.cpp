@@ -354,7 +354,15 @@ Screen ReadFlow::fill(Position start) const
         }
         if (position.row >= n)
             break;
-        position = skipGaps(fillColumn(position, column, pending));
+        const bool onScreen = std::any_of(screen.columns.begin(), screen.columns.begin() + c, [this](const Column &col) {
+            return std::any_of(col.segments.begin(), col.segments.end(), [this](const Segment &s) {
+                return s.part != Segment::Part::Row || m_source->kind(s.row) != RowKind::Gap;
+            });
+        });
+        bool pageBreak = false;
+        position = skipGaps(fillColumn(position, column, pending, onScreen, &pageBreak));
+        if (pageBreak)
+            break; // (The columns after it stay empty.)
     }
     screen.end = position;
     screen.end.floatRow = pending;
@@ -460,14 +468,31 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
 // One column from position: whole rows while they fit, else the deepest cut
 // that does, else the column ends early; a row taller than an empty column is
 // cut where the column ends. Returns where the next column starts.
-Position ReadFlow::fillColumn(Position position, Column &column, int &pending) const
+Position ReadFlow::fillColumn(Position position, Column &column, int &pending, bool onScreen, bool *pageBreak) const
 {
     const int n = m_source->count();
     const int limit = qMax(1, m_geometry.height);
     int row = position.row;
     int y = position.y;
+    const auto hasContent = [&] {
+        return onScreen || std::any_of(column.segments.begin(), column.segments.end(), [this](const Segment &s) {
+                   return s.part != Segment::Part::Row || m_source->kind(s.row) != RowKind::Gap;
+               });
+    };
     while (row < n) {
         const RowKind kind = m_source->kind(row);
+        if (y == 0 && m_source->breaksPageBefore(row) && hasContent()) {
+            // A forced break: the screen ends here, the blank before it
+            // dropped, and a heading before it stays (it heads nothing).
+            *pageBreak = true;
+            while (!column.segments.empty() && column.segments.back().part == Segment::Part::Row
+                   && m_source->kind(column.segments.back().row) == RowKind::Gap)
+                column.segments.pop_back();
+            column.used = 0;
+            for (const Segment &s : column.segments)
+                column.used += drawnHeight(s);
+            return {row, 0};
+        }
         if (kind == RowKind::Gap && column.segments.empty()) {
             ++row;
             y = 0;

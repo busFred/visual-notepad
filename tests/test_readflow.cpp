@@ -59,6 +59,8 @@ public:
     int chip = 0; // Pictures move if set (the chip's height; notes are as high).
     int chipHeight() override { return chip; }
     int noteHeight() override { return chip; }
+    QSet<int> breaks; // Rows with a forced page break before them.
+    bool breaksPageBefore(int row) override { return breaks.contains(row); }
 
     int nextLine() const { return rows.empty() ? 0 : rows.back().last + 1; }
 
@@ -170,6 +172,7 @@ private slots:
     void unbreakableTallerThanColumn();
     void unbreakableMovesToNextColumn();
     void headingNotStranded();
+    void forcedPageBreaks();
     void gapSkippedAtTop();
     void paragraphCutRule();
     void codeCutRule();
@@ -276,6 +279,65 @@ void TestReadFlow::unbreakableMovesToNextColumn()
     ReadFlow flow(&source);
     flow.setGeometry(geo(2, 100));
     QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 | 1"));
+}
+
+// Printing's page breaks (before top headings, at thematic breaks): the
+// screen ends before the row, its other columns empty; none at the top.
+void TestReadFlow::forcedPageBreaks()
+{
+    {
+        FakeSource source;
+        source.para(3);   // 0
+        source.gap();     // 1
+        source.heading(); // 2: a break before it
+        source.para(3);   // 3
+        source.breaks = {2};
+        ReadFlow flow(&source);
+        flow.setGeometry(geo(2, 100));
+        Screen s = flow.fill({0, 0});
+        // The blank before the break is dropped; the second column stays empty.
+        QCOMPARE(describe(s, source), QStringLiteral("0"));
+        QCOMPARE(s.columns[0].used, 30);
+        QVERIFY(!s.atEnd);
+        QCOMPARE(s.end, Position({2, 0}));
+        s = flow.fill(s.end);
+        QCOMPARE(describe(s, source), QStringLiteral("2 3"));
+        QVERIFY(s.atEnd);
+    }
+    {
+        // Nothing on the screen yet: no empty page. In a second column: the
+        // screen ends there too.
+        FakeSource source;
+        source.heading(); // 0
+        source.para(9);   // 1
+        source.para(3);   // 2
+        source.heading(); // 3
+        source.para(2);   // 4
+        source.breaks = {0, 3};
+        ReadFlow flow(&source);
+        flow.setGeometry(geo(2, 100));
+        Screen s = flow.fill({0, 0});
+        QCOMPARE(describe(s, source), QStringLiteral("0 1[0-70] | 1[70-90] 2"));
+        QCOMPARE(s.end, Position({3, 0}));
+        QCOMPARE(describe(flow.fill(s.end), source), QStringLiteral("3 4"));
+    }
+    {
+        // A break at a blank row (a thematic break printed as a page break):
+        // the row itself is skipped at the top of the next screen.
+        FakeSource source;
+        source.para(2);
+        source.gap(); // 1: the rule
+        source.para(2);
+        source.breaks = {1};
+        ReadFlow flow(&source);
+        flow.setGeometry(geo(1, 100));
+        Screen s = flow.fill({0, 0});
+        QCOMPARE(describe(s, source), QStringLiteral("0"));
+        QCOMPARE(describe(flow.fill(s.end), source), QStringLiteral("2"));
+        // Read mode has no breaks: one screen.
+        source.breaks.clear();
+        QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 1 2"));
+    }
 }
 
 void TestReadFlow::headingNotStranded()
