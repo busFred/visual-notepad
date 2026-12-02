@@ -73,6 +73,27 @@ struct RenderContext
     // (RenderedBlock::isPending), and DiagramNotifier::ready says when it is
     // in. Otherwise they are read when the block is made.
     bool picturesLater = false;
+
+    // Printing's choices (the views keep these defaults). Code boxes: long
+    // lines wrap; or keep their lines whole, the box as wide as the longest
+    // (see RenderedBlock::contentWidth, which printing shrinks to the
+    // column); or are cut off at the box's edge.
+    enum class CodeLines { Wrap, Shrink, Cut };
+    CodeLines codeLines = CodeLines::Wrap;
+    // Fenced and indented code: each line's number in a gutter, from 1 (the
+    // fences are not counted).
+    bool codeLineNumbers = false;
+    bool codeColors = true;  // Syntax colours; false: all in the text colour.
+    bool codeShading = true; // The box's background.
+    // Text sizes in pixels; 0: from the body font as the Visual view sizes
+    // them (Qt's heading sizes: 2, 1.5, 1.2 and 1 times it; footnotes 0.9
+    // times; tables as the body).
+    qreal heading1Pixels = 0;
+    qreal heading2Pixels = 0;
+    qreal heading3Pixels = 0;
+    qreal heading4Pixels = 0; // Levels 4 to 6
+    qreal tablePixels = 0;
+    qreal footnotePixels = 0;
 };
 
 // What to highlight in a block: ranges of rendered-text characters (for code,
@@ -387,8 +408,9 @@ private:
                                                  const RenderContext &context, bool item);
     static std::unique_ptr<RenderedBlock> build(const core::Block &block, const QString &source,
                                                 const RenderContext &context, bool item);
+    // `code`: fenced or indented code (numbered with RenderContext::codeLineNumbers).
     static std::unique_ptr<RenderedBlock> codeBox(std::unique_ptr<RenderedBlock> result, const QString &source,
-                                                  const RenderContext &context);
+                                                  const RenderContext &context, bool code = false);
     QPointF contentOffset() const;
     // Of a picture block (Kind::Image), in logical pixels.
     QSizeF pictureSize() const;
@@ -425,6 +447,14 @@ private:
     bool m_fitsTable = false; // The block is a table fitted to the column (RenderContext::overflow),
     QVariant m_tableConstraints; // and its column widths before.
     int m_sourceLines = 0;    // Of a code box, for its line anchors.
+    // Of a code box, as RenderContext's printing choices made it: the width
+    // of its line numbers' gutter (0: none), the lines (QTextBlocks)
+    // numbered from 1, whether long lines are cut off, and its background.
+    qreal m_gutter = 0;
+    int m_numberFrom = 0;
+    int m_numberTo = 0;
+    bool m_cutLines = false;
+    bool m_shaded = true;
     qreal m_strip = 0; // See stripHeight().
     QRectF m_chipRect;
     QFont m_chipFont;

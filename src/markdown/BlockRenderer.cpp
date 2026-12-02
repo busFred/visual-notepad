@@ -1752,7 +1752,12 @@ QString styleSheet(const RenderContext &context)
     // Every rich block asks for it, nearly always with the same inputs.
     static QString lastKey;
     static QString lastSheet;
-    const QString key = QStringLiteral("%1|%2|%3|").arg(px).arg(context.lineHeight).arg(context.codeFont.family())
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5|")
+                            .arg(px)
+                            .arg(context.lineHeight)
+                            .arg(context.codeFont.family())
+                            .arg(context.tablePixels)
+                            .arg(context.footnotePixels)
                         + hex(theme::Role::accent) + hex(theme::Role::text) + hex(theme::Role::codeBlock)
                         + hex(theme::Role::divider) + hex(theme::Role::sideBar) + hex(theme::Role::mutedText);
     if (key == lastKey)
@@ -1784,9 +1789,47 @@ div.footnote { font-size: %12px; color: #444444; }
         .arg(px)
         .arg(hex(theme::Role::accent), hex(theme::Role::text), context.codeFont.family(), hex(theme::Role::codeBlock), hex(theme::Role::divider))
         .arg(hex(theme::Role::sideBar), hex(theme::Role::mutedText))
-        .arg(qRound(px * 0.9))
+        .arg(qRound(context.footnotePixels > 0 ? context.footnotePixels : px * 0.9))
         .arg(qRound(context.lineHeight * 100));
+    if (context.tablePixels > 0)
+        lastSheet += QStringLiteral("td, th { font-size: %1px; }\n").arg(qRound(context.tablePixels));
     return lastSheet;
+}
+
+// Printing's heading sizes (RenderContext::heading1Pixels, ...), over the
+// ones Qt gives headings: its own (twice the body text's for level 1, 1.5,
+// 1.2 and 1 times it for levels 2 to 4) win over the style sheet's.
+void sizeHeadings(QTextDocument *doc, const RenderContext &context)
+{
+    if (context.heading1Pixels <= 0 && context.heading2Pixels <= 0 && context.heading3Pixels <= 0
+        && context.heading4Pixels <= 0)
+        return;
+    for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
+        const int level = block.blockFormat().headingLevel();
+        if (level <= 0)
+            continue;
+        const qreal pixels = level == 1   ? context.heading1Pixels
+                             : level == 2 ? context.heading2Pixels
+                             : level == 3 ? context.heading3Pixels
+                                          : context.heading4Pixels;
+        if (pixels <= 0)
+            continue;
+        // (Qt's step of size, FontSizeAdjustment, wins over a size set with it.)
+        QList<std::pair<std::pair<int, int>, QTextCharFormat>> parts;
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextFragment fragment = it.fragment();
+            QTextCharFormat format = fragment.charFormat();
+            format.clearProperty(QTextFormat::FontSizeAdjustment);
+            format.setProperty(QTextFormat::FontPixelSize, qMax(1, qRound(pixels)));
+            parts.append({{fragment.position(), fragment.length()}, format});
+        }
+        for (const auto &[range, format] : std::as_const(parts)) {
+            QTextCursor cursor(doc);
+            cursor.setPosition(range.first);
+            cursor.setPosition(range.first + range.second, QTextCursor::KeepAnchor);
+            cursor.setCharFormat(format);
+        }
+    }
 }
 
 // The Qt format of a syntax format. The stock SyntaxHighlighter works these
@@ -2527,12 +2570,39 @@ DiagramNotifier &DiagramNotifier::instance()
 // the Markdown definition highlights the fenced language, as in the source
 // view. Also what blocks too heavy for rich text become.
 std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBlock> result, const QString &source,
-                                                      const RenderContext &context)
+                                                      const RenderContext &context, bool code)
 {
     RenderedBlock &r = *result;
     r.m_kind = Kind::Code;
-    r.m_doc = codeDocument(source, QStringLiteral("Markdown"), context, context.width - 2 * codePadX,
-                           wrapsCodeAnywhere(source), highlightsCode(source.size()));
+    r.m_shaded = context.codeShading;
+    if (code && context.codeLineNumbers) {
+        // The lines between the fences, if it has them.
+        const QStringList lines = source.split(u'\n');
+        static const QRegularExpression fence(QStringLiteral("^ {0,3}(`{3,}|~{3,})"));
+        r.m_numberFrom = fence.match(lines.constFirst()).hasMatch() ? 1 : 0;
+        r.m_numberTo = int(lines.size());
+        if (r.m_numberFrom == 1 && lines.size() > 1 && fence.match(lines.constLast()).hasMatch())
+            --r.m_numberTo;
+        const int count = qMax(1, r.m_numberTo - r.m_numberFrom);
+        const QFontMetricsF metrics(context.codeFont);
+        r.m_gutter = metrics.horizontalAdvance(QString::number(count)) + metrics.horizontalAdvance(u'0') * 1.5;
+    }
+    const qreal textWidth = context.width - 2 * codePadX - r.m_gutter;
+    const bool wraps = context.codeLines == RenderContext::CodeLines::Wrap;
+    r.m_doc = codeDocument(source, QStringLiteral("Markdown"), context, textWidth, wrapsCodeAnywhere(source),
+                           context.codeColors && highlightsCode(source.size()));
+    if (!wraps) {
+        QTextOption option = r.m_doc->defaultTextOption();
+        option.setWrapMode(QTextOption::NoWrap);
+        r.m_doc->setDefaultTextOption(option);
+        r.m_cutLines = context.codeLines == RenderContext::CodeLines::Cut;
+        const qreal ideal = r.m_doc->idealWidth();
+        if (!r.m_cutLines && ideal > textWidth) {
+            // As wide as its longest line: printing shrinks it to the column.
+            r.m_doc->setTextWidth(ideal);
+            r.m_contentWidth = ideal + 2 * codePadX + r.m_gutter;
+        }
+    }
     if (!r.m_error.isEmpty()) {
         QTextCursor end(r.m_doc.get());
         end.movePosition(QTextCursor::End);
@@ -2543,7 +2613,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBl
     r.m_height = r.m_doc->size().height() + 2 * codePadY + blockGap;
     r.m_sourceLines = int(source.count(u'\n')) + 1;
     r.collectLineAnchors(r.m_sourceLines);
-    r.m_reflows = true;
+    // (Printing's choices are laid out from the start.)
+    r.m_reflows = wraps && r.m_gutter == 0;
     return result;
 }
 
@@ -3086,7 +3157,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         }
         [[fallthrough]];
     case core::BlockKind::FrontMatter:
-        return codeBox(std::move(result), source, context);
+        return codeBox(std::move(result), source, context, block.kind == core::BlockKind::Code);
     case core::BlockKind::Html:
     default: {
         // Too much for Qt's rich text layout: show the source instead.
@@ -3102,6 +3173,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         const QString html = QString::fromUtf8(block.html.data(), block.html.size());
         doc->setHtml(html);
         clampFontSizes(doc.get(), html);
+        sizeHeadings(doc.get(), context);
         doc->nameDataPictures();
         doc->dropNetworkImages();
         doc->placeMath();
@@ -3322,7 +3394,8 @@ QSizeF RenderedBlock::pictureSize() const
 
 QPointF RenderedBlock::contentOffset() const
 {
-    return m_kind == Kind::Code ? QPointF(codePadX, m_strip + (m_part.first ? codePadY : 0)) : QPointF(0, m_strip);
+    return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_strip + (m_part.first ? codePadY : 0))
+                                : QPointF(0, m_strip);
 }
 
 void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width, const RenderedSelection &selection) const
@@ -3402,13 +3475,35 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
             painter.setClipRect(QRectF(topLeft.x() - 1, clipTop, width + 2, clipBottom - clipTop), Qt::IntersectClip);
         }
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.fillPath(box, theme::color(theme::Role::codeBlock));
+        if (m_shaded)
+            painter.fillPath(box, theme::color(theme::Role::codeBlock));
         painter.restore();
         [[fallthrough]];
     }
     case Kind::Rich: {
         painter.save();
+        if (m_cutLines) // Long lines end at the box's edge.
+            painter.setClipRect(QRectF(topLeft.x(), topLeft.y(), width - codePadX / 2, m_height), Qt::IntersectClip);
         painter.translate(topLeft + contentOffset());
+        if (m_gutter > 0) {
+            // The line numbers, right-aligned in the gutter on each line's first visual line.
+            painter.save();
+            painter.setFont(m_doc->defaultFont());
+            painter.setPen(theme::color(theme::Role::mutedText));
+            const QFontMetricsF metrics(m_doc->defaultFont());
+            const qreal gap = metrics.horizontalAdvance(u'0');
+            QTextBlock block = m_doc->findBlockByNumber(m_numberFrom);
+            for (int n = m_numberFrom; block.isValid() && n < m_numberTo; ++n, block = block.next()) {
+                const QTextLayout *layout = block.layout();
+                if (!layout || layout->lineCount() == 0)
+                    continue;
+                const QTextLine line = layout->lineAt(0);
+                const QString number = QString::number(n - m_numberFrom + 1);
+                const qreal baseline = layout->position().y() + line.y() + line.ascent();
+                painter.drawText(QPointF(-gap - metrics.horizontalAdvance(number), baseline), number);
+            }
+            painter.restore();
+        }
         QAbstractTextDocumentLayout::PaintContext ctx;
         // Only what shows: a block can be far taller than the window, and
         // the layout draws every line it is not told to skip.
