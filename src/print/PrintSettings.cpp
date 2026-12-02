@@ -1,0 +1,389 @@
+#include "print/PrintSettings.h"
+
+#include "Settings.h"
+#include "Theme.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonParseError>
+#include <QRegularExpression>
+#include <QSaveFile>
+
+#include <algorithm>
+#include <utility>
+
+namespace vn::print {
+
+namespace {
+
+template<typename E>
+using Names = std::initializer_list<std::pair<E, const char *>>;
+
+const Names<LinkAddresses> linkNames = {
+    {LinkAddresses::None, "none"}, {LinkAddresses::After, "after"}, {LinkAddresses::Footnotes, "footnotes"}};
+const Names<Captions> captionNames = {{Captions::Description, "description"}, {Captions::None, "none"}};
+const Names<CodeLines> codeLineNames = {{CodeLines::Wrap, "wrap"}, {CodeLines::Shrink, "shrink"}, {CodeLines::Cut, "cut"}};
+const Names<WideEquations> wideNames = {{WideEquations::Shrink, "shrink"}, {WideEquations::Sideways, "sideways"}};
+const Names<FootnotePlace> footnoteNames = {{FootnotePlace::PageBottom, "pageBottom"}, {FootnotePlace::End, "end"}};
+const Names<FrontMatter> frontMatterNames = {
+    {FrontMatter::Visual, "visual"}, {FrontMatter::Hide, "hide"}, {FrontMatter::Table, "table"}};
+
+template<typename E>
+QString idOf(const Names<E> &names, E value)
+{
+    for (const auto &[e, name] : names) {
+        if (e == value)
+            return QLatin1String(name);
+    }
+    return QLatin1String(names.begin()->second);
+}
+
+// The value `json[key]` names, else `fallback`.
+template<typename E>
+E read(const QJsonObject &json, const char *key, const Names<E> &names, E fallback)
+{
+    const QString id = json.value(QLatin1String(key)).toString();
+    for (const auto &[e, name] : names) {
+        if (id == QLatin1String(name))
+            return e;
+    }
+    return fallback;
+}
+
+bool readFlag(const QJsonObject &json, const char *key, bool fallback)
+{
+    const QJsonValue value = json.value(QLatin1String(key));
+    return value.isBool() ? value.toBool() : fallback;
+}
+
+qreal readNumber(const QJsonObject &json, const char *key, qreal fallback, qreal least, qreal most)
+{
+    const QJsonValue value = json.value(QLatin1String(key));
+    return value.isDouble() ? qBound(least, value.toDouble(), most) : fallback;
+}
+
+QString readText(const QJsonObject &json, const char *key, const QString &fallback,
+                 const QStringList &allowed = {})
+{
+    const QJsonValue value = json.value(QLatin1String(key));
+    if (!value.isString() || (!allowed.isEmpty() && !allowed.contains(value.toString())))
+        return fallback;
+    return value.toString();
+}
+
+QJsonObject group(const QJsonObject &json, const char *key)
+{
+    return json.value(QLatin1String(key)).toObject();
+}
+
+constexpr qreal leastPoints = 4;
+constexpr qreal mostPoints = 96;
+
+} // namespace
+
+QString linkAddressesId(LinkAddresses value)
+{
+    return idOf(linkNames, value);
+}
+
+QString codeLinesId(CodeLines value)
+{
+    return idOf(codeLineNames, value);
+}
+
+QString frontMatterId(FrontMatter value)
+{
+    return idOf(frontMatterNames, value);
+}
+
+qreal TextSizes::visualBody()
+{
+    const qreal points = theme::textFont().pointSizeF();
+    return points > 0 ? points : 11;
+}
+
+qreal TextSizes::visualCode()
+{
+    const qreal points = theme::editorFont().pointSizeF();
+    return points > 0 ? points : 10;
+}
+
+TextSizes TextSizes::resolved() const
+{
+    TextSizes out = *this;
+    const qreal visual = visualBody();
+    out.body = body > 0 ? body : visual;
+    const qreal factor = out.body / visual;
+    const auto set = [&](qreal TextSizes::*size, qreal scaled) {
+        if (scale || out.*size <= 0)
+            out.*size = scaled;
+    };
+    // As the Visual view shows them: headings as Qt's rich text sizes them
+    // (its sizes win over the style sheet's, BlockRenderer.cpp), footnotes
+    // as the style sheet does.
+    set(&TextSizes::heading1, out.body * 2);
+    set(&TextSizes::heading2, out.body * 1.5);
+    set(&TextSizes::heading3, out.body * 1.2);
+    set(&TextSizes::heading4, out.body);
+    set(&TextSizes::code, visualCode() * factor);
+    set(&TextSizes::table, out.body);
+    set(&TextSizes::footnote, out.body * 0.9);
+    set(&TextSizes::headerFooter, headerFooterPoints * factor);
+    if (out.smallestTable <= 0)
+        out.smallestTable = 7;
+    return out;
+}
+
+QJsonObject PrintSettings::toJson() const
+{
+    QJsonObject json;
+    json.insert(QStringLiteral("format"), QLatin1String(formatName));
+    json.insert(QStringLiteral("version"), version);
+    json.insert(QStringLiteral("pages"), QJsonObject{{QStringLiteral("range"), range},
+                                                     {QStringLiteral("custom"), customPages},
+                                                     {QStringLiteral("paper"), paper},
+                                                     {QStringLiteral("orientation"), orientation},
+                                                     {QStringLiteral("margins"), margins}});
+    json.insert(QStringLiteral("headerFooter"),
+                QJsonObject{{QStringLiteral("header"), header}, {QStringLiteral("footer"), footer}});
+    json.insert(QStringLiteral("text"), QJsonObject{{QStringLiteral("lineNumbers"), lineNumbers},
+                                                    {QStringLiteral("wrap"), wrap},
+                                                    {QStringLiteral("fontSize"), fontSize}});
+    json.insert(QStringLiteral("markdown"),
+                QJsonObject{{QStringLiteral("print"), sourceText ? QStringLiteral("source") : QStringLiteral("visual")},
+                            {QStringLiteral("columns"), columns},
+                            {QStringLiteral("linkAddresses"), idOf(linkNames, linkAddresses)}});
+    json.insert(QStringLiteral("figuresAndTables"),
+                QJsonObject{{QStringLiteral("number"), numberFigures},
+                            {QStringLiteral("captions"), idOf(captionNames, captions)},
+                            {QStringLiteral("mentionMoved"), mentionMoved},
+                            {QStringLiteral("wrapNarrow"), wrapNarrow}});
+    QJsonObject textSizes{{QStringLiteral("body"), sizes.body},
+                          {QStringLiteral("scale"), sizes.scale},
+                          {QStringLiteral("smallestTable"), sizes.smallestTable}};
+    if (!sizes.scale) {
+        textSizes.insert(QStringLiteral("heading1"), sizes.heading1);
+        textSizes.insert(QStringLiteral("heading2"), sizes.heading2);
+        textSizes.insert(QStringLiteral("heading3"), sizes.heading3);
+        textSizes.insert(QStringLiteral("heading4to6"), sizes.heading4);
+        textSizes.insert(QStringLiteral("code"), sizes.code);
+        textSizes.insert(QStringLiteral("table"), sizes.table);
+        textSizes.insert(QStringLiteral("footnotes"), sizes.footnote);
+        textSizes.insert(QStringLiteral("headerFooter"), sizes.headerFooter);
+    }
+    json.insert(QStringLiteral("textSizes"), textSizes);
+    json.insert(QStringLiteral("code"), QJsonObject{{QStringLiteral("longLines"), idOf(codeLineNames, codeLines)},
+                                                    {QStringLiteral("lineNumbers"), codeLineNumbers},
+                                                    {QStringLiteral("colours"), codeColors ? QStringLiteral("visual")
+                                                                                           : QStringLiteral("blackAndWhite")},
+                                                    {QStringLiteral("shaded"), codeShading}});
+    json.insert(QStringLiteral("equations"), QJsonObject{{QStringLiteral("number"), numberEquations},
+                                                         {QStringLiteral("tooWide"), idOf(wideNames, wideEquations)}});
+    json.insert(QStringLiteral("pageBreaks"), QJsonObject{{QStringLiteral("beforeTopHeading"), breakBeforeTopHeading},
+                                                          {QStringLiteral("atRules"), breakAtRules},
+                                                          {QStringLiteral("avoidSingleLines"), avoidSingleLines}});
+    json.insert(QStringLiteral("footnotes"), QJsonObject{{QStringLiteral("place"), idOf(footnoteNames, footnotes)}});
+    json.insert(QStringLiteral("other"),
+                QJsonObject{{QStringLiteral("frontMatter"), idOf(frontMatterNames, frontMatter)},
+                            {QStringLiteral("taskBoxes"), taskBoxes ? QStringLiteral("show") : QStringLiteral("hide")}});
+    json.insert(QStringLiteral("items"), items);
+    return json;
+}
+
+std::optional<PrintSettings> PrintSettings::fromJson(const QJsonObject &json, QString *error)
+{
+    if (json.value(QStringLiteral("format")).toString() != QLatin1String(formatName)) {
+        if (error)
+            *error = QObject::tr("It is not a Visual Notepad print settings file.");
+        return std::nullopt;
+    }
+    PrintSettings s;
+    const PrintSettings d;
+    const QJsonObject pages = group(json, "pages");
+    s.range = readText(pages, "range", d.range,
+                       {QStringLiteral("all"), QStringLiteral("currentPage"), QStringLiteral("selection"),
+                        QStringLiteral("custom")});
+    s.customPages = readText(pages, "custom", d.customPages);
+    s.paper = readText(pages, "paper", d.paper);
+    s.orientation = readText(pages, "orientation", d.orientation, {QStringLiteral("portrait"), QStringLiteral("landscape")});
+    s.margins = readText(pages, "margins", d.margins);
+    const QJsonObject headerFooter = group(json, "headerFooter");
+    s.header = readText(headerFooter, "header", d.header);
+    s.footer = readText(headerFooter, "footer", d.footer);
+    const QJsonObject text = group(json, "text");
+    s.lineNumbers = readFlag(text, "lineNumbers", d.lineNumbers);
+    s.wrap = readFlag(text, "wrap", d.wrap);
+    s.fontSize = int(readNumber(text, "fontSize", d.fontSize, 4, 96));
+    const QJsonObject markdown = group(json, "markdown");
+    s.sourceText = readText(markdown, "print", QStringLiteral("visual")) == QLatin1String("source");
+    s.columns = int(readNumber(markdown, "columns", d.columns, 1, 2));
+    s.linkAddresses = read(markdown, "linkAddresses", linkNames, d.linkAddresses);
+    const QJsonObject figures = group(json, "figuresAndTables");
+    s.numberFigures = readFlag(figures, "number", d.numberFigures);
+    s.captions = read(figures, "captions", captionNames, d.captions);
+    s.mentionMoved = readFlag(figures, "mentionMoved", d.mentionMoved);
+    s.wrapNarrow = readFlag(figures, "wrapNarrow", d.wrapNarrow);
+    const QJsonObject sizes = group(json, "textSizes");
+    const auto size = [&](const char *key, qreal fallback) {
+        const qreal value = readNumber(sizes, key, fallback, 0, mostPoints);
+        return value > 0 && value < leastPoints ? leastPoints : value;
+    };
+    s.sizes.body = size("body", 0);
+    s.sizes.scale = readFlag(sizes, "scale", true);
+    s.sizes.smallestTable = size("smallestTable", d.sizes.smallestTable);
+    if (!s.sizes.scale) {
+        s.sizes.heading1 = size("heading1", 0);
+        s.sizes.heading2 = size("heading2", 0);
+        s.sizes.heading3 = size("heading3", 0);
+        s.sizes.heading4 = size("heading4to6", 0);
+        s.sizes.code = size("code", 0);
+        s.sizes.table = size("table", 0);
+        s.sizes.footnote = size("footnotes", 0);
+        s.sizes.headerFooter = size("headerFooter", 0);
+    }
+    const QJsonObject code = group(json, "code");
+    s.codeLines = read(code, "longLines", codeLineNames, d.codeLines);
+    s.codeLineNumbers = readFlag(code, "lineNumbers", d.codeLineNumbers);
+    s.codeColors = readText(code, "colours", QStringLiteral("visual")) != QLatin1String("blackAndWhite");
+    s.codeShading = readFlag(code, "shaded", d.codeShading);
+    const QJsonObject equations = group(json, "equations");
+    s.numberEquations = readFlag(equations, "number", d.numberEquations);
+    s.wideEquations = read(equations, "tooWide", wideNames, d.wideEquations);
+    const QJsonObject breaks = group(json, "pageBreaks");
+    s.breakBeforeTopHeading = readFlag(breaks, "beforeTopHeading", d.breakBeforeTopHeading);
+    s.breakAtRules = readFlag(breaks, "atRules", d.breakAtRules);
+    s.avoidSingleLines = readFlag(breaks, "avoidSingleLines", d.avoidSingleLines);
+    s.footnotes = read(group(json, "footnotes"), "place", footnoteNames, d.footnotes);
+    const QJsonObject other = group(json, "other");
+    s.frontMatter = read(other, "frontMatter", frontMatterNames, d.frontMatter);
+    s.taskBoxes = readText(other, "taskBoxes", QStringLiteral("show")) != QLatin1String("hide");
+    s.items = json.value(QStringLiteral("items")).toArray();
+    return s;
+}
+
+PrintSettings PrintSettings::lastUsed(bool markdown)
+{
+    const Settings &settings = Settings::instance();
+    // The newer choices, as a settings file has them; the older ones have
+    // keys of their own, which win.
+    const QJsonObject more = QJsonDocument::fromJson(settings.text(key::printMore).toUtf8()).object();
+    PrintSettings s = more.isEmpty() ? PrintSettings() : fromJson(more).value_or(PrintSettings());
+    s.range = QStringLiteral("all"); // (The pages are chosen each time.)
+    s.customPages.clear();
+    s.paper = settings.text(key::printPaper);
+    s.orientation = settings.text(key::printOrientation) == QLatin1String("landscape") ? QStringLiteral("landscape")
+                                                                                       : QStringLiteral("portrait");
+    s.margins = settings.text(key::printMargins);
+    s.header = settings.text(markdown ? key::printMarkdownHeader : key::printHeader);
+    s.footer = settings.text(key::printFooter);
+    s.lineNumbers = settings.flag(key::printLineNumbers);
+    s.wrap = settings.flag(key::printWrap);
+    s.fontSize = settings.number(key::printFontSize) > 0 ? settings.number(key::printFontSize) : 10;
+    s.sourceText = settings.text(key::printMarkdown) == QLatin1String("source");
+    s.columns = qBound(1, settings.number(key::printColumns), 2);
+    if (!settings.flag(key::printLinkAddresses))
+        s.linkAddresses = LinkAddresses::None;
+    else if (s.linkAddresses == LinkAddresses::None)
+        s.linkAddresses = LinkAddresses::After;
+    if (!more.contains(QStringLiteral("textSizes"))) {
+        // Before the sizes were in points: a share of the Visual view's.
+        const int percent = settings.number(key::printTextSize);
+        if (percent > 0 && percent != 100)
+            s.sizes.body = TextSizes::visualBody() * qBound(50, percent, 200) / 100.0;
+    }
+    return s;
+}
+
+void PrintSettings::remember(bool markdown) const
+{
+    Settings &settings = Settings::instance();
+    const Settings::ChangeBatch batch;
+    settings.setValue(markdown ? key::printMarkdownHeader : key::printHeader, header);
+    settings.setValue(key::printFooter, footer);
+    settings.setValue(key::printLineNumbers, lineNumbers);
+    settings.setValue(key::printWrap, wrap);
+    settings.setValue(key::printFontSize, fontSize);
+    settings.setValue(key::printMargins, margins);
+    settings.setValue(key::printOrientation, orientation);
+    settings.setValue(key::printPaper, paper);
+    if (markdown) {
+        settings.setValue(key::printMarkdown, sourceText ? QStringLiteral("source") : QStringLiteral("visual"));
+        settings.setValue(key::printColumns, columns);
+        settings.setValue(key::printLinkAddresses, linkAddresses != LinkAddresses::None);
+        QJsonObject json = toJson();
+        json.remove(QStringLiteral("items")); // (Those are a document's own.)
+        settings.setValue(key::printMore, QString::fromUtf8(QJsonDocument(json).toJson(QJsonDocument::Compact)));
+    }
+}
+
+QString settingsFilePath(const QString &documentPath, int version)
+{
+    const QFileInfo document(documentPath);
+    return document.dir().filePath(document.fileName() + QStringLiteral(".v%1").arg(version)
+                                   + QLatin1String(settingsSuffix));
+}
+
+QList<SettingsFile> settingsFiles(const QString &documentPath)
+{
+    QList<SettingsFile> files;
+    if (documentPath.isEmpty())
+        return files;
+    const QFileInfo document(documentPath);
+    const QRegularExpression name(QStringLiteral("^") + QRegularExpression::escape(document.fileName())
+                                  + QStringLiteral("\\.v(\\d{1,6})") + QRegularExpression::escape(QLatin1String(settingsSuffix))
+                                  + u'$');
+    const QDir dir = document.dir();
+    const QStringList entries =
+        dir.entryList({document.fileName() + QStringLiteral(".v*") + QLatin1String(settingsSuffix)}, QDir::Files);
+    for (const QString &entry : entries) {
+        const QRegularExpressionMatch match = name.match(entry);
+        if (match.hasMatch())
+            files.append({match.captured(1).toInt(), dir.filePath(entry)});
+    }
+    std::sort(files.begin(), files.end(), [](const SettingsFile &a, const SettingsFile &b) { return a.version > b.version; });
+    return files;
+}
+
+int nextSettingsVersion(const QString &documentPath)
+{
+    const QList<SettingsFile> files = settingsFiles(documentPath);
+    return files.isEmpty() ? 0 : files.constFirst().version + 1;
+}
+
+bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
+{
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    file.write(QJsonDocument(settings.toJson()).toJson(QJsonDocument::Indented));
+    if (!file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = file.errorString();
+        return std::nullopt;
+    }
+    QJsonParseError parse;
+    const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &parse);
+    if (parse.error != QJsonParseError::NoError || !json.isObject()) {
+        if (error)
+            *error = QObject::tr("It is not a Visual Notepad print settings file.");
+        return std::nullopt;
+    }
+    return PrintSettings::fromJson(json.object(), error);
+}
+
+} // namespace vn::print

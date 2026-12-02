@@ -86,6 +86,7 @@ const QHash<QString, QVariant> &defaults()
         {key::printColumns, 1},
         {key::printLinkAddresses, false},
         {key::printTextSize, 100},
+        {key::printMore, QString()},
     };
     return values;
 }

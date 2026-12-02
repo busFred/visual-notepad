@@ -96,6 +96,10 @@ inline constexpr char printMarkdown[] = "print/markdown"; // "visual" | "source"
 inline constexpr char printColumns[] = "print/columns"; // 1 | 2
 inline constexpr char printLinkAddresses[] = "print/linkAddresses";
 inline constexpr char printTextSize[] = "print/textSize"; // percent of the Visual view's text size
+// The Print window's choices last used for a Markdown file, as a print settings
+// file has them (print::PrintSettings::toJson), as JSON: for the newer
+// choices (the keys above win for theirs).
+inline constexpr char printMore[] = "print/more";
 // Not a preference: announced through changed() when the list changes.
 inline constexpr char recentFiles[] = "state/recentFiles";
 // Shortcut overrides live under "shortcuts/<command id>".
