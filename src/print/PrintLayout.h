@@ -68,7 +68,7 @@ struct HeaderText
     QString right; // Date
 };
 HeaderText headerText(Header header, const DocumentInfo &info);
-// page counts from 1.
+// page counts from 1; a pageCount of 0 is not known yet ("Page 1 of …").
 QString footerText(Footer footer, const DocumentInfo &info, int page, int pageCount);
 
 // A document split into pages. Coordinates are points.
@@ -90,6 +90,26 @@ public:
     virtual int pageAt(int position) const = 0;
     // The document's title, for Header::DocumentTitle; empty if it has none.
     virtual QString documentTitle() const { return {}; }
+
+    // Laying out a part at a time, so that a window can show the first pages
+    // while the rest are laid out: beginPaginate() takes the size as
+    // paginate() does but may leave the pages to paginateMore(), which lays
+    // out more of them for about `milliseconds` (all that are left if
+    // negative) and returns whether all are laid out. Until then
+    // pageCount() is the pages laid out so far. paginate() does both at once.
+    virtual void beginPaginate(const QSizeF &size) { paginate(size); }
+    virtual bool paginateMore(int milliseconds)
+    {
+        Q_UNUSED(milliseconds);
+        return true;
+    }
+    virtual bool isComplete() const { return true; }
+    // Whether pageAt(position) is known yet (the pages laid out so far reach it).
+    virtual bool hasPageAt(int position) const
+    {
+        Q_UNUSED(position);
+        return isComplete();
+    }
 };
 
 // Text in the editor's font, one source line after another; long lines

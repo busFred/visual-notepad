@@ -3189,6 +3189,13 @@ bool RenderedBlock::mayAskForPictures(const core::Block &block)
            && mayLoadPictures(QByteArrayView(block.html.data(), qsizetype(block.html.size())));
 }
 
+QStringList RenderedBlock::remoteUrls() const
+{
+    if (m_kind != Kind::Rich || !m_doc)
+        return {};
+    return static_cast<const ResourceDocument *>(m_doc.get())->remoteUrls();
+}
+
 QStringList RenderedBlock::remoteImages(const core::Block &block, const RenderContext &context)
 {
     if (!mayAskForPictures(block))

@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "editor/TextView.h"
+#include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
@@ -36,6 +37,12 @@
 #include <QTextCursor>
 #include <QTimer>
 #include <QMessageBox>
+#include <QScopeGuard>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QBuffer>
+
+#include <functional>
 
 #ifdef Q_OS_LINUX
 #include <csignal>
@@ -198,6 +205,120 @@ QString freshDiagram()
     return QStringLiteral("```mermaid\nflowchart LR\n  Fresh%1-->Paper%2\n```\n").arg(++n).arg(QDateTime::currentMSecsSinceEpoch());
 }
 
+// 2,000 blocks: headings, paragraphs with inline math, lists, code, tables, equations.
+QString largeMarkdown()
+{
+    QString text;
+    for (int i = 0; i < 400; ++i) {
+        text += QStringLiteral("## Part %1\n\n").arg(i);
+        text += paragraph(i, 40) + QStringLiteral(" with $x_%1^2 + y$ inline.\n\n").arg(i);
+        text += QStringLiteral("- one %1\n- two\n- three\n\n").arg(i);
+        if (i % 2)
+            text += QStringLiteral("```cpp\nint f%1(int x) {\n    return x * %1;\n}\n```\n\n").arg(i);
+        else
+            text += table(4) + u'\n';
+        text += i % 5 == 0 ? QStringLiteral("$$\n\\sum_{k=1}^{%1} k = \\frac{n(n+1)}{2}\n$$\n\n").arg(i)
+                           : paragraph(i + 1000, 25) + QStringLiteral("\n\n");
+    }
+    return text;
+}
+
+// Whether two sources show the same blocks in the same places on the same pages.
+bool samePages(const MarkdownSource &a, const MarkdownSource &b)
+{
+    if (a.pageCount() != b.pageCount())
+        return false;
+    for (int page = 0; page < a.pageCount(); ++page) {
+        const QList<MarkdownSource::Placed> x = a.pageContents(page);
+        const QList<MarkdownSource::Placed> y = b.pageContents(page);
+        if (x.size() != y.size())
+            return false;
+        for (qsizetype i = 0; i < x.size(); ++i) {
+            const MarkdownSource::Placed &p = x.at(i);
+            const MarkdownSource::Placed &q = y.at(i);
+            if (p.column != q.column || p.firstLine != q.firstLine || p.lastLine != q.lastLine || p.kind != q.kind
+                || p.whole != q.whole || p.repeatHeader != q.repeatHeader || p.top != q.top || p.height != q.height)
+                return false;
+        }
+    }
+    return true;
+}
+
+// Pictures on 127.0.0.1: /slow/... after `delay` ms, /hang/... never.
+class PictureServer : public QObject
+{
+public:
+    PictureServer()
+    {
+        QImage image(400, 300, QImage::Format_RGB32);
+        image.fill(Qt::darkBlue);
+        QBuffer buffer(&m_png);
+        buffer.open(QIODevice::WriteOnly);
+        image.save(&buffer, "PNG");
+        QVERIFY(m_server.listen(QHostAddress::LocalHost, 0));
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                socket->setParent(&m_server);
+                auto buffer = std::make_shared<QByteArray>();
+                connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer] {
+                    buffer->append(socket->readAll());
+                    if (!buffer->contains("\r\n\r\n"))
+                        return;
+                    const QString path = QString::fromLatin1(buffer->left(buffer->indexOf("\r\n")).split(' ').value(1));
+                    buffer->clear();
+                    requests.append(path);
+                    if (path.startsWith(QLatin1String("/slow/"))) {
+                        QTimer::singleShot(delay, socket, [this, socket] {
+                            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: "
+                                          + QByteArray::number(m_png.size()) + "\r\n\r\n" + m_png);
+                            socket->disconnectFromHost();
+                        });
+                    }
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url(const QString &path) const
+    {
+        return QStringLiteral("http://127.0.0.1:%1%2").arg(m_server.serverPort()).arg(path);
+    }
+    QStringList requests;
+    int delay = 300;
+
+private:
+    QTcpServer m_server;
+    QByteArray m_png;
+};
+
+// Answers each message box that comes up with `answer`, until it returns false.
+void answerBoxes(QObject *context, std::function<bool(QMessageBox *)> answer)
+{
+    auto *timer = new QTimer(context);
+    timer->setInterval(20);
+    auto last = std::make_shared<QPointer<QMessageBox>>();
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, answer, last] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box || box == *last)
+            return;
+        *last = box;
+        if (!answer(box)) {
+            timer->stop();
+            timer->deleteLater();
+        }
+    });
+    timer->start();
+}
+
+QAbstractButton *buttonNamed(QMessageBox *box, const QString &text)
+{
+    for (QAbstractButton *button : box->buttons()) {
+        if (button->text() == text)
+            return button;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 class TestPrinting : public QObject
@@ -263,6 +384,12 @@ private Q_SLOTS:
     void typingRangeDoesNotLayOutAgain();
     void footerNameWithPlaceholder();
     void paperIsRemembered();
+    void markdownHeightChangeKeepsBlocks();
+    void markdownLinkAddressesRenderOnlyLinks();
+    void markdownWindowLaysOutInSteps();
+    void webPicturesDownloadForPrinting();
+    void webPicturesWaitAsks();
+    void selectionKeepsDefinitions();
 
 private:
     PrintDialog *openDialog(const PrintDocument &document);
@@ -1845,6 +1972,327 @@ void TestPrinting::paperIsRemembered()
     dialog = new PrintDialog(document);
     QCOMPARE(dialog->pageSetup().paper.id(), QPageSize::A5);
     delete dialog;
+}
+
+void TestPrinting::markdownHeightChangeKeepsBlocks()
+{
+    // A new paper height or top and bottom margins: the blocks stay as they
+    // are (only a picture's, which fits the column's height, is made again)
+    // and only the breaks move.
+    QTemporaryDir dir;
+    makePicture(dir.path(), 1200, 900);
+    const QString text = sections(80) + QStringLiteral("![A gradient](picture.png)\n\n") + sections(10);
+    MarkdownSource::Options options = markdownOptions();
+    options.baseDirectory = dir.path();
+    MarkdownSource source(text, options);
+    const QSizeF size = letter().contentRect().size();
+    source.paginate(size);
+    const int rendered = source.renderCount();
+    const QSizeF shorter(size.width(), size.height() - 144);
+    QElapsedTimer timer;
+    timer.start();
+    source.paginate(shorter);
+    const qint64 elapsed = timer.elapsed();
+    QCOMPARE(source.renderCount() - rendered, 1);
+    qInfo("height change: %lld ms", elapsed);
+    QVERIFY2(elapsed < 100, qPrintable(QString::number(elapsed)));
+    MarkdownSource fresh(text, options);
+    fresh.paginate(shorter);
+    QVERIFY(samePages(source, fresh));
+    // And back.
+    source.paginate(size);
+    MarkdownSource back(text, options);
+    back.paginate(size);
+    QVERIFY(samePages(source, back));
+}
+
+void TestPrinting::markdownLinkAddressesRenderOnlyLinks()
+{
+    // "Show link addresses" makes again only the blocks whose links get one.
+    const QString text = sections(40) + QStringLiteral("See [the notes](https://example.com/a/long/address/notes) here.\n\n")
+                         + sections(5) + QStringLiteral("An autolink <https://example.org> stays.\n\n") + sections(5);
+    MarkdownSource source(text, markdownOptions());
+    const QSizeF size = letter().contentRect().size();
+    source.paginate(size);
+    int rendered = source.renderCount();
+    MarkdownSource::Options options = markdownOptions();
+    options.linkAddresses = true;
+    source.setOptions(options);
+    source.paginate(size);
+    QCOMPARE(source.renderCount() - rendered, 1);
+    MarkdownSource on(text, options);
+    on.paginate(size);
+    QVERIFY(samePages(source, on));
+    rendered = source.renderCount();
+    source.setOptions(markdownOptions());
+    source.paginate(size);
+    QCOMPARE(source.renderCount() - rendered, 1);
+    MarkdownSource off(text, markdownOptions());
+    off.paginate(size);
+    QVERIFY(samePages(source, off));
+}
+
+void TestPrinting::markdownWindowLaysOutInSteps()
+{
+    // A long document: the window shows the first page at once and lays out
+    // the rest a part at a time, never holding the window up for long.
+    const QString text = largeMarkdown();
+    {
+        // (Fonts and math loaded beforehand.)
+        MarkdownSource warm(text.left(4000), markdownOptions());
+        warm.paginate(letter().contentRect().size());
+    }
+    PrintDocument document;
+    document.text = text;
+    document.info.name = QStringLiteral("long.md");
+    document.markdown = true;
+    QElapsedTimer timer;
+    timer.start();
+    PrintDialog *dialog = openDialog(document);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown);
+    const QImage first = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 400);
+    const qint64 opened = timer.elapsed();
+    qInfo("window with its first page: %lld ms", opened);
+    QVERIFY2(opened < 300, qPrintable(QString::number(opened)));
+    QVERIFY(!markdown->isComplete());
+    QVERIFY(!markdown->pageContents(0).isEmpty());
+    QVERIFY(hasInk(first, QRect(40, 60, 300, 200)));
+    auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
+    QVERIFY(status);
+    QVERIFY(status->isVisible());
+    QCOMPARE(status->text(), QStringLiteral("Laying out pages…"));
+    auto *label = dialog->findChild<QLabel *>(QStringLiteral("PrintPageLabel"));
+    QCOMPARE(label->text(), QStringLiteral("Page 1 of …"));
+    // The footer of a page says so too until the count is known.
+    QCOMPARE(footerText(Footer::PageOfTotal, document.info, 1, 0), QStringLiteral("Page 1 of …"));
+
+    // Choices answer at once as well, the window never held up long.
+    QElapsedTimer longest;
+    qint64 worst = 0;
+    QTimer probe;
+    probe.setInterval(0);
+    connect(&probe, &QTimer::timeout, &probe, [&] {
+        worst = qMax(worst, longest.restart());
+    });
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    timer.restart();
+    columns->setCurrentIndex(1);
+    const qint64 changed = timer.elapsed();
+    qInfo("two columns: %lld ms", changed);
+    QVERIFY2(changed < 300, qPrintable(QString::number(changed)));
+    longest.start();
+    probe.start();
+    QTRY_VERIFY_WITH_TIMEOUT(markdown->isComplete(), 30000);
+    probe.stop();
+    qInfo("longest wait between events while laying out: %lld ms", worst);
+    QVERIFY2(worst < 300, qPrintable(QString::number(worst)));
+    QVERIFY(!status->isVisible());
+    QCOMPARE(label->text(), QStringLiteral("Page 1 of %1").arg(markdown->pageCount()));
+    // The same pages as laid out at once.
+    MarkdownSource whole(text, markdown->options());
+    whole.paginate(dialog->pageSetup().contentRect().size());
+    QVERIFY(samePages(*markdown, whole));
+
+    // Saving in the middle of a layout: all of it is laid out first.
+    columns->setCurrentIndex(0);
+    QVERIFY(!markdown->isComplete());
+    QSignalSpy printed(dialog, &PrintDialog::pagesPrinted);
+    const QString file = m_dir.filePath(QStringLiteral("long.pdf"));
+    QVERIFY(dialog->writePdf(file));
+    QVERIFY(markdown->isComplete());
+    QCOMPARE(printed.size(), 1);
+    QCOMPARE(printed.at(0).at(0).value<QList<int>>().size(), markdown->pageCount());
+    QCOMPARE(pdfPageCount(file), markdown->pageCount());
+    delete dialog;
+}
+
+void TestPrinting::webPicturesDownloadForPrinting()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    server.delay = 500;
+    // A document whose pictures the user agreed to: printing downloads the
+    // ones not in yet, and waits for them.
+    PrintDocument document;
+    document.text = QStringLiteral("# Trip\n\n![Summit](%1)\n\nText.\n").arg(server.url(QStringLiteral("/slow/summit.png")));
+    document.info.name = QStringLiteral("trip.md");
+    document.markdown = true;
+    document.remoteImages = true;
+    PrintDialog *dialog = openDialog(document);
+    dialog->show();
+    auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
+    QVERIFY(status);
+    QTRY_COMPARE(status->text(), QStringLiteral("Downloading 1 picture…"));
+    QVERIFY(status->isVisible());
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QCOMPARE(markdown->downloading().size(), 1);
+    const QString file = m_dir.filePath(QStringLiteral("trip.pdf"));
+    QVERIFY(dialog->writePdf(file));
+    QCOMPARE(server.requests, QStringList({QStringLiteral("/slow/summit.png")}));
+    QCOMPARE(RemoteImages::instance().state(QUrl(server.url(QStringLiteral("/slow/summit.png")))),
+             RemoteImages::State::Loaded);
+    QVERIFY(!markdown->isPending());
+    QVERIFY(markdown->downloading().isEmpty());
+    QTRY_VERIFY(!status->isVisible());
+    // The picture is on the page: dark blue under the heading.
+    const QImage page = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 612);
+    QVERIFY(greys(page, QRect(80, 120, 300, 150)).first < 60);
+    delete dialog;
+
+    // Not agreed to: nothing is downloaded.
+    document.text = QStringLiteral("![Other](%1)\n").arg(server.url(QStringLiteral("/slow/other.png")));
+    document.remoteImages = false;
+    dialog = openDialog(document);
+    QVERIFY(dialog->writePdf(file));
+    QTest::qWait(100);
+    QCOMPARE(server.requests.size(), 1);
+    QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"))->isHidden());
+    delete dialog;
+}
+
+void TestPrinting::webPicturesWaitAsks()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    PrintDocument document;
+    document.text = QStringLiteral("![Summit](%1)\n\n![Valley](%2)\n")
+                        .arg(server.url(QStringLiteral("/hang/summit.jpg")), server.url(QStringLiteral("/hang/valley.jpg")));
+    document.info.name = QStringLiteral("trip.md");
+    document.markdown = true;
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->setDownloadWait(300);
+    dialog->show();
+    auto *pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
+    QStringList texts;
+    QStringList informative;
+    QStringList buttons;
+    int asked = 0;
+    bool busy = false;
+    bool question = false;
+    bool windowModal = false;
+    bool parented = false;
+    answerBoxes(this, [&](QMessageBox *box) {
+        ++asked;
+        texts.append(box->text());
+        informative.append(box->informativeText());
+        busy = !pdf->isEnabled();
+        question = box->icon() == QMessageBox::Question;
+        windowModal = box->windowModality() == Qt::WindowModal;
+        parented = box->parentWidget() == dialog;
+        QStringList names;
+        for (QAbstractButton *b : box->buttons())
+            names.append(b->text());
+        names.sort();
+        buttons = names;
+        buttonNamed(box, asked == 1 ? QStringLiteral("Keep Waiting") : QStringLiteral("Print Without Them"))->click();
+        return asked < 2;
+    });
+    const QString file = m_dir.filePath(QStringLiteral("waited.pdf"));
+    QVERIFY(dialog->writePdf(file));
+    QCOMPARE(asked, 2);
+    QCOMPARE(texts.value(0), QStringLiteral("2 pictures from the web are still downloading."));
+    static const QRegularExpression said(QStringLiteral("^Waited \\d+ seconds? for summit\\.jpg from 127\\.0\\.0\\.1 and 1 more\\.$"));
+    QVERIFY2(said.match(informative.value(0)).hasMatch(), qPrintable(informative.value(0)));
+    QVERIFY(busy);
+    QVERIFY(question);
+    QVERIFY(windowModal);
+    QVERIFY(parented);
+    QCOMPARE(buttons, QStringList({QStringLiteral("Cancel"), QStringLiteral("Keep Waiting"),
+                                   QStringLiteral("Print Without Them")}));
+    QCOMPARE(pdfPageCount(file), 1);
+    QVERIFY(pdf->isEnabled());
+    delete dialog;
+
+    // One picture; Cancel: nothing is saved and the window stays usable.
+    document.text = QStringLiteral("![Alone](%1)\n").arg(server.url(QStringLiteral("/hang/alone.jpg")));
+    dialog = openDialog(document);
+    dialog->setDownloadWait(200);
+    dialog->show();
+    pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
+    texts.clear();
+    informative.clear();
+    asked = 0;
+    bool singular = false;
+    answerBoxes(this, [&](QMessageBox *box) {
+        ++asked;
+        texts.append(box->text());
+        informative.append(box->informativeText());
+        singular = buttonNamed(box, QStringLiteral("Print Without It")) != nullptr;
+        buttonNamed(box, QStringLiteral("Cancel"))->click();
+        return false;
+    });
+    const QString none = m_dir.filePath(QStringLiteral("cancelled.pdf"));
+    QString error;
+    QVERIFY(!dialog->writePdf(none, &error));
+    QVERIFY(error.isEmpty());
+    QVERIFY(!QFile::exists(none));
+    QCOMPARE(asked, 1);
+    QVERIFY(singular);
+    QCOMPARE(texts.value(0), QStringLiteral("1 picture from the web is still downloading."));
+    static const QRegularExpression one(QStringLiteral("^Waited \\d+ seconds? for alone\\.jpg from 127\\.0\\.0\\.1\\.$"));
+    QVERIFY2(one.match(informative.value(0)).hasMatch(), qPrintable(informative.value(0)));
+    QVERIFY(dialog->isVisible());
+    QVERIFY(pdf->isEnabled());
+    delete dialog;
+}
+
+void TestPrinting::selectionKeepsDefinitions()
+{
+    // A selection's reference links and footnotes, defined elsewhere in the
+    // document, print as in the whole document: links with their addresses,
+    // and the footnotes it uses after it, numbered from 1 in the selection.
+    PrintDocument document;
+    document.text = QStringLiteral("Intro.\n\nSee [the site][ref] and a note[^n].\n\nMore[^m] and [x][ref].\n\n"
+                                   "[ref]: https://example.org/page\n\n[^m]: Not used here.\n\n[^n]: The note text.\n");
+    document.selectionStart = int(document.text.indexOf(QStringLiteral("See")));
+    document.selectionEnd = int(document.text.indexOf(QStringLiteral("More")));
+    document.info.name = QStringLiteral("notes.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    dialog->findChild<QAbstractButton *>(QStringLiteral("linkAddresses"))->setChecked(true);
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
+    const auto *selection = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(selection && selection == dialog->selectionSource());
+    QTRY_VERIFY(selection->isComplete());
+    const QStringList texts = selection->renderedTexts();
+    QCOMPARE(texts.size(), 2);
+    QCOMPARE(texts.value(0).simplified(), QStringLiteral("See the site (https://example.org/page) and a note1."));
+    QCOMPARE(texts.value(1).simplified(), QStringLiteral("1 The note text."));
+    delete dialog;
+
+    // The text given to the renderer: the definitions after the selection.
+    int added = -1;
+    const QString text = MarkdownSource::selectionText(document.text, document.selectionStart, document.selectionEnd, &added);
+    QCOMPARE(text, QStringLiteral("See [the site][ref] and a note[^n].\n\n[^n]: The note text.\n\n[ref]: https://example.org/page\n"));
+    QCOMPARE(added, 2);
+    // Nothing to add.
+    QCOMPARE(MarkdownSource::selectionText(document.text, 0, 7, &added), QStringLiteral("Intro.\n"));
+    QCOMPARE(added, -1);
+    // A selection that leaves a code block open: as it is (what follows would
+    // be part of the code).
+    const QString open = QStringLiteral("```\ncode [^n]\n```\n\n[^n]: Note.\n");
+    QCOMPARE(MarkdownSource::selectionText(open, 0, 14, &added), open.left(14));
+    QCOMPARE(added, -1);
+    // A footnote used by a footnote comes along too.
+    const QString nested = QStringLiteral("A[^a].\n\n[^a]: See[^b].\n\n[^b]: Deeper.\n\n[^c]: Unused.\n");
+    const QString withNotes = MarkdownSource::selectionText(nested, 0, 6, &added);
+    QVERIFY(withNotes.contains(QStringLiteral("[^a]: See[^b].")));
+    QVERIFY(withNotes.contains(QStringLiteral("[^b]: Deeper.")));
+    QVERIFY(!withNotes.contains(QStringLiteral("Unused")));
 }
 
 QTEST_MAIN(TestPrinting)

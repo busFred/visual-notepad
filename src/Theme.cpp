@@ -426,6 +426,7 @@ QLabel[warning="true"] { color: @warning; }
 #PreferencesDialog QPushButton[shortcutCell="true"][modified="true"] { color: @accent; font-weight: bold; }
 #PreferencesDialog QPushButton[shortcutCell="true"][capturing="true"] { border-color: @switchOn; color: @text; font-weight: normal; }
 #PrintDialog QPushButton:disabled, #PrintDialog QToolButton[prefSmall="true"]:disabled { color: @mutedText; }
+#PrintDialog QLabel#PrintStatus { color: @mutedText; }
 
 /* Customize Colors */
 #CustomizeColorsDialog { background: @statusBar; }

@@ -7,6 +7,7 @@
 #include "print/PrintLayout.h"
 
 #include <QDialog>
+#include <QUrl>
 
 #include <memory>
 
@@ -16,6 +17,7 @@ class QLineEdit;
 class QPrintDialog;
 class QPrinter;
 class QPushButton;
+class QTimer;
 class QToolButton;
 class QVBoxLayout;
 
@@ -63,8 +65,10 @@ public:
     // Page of source() in the preview, from 0.
     int previewPage() const { return m_previewPage; }
 
-    // Writes the chosen pages to a PDF file, first waiting (a while) for
-    // diagrams still being drawn. The file is replaced only once all of it
+    // Writes the chosen pages to a PDF file, first laying out the pages not
+    // laid out yet and waiting (a while) for diagrams still being drawn and
+    // web pictures still downloading (asking, after a while, whether to go
+    // on waiting; false, with no error, if the user cancels then). The file is replaced only once all of it
     // is written: if it could not be, an existing one is kept as it was, and
     // false is returned (and why in *error). Printing or saving remembers
     // the choices (Settings, print/...) for the next time.
@@ -86,6 +90,9 @@ public:
     // For tests: whether the system print window can give Selection back
     // (not on macOS).
     void setSystemWindowGivesSelection(bool gives) { m_systemGivesSelection = gives; }
+    // For tests: how long printing waits for web pictures before it asks
+    // whether to go on waiting (15 seconds).
+    void setDownloadWait(int milliseconds) { m_downloadWait = milliseconds; }
     // For tests: the selection's source (null without a selection).
     const PageSource *selectionSource() const { return m_selectionSource.get(); }
 
@@ -106,9 +113,20 @@ private:
     void buildOptions(QVBoxLayout *page);
     void loadSettings();
     void saveSettings() const;
-    // Lays the pages out again for the current choices and redraws.
+    // Lays the pages out again for the current choices and redraws: as many
+    // as are ready at once, the rest a part at a time (layOutStep).
     void refresh();
-    void updatePreview();
+    // Lays out more of the pages, for about `milliseconds`; true when all are.
+    bool layOutSome(int milliseconds);
+    void layOutStep();
+    // All the pages the choices need are laid out.
+    bool laidOut() const;
+    // The pages to print, the page label, the buttons and the note under the
+    // preview, for the pages laid out so far; `redraw`: the preview too.
+    void updatePages(bool redraw);
+    void updatePreview(bool redraw);
+    void updateStatus();
+    void updateButtons();
     void showPage(int page);
     void stepPage(int delta);
     void saveAsPdf();
@@ -120,16 +138,22 @@ private:
     // A Markdown file printed as the Visual view shows it.
     bool printsRendered() const;
     MarkdownSource::Options markdownOptions() const;
-    // Sets a source's options from the choices, and lays it out for `content`.
-    void paginate(PageSource &source, int firstLine, const QSizeF &content) const;
+    // Sets a source's options from the choices, and starts laying it out for
+    // `content` (see PageSource::beginPaginate).
+    void beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const;
     // Shows the sections that apply to the choices.
     void updateSections();
-    // Lays `source` out for `content` and waits (a while) for its diagrams
-    // still being drawn, laying it out again as they come, so that they
-    // print. Meanwhile the window takes no input and cannot be closed.
-    // False if the window was deleted meanwhile (by its parent): then
+    // Lays all of `source` out for `content`, a part at a time, and waits
+    // (a while) for its diagrams still being drawn and its web pictures
+    // still downloading, laying it out again as they come, so that they
+    // print; after m_downloadWait it asks whether to go on waiting for the
+    // pictures. Meanwhile the window takes no input and cannot be closed.
+    // Gone if the window was deleted meanwhile (by its parent): then
     // nothing of it may be touched.
-    bool layOutForPrinting(PageSource &source, const QSizeF &content);
+    enum class Wait { Ready, Cancelled, Gone };
+    Wait layOutForPrinting(PageSource &source, const QSizeF &content);
+    enum class Answer { KeepWaiting, PrintWithout, Cancel, Gone };
+    Answer askAboutDownloads(const QList<QUrl> &loading, qint64 waited);
     int firstLineOf(const PageSource &source) const;
     // The caret's page in `source` as it is laid out now.
     int caretPage(const PageSource &source) const;
@@ -144,6 +168,14 @@ private:
     int m_previewPage = 0;
     QList<int> m_pages;
     bool m_busy = false;
+    bool m_cancelled = false; // The last print was cancelled while it waited
+    int m_downloadWait = 15000;
+    QTimer *m_layoutTimer = nullptr;
+    // The selection's text for printing rendered (MarkdownSource::selectionText),
+    // made when first needed.
+    QString m_selectionText;
+    int m_selectionAdded = -1;
+    bool m_selectionMade = false;
 #ifdef Q_OS_MACOS
     bool m_systemGivesSelection = false;
 #else
@@ -152,6 +184,7 @@ private:
 
     PagePreview *m_preview = nullptr;
     QLabel *m_pageLabel = nullptr;
+    QLabel *m_status = nullptr; // Under the preview: pages being laid out, pictures downloading
     QToolButton *m_previous = nullptr;
     QToolButton *m_next = nullptr;
     QComboBox *m_range = nullptr;

@@ -1,10 +1,12 @@
 #include "print/PrintDialog.h"
 
+#include "PlainText.h"
 #include "PrefWidgets.h"
 #include "Settings.h"
 #include "Theme.h"
 #include "TouchScrollArea.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/RemoteImages.h"
 
 #include <QCloseEvent>
 #include <QComboBox>
@@ -62,9 +64,11 @@ public:
     }
     void setPaper(const QSizeF &paper)
     {
-        m_paper = paper;
+        if (paper != m_paper) {
+            m_paper = paper;
+            invalidate();
+        }
         placeFooter(); // Also after the page number changed width
-        invalidate();
     }
     void invalidate()
     {
@@ -133,6 +137,14 @@ QPageRanges toRanges(const QList<int> &pages)
     }
     return ranges;
 }
+
+// How long a step of laying out pages takes at most, about: when the window
+// opens or a choice changes (the first pages), and then each step between
+// the window's events.
+constexpr int firstLayoutStep = 40;
+constexpr int layoutStep = 25;
+// How long printing waits for diagrams.
+constexpr int diagramWait = 20000;
 
 QList<int> allPages(const PageSource &source)
 {
@@ -219,6 +231,16 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     nav->addWidget(m_pageLabel);
     nav->addWidget(m_next);
     m_preview->setFooter(navBox);
+    // Under the preview: what is not on the pages yet. Its room is kept
+    // when it is hidden, so that the page does not move.
+    m_status = new QLabel;
+    m_status->setObjectName(QStringLiteral("PrintStatus"));
+    m_status->setAlignment(Qt::AlignCenter);
+    QSizePolicy policy = m_status->sizePolicy();
+    policy.setRetainSizeWhenHidden(m_document.markdown);
+    m_status->setSizePolicy(policy);
+    m_status->hide();
+    paneLayout->addWidget(m_status);
     frameLayout->addWidget(pane);
 
     // Right: the choices, as a Preferences page.
@@ -269,10 +291,11 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
             refresh();
         });
     }
-    // A diagram drawn: the pages that show it as its source for now change.
-    // (While printing waits for them, layOutForPrinting lays out the pages
-    // being printed, for their paper: the preview follows when it is done.)
-    connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, [this] {
+    // A diagram drawn or a picture downloaded: the pages that show it as
+    // its source or as missing for now change. (While printing waits for
+    // them, layOutForPrinting lays out the pages being printed, for their
+    // paper: the preview follows when it is done.)
+    const auto arrived = [this] {
         bool pending = false;
         for (PageSource *source : {m_source.get(), m_selectionSource.get()}) {
             if (auto *markdown = dynamic_cast<MarkdownSource *>(source); markdown && markdown->isPending()) {
@@ -280,11 +303,15 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
                 pending = true;
             }
         }
-        if (pending && !m_busy) {
+        if (pending && !m_busy)
             refresh();
-            m_preview->invalidate();
-        }
-    });
+    };
+    connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
+    if (m_document.remoteImages)
+        connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
+    m_layoutTimer = new QTimer(this);
+    m_layoutTimer->setInterval(0);
+    connect(m_layoutTimer, &QTimer::timeout, this, &PrintDialog::layOutStep);
     connect(m_custom, &QLineEdit::textChanged, this, &PrintDialog::refresh);
     connect(m_previous, &QToolButton::clicked, this, [this] { stepPage(-1); });
     connect(m_next, &QToolButton::clicked, this, [this] { stepPage(1); });
@@ -320,7 +347,16 @@ void PrintDialog::makeSources()
         const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
         const int end = qBound(start, m_document.selectionEnd, int(m_document.text.size()));
         m_selectionFirstLine = int(QStringView(m_document.text).left(start).count(u'\n')) + 1;
-        m_selectionSource = makeSource(m_document.text.mid(start, end - start), m_selectionFirstLine);
+        if (printsRendered()) {
+            // With the link and footnote definitions it needs.
+            if (!m_selectionMade) {
+                m_selectionText = MarkdownSource::selectionText(m_document.text, start, end, &m_selectionAdded);
+                m_selectionMade = true;
+            }
+            m_selectionSource = std::make_unique<MarkdownSource>(m_selectionText, markdownOptions(), m_selectionAdded);
+        } else {
+            m_selectionSource = makeSource(m_document.text.mid(start, end - start), m_selectionFirstLine);
+        }
     }
 }
 
@@ -344,13 +380,13 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     return options;
 }
 
-void PrintDialog::paginate(PageSource &source, int firstLine, const QSizeF &content) const
+void PrintDialog::beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const
 {
     if (auto *text = dynamic_cast<PlainTextSource *>(&source))
         text->setOptions(textOptions(firstLine));
     else if (auto *markdown = dynamic_cast<MarkdownSource *>(&source))
         markdown->setOptions(markdownOptions());
-    source.paginate(content);
+    source.beginPaginate(content);
 }
 
 void PrintDialog::updateSections()
@@ -390,8 +426,20 @@ void PrintDialog::setBusy(bool busy)
     m_busy = busy;
     m_frame->setEnabled(!busy);
     m_cancelButton->setEnabled(!busy);
-    m_pdfButton->setEnabled(!busy && !m_pages.isEmpty());
-    m_nextButton->setEnabled(!busy && !m_pages.isEmpty());
+    updateButtons();
+    // (Printing lays the pages out itself, perhaps for another paper.)
+    if (busy)
+        m_layoutTimer->stop();
+    else if (!laidOut())
+        m_layoutTimer->start();
+}
+
+void PrintDialog::updateButtons()
+{
+    // Pages still being laid out are laid out first.
+    const bool can = !m_busy && (!m_pages.isEmpty() || !laidOut());
+    m_pdfButton->setEnabled(can);
+    m_nextButton->setEnabled(can);
 }
 
 void PrintDialog::done(int result)
@@ -422,28 +470,109 @@ int PrintDialog::caretPage(const PageSource &source) const
     return source.pageAt(position);
 }
 
-bool PrintDialog::layOutForPrinting(PageSource &source, const QSizeF &content)
+PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSizeF &content)
 {
-    paginate(source, firstLineOf(source), content);
+    beginPaginate(source, firstLineOf(source), content);
     auto *markdown = dynamic_cast<MarkdownSource *>(&source);
-    if (!markdown || !markdown->isPending())
-        return true;
+    if (!markdown || (markdown->paginateMore(firstLayoutStep) && !markdown->isPending())) {
+        source.paginateMore(-1);
+        return Wait::Ready;
+    }
     QPointer<PrintDialog> self(this);
     const Busy busy(this);
     QElapsedTimer timer;
     timer.start();
-    while (markdown->isPending() && timer.elapsed() < 20000) {
+    qint64 deadline = m_downloadWait;
+    while (true) {
+        // The rest of the pages, a part at a time between the window's events.
+        if (!markdown->isComplete()) {
+            markdown->paginateMore(layoutStep);
+            QCoreApplication::processEvents();
+            if (!self)
+                return Wait::Gone;
+            continue;
+        }
+        updateStatus();
+        if (!markdown->isPending())
+            break;
+        if (const QList<QUrl> loading = markdown->downloading(); loading.isEmpty()) {
+            if (timer.elapsed() >= diagramWait)
+                break; // Diagrams print as their source.
+        } else if (timer.elapsed() >= deadline) {
+            const Answer answer = askAboutDownloads(loading, timer.elapsed());
+            if (answer == Answer::Gone || !self)
+                return Wait::Gone;
+            if (answer == Answer::Cancel)
+                return Wait::Cancelled;
+            if (answer == Answer::PrintWithout) {
+                // What came in meanwhile prints; the rest as missing.
+                markdown->picturesArrived();
+                beginPaginate(source, firstLineOf(source), content);
+                source.paginateMore(-1);
+                break;
+            }
+            deadline = timer.elapsed() + m_downloadWait;
+        }
         QEventLoop loop;
         connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+        connect(&RemoteImages::instance(), &RemoteImages::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         QTimer::singleShot(200, &loop, &QEventLoop::quit);
         loop.exec();
         if (!self)
-            return false;
-        // (The window's handler marked the arrivals.)
+            return Wait::Gone;
+        // (The window's handler marked the arrivals of its own sources.)
         markdown->picturesArrived();
-        paginate(source, firstLineOf(source), content);
+        beginPaginate(source, firstLineOf(source), content);
     }
-    return true;
+    return Wait::Ready;
+}
+
+PrintDialog::Answer PrintDialog::askAboutDownloads(const QList<QUrl> &loading, qint64 waited)
+{
+    const int count = int(loading.size());
+    const QUrl &first = loading.constFirst();
+    QString name = first.fileName();
+    if (name.isEmpty())
+        name = first.toDisplayString();
+    const int seconds = qMax(1, int((waited + 500) / 1000));
+    const QString time = seconds == 1 ? tr("1 second") : tr("%1 seconds").arg(seconds);
+    // (One arg() for all: a name with "%2" in it stays as it is.)
+    const QString detail = count == 1
+                               ? tr("Waited %1 for %2 from %3.").arg(time, name, first.host())
+                               : tr("Waited %1 for %2 from %3 and %4 more.").arg(time, name, first.host(), QString::number(count - 1));
+    // On the heap: were this window deleted meanwhile (by its parent), the
+    // box would go with it.
+    QPointer<QMessageBox> box = new QMessageBox(QMessageBox::Question, windowTitle(),
+                                                count == 1 ? tr("1 picture from the web is still downloading.")
+                                                           : tr("%1 pictures from the web are still downloading.").arg(count),
+                                                QMessageBox::NoButton, this);
+    box->setInformativeText(detail);
+    makePlainText(*box);
+    box->setWindowModality(Qt::WindowModal);
+    QPushButton *keep = box->addButton(tr("Keep Waiting"), QMessageBox::AcceptRole);
+    QPushButton *without = box->addButton(count == 1 ? tr("Print Without It") : tr("Print Without Them"),
+                                          QMessageBox::DestructiveRole);
+    QPushButton *cancel = box->addButton(tr("Cancel"), QMessageBox::RejectRole);
+    box->setDefaultButton(keep);
+    box->setEscapeButton(cancel);
+    // All in while it asks: no need to ask.
+    connect(&RemoteImages::instance(), &RemoteImages::ready, box, [box, keep, loading] {
+        const RemoteImages &remote = RemoteImages::instance();
+        if (std::none_of(loading.begin(), loading.end(),
+                         [&remote](const QUrl &url) { return remote.state(url) == RemoteImages::State::Loading; }))
+            keep->click();
+    });
+    QPointer<PrintDialog> self(this);
+    box->exec();
+    if (!self || !box)
+        return Answer::Gone;
+    const QAbstractButton *clicked = box->clickedButton();
+    delete box;
+    if (clicked == keep)
+        return Answer::KeepWaiting;
+    if (clicked == without)
+        return Answer::PrintWithout;
+    return Answer::Cancel;
 }
 
 PlainTextSource::Options PrintDialog::textOptions(int firstLineNumber) const
@@ -690,62 +819,131 @@ void PrintDialog::refresh()
     m_setup.footer = footerFromId(m_footer->currentData().toString());
 
     const QSizeF content = m_setup.contentRect().size();
-    paginate(*m_source, 1, content);
+    beginPaginate(*m_source, 1, content);
     if (m_selectionSource && range() == Range::Selection)
-        paginate(*m_selectionSource, m_selectionFirstLine, content);
+        beginPaginate(*m_selectionSource, m_selectionFirstLine, content);
+    // The first pages now, the rest between the window's events.
+    if (layOutSome(firstLayoutStep) || m_busy)
+        m_layoutTimer->stop();
+    else
+        m_layoutTimer->start();
+    updatePages(true);
+}
 
+bool PrintDialog::laidOut() const
+{
+    // (Current page and custom ranges print from the whole document's pages.)
+    return source().isComplete();
+}
+
+bool PrintDialog::layOutSome(int milliseconds)
+{
+    QElapsedTimer timer;
+    timer.start();
+    PageSource &shown = range() == Range::Selection && m_selectionSource ? *m_selectionSource : *m_source;
+    if (shown.paginateMore(milliseconds) && &shown != m_source.get() && !m_source->isComplete())
+        m_source->paginateMore(qMax<qint64>(0, milliseconds - timer.elapsed()));
+    return laidOut();
+}
+
+void PrintDialog::layOutStep()
+{
+    if (m_busy) {
+        m_layoutTimer->stop();
+        return;
+    }
+    const int before = source().pageCount();
+    const bool done = layOutSome(layoutStep);
+    if (done)
+        m_layoutTimer->stop();
+    // The page shown was not laid out yet; or now its footer has the count.
+    const bool arrived = m_previewPage >= before && m_previewPage < source().pageCount();
+    updatePages(done || arrived);
+}
+
+void PrintDialog::updatePages(bool redraw)
+{
+    const bool complete = laidOut();
     const Range chosen = range();
     m_customRow->setVisible(chosen == Range::Custom);
     QString error;
+    const int previewPage = m_previewPage;
     switch (chosen) {
     case Range::All:
     case Range::Selection:
-        m_pages = allPages(source());
+        m_pages = allPages(source()); // (So far.)
         break;
     case Range::CurrentPage:
-        m_pages = {caretPage(*m_source)};
+        m_pages.clear();
+        if (m_source->hasPageAt(m_document.caretPosition))
+            m_pages = {caretPage(*m_source)};
         break;
     case Range::Custom:
-        m_pages = parsePageRanges(m_custom->text(), m_source->pageCount(), &error);
-        // Nothing typed yet is not a mistake to point out.
-        if (m_custom->text().trimmed().isEmpty())
-            error.clear();
+        // (Its page numbers are checked against the count once it is known.)
+        m_pages.clear();
+        if (complete) {
+            m_pages = parsePageRanges(m_custom->text(), m_source->pageCount(), &error);
+            // Nothing typed yet is not a mistake to point out.
+            if (m_custom->text().trimmed().isEmpty())
+                error.clear();
+        }
         break;
     }
     m_customError->setText(error);
     m_customError->setVisible(chosen == Range::Custom && !error.isEmpty());
-    m_pdfButton->setEnabled(!m_busy && !m_pages.isEmpty());
-    m_nextButton->setEnabled(!m_busy && !m_pages.isEmpty());
+    updateButtons();
     m_footer->setItemText(m_footer->findData(footerId(Footer::PageOfTotal)),
-                          tr("Page 1 of %1").arg(source().pageCount()));
+                          tr("Page 1 of %1").arg(complete ? QString::number(source().pageCount()) : QStringLiteral("…")));
 
-    if (!m_pages.isEmpty() && !m_pages.contains(m_previewPage))
+    if ((complete || chosen == Range::CurrentPage) && !m_pages.isEmpty() && !m_pages.contains(m_previewPage))
         m_previewPage = m_pages.constFirst();
-    m_previewPage = qBound(0, m_previewPage, source().pageCount() - 1);
-    updatePreview();
+    if (complete)
+        m_previewPage = qBound(0, m_previewPage, source().pageCount() - 1);
+    updatePreview(redraw || m_previewPage != previewPage);
+    updateStatus();
 }
 
-void PrintDialog::updatePreview()
+void PrintDialog::updatePreview(bool redraw)
 {
+    const bool complete = laidOut();
     const int total = source().pageCount();
     const QList<int> shown = m_pages.isEmpty() ? allPages(source()) : m_pages;
     const qsizetype at = shown.indexOf(m_previewPage);
     m_previous->setEnabled(at > 0);
     m_next->setEnabled(at >= 0 && at + 1 < shown.size());
-    if (m_pages.isEmpty() || m_pages.size() == total)
-        m_pageLabel->setText(tr("Page %1 of %2").arg(QString::number(m_previewPage + 1), QString::number(total)));
+    const QString count = complete ? QString::number(total) : QStringLiteral("…");
+    const bool some = !m_pages.isEmpty()
+                      && (complete ? m_pages.size() != total
+                                   : range() == Range::CurrentPage || range() == Range::Custom);
+    if (!some)
+        m_pageLabel->setText(tr("Page %1 of %2").arg(QString::number(m_previewPage + 1), count));
     else
         m_pageLabel->setText(tr("Page %1 of %2 · %3 to print")
-                                 .arg(QString::number(m_previewPage + 1), QString::number(total),
-                                      QString::number(m_pages.size())));
+                                 .arg(QString::number(m_previewPage + 1), count, QString::number(m_pages.size())));
     m_preview->setPaper(m_setup.paperSize());
-    Q_EMIT previewChanged();
+    if (redraw) {
+        m_preview->invalidate();
+        Q_EMIT previewChanged();
+    }
+}
+
+void PrintDialog::updateStatus()
+{
+    QStringList parts;
+    if (!laidOut())
+        parts.append(tr("Laying out pages…"));
+    if (const auto *markdown = dynamic_cast<const MarkdownSource *>(&source())) {
+        if (const qsizetype count = markdown->downloading().size(); count > 0)
+            parts.append(count == 1 ? tr("Downloading 1 picture…") : tr("Downloading %1 pictures…").arg(count));
+    }
+    m_status->setText(parts.join(QStringLiteral(" · ")));
+    m_status->setVisible(!parts.isEmpty());
 }
 
 void PrintDialog::showPage(int page)
 {
     m_previewPage = qBound(0, page, source().pageCount() - 1);
-    updatePreview();
+    updatePreview(true);
 }
 
 void PrintDialog::stepPage(int delta)
@@ -780,12 +978,21 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
         }
         return false;
     };
-    if (m_busy || m_pages.isEmpty())
+    if (m_busy || (m_pages.isEmpty() && laidOut()))
         return fail({});
+    m_cancelled = false;
     PageSource &chosen = range() == Range::Selection && m_selectionSource ? *m_selectionSource : *m_source;
-    if (!layOutForPrinting(chosen, m_setup.contentRect().size()))
+    switch (layOutForPrinting(chosen, m_setup.contentRect().size())) {
+    case Wait::Gone:
         return false; // The window is gone.
-    refresh(); // The pages again, if diagrams changed them.
+    case Wait::Cancelled:
+        m_cancelled = true;
+        refresh();
+        return false;
+    case Wait::Ready:
+        break;
+    }
+    refresh(); // The pages again, if diagrams or pictures changed them.
     if (m_pages.isEmpty())
         return fail({});
 
@@ -849,6 +1056,7 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
 {
     if (m_busy)
         return false;
+    m_cancelled = false;
     PageSetup setup = m_setup;
     const QPageLayout layout = printer.pageLayout();
     if (layout.pageSize().isValid())
@@ -864,8 +1072,16 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
                            && (printer.printRange() == QPrinter::Selection
                                || (!m_systemGivesSelection && range() == Range::Selection));
     PageSource &chosen = selection ? *m_selectionSource : *m_source;
-    if (!layOutForPrinting(chosen, setup.contentRect().size()))
+    switch (layOutForPrinting(chosen, setup.contentRect().size())) {
+    case Wait::Gone:
         return false; // The window is gone.
+    case Wait::Cancelled:
+        m_cancelled = true;
+        refresh();
+        return false;
+    case Wait::Ready:
+        break;
+    }
 
     QList<int> pages;
     switch (printer.printRange()) {
@@ -994,6 +1210,8 @@ void PrintDialog::next()
     if (!self)
         return;
     if (!printed) {
+        if (m_cancelled)
+            return; // While it waited for pictures.
         QMessageBox::warning(this, tr("Print"), tr("Could not print “%1”.").arg(m_document.info.name));
         return;
     }

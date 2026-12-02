@@ -219,6 +219,9 @@ public:
     // False if remoteImages() is sure to be empty without laying the block
     // out (it has no picture, background or style at all). Quick.
     static bool mayAskForPictures(const core::Block &block);
+    // The http(s) addresses of the pictures this block asked for when it was
+    // made (rich text; empty for other blocks).
+    QStringList remoteUrls() const;
 
     Kind kind() const { return m_kind; }
     qreal height() const { return m_height; }

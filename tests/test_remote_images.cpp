@@ -1092,33 +1092,55 @@ void TestRemoteImages::tinyFontSizesAreClamped()
 void TestRemoteImages::printingUsesDownloadedPictures()
 {
     // A picture of a document the user agreed to, already downloaded for the
-    // Visual view, prints; nothing is downloaded for printing.
+    // Visual view, prints; one not downloaded yet is downloaded for printing
+    // (and waited for); without the user's agreement nothing is.
     const QUrl url = m_stub->url(QStringLiteral("/ok.png"));
     QVERIFY(RemoteImages::instance().request(url) != RemoteImages::State::Missing);
     QTRY_COMPARE(RemoteImages::instance().state(url), RemoteImages::State::Loaded);
     const qsizetype requests = m_stub->requests.size();
     const QSizeF letter(468, 648);
-    const auto firstKind = [&](const QUrl &address, bool agreed, bool *pending = nullptr) {
-        print::MarkdownSource::Options options;
-        options.remoteImages = agreed;
-        print::MarkdownSource source(QStringLiteral("![pic](%1)\n").arg(address.toString()), options);
+    const auto firstKind = [&](print::MarkdownSource &source) {
         source.paginate(letter);
-        if (pending)
-            *pending = source.isPending();
         const auto placed = source.pageContents(0);
         return placed.isEmpty() ? md::RowKind::Gap : placed.constFirst().kind;
     };
-    QCOMPARE(firstKind(url, true), md::RowKind::Picture);
-    // Without the user's agreement it stays missing.
-    QVERIFY(firstKind(url, false) != md::RowKind::Picture);
-    // One not downloaded yet is not fetched now, and nothing waits for it.
+    const auto options = [](bool agreed) {
+        print::MarkdownSource::Options options;
+        options.remoteImages = agreed;
+        return options;
+    };
+    const auto markdown = [](const QUrl &address) { return QStringLiteral("![pic](%1)\n").arg(address.toString()); };
+    {
+        print::MarkdownSource source(markdown(url), options(true));
+        QCOMPARE(firstKind(source), md::RowKind::Picture);
+        QVERIFY(!source.isPending());
+    }
+    // Without the user's agreement it stays missing, and one not downloaded
+    // yet is not fetched.
+    {
+        print::MarkdownSource source(markdown(url), options(false));
+        QVERIFY(firstKind(source) != md::RowKind::Picture);
+    }
     const QUrl other = m_stub->url(QStringLiteral("/wide.png"));
-    bool pending = true;
-    QVERIFY(firstKind(other, true, &pending) != md::RowKind::Picture);
-    QVERIFY(!pending);
-    QTest::qWait(200);
-    QCOMPARE(m_stub->requests.size(), requests);
-    QCOMPARE(RemoteImages::instance().state(other), RemoteImages::State::Missing);
+    {
+        print::MarkdownSource source(markdown(other), options(false));
+        QVERIFY(firstKind(source) != md::RowKind::Picture);
+        QVERIFY(!source.isPending());
+        QTest::qWait(200);
+        QCOMPARE(m_stub->requests.size(), requests);
+        QCOMPARE(RemoteImages::instance().state(other), RemoteImages::State::Missing);
+    }
+    // With it, printing downloads it: missing and pending until it is in.
+    print::MarkdownSource source(markdown(other), options(true));
+    QVERIFY(firstKind(source) != md::RowKind::Picture);
+    QVERIFY(source.isPending());
+    QCOMPARE(source.downloading(), QList<QUrl>({other}));
+    QTRY_COMPARE(RemoteImages::instance().state(other), RemoteImages::State::Loaded);
+    QCOMPARE(m_stub->requests.size(), requests + 1);
+    source.picturesArrived();
+    QCOMPARE(firstKind(source), md::RowKind::Picture);
+    QVERIFY(!source.isPending());
+    QVERIFY(source.downloading().isEmpty());
 }
 
 QTEST_MAIN(TestRemoteImages)

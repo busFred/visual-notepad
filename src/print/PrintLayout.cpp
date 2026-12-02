@@ -182,7 +182,9 @@ QString footerText(Footer footer, const DocumentInfo &info, int page, int pageCo
     case Footer::None: return {};
     // (One arg() for all: a name with "%1" or "%2" in it stays as it is.)
     case Footer::PageNumber: return tr("Page %1").arg(page);
-    case Footer::PageOfTotal: return tr("Page %1 of %2").arg(QString::number(page), QString::number(pageCount));
+    case Footer::PageOfTotal:
+        return tr("Page %1 of %2").arg(QString::number(page),
+                                       pageCount > 0 ? QString::number(pageCount) : QStringLiteral("…"));
     case Footer::FileNameAndPage: return tr("%1 · Page %2").arg(info.name, QString::number(page));
     }
     return {};
@@ -406,7 +408,8 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     if (shown.title.isEmpty())
         shown.title = source.documentTitle();
     const HeaderText header = headerText(setup.header, shown);
-    const QString footer = footerText(setup.footer, info, index + 1, source.pageCount());
+    // (The count is not known until all pages are laid out.)
+    const QString footer = footerText(setup.footer, info, index + 1, source.isComplete() ? source.pageCount() : 0);
     if (!header.left.isEmpty() || !header.right.isEmpty() || !footer.isEmpty()) {
         painter.save();
         painter.scale(1 / twips, 1 / twips);

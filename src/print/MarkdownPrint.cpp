@@ -5,12 +5,16 @@
 #include "markdown/BlockRenderer.h"
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/RemoteImages.h"
 #include "markdown/VisualView.h"
 
+#include <QElapsedTimer>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QPainter>
+#include <QHash>
 #include <QRegularExpression>
+#include <QSet>
 #include <QTextDocumentFragment>
 #include <QUrl>
 #include <QtMath>
@@ -62,10 +66,13 @@ struct MarkdownSource::Row
     int height = 0;
     QList<int> tops;
     QList<int> cuts;
-    QStringList addresses; // Of links, added after their text (withLinkAddresses)
+    QStringList added; // Addresses of links, added after their text (withLinkAddresses)
     int headerTop = 0;
     int headerHeight = 0;
     bool pending = false;
+    bool stale = true;      // To be rendered (again) when the layout reaches it
+    bool figures = false;   // May have a picture or diagram: fits the column's height
+    bool addresses = false; // Has a link withLinkAddresses() adds an address to
 };
 
 struct MarkdownSource::Page
@@ -84,7 +91,7 @@ public:
     }
 
     int count() override { return int(m_source->m_rows.size()); }
-    int height(int row) override { return at(row).height; }
+    int height(int row) override { return rendered(row).height; }
     int firstLine(int row) override { return at(row).firstLine; }
     int lastLine(int row) override { return at(row).lastLine; }
     int rowForLine(int line) override
@@ -92,11 +99,11 @@ public:
         const auto &map = m_source->m_lineToRow;
         return map.empty() ? 0 : map[size_t(qBound(0, line, int(map.size()) - 1))];
     }
-    md::RowKind kind(int row) override { return at(row).kind; }
-    QList<int> cuts(int row) override { return at(row).cuts; }
-    QList<int> lineTops(int row) override { return at(row).tops; }
-    int headerHeight(int row) override { return at(row).headerHeight; }
-    int minPieceLines(int row) override { return at(row).kind == md::RowKind::Table ? 1 : 2; }
+    md::RowKind kind(int row) override { return rendered(row).kind; }
+    QList<int> cuts(int row) override { return rendered(row).cuts; }
+    QList<int> lineTops(int row) override { return rendered(row).tops; }
+    int headerHeight(int row) override { return rendered(row).headerHeight; }
+    int minPieceLines(int row) override { return rendered(row).kind == md::RowKind::Table ? 1 : 2; }
 
     // The top of the visual line that has the start of a source line, by the
     // block's line anchors.
@@ -122,13 +129,16 @@ public:
 
 private:
     const Row &at(int row) const { return m_source->m_rows[size_t(row)]; }
+    const Row &rendered(int row) { return m_source->rendered(row); }
     MarkdownSource *m_source;
 };
 
-MarkdownSource::MarkdownSource(const QString &text, const Options &options)
+MarkdownSource::MarkdownSource(const QString &text, const Options &options, int addedLine)
     : m_text(text)
     , m_options(options)
+    , m_addedLine(addedLine)
     , m_source(std::make_unique<Rows>(this))
+    , m_context(std::make_unique<RenderContext>())
 {
     m_lineStarts.push_back(0);
     for (qsizetype i = text.indexOf(u'\n'); i >= 0; i = text.indexOf(u'\n', i + 1))
@@ -152,10 +162,37 @@ void MarkdownSource::setOptions(const Options &options)
     m_options = options;
 }
 
+bool MarkdownSource::isPending() const
+{
+    return std::any_of(m_rows.begin(), m_rows.end(), [](const Row &row) { return row.pending; });
+}
+
 void MarkdownSource::picturesArrived()
 {
-    if (m_pending)
+    if (isPending())
         m_arrived = true;
+}
+
+QList<QUrl> MarkdownSource::downloading() const
+{
+    QList<QUrl> result;
+    if (!m_options.remoteImages)
+        return result;
+    QSet<QString> seen;
+    const RemoteImages &remote = RemoteImages::instance();
+    for (const Row &row : m_rows) {
+        if (!row.pending || !row.rendered)
+            continue;
+        for (const QString &address : row.rendered->remoteUrls()) {
+            if (seen.contains(address))
+                continue;
+            seen.insert(address);
+            const QUrl url(address);
+            if (remote.state(url) == RemoteImages::State::Loading)
+                result.append(url);
+        }
+    }
+    return result;
 }
 
 QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *added)
@@ -191,6 +228,150 @@ QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *adde
     return out;
 }
 
+namespace {
+
+rust::Vec<core::Block> parseBlocks(const QString &text)
+{
+    const QByteArray utf8 = text.toUtf8();
+    return core::blocks(rust::Str(utf8.constData(), utf8.size()), MarkdownModel::options());
+}
+
+QString htmlOf(const core::Block &block)
+{
+    return QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
+}
+
+// The text after `prefix` in a footnote definition's HTML (see the core's
+// renderer): its name, as its references link to it ("#fn-name").
+const QLatin1String footnotePrefix("<div class=\"footnote\"><a name=\"fn-");
+
+QString footnoteName(const QString &html)
+{
+    if (!html.startsWith(footnotePrefix))
+        return {};
+    const qsizetype end = html.indexOf(u'"', footnotePrefix.size());
+    return end < 0 ? QString() : html.mid(footnotePrefix.size(), end - footnotePrefix.size());
+}
+
+// The footnotes an HTML block refers to, in order.
+QStringList footnotesUsed(const QString &html)
+{
+    static const QRegularExpression reference(QStringLiteral("<sup><a href=\"#fn-([^\"]*)\">"));
+    QStringList names;
+    for (auto it = reference.globalMatch(html); it.hasNext();)
+        names.append(it.next().captured(1));
+    return names;
+}
+
+// Whether a block of `blocks` runs from before `line` to it or past it.
+bool spans(const rust::Vec<core::Block> &blocks, int line)
+{
+    return std::any_of(blocks.begin(), blocks.end(), [line](const core::Block &block) {
+        return int(block.first_line) < line && int(block.last_line) >= line;
+    });
+}
+
+} // namespace
+
+QString MarkdownSource::selectionText(const QString &document, int from, int to, int *addedLine)
+{
+    *addedLine = -1;
+    from = qBound(0, from, int(document.size()));
+    to = qBound(from, to, int(document.size()));
+    const QString selection = document.mid(from, to - from);
+    // Reference links and footnotes are written in brackets.
+    if (!selection.contains(u'['))
+        return selection;
+
+    std::vector<int> starts{0};
+    for (qsizetype i = document.indexOf(u'\n'); i >= 0; i = document.indexOf(u'\n', i + 1))
+        starts.push_back(int(i + 1));
+    const auto lineStart = [&](size_t line) { return line < starts.size() ? starts[line] : int(document.size()); };
+
+    // The definitions outside the selection: of links (hidden blocks) and of footnotes.
+    QString links;
+    QList<std::pair<QString, QString>> notes; // (name, definition)
+    static const QRegularExpression linkDefinition(QStringLiteral("^ {0,3}\\[(?!\\^)"));
+    for (const core::Block &block : parseBlocks(document)) {
+        const int begin = lineStart(block.first_line);
+        const int end = lineStart(block.last_line + 1);
+        if (begin >= from && end <= to)
+            continue; // Part of the selection already.
+        QString definition = document.mid(begin, end - begin);
+        if (!definition.endsWith(u'\n'))
+            definition += u'\n';
+        if (block.kind == core::BlockKind::Hidden) {
+            if (linkDefinition.match(definition).hasMatch())
+                links += definition;
+        } else if (const QString name = footnoteName(htmlOf(block)); !name.isEmpty()) {
+            notes.append({name, definition});
+        }
+    }
+    if (links.isEmpty() && notes.isEmpty())
+        return selection;
+
+    // The selection, then each part after a blank line.
+    const auto append = [&](const QStringList &parts, int *added) {
+        QString text = selection;
+        if (!text.endsWith(u'\n'))
+            text += u'\n';
+        *added = int(text.count(u'\n'));
+        for (const QString &part : parts) {
+            if (!text.endsWith(QLatin1String("\n\n")) && !text.endsWith(QLatin1String("\n\r\n")))
+                text += u'\n';
+            text += part;
+        }
+        return text;
+    };
+
+    // Which footnotes are used: rendered with all of them after it, the
+    // selection's references, in order, and theirs.
+    QStringList used;
+    if (!notes.isEmpty()) {
+        QStringList all;
+        for (const auto &[name, definition] : std::as_const(notes))
+            all.append(definition);
+        int added = 0;
+        const rust::Vec<core::Block> blocks = parseBlocks(append(all, &added));
+        if (spans(blocks, added))
+            return selection;
+        QHash<QString, QStringList> uses; // Of each added definition
+        for (const core::Block &block : blocks) {
+            const QString html = htmlOf(block);
+            if (int(block.first_line) < added) {
+                for (const QString &name : footnotesUsed(html)) {
+                    if (!used.contains(name))
+                        used.append(name);
+                }
+            } else if (const QString name = footnoteName(html); !name.isEmpty()) {
+                uses.insert(name, footnotesUsed(html));
+            }
+        }
+        for (qsizetype i = 0; i < used.size(); ++i) {
+            for (const QString &name : uses.value(used.at(i))) {
+                if (!used.contains(name))
+                    used.append(name);
+            }
+        }
+    }
+    QStringList parts;
+    for (const QString &name : std::as_const(used)) {
+        const auto it = std::find_if(notes.cbegin(), notes.cend(), [&](const auto &note) { return note.first == name; });
+        if (it != notes.cend())
+            parts.append(it->second);
+    }
+    if (!links.isEmpty())
+        parts.append(links);
+    if (parts.isEmpty())
+        return selection;
+    int added = 0;
+    const QString text = append(parts, &added);
+    if (spans(parseBlocks(text), added))
+        return selection;
+    *addedLine = added;
+    return text;
+}
+
 // The renderer's context for a column `width` units wide and `height` high,
 // at a text size: body text in whole units (pixels), and how many there are
 // to a point (the scale the pages are drawn at).
@@ -215,10 +396,10 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     // A dark diagram on white paper would waste ink: the light one instead.
     const QString mermaid = Settings::instance().text(key::mermaidTheme);
     ctx.mermaidTheme = mermaid == QLatin1String("dark") ? QStringLiteral("default") : mermaid;
-    // Pictures already downloaded for the Visual view of a document the
-    // user agreed to; none is downloaded for printing.
+    // The web pictures of a document the user agreed to, as the Visual view
+    // shows them: those not in yet are downloaded, and waited for.
     ctx.allowRemoteImages = options.remoteImages;
-    ctx.requestRemoteImages = false;
+    ctx.requestRemoteImages = options.remoteImages;
     // Pictures fit the column, and its height (with room around them).
     ctx.figureWidth = 0;
     ctx.figureHeight = qMax<qreal>(base, height - RenderedBlock::stripHeight(ctx) - 2 * base * ctx.lineHeight);
@@ -233,20 +414,14 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         return;
     RenderContext ctx = context;
     core::Block block = row.block;
-    row.addresses.clear();
-    if (m_options.linkAddresses && block.kind == core::BlockKind::Html) {
+    row.added.clear();
+    if (m_options.linkAddresses && row.addresses) {
         const QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
-        const QString linked = withLinkAddresses(html, &row.addresses);
-        if (linked != html) {
-            const QByteArray utf8 = linked.toUtf8();
-            block.html = rust::String(utf8.constData(), size_t(utf8.size()));
-        }
+        const QString linked = withLinkAddresses(html, &row.added);
+        const QByteArray utf8 = linked.toUtf8();
+        block.html = rust::String(utf8.constData(), size_t(utf8.size()));
     }
-    const int from = m_lineStarts[size_t(row.firstLine)];
-    const int to = size_t(row.lastLine + 1) < m_lineStarts.size() ? m_lineStarts[size_t(row.lastLine + 1)] - 1
-                                                                   : int(m_text.size());
-    QString source = m_text.mid(from, to - from);
-    source.remove(u'\r');
+    const QString source = sourceOf(row);
     // A table fits the column as read mode fits it (as a browser would); one
     // that still cannot is drawn smaller, never cut off.
     const std::string_view html(block.html.data(), block.html.size());
@@ -290,22 +465,33 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         row.kind = md::RowKind::Normal;
 }
 
-void MarkdownSource::build(const RenderContext &ctx)
+QString MarkdownSource::sourceOf(const Row &row) const
 {
+    const int from = m_lineStarts[size_t(row.firstLine)];
+    const int to = size_t(row.lastLine + 1) < m_lineStarts.size() ? m_lineStarts[size_t(row.lastLine + 1)] - 1
+                                                                   : int(m_text.size());
+    QString source = m_text.mid(from, to - from);
+    source.remove(u'\r');
+    return source;
+}
+
+void MarkdownSource::parse()
+{
+    m_parsed = true;
     m_rows.clear();
     m_lineToRow.assign(m_lineStarts.size(), 0);
     const QByteArray utf8 = m_text.toUtf8();
     const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), MarkdownModel::options());
     const int lines = int(m_lineStarts.size());
-    // The Visual view's gap for each blank line, as high as it shows it.
-    const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
+    // The Visual view's gap for each blank line (its height is set by
+    // beginPaginate, from the font).
     const auto gapRow = [&](int line) {
         m_lineToRow[size_t(line)] = int(m_rows.size());
         Row row;
         row.firstLine = row.lastLine = line;
         row.gap = true;
+        row.stale = false;
         row.kind = md::RowKind::Gap;
-        row.height = gapHeight;
         row.tops = {0};
         m_rows.push_back(std::move(row));
     };
@@ -316,12 +502,25 @@ void MarkdownSource::build(const RenderContext &ctx)
         const int last = qBound(first, int(block.last_line), lines - 1);
         if (first < line)
             continue;
+        // Link definitions added after a selection: nothing on paper.
+        if (m_addedLine >= 0 && first >= m_addedLine && block.kind == core::BlockKind::Hidden)
+            continue;
         while (line < first)
             gapRow(line++);
         Row row;
         row.firstLine = first;
         row.lastLine = last;
         row.block = block;
+        if (block.kind != core::BlockKind::Hidden) {
+            row.figures = RenderedBlock::mayHaveFigure(sourceOf(row));
+            if (block.kind == core::BlockKind::Html) {
+                const std::string_view html(block.html.data(), block.html.size());
+                if (html.find("<a ") != std::string_view::npos) {
+                    const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));
+                    row.addresses = withLinkAddresses(text) != text;
+                }
+            }
+        }
         for (int l = first; l <= last; ++l)
             m_lineToRow[size_t(l)] = int(m_rows.size());
         m_rows.push_back(std::move(row));
@@ -330,71 +529,158 @@ void MarkdownSource::build(const RenderContext &ctx)
     // (Blank lines at the end show nothing: no gap rows for them.)
     for (; line < lines; ++line)
         m_lineToRow[size_t(line)] = qMax(0, int(m_rows.size()) - 1);
-    for (Row &row : m_rows)
-        render(row, ctx);
+}
+
+MarkdownSource::Row &MarkdownSource::rendered(int index)
+{
+    Row &row = m_rows[size_t(index)];
+    if (row.stale) {
+        render(row, *m_context);
+        row.stale = false;
+    }
+    return row;
 }
 
 void MarkdownSource::paginate(const QSizeF &size)
 {
-    const theme::PaperColors paper;
+    beginPaginate(size);
+    paginateMore(-1);
+}
+
+void MarkdownSource::beginPaginate(const QSizeF &size)
+{
     const int columns = qBound(1, m_options.columns, 2);
     const qreal width = qMax<qreal>(36, (size.width() - (columns - 1) * columnGap) / columns);
     qreal scale = 1;
     RenderContext ctx = context(m_options, 0, 0, &scale);
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
-    const bool rerender = !(m_laidOut == m_options) || m_renderedWidth != width || m_columnHeight != columnHeight
-                          || m_rows.empty();
-    if (!rerender && !m_arrived && size == m_size && !m_pages.empty())
-        return; // (The header, footer or page range changed: the same pages.)
+
+    // What has to be rendered again.
+    Options linked = m_laidOut;
+    linked.linkAddresses = m_options.linkAddresses;
+    const bool all = !m_parsed || !(linked == m_options) || m_renderedWidth != width;
+    bool changed = all;
+    if (!m_parsed)
+        parse();
+    if (all) {
+        const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
+        for (Row &row : m_rows) {
+            if (row.gap)
+                row.height = gapHeight;
+            else
+                row.stale = true;
+        }
+    } else {
+        // Pictures and diagrams fit the column's height.
+        if (columnHeight != m_columnHeight) {
+            changed = true;
+            for (Row &row : m_rows)
+                row.stale = row.stale || row.figures;
+        }
+        if (m_laidOut.linkAddresses != m_options.linkAddresses) {
+            changed = true;
+            for (Row &row : m_rows)
+                row.stale = row.stale || row.addresses;
+        }
+    }
+    if (m_arrived) {
+        changed = true;
+        for (Row &row : m_rows)
+            row.stale = row.stale || row.pending;
+        m_arrived = false;
+    }
+    // (The header, footer or page range changed: the same pages.)
+    if (!changed && size == m_size && (m_complete || m_flow))
+        return;
     m_size = size;
     m_columnWidth = width;
     m_columnHeight = columnHeight;
     m_scale = scale;
-    if (rerender) {
-        build(ctx);
-        m_laidOut = m_options;
-        m_renderedWidth = width;
-    } else if (m_arrived) {
-        for (Row &row : m_rows) {
-            if (row.pending)
-                render(row, ctx);
-        }
-    }
-    m_arrived = false;
-    m_pending = std::any_of(m_rows.begin(), m_rows.end(), [](const Row &row) { return row.pending; });
+    *m_context = ctx;
+    m_laidOut = m_options;
+    m_renderedWidth = width;
 
     // The pages, one screen of read mode's columns after another.
     m_pages.clear();
     m_spots.clear();
-    md::ReadFlow flow(m_source.get());
-    flow.setKeptLines(0);
+    m_flow = std::make_unique<md::ReadFlow>(m_source.get());
+    m_flow->setKeptLines(0);
     md::Geometry geometry;
     geometry.columns = columns;
     geometry.height = columnHeight;
     geometry.width = qFloor(width * scale);
     geometry.gap = qRound(columnGap * scale);
-    flow.setGeometry(geometry);
-    md::Position position;
+    m_flow->setGeometry(geometry);
+    m_next = md::Position();
+    m_complete = false;
+}
+
+bool MarkdownSource::paginateMore(int milliseconds)
+{
+    if (m_complete || !m_flow)
+        return true;
+    QElapsedTimer timer;
+    timer.start();
     const int rows = int(m_rows.size());
-    while (position.row < rows || position.floatRow >= 0) {
-        md::Screen screen = flow.fill(position);
+    while (m_next.row < rows || m_next.floatRow >= 0) {
+        md::Screen screen = m_flow->fill(m_next);
         if (screen.empty())
             break;
         const int page = int(m_pages.size());
+        const size_t before = m_spots.size();
         for (const md::Column &column : screen.columns) {
             for (const md::Segment &s : column.segments) {
                 if (s.part == md::Segment::Part::Row && !m_rows[size_t(s.row)].gap)
                     m_spots.push_back({s.row, s.yFrom, page});
             }
         }
+        // In document order (pictures that moved come after what follows
+        // them): this page's, then merged with the pages before.
+        const auto order = [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); };
+        const auto middle = m_spots.begin() + qsizetype(before);
+        std::stable_sort(middle, m_spots.end(), order);
+        std::inplace_merge(m_spots.begin(), middle, m_spots.end(), order);
         m_pages.push_back({std::move(screen.columns)});
-        if (screen.atEnd || !(position < screen.end))
+        if (screen.atEnd || !(m_next < screen.end))
             break;
-        position = screen.end;
+        m_next = screen.end;
+        if (milliseconds >= 0 && timer.elapsed() >= milliseconds)
+            return false;
     }
-    std::stable_sort(m_spots.begin(), m_spots.end(),
-                     [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); });
+    finish();
+    return true;
+}
+
+void MarkdownSource::finish()
+{
+    m_complete = true;
+    m_flow.reset();
+}
+
+bool MarkdownSource::hasPageAt(int position) const
+{
+    if (m_complete)
+        return true;
+    const auto it = std::upper_bound(m_lineStarts.cbegin(), m_lineStarts.cend(), position);
+    const int line = qBound(0, int(it - m_lineStarts.cbegin()) - 1, int(m_lineStarts.size()) - 1);
+    const int row = m_lineToRow.empty() ? 0 : m_lineToRow[size_t(line)];
+    // The pages so far end past it, and no picture before it waits to move on.
+    return m_flow && m_next.row > row && (m_next.floatRow < 0 || m_next.floatRow > row);
+}
+
+QStringList MarkdownSource::renderedTexts() const
+{
+    QStringList result;
+    int last = -1;
+    for (const Spot &spot : m_spots) {
+        const Row &row = m_rows[size_t(spot.row)];
+        if (spot.row == last || !row.rendered || row.kind == md::RowKind::Gap)
+            continue;
+        last = spot.row;
+        result.append(row.rendered->renderedText());
+    }
+    return result;
 }
 
 int MarkdownSource::pageCount() const
@@ -496,7 +782,7 @@ int MarkdownSource::pageAt(int position) const
                 QString matched;
                 QList<std::pair<int, int>> added; // (where in `matched`, length)
                 qsizetype at = 0;
-                for (const QString &address : std::as_const(r.addresses)) {
+                for (const QString &address : std::as_const(r.added)) {
                     const qsizetype found = rendered.indexOf(address, at);
                     if (found < 0)
                         continue;

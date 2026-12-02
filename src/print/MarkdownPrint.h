@@ -11,6 +11,7 @@
 
 #include <QList>
 #include <QString>
+#include <QUrl>
 
 #include <memory>
 #include <vector>
@@ -39,13 +40,26 @@ public:
     // Between two columns, in points (a quarter of an inch).
     static constexpr qreal columnGap = 18;
 
-    MarkdownSource(const QString &text, const Options &options);
+    // Lines from addedLine on (if not -1) are definitions added after a
+    // selection (see selectionText): link definitions there add nothing to
+    // the pages, not even the blank lines before them.
+    MarkdownSource(const QString &text, const Options &options, int addedLine = -1);
     ~MarkdownSource() override;
     // Takes effect at the next paginate().
     void setOptions(const Options &options);
     const Options &options() const { return m_options; }
 
+    // Blocks are rendered when the layout first reaches them, and only again
+    // when what they depend on changed: the column's width or the options
+    // (all of them); the column's height (those with pictures or diagrams,
+    // which fit it); link addresses (those whose links get one); a diagram
+    // or picture coming in (those that waited for one). The pages are the
+    // same as if all were rendered again.
     void paginate(const QSizeF &size) override;
+    void beginPaginate(const QSizeF &size) override;
+    bool paginateMore(int milliseconds) override;
+    bool isComplete() const override { return m_complete; }
+    bool hasPageAt(int position) const override;
     int pageCount() const override;
     void paintPage(QPainter &painter, int index) const override;
     int pageAt(int position) const override;
@@ -53,11 +67,28 @@ public:
     QString documentTitle() const override { return m_title; }
     static QString titleOf(const QString &markdown);
 
-    // Diagrams still being drawn (they print as their source until then).
-    bool isPending() const { return m_pending; }
+    // Diagrams still being drawn (they print as their source until then),
+    // or web pictures still downloading (missing until then), in the blocks
+    // laid out so far.
+    bool isPending() const;
     // A diagram or picture came in: the blocks waiting for one are made
     // again at the next paginate().
     void picturesArrived();
+    // The web pictures still downloading, in the order of the document (with
+    // Options::remoteImages, the pictures the user agreed to are requested
+    // when their blocks are rendered).
+    QList<QUrl> downloading() const;
+
+    // What a selection of `document` (characters from..to) prints from: its
+    // text, then what it needs from the rest of the document. Those are the
+    // definitions of the footnotes it uses (and of those they use), in the
+    // order it first uses them, so that they print after it numbered from 1,
+    // and the document's link definitions, so that its reference links are
+    // links. Footnotes it does not use are left out. *addedLine is the first
+    // line of what was added (-1: nothing was), for the constructor. The
+    // selection alone when nothing is needed, or when it leaves a block open
+    // (a code block) that what follows would become part of.
+    static QString selectionText(const QString &document, int from, int to, int *addedLine);
 
     // `html` with the address of each link after its text, in brackets: not
     // for a link to a place in the document, nor for one whose text is its
@@ -82,6 +113,8 @@ public:
     qreal columnWidth() const { return m_columnWidth; }
     // For tests: blocks rendered so far.
     int renderCount() const { return m_renderCount; }
+    // For tests: the text of each block on the pages, in order.
+    QStringList renderedTexts() const;
 
 private:
     struct Row;
@@ -89,15 +122,22 @@ private:
     struct Page;
 
     static RenderContext context(const Options &options, qreal width, int height, qreal *scale);
-    void build(const RenderContext &context);
+    // The rows of the blocks and blank lines, not rendered yet.
+    void parse();
+    QString sourceOf(const Row &row) const;
+    // Renders the row if it was not, or is out of date.
+    Row &rendered(int row);
     void render(Row &row, const RenderContext &context);
+    void finish();
 
     QString m_text;
     Options m_options;
+    int m_addedLine = -1;
     QString m_title;
     std::vector<int> m_lineStarts;
     std::vector<Row> m_rows;
     std::vector<int> m_lineToRow;
+    bool m_parsed = false;
     std::unique_ptr<Rows> m_source;
     std::vector<Page> m_pages;
     // Every part of a row on the pages, in document order: for pageAt.
@@ -114,10 +154,14 @@ private:
     qreal m_scale = 1;
     QSizeF m_size;
     qreal m_columnWidth = 0;
+    std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     Options m_laidOut;     // The options the rows were rendered for
     qreal m_renderedWidth = -1;
     int m_columnHeight = 0;
-    bool m_pending = false;
+    // The layout in progress: where the next page starts.
+    std::unique_ptr<md::ReadFlow> m_flow;
+    md::Position m_next;
+    bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;
 };
