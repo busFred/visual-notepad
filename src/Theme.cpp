@@ -387,7 +387,8 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 #PreferencesDialog, #PrintDialog { background: @statusBar; }
 #PrefFrame { background: @surface; border: 1px solid @divider; }
 #PrefCategories { background: @sideBar; border: none; border-right: 1px solid @divider; outline: 0; }
-#PrintPreviewPane { background: @sideBar; border: none; border-right: 1px solid @divider; }
+#PrintPreviewPane { background: @sideBar; border: none; border-left: 1px solid @divider; }
+#PrintPreviewScroll, #PrintPreviewScroll > QWidget#qt_scrollarea_viewport { background: @sideBar; border: none; }
 #PrefCategories::item { padding: 8px 14px; color: @text; }
 #PrefCategories::item:hover { background: @sideBarHover; }
 #PrefCategories::item:selected { background: @selection; color: @selectionText; font-weight: bold; }
@@ -427,6 +428,18 @@ QLabel[warning="true"] { color: @warning; }
 #PreferencesDialog QPushButton[shortcutCell="true"][capturing="true"] { border-color: @switchOn; color: @text; font-weight: normal; }
 #PrintDialog QPushButton:disabled, #PrintDialog QToolButton[prefSmall="true"]:disabled { color: @mutedText; }
 #PrintDialog QLabel#PrintStatus { color: @mutedText; }
+/* The Print window's tabs: compact, the selected one joined to its pane under
+   a line of the accent. Scoped to the window (the editor's tabs above stay). */
+#PrintDialog QTabWidget::pane { border: 1px solid @divider; background: @surface; top: -1px; }
+#PrintDialog QTabBar::tab { background: @statusBar; color: @text; border: 1px solid @divider; padding: 0 10px;
+                            height: 22px; margin-right: -1px; }
+#PrintDialog QTabBar::tab:selected { background: @surface; border-bottom-color: @surface; border-top: 2px solid @switchOn;
+                                     height: 21px; }
+#PrintDialog QTabBar::tab:!selected:hover { background: @buttonHover; }
+#PrintDialog QTabBar::tab:disabled { color: @mutedText; }
+#PrintDialog QComboBox:disabled { color: @mutedText; background: @surface; }
+#PrintDialog QToolButton#otherSizesButton { border: none; border-radius: 3px; background: transparent; }
+#PrintDialog QToolButton#otherSizesButton:hover { background: @buttonHover; }
 
 /* Customize Colors */
 #CustomizeColorsDialog { background: @statusBar; }
