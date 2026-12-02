@@ -34,6 +34,8 @@ struct Formula;
 
 namespace vn {
 
+class DiagramDrawing;
+
 struct RenderContext
 {
     QString baseDirectory; // For relative image paths.
@@ -290,8 +292,13 @@ public:
     std::optional<Picture> pictureAt(const QPointF &point) const;
     // The first picture it shows (a diagram's or an equation's own), if any.
     std::optional<Picture> firstPicture() const;
-    // It at full size; null if it cannot be read.
+    // It at full size; null if it cannot be read. A diagram's is
+    // diagramViewerScale times its size.
     QImage pictureImage(const Picture &picture) const;
+    static constexpr qreal diagramViewerScale = 3;
+    // A diagram's shapes (null for other blocks), for the viewer to draw at
+    // any zoom: pictureImage() is a picture of them.
+    std::shared_ptr<const DiagramDrawing> pictureDrawing() const;
     // The decoded figures the block already holds, at their rendered sizes.
     QList<QImage> picturePreviews() const;
 
@@ -393,11 +400,14 @@ private:
 
     Kind m_kind = Kind::Empty;
     std::unique_ptr<QTextDocument> m_doc;
-    QImage m_image;
-    // A display formula (with m_image null), drawn m_formulaScale times its
-    // layout size.
+    // A display formula, drawn m_formulaScale times its layout size.
     std::shared_ptr<const math::Formula> m_formula;
     qreal m_formulaScale = 1;
+    // A diagram, drawn m_diagramScale times its own size; for previews, the
+    // device pixel ratio it was made for.
+    std::shared_ptr<const DiagramDrawing> m_diagram;
+    qreal m_diagramScale = 1;
+    qreal m_diagramRatio = 1;
     QString m_error;
     qreal m_height = 0;
     qreal m_width = 0; // Of the column it was made for.
@@ -405,7 +415,6 @@ private:
     qreal m_scrollRoom = 0;   // Under a wide block, for its scrollbar.
     qsizetype m_pictureBytes = 0; // Of the pictures in the rich text.
     QString m_diagramCode; // Mermaid source; null for other blocks.
-    QString m_diagramTheme;
     bool m_centered = false;
     bool m_pending = false;
     Figure m_diagramFigure; // Of a diagram (m_diagramCode not null), without its rectangle.

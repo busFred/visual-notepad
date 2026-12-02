@@ -1,12 +1,16 @@
-//! Mermaid diagrams: mermaid-rs-renderer lays the diagram out as SVG and
-//! resvg rasterizes it to PNG for Qt.
+//! Mermaid diagrams: mermaid-rs-renderer lays the diagram out as SVG, usvg
+//! reads that (turning its text into outlines, with the fonts it was laid
+//! out with) and it is handed to Qt as shapes, which stay sharp at any zoom
+//! and print as vector graphics.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use mermaid_rs_renderer::{DiagramKind, Graph, LayoutConfig, Theme, compute_layout, parse_mermaid_strict, render_svg};
-use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::tiny_skia::{PathSegment, Transform};
 use resvg::usvg::{self, fontdb};
+
+use crate::ffi;
 
 /// System fonts are slow to scan, so load them once.
 fn fonts() -> Arc<fontdb::Database> {
@@ -36,45 +40,12 @@ fn theme(name: &str) -> Theme {
 /// KB; layout time and memory grow with the source, so a pasted blob must not
 /// keep a worker busy for minutes.
 const MAX_SOURCE_BYTES: usize = 100 * 1024;
-/// Largest SVG (bytes) that is parsed for rasterizing.
+/// Largest SVG (bytes) that is parsed.
 const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
-/// Most pixels a diagram may have at the scale it is drawn: 64 MiB of RGBA,
-/// which is what the GUI's diagram cache can hold.
-const MAX_PIXELS: u64 = 16 * 1024 * 1024;
-/// Longest side (pixels) of a diagram; far beyond what a column can show.
-const MAX_SIDE: f64 = 32768.0;
-/// Scale below which a too-large diagram is given up instead of shrunk.
-const MIN_SCALE: f32 = 0.5;
-
-/// The largest scale at or below `wanted` at which a `width` x `height`
-/// diagram stays within `MAX_PIXELS`, or `None` if even `MIN_SCALE` is too
-/// much. Ordinary diagrams get `wanted` back unchanged.
-fn fit_scale(width: u32, height: u32, wanted: f32) -> Option<f32> {
-    let pixels_at = |scale: f32| {
-        let w = (width as f64 * scale as f64).ceil();
-        let h = (height as f64 * scale as f64).ceil();
-        (w.max(1.0), h.max(1.0))
-    };
-    let fits = |scale: f32| {
-        let (w, h) = pixels_at(scale);
-        w * h <= MAX_PIXELS as f64 && w <= MAX_SIDE && h <= MAX_SIDE
-    };
-    if fits(wanted) {
-        return Some(wanted);
-    }
-    let (w1, h1) = (width.max(1) as f64, height.max(1) as f64);
-    // Slightly under the exact limits so that rounding up the sides still fits.
-    let by_area = (MAX_PIXELS as f64 / (w1 * h1)).sqrt();
-    let by_side = (MAX_SIDE / w1).min(MAX_SIDE / h1);
-    let mut scale = (by_area.min(by_side) * 0.999) as f32;
-    while scale >= MIN_SCALE {
-        if fits(scale) {
-            return Some(scale);
-        }
-        scale *= 0.995;
-    }
-    None
-}
+/// Most floats (two a point) the outlines of a diagram may have: about 12
+/// MiB as Qt keeps them (24 bytes a point), a fifth of the GUI's diagram
+/// cache. A 300-box flowchart has some 260 000.
+const MAX_POINT_FLOATS: usize = 1024 * 1024;
 
 /// Longest layout (milliseconds) a diagram may be expected to need.
 ///
@@ -165,10 +136,9 @@ fn svg_options(font_family: String) -> usvg::Options<'static> {
     usvg::Options { fontdb: fonts(), font_family, image_href_resolver, ..Default::default() }
 }
 
-/// Renders a diagram to premultiplied RGBA8 pixels at the given scale (device
-/// pixel ratio); a diagram too big for that scale is drawn at a smaller one.
-/// Returns the width, height, pixels and the scale actually used.
-pub fn raster(code: &str, theme_name: &str, scale: f32) -> Result<(u32, u32, Vec<u8>, f32), String> {
+/// The diagram's SVG, read by usvg; the limits on size and layout time
+/// apply.
+fn tree(code: &str, theme_name: &str) -> Result<usvg::Tree, String> {
     if code.len() > MAX_SOURCE_BYTES {
         return Err(String::from("diagram too large"));
     }
@@ -187,31 +157,457 @@ pub fn raster(code: &str, theme_name: &str, scale: f32) -> Result<(u32, u32, Vec
     if svg.len() > MAX_SVG_BYTES {
         return Err(String::from("diagram too large"));
     }
-
     let options = svg_options(theme.font_family.clone());
-    let tree = usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())?;
-    drop(svg);
-    let wanted = if scale.is_finite() { scale.clamp(MIN_SCALE, 4.0) } else { 1.0 };
-    let size = tree.size().to_int_size();
-    // Decide on the size before allocating anything.
-    let scale = fit_scale(size.width(), size.height(), wanted).ok_or("diagram too large")?;
-    let width = ((size.width() as f32) * scale).ceil() as u32;
-    let height = ((size.height() as f32) * scale).ceil() as u32;
-    let mut pixmap = Pixmap::new(width.max(1), height.max(1)).ok_or("diagram too large")?;
-    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    Ok((pixmap.width(), pixmap.height(), pixmap.take(), scale))
+    usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())
 }
 
+/// The diagram as shapes for Qt (see `ffi::DiagramDrawing`).
+pub fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
+    let tree = tree(code, theme_name)?;
+    let mut flat = Flattener::new(tree.size().width(), tree.size().height());
+    flat.group(tree.root(), Transform::identity(), 1.0)?;
+    Ok(flat.drawing)
+}
+
+fn matrix(ts: Transform) -> [f32; 6] {
+    [ts.sx, ts.ky, ts.kx, ts.sy, ts.tx, ts.ty]
+}
+
+fn argb(color: usvg::Color, opacity: f32) -> u32 {
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (alpha << 24) | (u32::from(color.red) << 16) | (u32::from(color.green) << 8) | u32::from(color.blue)
+}
+
+/// Walks usvg's tree the way resvg draws it, collecting what it would draw.
+/// Mermaid's SVG has paths, text, markers (all paths by now), gradients and
+/// a data: picture, and blend modes (the links of a Sankey diagram); clip
+/// paths, masks, filters and patterns (which it does not use) are left out,
+/// their content drawn plainly or not at all (patterns).
+struct Flattener {
+    drawing: ffi::DiagramDrawing,
+    /// Gradients already added, by the paint server and opacity.
+    gradients: HashMap<(usize, u32), i32>,
+    /// Of the innermost group that has one.
+    blend: u8,
+}
+
+impl Flattener {
+    fn new(width: f32, height: f32) -> Self {
+        Flattener {
+            drawing: ffi::DiagramDrawing {
+                width,
+                height,
+                verbs: Vec::new(),
+                points: Vec::new(),
+                shapes: Vec::new(),
+                gradients: Vec::new(),
+                pictures: Vec::new(),
+            },
+            gradients: HashMap::new(),
+            blend: 0,
+        }
+    }
+
+    fn group(&mut self, group: &usvg::Group, transform: Transform, opacity: f32) -> Result<(), String> {
+        let blend = self.blend;
+        if group.blend_mode() != usvg::BlendMode::Normal {
+            self.blend = group.blend_mode() as u8;
+        }
+        let result = self.children(group, transform, opacity);
+        self.blend = blend;
+        result
+    }
+
+    fn children(&mut self, group: &usvg::Group, transform: Transform, opacity: f32) -> Result<(), String> {
+        let transform = transform.pre_concat(group.transform());
+        // Group opacity and blending apply to each shape on its own: the
+        // same where they do not overlap (Mermaid puts them on single shapes).
+        let opacity = opacity * group.opacity().get();
+        for node in group.children() {
+            match node {
+                usvg::Node::Group(child) => self.group(child, transform, opacity)?,
+                usvg::Node::Path(path) => self.path(path, transform, opacity)?,
+                usvg::Node::Image(image) => self.image(image, transform, opacity)?,
+                usvg::Node::Text(text) => self.group(text.flattened(), transform, opacity)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn path(&mut self, path: &usvg::Path, transform: Transform, opacity: f32) -> Result<(), String> {
+        if !path.is_visible() {
+            return Ok(());
+        }
+        if path.paint_order() == usvg::PaintOrder::FillAndStroke {
+            self.fill(path, transform, opacity)?;
+            self.stroke(path, transform, opacity)
+        } else {
+            self.stroke(path, transform, opacity)?;
+            self.fill(path, transform, opacity)
+        }
+    }
+
+    fn fill(&mut self, path: &usvg::Path, transform: Transform, opacity: f32) -> Result<(), String> {
+        let Some(fill) = path.fill() else { return Ok(()) };
+        // As resvg: horizontal and vertical lines are not filled.
+        let bounds = path.data().bounds();
+        if bounds.width() == 0.0 || bounds.height() == 0.0 {
+            return Ok(());
+        }
+        let Some((color, gradient)) = self.paint(fill.paint(), fill.opacity().get()) else { return Ok(()) };
+        let mut shape = self.shape(0, Some(path.data()), transform, opacity)?;
+        shape.color = color;
+        shape.gradient = gradient;
+        shape.even_odd = fill.rule() == usvg::FillRule::EvenOdd;
+        self.drawing.shapes.push(shape);
+        Ok(())
+    }
+
+    fn stroke(&mut self, path: &usvg::Path, transform: Transform, opacity: f32) -> Result<(), String> {
+        let Some(stroke) = path.stroke() else { return Ok(()) };
+        let Some((color, gradient)) = self.paint(stroke.paint(), stroke.opacity().get()) else { return Ok(()) };
+        let mut shape = self.shape(1, Some(path.data()), transform, opacity)?;
+        shape.color = color;
+        shape.gradient = gradient;
+        shape.width = stroke.width().get();
+        shape.cap = match stroke.linecap() {
+            usvg::LineCap::Butt => 0,
+            usvg::LineCap::Round => 1,
+            usvg::LineCap::Square => 2,
+        };
+        shape.join = match stroke.linejoin() {
+            usvg::LineJoin::Miter | usvg::LineJoin::MiterClip => 0,
+            usvg::LineJoin::Round => 1,
+            usvg::LineJoin::Bevel => 2,
+        };
+        shape.miter_limit = stroke.miterlimit().get();
+        if let Some(dashes) = stroke.dasharray() {
+            shape.dashes = dashes.to_vec();
+            shape.dash_offset = stroke.dashoffset();
+        }
+        self.drawing.shapes.push(shape);
+        Ok(())
+    }
+
+    fn image(&mut self, image: &usvg::Image, transform: Transform, opacity: f32) -> Result<(), String> {
+        if !image.is_visible() {
+            return Ok(());
+        }
+        let data = match image.kind() {
+            // Drawn as resvg does: its tree, under the image's transform.
+            usvg::ImageKind::SVG(tree) => return self.group(tree.root(), transform, opacity),
+            usvg::ImageKind::PNG(data)
+            | usvg::ImageKind::JPEG(data)
+            | usvg::ImageKind::GIF(data)
+            | usvg::ImageKind::WEBP(data) => data,
+        };
+        let mut shape = self.shape(2, None, transform, opacity)?;
+        shape.picture = self.drawing.pictures.len() as i32;
+        self.drawing.pictures.push(ffi::DiagramPicture {
+            data: data.as_ref().clone(),
+            width: image.size().width(),
+            height: image.size().height(),
+        });
+        self.drawing.shapes.push(shape);
+        Ok(())
+    }
+
+    /// The color, or the gradient, to paint with; none for a pattern.
+    fn paint(&mut self, paint: &usvg::Paint, opacity: f32) -> Option<(u32, i32)> {
+        let (base, radial, geometry, key) = match paint {
+            usvg::Paint::Color(color) => return Some((argb(*color, opacity), -1)),
+            usvg::Paint::Pattern(_) => return None,
+            usvg::Paint::LinearGradient(g) => {
+                (&**g as &usvg::BaseGradient, false, [g.x1(), g.y1(), g.x2(), g.y2(), 0.0, 0.0], Arc::as_ptr(g) as usize)
+            }
+            usvg::Paint::RadialGradient(g) => (
+                &**g as &usvg::BaseGradient,
+                true,
+                [g.cx(), g.cy(), g.r().get(), g.fx(), g.fy(), g.fr().get()],
+                Arc::as_ptr(g) as usize,
+            ),
+        };
+        let key = (key, opacity.to_bits());
+        if let Some(&index) = self.gradients.get(&key) {
+            return Some((0, index));
+        }
+        let index = self.drawing.gradients.len() as i32;
+        self.drawing.gradients.push(ffi::DiagramGradient {
+            radial,
+            geometry,
+            transform: matrix(base.transform()),
+            spread: match base.spread_method() {
+                usvg::SpreadMethod::Pad => 0,
+                usvg::SpreadMethod::Reflect => 1,
+                usvg::SpreadMethod::Repeat => 2,
+            },
+            offsets: base.stops().iter().map(|stop| stop.offset().get()).collect(),
+            colors: base.stops().iter().map(|stop| argb(stop.color(), stop.opacity().get() * opacity)).collect(),
+        });
+        self.gradients.insert(key, index);
+        Some((0, index))
+    }
+
+    /// A shape of `kind` with `data`'s outline (if any) added to the drawing.
+    fn shape(
+        &mut self,
+        kind: u8,
+        data: Option<&resvg::tiny_skia::Path>,
+        transform: Transform,
+        opacity: f32,
+    ) -> Result<ffi::DiagramShape, String> {
+        let verbs = &mut self.drawing.verbs;
+        let points = &mut self.drawing.points;
+        for segment in data.into_iter().flat_map(|data| data.segments()) {
+            match segment {
+                PathSegment::MoveTo(p) => {
+                    verbs.push(0);
+                    points.extend([p.x, p.y]);
+                }
+                PathSegment::LineTo(p) => {
+                    verbs.push(1);
+                    points.extend([p.x, p.y]);
+                }
+                PathSegment::QuadTo(p1, p) => {
+                    verbs.push(2);
+                    points.extend([p1.x, p1.y, p.x, p.y]);
+                }
+                PathSegment::CubicTo(p1, p2, p) => {
+                    verbs.push(3);
+                    points.extend([p1.x, p1.y, p2.x, p2.y, p.x, p.y]);
+                }
+                PathSegment::Close => verbs.push(4),
+            }
+        }
+        if points.len() > MAX_POINT_FLOATS {
+            return Err(String::from("diagram too large"));
+        }
+        Ok(ffi::DiagramShape {
+            kind,
+            verbs_end: verbs.len() as u32,
+            points_end: points.len() as u32,
+            transform: matrix(transform),
+            color: 0,
+            gradient: -1,
+            opacity,
+            blend: self.blend,
+            even_odd: false,
+            width: 0.0,
+            cap: 0,
+            join: 0,
+            miter_limit: 4.0,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            picture: -1,
+        })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use resvg::tiny_skia::{
+        Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Shader,
+        SpreadMode, Stroke, StrokeDash,
+    };
+
+    fn transform(m: [f32; 6]) -> Transform {
+        Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5])
+    }
+
+    fn color(argb: u32, opacity: f32) -> Color {
+        let alpha = ((argb >> 24) as f32 / 255.0) * opacity;
+        Color::from_rgba8((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (alpha * 255.0).round() as u8)
+    }
+
+    /// Draws a drawing as the GUI does (DiagramDrawing.cpp), with tiny-skia,
+    /// to compare it with resvg's own picture. Pictures are left out.
+    fn paint_drawing(d: &ffi::DiagramDrawing, scale: f32) -> Pixmap {
+        let mut pixmap =
+            Pixmap::new((d.width * scale).ceil().max(1.0) as u32, (d.height * scale).ceil().max(1.0) as u32).unwrap();
+        let (mut verb, mut point) = (0usize, 0usize);
+        for shape in &d.shapes {
+            let mut builder = PathBuilder::new();
+            let p = |i: usize| (d.points[i], d.points[i + 1]);
+            while verb < shape.verbs_end as usize {
+                match d.verbs[verb] {
+                    0 => {
+                        let (x, y) = p(point);
+                        builder.move_to(x, y);
+                        point += 2;
+                    }
+                    1 => {
+                        let (x, y) = p(point);
+                        builder.line_to(x, y);
+                        point += 2;
+                    }
+                    2 => {
+                        let ((x1, y1), (x, y)) = (p(point), p(point + 2));
+                        builder.quad_to(x1, y1, x, y);
+                        point += 4;
+                    }
+                    3 => {
+                        let ((x1, y1), (x2, y2), (x, y)) = (p(point), p(point + 2), p(point + 4));
+                        builder.cubic_to(x1, y1, x2, y2, x, y);
+                        point += 6;
+                    }
+                    _ => builder.close(),
+                }
+                verb += 1;
+            }
+            assert_eq!(point, shape.points_end as usize);
+            let Some(path) = builder.finish() else { continue };
+            let blend_mode = match shape.blend {
+                1 => resvg::tiny_skia::BlendMode::Multiply,
+                2 => resvg::tiny_skia::BlendMode::Screen,
+                3 => resvg::tiny_skia::BlendMode::Overlay,
+                4 => resvg::tiny_skia::BlendMode::Darken,
+                5 => resvg::tiny_skia::BlendMode::Lighten,
+                6 => resvg::tiny_skia::BlendMode::ColorDodge,
+                7 => resvg::tiny_skia::BlendMode::ColorBurn,
+                8 => resvg::tiny_skia::BlendMode::HardLight,
+                9 => resvg::tiny_skia::BlendMode::SoftLight,
+                10 => resvg::tiny_skia::BlendMode::Difference,
+                11 => resvg::tiny_skia::BlendMode::Exclusion,
+                _ => resvg::tiny_skia::BlendMode::SourceOver,
+            };
+            let mut paint = Paint { blend_mode, ..Paint::default() };
+            if shape.gradient >= 0 {
+                let g = &d.gradients[shape.gradient as usize];
+                let stops = g.offsets.iter().zip(&g.colors).map(|(&o, &c)| GradientStop::new(o, color(c, shape.opacity))).collect();
+                let spread = [SpreadMode::Pad, SpreadMode::Reflect, SpreadMode::Repeat][g.spread as usize];
+                let geometry = g.geometry;
+                paint.shader = if g.radial {
+                    RadialGradient::new(
+                        Point::from_xy(geometry[3], geometry[4]),
+                        geometry[5],
+                        Point::from_xy(geometry[0], geometry[1]),
+                        geometry[2],
+                        stops,
+                        spread,
+                        transform(g.transform),
+                    )
+                } else {
+                    LinearGradient::new(
+                        Point::from_xy(geometry[0], geometry[1]),
+                        Point::from_xy(geometry[2], geometry[3]),
+                        stops,
+                        spread,
+                        transform(g.transform),
+                    )
+                }
+                .unwrap_or(Shader::SolidColor(Color::TRANSPARENT));
+            } else {
+                paint.set_color(color(shape.color, shape.opacity));
+            }
+            let ts = Transform::from_scale(scale, scale).pre_concat(transform(shape.transform));
+            match shape.kind {
+                0 => {
+                    let rule = if shape.even_odd { FillRule::EvenOdd } else { FillRule::Winding };
+                    pixmap.fill_path(&path, &paint, rule, ts, None);
+                }
+                1 => {
+                    let stroke = Stroke {
+                        width: shape.width,
+                        miter_limit: shape.miter_limit,
+                        line_cap: [resvg::tiny_skia::LineCap::Butt, resvg::tiny_skia::LineCap::Round, resvg::tiny_skia::LineCap::Square]
+                            [shape.cap as usize],
+                        line_join: [resvg::tiny_skia::LineJoin::Miter, resvg::tiny_skia::LineJoin::Round, resvg::tiny_skia::LineJoin::Bevel]
+                            [shape.join as usize],
+                        dash: StrokeDash::new(shape.dashes.clone(), shape.dash_offset),
+                    };
+                    pixmap.stroke_path(&path, &paint, &stroke, ts, None);
+                }
+                _ => {}
+            }
+        }
+        pixmap
+    }
+
+    /// resvg's picture of a diagram, as the app drew diagrams before.
+    fn raster(code: &str, theme_name: &str, scale: f32) -> Pixmap {
+        let tree = super::tree(code, theme_name).expect("render");
+        let size = tree.size();
+        let mut pixmap =
+            Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");
+        resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        pixmap
+    }
+
+    /// The share of pixels that differ by more than a quarter in any channel.
+    fn difference(a: &Pixmap, b: &Pixmap) -> f64 {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        let differ = a
+            .data()
+            .chunks_exact(4)
+            .zip(b.data().chunks_exact(4))
+            .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 64))
+            .count();
+        differ as f64 / f64::from(a.width() * a.height())
+    }
+
+    /// One diagram of each kind Mermaid has, small.
+    const KINDS: &[(&str, &str)] = &[
+        ("flowchart", "flowchart TD\n  A[Start] --> B{Is it?}\n  B -->|Yes| C[OK]\n  C --> D[Rethink]\n  D --> B\n  B ---->|No| E((End))\n  E -.-> F>flag]\n  F ==> G[(Database)]\n"),
+        ("sequence", "sequenceDiagram\n  participant Alice\n  participant Bob\n  Alice->>Bob: Hello Bob\n  Bob-->>Alice: Fine!\n  Note over Alice,Bob: A note\n  loop Every minute\n    Alice-)Bob: ping\n  end\n  alt ok\n    Bob->>Alice: yes\n  else no\n    Bob-xAlice: no\n  end\n"),
+        ("class", "classDiagram\n  Animal <|-- Duck\n  Animal : +int age\n  class Duck{\n    +String beakColor\n    +swim()\n  }\n  Duck ..> Fish : eats\n  Duck *-- Egg\n  Duck o-- Pond\n"),
+        ("state", "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving\n  Moving --> Crash\n  Crash --> [*]\n  state Moving {\n    [*] --> Slow\n    Slow --> Fast\n  }\n"),
+        ("er", "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ LINE-ITEM : contains\n  CUSTOMER {\n    string name\n    string custNumber PK\n  }\n"),
+        ("gantt", "gantt\n  title A Gantt Diagram\n  dateFormat YYYY-MM-DD\n  section Section\n  A task :a1, 2014-01-01, 30d\n  Another task :after a1, 20d\n"),
+        ("pie", "pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85\n  \"Rats\" : 15\n"),
+        ("journey", "journey\n  title My day\n  section Work\n    Make tea: 5: Me\n    Do work: 1: Me, Cat\n"),
+        ("mindmap", "mindmap\n  root((mindmap))\n    Origins\n      Long history\n    Tools\n      Pen and paper\n"),
+        ("git", "gitGraph\n  commit\n  branch develop\n  checkout develop\n  commit\n  checkout main\n  merge develop\n"),
+        ("timeline", "timeline\n  title History\n  2002 : LinkedIn\n  2004 : Facebook : Google\n"),
+        ("quadrant", "quadrantChart\n  title Reach\n  x-axis Low --> High\n  y-axis Low --> High\n  quadrant-1 Expand\n  Campaign A: [0.3, 0.6]\n"),
+        ("xychart", "xychart-beta\n  title \"Sales\"\n  x-axis [jan, feb, mar]\n  y-axis \"Revenue\" 4000 --> 11000\n  bar [5000, 6000, 7500]\n  line [5000, 6000, 7500]\n"),
+        ("sankey", "sankey-beta\nA,B,10\nA,C,5\nB,D,7\n"),
+        ("requirement", "requirementDiagram\n  requirement r {\n    id: 1\n    text: the text.\n    risk: high\n    verifymethod: test\n  }\n  element e {\n    type: simulation\n  }\n  e - satisfies -> r\n"),
+        ("block", "block-beta\n  columns 3\n  a b c\n  d[\"A wide one\"]:2 e\n"),
+        ("packet", "packet-beta\n  0-15: \"Source Port\"\n  16-31: \"Destination Port\"\n"),
+        ("architecture", "architecture-beta\n  group api(cloud)[API]\n  service db(database)[Database] in api\n  service server(server)[Server] in api\n  db:L -- R:server\n"),
+    ];
+
     #[test]
     fn renders_flowchart() {
-        let (w, h, pixels, _) = raster("flowchart LR; A-->B", "auto", 1.0).expect("render");
-        assert!(w > 0 && h > 0);
-        assert_eq!(pixels.len(), (w * h * 4) as usize);
-        assert!(pixels.iter().any(|&b| b != 0));
+        let d = drawing("flowchart LR; A-->B", "auto").expect("render");
+        assert!(d.width > 0.0 && d.height > 0.0);
+        assert!(d.shapes.iter().any(|s| s.kind == 0) && d.shapes.iter().any(|s| s.kind == 1));
+        assert_eq!(d.shapes.last().unwrap().points_end as usize, d.points.len());
+        assert_eq!(d.shapes.last().unwrap().verbs_end as usize, d.verbs.len());
+    }
+
+    /// The shapes draw what resvg drew (the app's diagrams until they were
+    /// handed over as shapes), for every kind of diagram and theme.
+    #[test]
+    fn shapes_draw_what_resvg_drew() {
+        for theme in ["auto", "dark", "forest"] {
+            for &(name, code) in KINDS {
+                let d = drawing(code, theme).unwrap_or_else(|e| panic!("{name}: {e}"));
+                for scale in [1.0, 3.0] {
+                    let (painted, expected) = (paint_drawing(&d, scale), raster(code, theme, scale));
+                    let diff = difference(&painted, &expected);
+                    if diff >= 0.002 {
+                        // Both pictures, to look at.
+                        let dir = std::env::temp_dir();
+                        let _ = painted.save_png(dir.join(format!("vn-{name}-{theme}-{scale}-shapes.png")));
+                        let _ = expected.save_png(dir.join(format!("vn-{name}-{theme}-{scale}-resvg.png")));
+                    }
+                    // What differs is a few antialiased edge pixels: group
+                    // opacity on shapes drawn on their own, rounding.
+                    assert!(diff < 0.002, "{name} ({theme}) at {scale}: {:.3} % of pixels differ", diff * 100.0);
+                }
+            }
+        }
+    }
+
+    /// Text is outlines (in the fonts the layout measured with), not text
+    /// for the GUI to lay out again.
+    #[test]
+    fn text_is_outlines() {
+        let plain = drawing("flowchart LR\n  A[ ] --> B[ ]\n", "auto").expect("render");
+        let labelled = drawing("flowchart LR\n  A[Hut] --> B[East trail]\n", "auto").expect("render");
+        assert!(labelled.verbs.iter().filter(|&&v| v >= 2).count() > plain.verbs.iter().filter(|&&v| v >= 2).count() + 20);
     }
 
     /// A `style` value that closes its attribute and adds an <image> of a
@@ -226,36 +622,60 @@ mod tests {
             "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><rect width='120' height='120' fill='#ff0000'/></svg>",
         )
         .expect("write");
-        let code = format!(
-            "flowchart LR\nA-->B\nstyle A fill:#fff\"/><image href=\"{}\" x=\"0\" y=\"0\" width=\"120\" height=\"120\"/><rect fill=\"#fff\n",
-            target.display()
-        );
-        let result = raster(&code, "default", 1.0);
+        let png = dir.join("red.png");
+        // A 1 x 1 red PNG.
+        std::fs::write(
+            &png,
+            [
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+                0, 0, 0x90, 0x77, 0x53, 0xde, 0, 0, 0, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0, 0, 0x03,
+                0x01, 0x01, 0, 0x18, 0xdd, 0x8d, 0xb0, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+            ],
+        )
+        .expect("write");
+        let injected = |file: &std::path::Path| {
+            format!(
+                "flowchart LR\nA-->B\nstyle A fill:#fff\"/><image href=\"{}\" x=\"0\" y=\"0\" width=\"120\" height=\"120\"/><rect fill=\"#fff\n",
+                file.display()
+            )
+        };
+        let svg = drawing(&injected(&target), "default");
+        let raster_file = drawing(&injected(&png), "default");
         let _ = std::fs::remove_dir_all(&dir);
-        // The diagram still renders (so the test sees what would be drawn).
-        let (_, _, pixels, _) = result.expect("render");
-        // Premultiplied RGBA: pure red is 255, 0, 0, 255.
-        let red = pixels.chunks_exact(4).filter(|p| p[0] > 200 && p[1] < 40 && p[2] < 40 && p[3] > 200).count();
-        assert_eq!(red, 0, "the injected file was drawn");
+        for result in [svg, raster_file] {
+            // The diagram still renders (so the test sees what would be drawn).
+            let d = result.expect("render");
+            assert!(d.pictures.is_empty(), "the injected file was read");
+            assert!(!d.shapes.iter().any(|s| s.color & 0xffffff == 0xff0000), "the injected file was drawn");
+        }
     }
 
     /// A data: picture inside the SVG still draws (Mermaid's C4 person
     /// icon); a file named the same way does not.
     #[test]
     fn data_images_still_draw() {
-        // A 40 x 40 red square, as SVG in base64.
+        // A 40 x 40 red square, as SVG in base64: its shapes join the drawing.
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><image width='40' height='40' \
                    href='data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc0MCcgaGVpZ2h0PSc0MCc+PHJlY3Qgd2lkdGg9JzQwJyBoZWlnaHQ9JzQwJyBmaWxsPScjZmYwMDAwJy8+PC9zdmc+'/></svg>";
         let tree = usvg::Tree::from_str(svg, &svg_options(String::from("sans-serif"))).expect("parse");
-        let mut pixmap = Pixmap::new(40, 40).expect("pixmap");
-        resvg::render(&tree, Transform::default(), &mut pixmap.as_mut());
-        let red = pixmap.data().chunks_exact(4).filter(|p| p[0] > 200 && p[1] < 40 && p[2] < 40 && p[3] > 200).count();
-        assert!(red > 0, "a data: picture should still draw");
+        let mut flat = Flattener::new(40.0, 40.0);
+        flat.group(tree.root(), Transform::identity(), 1.0).expect("flatten");
+        assert!(flat.drawing.shapes.iter().any(|s| s.kind == 0 && s.color == 0xffff0000));
+        // The C4 person: a PNG, handed over as such, over its 48 x 48 box.
+        let code = "C4Context\n  Person(a, \"Customer\", \"A customer\")\n  System(b, \"Bank\", \"The bank\")\n  Rel(a, b, \"Uses\")\n";
+        let d = drawing(code, "auto").expect("render");
+        assert_eq!(d.pictures.len(), 1);
+        assert!(d.pictures[0].data.starts_with(b"\x89PNG"));
+        assert_eq!((d.pictures[0].width, d.pictures[0].height), (48.0, 48.0));
+        let shape = d.shapes.iter().find(|s| s.kind == 2).expect("picture shape");
+        assert_eq!(shape.picture, 0);
+        let ts = transform(shape.transform);
+        assert!(ts.tx > 0.0 && ts.ty > 0.0 && ts.tx + 48.0 <= d.width && ts.ty + 48.0 <= d.height);
     }
 
     #[test]
     fn reports_syntax_errors() {
-        assert!(raster("not a diagram %%%", "default", 1.0).is_err());
+        assert!(drawing("not a diagram %%%", "default").is_err());
     }
 
     /// A chain of `n` boxes, each with a `words`-word label.
@@ -269,21 +689,12 @@ mod tests {
     }
 
     #[test]
-    fn small_diagram_keeps_requested_scale() {
-        let (w, h, pixels, scale) = raster("flowchart LR; A-->B", "auto", 3.0).expect("render");
-        assert_eq!(scale, 3.0);
-        assert_eq!(pixels.len(), (w * h * 4) as usize);
-        let (w1, h1, _, _) = raster("flowchart LR; A-->B", "auto", 1.0).expect("render");
-        assert!(w >= w1 * 3 - 3 && h >= h1 * 3 - 3);
-    }
-
-    #[test]
     fn oversized_source_is_rejected_quickly() {
         let start = crate::cpu_time::Instant::now();
         let label = format!("flowchart LR\nA[\"{}\"] --> B\n", "x".repeat(200_000));
-        assert_eq!(raster(&label, "auto", 1.0).err().as_deref(), Some("diagram too large"));
+        assert_eq!(drawing(&label, "auto").err().as_deref(), Some("diagram too large"));
         let blob = format!("flowchart LR\n{}", "A-->B\n".repeat(50_000));
-        assert_eq!(raster(&blob, "auto", 1.0).err().as_deref(), Some("diagram too large"));
+        assert_eq!(drawing(&blob, "auto").err().as_deref(), Some("diagram too large"));
         assert!(start.elapsed().as_secs() < 2, "took {:?}", start.elapsed());
     }
 
@@ -292,51 +703,37 @@ mod tests {
         // About 20 KB of source: bigger than anyone draws by hand.
         let code = chain(120, 3);
         assert!(code.len() < MAX_SOURCE_BYTES);
-        let (w, h, pixels, scale) = raster(&code, "auto", 4.0).expect("render");
-        assert!((MIN_SCALE..=4.0).contains(&scale));
-        assert!(u64::from(w) * u64::from(h) <= MAX_PIXELS);
-        assert_eq!(pixels.len(), (w * h * 4) as usize);
-        assert!(pixels.iter().any(|&b| b != 0));
+        let d = drawing(&code, "auto").expect("render");
+        assert!(d.points.len() <= MAX_POINT_FLOATS);
+        assert!(d.width > 120.0 * 50.0);
     }
 
     #[test]
-    fn large_diagram_is_drawn_at_a_smaller_scale() {
-        // Too big at scale 4 but fine at a lower one: shrinks instead of failing.
+    fn long_labels_still_render() {
+        // Within the limits however wide: shapes have no pixels to run out of.
         let code = chain(60, 20);
-        let (w, h, _, scale) = raster(&code, "auto", 4.0).expect("render");
-        assert!(scale < 4.0 && scale >= MIN_SCALE, "scale {scale}");
-        assert!(u64::from(w) * u64::from(h) <= MAX_PIXELS);
+        let d = drawing(&code, "auto").expect("render");
+        eprintln!("60 boxes of 20 words: {} x {}, {} floats", d.width, d.height, d.points.len());
+        assert!(d.points.len() <= MAX_POINT_FLOATS);
     }
 
     #[test]
     fn huge_diagrams_fail_without_allocating_gigabytes() {
         let start = crate::cpu_time::Instant::now();
-        // Within the source limit, but far too many pixels at any scale.
+        // Within the source limit, but too much to lay out or to draw.
         let code = chain(700, 20);
         assert!(code.len() <= MAX_SOURCE_BYTES, "{}", code.len());
-        assert_eq!(raster(&code, "auto", 4.0).err().as_deref(), Some("diagram too large"));
+        assert_eq!(drawing(&code, "auto").err().as_deref(), Some("diagram too large"));
         assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
     }
 
     #[test]
-    fn fit_scale_limits_pixels() {
-        assert_eq!(fit_scale(800, 600, 4.0), Some(4.0));
-        assert_eq!(fit_scale(0, 0, 4.0), Some(4.0));
-        let s = fit_scale(4000, 4000, 4.0).expect("fits when shrunk");
-        assert!((1.0..4.0).contains(&s));
-        let side = (4000.0 * s).ceil() as u64;
-        assert!(side * side <= MAX_PIXELS);
-        assert_eq!(fit_scale(100_000, 10, 1.0), None); // longer than MAX_SIDE even at 0.5
-        assert_eq!(fit_scale(100_000, 1000, 1.0), None);
-        assert!(fit_scale(40_000, 10, 4.0).is_some());
-        assert_eq!(fit_scale(u32::MAX, u32::MAX, 1.0), None);
-        assert_eq!(fit_scale(1000, 100_000, 0.5), None);
-    }
-
-    #[test]
-    fn non_finite_scale_is_harmless() {
-        assert!(raster("flowchart LR; A-->B", "auto", f32::NAN).is_ok());
-        assert!(raster("flowchart LR; A-->B", "auto", f32::INFINITY).is_ok());
+    fn too_many_outlines_are_refused() {
+        // Affordable to lay out, but more outline points than the GUI keeps.
+        let code = chain(250, 40);
+        assert!(code.len() <= MAX_SOURCE_BYTES, "{}", code.len());
+        assert!(affordable(&code));
+        assert_eq!(drawing(&code, "auto").err().as_deref(), Some("diagram too large"));
     }
 
     // --- Layout cost limits ---
@@ -532,7 +929,7 @@ mod tests {
             // a node; release builds, which ship, do not check, and the
             // bridge turns a panic into an error anyway. Time is what is
             // measured here.
-            let result = match std::panic::catch_unwind(|| raster(&code, "auto", 1.0)) {
+            let result = match std::panic::catch_unwind(|| drawing(&code, "auto")) {
                 Ok(result) => result,
                 Err(panic) => {
                     let message = panic
@@ -563,7 +960,7 @@ mod tests {
             let code = make(1000);
             assert!(code.len() < MAX_SOURCE_BYTES, "{name}: {}", code.len());
             let start = crate::cpu_time::Instant::now();
-            assert_eq!(raster(&code, "auto", 1.0).err().as_deref(), Some("diagram too large"), "{name}");
+            assert_eq!(drawing(&code, "auto").err().as_deref(), Some("diagram too large"), "{name}");
             assert!(start.elapsed().as_secs_f64() < 2.0, "{name} took {:?}", start.elapsed());
         }
     }
@@ -580,9 +977,9 @@ mod tests {
             }
         }
         let start = crate::cpu_time::Instant::now();
-        let (w, h, pixels, _) = raster(&code, "auto", 1.0).expect("render");
-        eprintln!("300 nodes: {w}x{h} in {:?}", start.elapsed());
-        assert_eq!(pixels.len(), (w * h * 4) as usize);
+        let d = drawing(&code, "auto").expect("render");
+        eprintln!("300 nodes: {} x {}, {} floats, {} shapes in {:?}", d.width, d.height, d.points.len(), d.shapes.len(), start.elapsed());
+        assert!(d.points.len() <= MAX_POINT_FLOATS);
         // About 3 s here, 6-7 s on GitHub's Intel Macs and more when one is
         // slow that day: the bound catches a layout that blows up (that takes
         // minutes; such diagrams are refused first, see the test above), not

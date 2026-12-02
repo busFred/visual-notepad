@@ -103,6 +103,68 @@ bool hasInk(const QImage &image, const QRect &rect)
     return false;
 }
 
+// The route diagram of the report that showed letters cut off in print.
+const QString hutDiagram = QStringLiteral(
+    "# Plan\n\n```mermaid\nflowchart LR\n  Hut --> Ridge --> Shoulder --> Scramble --> Summit\n"
+    "  Summit --> East[East trail] --> Hut\n```\n");
+
+// Lays `source` out for `size`, again until its diagrams are in.
+bool paginateWithDiagrams(MarkdownSource &source, const QSizeF &size)
+{
+    source.paginate(size);
+    QElapsedTimer timer;
+    timer.start();
+    while (source.isPending() && timer.elapsed() < 60000) {
+        QTest::qWait(20);
+        source.picturesArrived();
+        source.paginate(size);
+    }
+    return !source.isPending();
+}
+
+// The page's diagram, in pixels of a page rendered `width` pixels wide.
+QRect diagramRect(const MarkdownSource &source, const PageSetup &setup, int width)
+{
+    for (const MarkdownSource::Placed &placed : source.pageContents(0)) {
+        if (placed.kind != md::RowKind::Picture)
+            continue;
+        const QRectF content = setup.contentRect();
+        const qreal scale = width / setup.paperSize().width();
+        return QRectF(content.left() * scale, (content.top() + placed.top) * scale, source.columnWidth() * scale,
+                      placed.height * scale)
+            .toAlignedRect();
+    }
+    return {};
+}
+
+// The streams of a PDF, decompressed (Qt compresses them with zlib).
+QByteArray pdfStreams(const QByteArray &pdf)
+{
+    QByteArray all;
+    qsizetype at = 0;
+    while (true) {
+        const qsizetype keyword = pdf.indexOf(">>\nstream\n", at);
+        if (keyword < 0)
+            break;
+        const qsizetype start = keyword + 10;
+        const qsizetype end = pdf.indexOf("\nendstream", start);
+        if (end < 0)
+            break;
+        const qsizetype open = pdf.lastIndexOf("<<", keyword);
+        QByteArray data = pdf.mid(start, end - start);
+        if (pdf.mid(open, keyword - open).contains("/FlateDecode")) {
+            // qUncompress wants the size first, which only has to be enough.
+            const quint32 room = quint32(qMin<qsizetype>(64 * 1024 * 1024, data.size() * 64 + 1024));
+            const char size[4] = {char(room >> 24), char(room >> 16), char(room >> 8), char(room)};
+            data = qUncompress(QByteArray(size, 4) + data);
+        }
+        all += data;
+        all += '\n';
+        at = end;
+    }
+    return all;
+}
+
 MarkdownSource::Options markdownOptions(int columns = 1)
 {
     MarkdownSource::Options options;
@@ -390,6 +452,9 @@ private Q_SLOTS:
     void webPicturesDownloadForPrinting();
     void webPicturesWaitAsks();
     void selectionKeepsDefinitions();
+    void diagramsPrintAsShapes();
+    void diagramPreviewKeepsThinLines();
+    void darkDiagramsPrintLight();
 
 private:
     PrintDialog *openDialog(const PrintDocument &document);
@@ -2293,6 +2358,75 @@ void TestPrinting::selectionKeepsDefinitions()
     QVERIFY(withNotes.contains(QStringLiteral("[^a]: See[^b].")));
     QVERIFY(withNotes.contains(QStringLiteral("[^b]: Deeper.")));
     QVERIFY(!withNotes.contains(QStringLiteral("Unused")));
+}
+
+void TestPrinting::diagramsPrintAsShapes()
+{
+    // A diagram prints as shapes (sharp at any zoom of the PDF), not as a
+    // picture of it.
+    PrintDocument document;
+    document.text = hutDiagram;
+    document.info.name = QStringLiteral("plan.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    const QString file = m_dir.filePath(QStringLiteral("plan.pdf"));
+    QString error;
+    QVERIFY2(dialog->writePdf(file, &error), qPrintable(error));
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown && !markdown->isPending());
+    QCOMPARE(markdown->pageContents(0).constLast().kind, md::RowKind::Picture);
+    delete dialog;
+    QCOMPARE(pdfPageCount(file), 1);
+    const QByteArray pdf = fileBytes(file);
+    QVERIFY2(!pdf.contains("/Subtype /Image"), "the diagram printed as a picture");
+    // Its boxes, arrows and letters: many curves (letter outlines).
+    const QByteArray streams = pdfStreams(pdf);
+    const qsizetype curves = streams.count(" c\n");
+    QVERIFY2(curves > 300, qPrintable(QString::number(curves)));
+}
+
+void TestPrinting::diagramPreviewKeepsThinLines()
+{
+    // The preview shows a page at a screen's size: a diagram there is what a
+    // finer rendering shows, made smaller, with every line and letter
+    // whole. (Its picture made for print, four times finer, lost lines and
+    // parts of letters when drawn that much smaller: "Hut" read "Ilut",
+    // "East trail" "Fast trail".)
+    MarkdownSource source(hutDiagram, markdownOptions());
+    const PageSetup setup = letter();
+    QVERIFY(paginateWithDiagrams(source, setup.contentRect().size()));
+    const int width = 850; // 100 pixels an inch, as the report's preview.
+    const QRect rect = diagramRect(source, setup, width);
+    QVERIFY(!rect.isEmpty());
+    const QImage page = renderPage(setup, DocumentInfo(), source, 0, width);
+    const QImage fine = renderPage(setup, DocumentInfo(), source, 0, width * 4)
+                            .scaled(page.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    int differ = 0;
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+        for (int x = rect.left(); x <= rect.right(); ++x)
+            differ += qAbs(qGray(page.pixel(x, y)) - qGray(fine.pixel(x, y))) > 48;
+    }
+    const int area = rect.width() * rect.height();
+    QVERIFY2(differ < area / 200, qPrintable(QStringLiteral("%1 of %2 pixels differ").arg(differ).arg(area)));
+}
+
+void TestPrinting::darkDiagramsPrintLight()
+{
+    // The dark diagram theme prints as the default one: no dark background
+    // on paper.
+    Settings &settings = Settings::instance();
+    const QString mermaid = settings.text(key::mermaidTheme);
+    settings.setValue(key::mermaidTheme, QStringLiteral("dark"));
+    MarkdownSource source(hutDiagram, markdownOptions());
+    const PageSetup setup = letter();
+    QVERIFY(paginateWithDiagrams(source, setup.contentRect().size()));
+    const QRect rect = diagramRect(source, setup, 612);
+    QVERIFY(!rect.isEmpty());
+    const QImage page = renderPage(setup, DocumentInfo(), source, 0, 612);
+    const auto [darkest, mean] = greys(page, rect);
+    QVERIFY2(darkest < 120, qPrintable(QString::number(darkest))); // The diagram is there,
+    QVERIFY2(mean > 200, qPrintable(QString::number(mean)));      // on white.
+    settings.setValue(key::mermaidTheme, mermaid);
 }
 
 QTEST_MAIN(TestPrinting)

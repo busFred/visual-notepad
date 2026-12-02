@@ -40,6 +40,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointingDevice>
+#include <QDateTime>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -501,6 +502,9 @@ private Q_SLOTS:
     void figureBoxFollowsTheViewHeight();
     void formulasAreNotFigures();
     void diagramsFitTheBox();
+    void diagramsStaySharpWhenZoomed();
+    void diagramsStaySharpInTheViewer();
+    void diagramsDrawnOnceForEveryZoom();
     void figureBarSizesOneFigure();
     void collapsedBlocksAreOneChip();
     void foldsFollowEditsAndGoWithTheirBlock();
@@ -2915,7 +2919,6 @@ void TestVisualView::oversizedDiagramsRenderOnce()
     const QString source = m_model->sourceText(int(diagram.first_line), int(diagram.last_line));
 
     // Rejected by the renderer: a source far over the length limit.
-    ctx.devicePixelRatio = 1.25;
     const QString huge = QStringLiteral("flowchart LR\nA[\"%1\"] --> B\n").arg(QString(200000, u'x'));
     diagram.text = rust::String(huge.toStdString());
     const int before = DiagramNotifier::renderCount();
@@ -2929,9 +2932,12 @@ void TestVisualView::oversizedDiagramsRenderOnce()
     QVERIFY(!RenderedBlock::create(diagram, source, ctx)->isPending());
     QCOMPARE(DiagramNotifier::renderCount(), before + 1);
 
-    // Rendered fine but bigger than the cache can hold.
+    // Rendered fine but bigger than the cache can hold (a diagram not
+    // drawn before).
     diagram = m_model->blocks()[11];
-    ctx.devicePixelRatio = 1.75;
+    diagram.text = rust::String(QStringLiteral("flowchart LR\nCache%1 --> Full\n")
+                                    .arg(QDateTime::currentMSecsSinceEpoch())
+                                    .toStdString());
     DiagramNotifier::setCacheLimitKiB(1);
     const int before2 = DiagramNotifier::renderCount();
     QVERIFY(RenderedBlock::create(diagram, source, ctx)->isPending());
@@ -3772,6 +3778,169 @@ void TestVisualView::diagramsFitTheBox()
     const auto block = made();
     const QRectF rect = block->figures()[0].rect;
     QVERIFY(block->pictureAt(rect.center()));
+}
+
+namespace {
+
+const QString hutDiagram = QStringLiteral(
+    "```mermaid\nflowchart LR\n  Hut --> Ridge --> Shoulder --> Scramble --> Summit\n  Summit --> East[East trail] --> Hut\n```\n");
+
+// Pixels of two pictures of a size whose greys differ by more than a quarter.
+int differingPixels(const QImage &a, const QImage &b)
+{
+    if (a.size() != b.size())
+        return a.width() * a.height();
+    int differ = 0;
+    for (int y = 0; y < a.height(); ++y) {
+        for (int x = 0; x < a.width(); ++x)
+            differ += qAbs(qGray(a.pixel(x, y)) - qGray(b.pixel(x, y))) > 64;
+    }
+    return differ;
+}
+
+// Along the rows of `image`, the runs of pixels over which the grey keeps
+// changing the same way by more than a little: how wide the edges of shapes
+// and letters are drawn. The share of edges wider than `pixels`.
+qreal shareOfEdgesWiderThan(const QImage &image, int pixels)
+{
+    constexpr int step = 12; // Of 255: less is a flat area's noise.
+    int edges = 0;
+    int wide = 0;
+    for (int y = 0; y < image.height(); ++y) {
+        int run = 0;
+        int direction = 0;
+        for (int x = 1; x < image.width(); ++x) {
+            const int change = qGray(image.pixel(x, y)) - qGray(image.pixel(x - 1, y));
+            const int now = change > step ? 1 : change < -step ? -1 : 0;
+            if (now != 0 && now == direction) {
+                ++run;
+                continue;
+            }
+            if (run > 0) {
+                ++edges;
+                wide += run > pixels;
+            }
+            run = now != 0 ? 1 : 0;
+            direction = now;
+        }
+    }
+    return edges ? qreal(wide) / edges : 1;
+}
+
+// A diagram block made for a device pixel ratio (once it is drawn).
+std::unique_ptr<RenderedBlock> diagramBlock(const core::Block &block, const QString &text, qreal ratio)
+{
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.mermaidTheme = Settings::instance().text(key::mermaidTheme);
+    ctx.devicePixelRatio = ratio;
+    QElapsedTimer timer;
+    timer.start();
+    while (RenderedBlock::create(block, text, ctx)->isPending() && timer.elapsed() < 60000)
+        QTest::qWait(20);
+    return RenderedBlock::create(block, text, ctx);
+}
+
+// The block's picture painted `zoom` times its size, on white.
+QImage paintedAt(const RenderedBlock &block, qreal zoom)
+{
+    QImage image((QSizeF(block.contentWidth(), block.height()) * zoom).toSize(), QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.scale(zoom, zoom);
+    block.paint(painter, QPointF(0, 0), block.contentWidth());
+    painter.end();
+    return image;
+}
+
+} // namespace
+
+void TestVisualView::diagramsStaySharpWhenZoomed()
+{
+    // A diagram made for a scale of 1, painted 4 times larger (the view
+    // zoomed in), is what one made for 4 shows: not its pixels magnified.
+    setDocument(hutDiagram, 0);
+    const auto &blocks = m_model->blocks();
+    QCOMPARE(int(blocks.size()), 1);
+    const QString text = m_model->sourceText(0, 4);
+    const auto one = diagramBlock(blocks[0], text, 1);
+    QCOMPARE(one->kind(), RenderedBlock::Kind::Image);
+    const auto four = diagramBlock(blocks[0], text, 4);
+    const QImage zoomed = paintedAt(*one, 4);
+    const int differ = differingPixels(zoomed, paintedAt(*four, 4));
+    QVERIFY2(differ < zoomed.width() * zoomed.height() / 500, qPrintable(QString::number(differ)));
+}
+
+void TestVisualView::diagramsStaySharpInTheViewer()
+{
+    // A clicked diagram opens in the viewer, which zoomed far in draws its
+    // edges and letters as sharply as at its own size: over a pixel or two,
+    // not smeared over several.
+    m_view->resize(1200, 900);
+    setDocument(hutDiagram, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    auto *view = static_cast<ProbeView *>(m_view);
+    qreal top = 0;
+    qreal bottom = 0;
+    QVERIFY(view->boundsOfLine(0, &top, &bottom));
+    QCOMPARE(view->figuresAtLine(0).size(), 1);
+    const QRectF rect = view->figuresAtLine(0).at(0).rect;
+    QVERIFY(view->window()->findChildren<ImageViewer *>().isEmpty());
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {},
+                      QPoint(int(view->textStart() + rect.left() + 30), int(top + rect.center().y())));
+    const auto viewers = view->window()->findChildren<ImageViewer *>();
+    QCOMPARE(viewers.size(), 1);
+    ImageViewer *viewer = viewers.first();
+    viewer->resize(900, 600);
+    viewer->show();
+    const auto wideEdges = [viewer] {
+        const QImage shown = viewer->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        // The part above the zoom controls.
+        return shareOfEdgesWiderThan(shown.copy(0, 0, shown.width(), shown.height() * 3 / 4), 2);
+    };
+    // At its own size (the viewer counts in pixels of a picture 3 times the
+    // diagram's), then about 11 times that, around its left end.
+    viewer->zoomAt(QPointF(40, viewer->height() / 2.0), 1 / 3.0 / viewer->scale());
+    const qreal own = wideEdges();
+    viewer->zoomAt(QPointF(40, viewer->height() / 2.0), 3.6 / viewer->scale());
+    QVERIFY(qAbs(viewer->scale() - 3.6) < 1e-6);
+    const qreal zoomed = wideEdges();
+    QVERIFY2(zoomed < 0.1, qPrintable(QStringLiteral("%1 of edges wider than 2 pixels (%2 at its own size)")
+                                          .arg(zoomed).arg(own)));
+    viewer->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void TestVisualView::diagramsDrawnOnceForEveryZoom()
+{
+    // Shapes are drawn at any scale: a diagram is made once for all of
+    // them (a zoomed view, a screen of another ratio, printing), and kept
+    // once in the cache.
+    const QString text = QStringLiteral("```mermaid\nflowchart LR\n  Zoom%1 --> Once\n```\n")
+                             .arg(QDateTime::currentMSecsSinceEpoch());
+    setDocument(text, 0);
+    const auto &blocks = m_model->blocks();
+    const QString source = m_model->sourceText(0, 3);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 800;
+    const int before = DiagramNotifier::renderCount();
+    ctx.devicePixelRatio = 1;
+    QVERIFY(RenderedBlock::create(blocks[0], source, ctx)->isPending());
+    QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(blocks[0], source, ctx)->isPending(), 60000);
+    const QSizeF size = RenderedBlock::create(blocks[0], source, ctx)->figures().at(0).rect.size();
+    for (const qreal ratio : {1.25, 2.0, 4.0}) {
+        ctx.devicePixelRatio = ratio;
+        const auto block = RenderedBlock::create(blocks[0], source, ctx);
+        QVERIFY(!block->isPending());
+        QCOMPARE(block->figures().at(0).rect.size(), size);
+    }
+    QCOMPARE(DiagramNotifier::renderCount(), before + 1);
 }
 
 void TestVisualView::figureBarSizesOneFigure()

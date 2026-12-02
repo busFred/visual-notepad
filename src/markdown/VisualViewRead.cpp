@@ -7,6 +7,7 @@
 #include "../Settings.h"
 #include "../Theme.h"
 #include "../editor/ReadControls.h"
+#include "DiagramDrawing.h"
 #include "ImageViewer.h"
 #include "MarkdownModel.h"
 
@@ -1331,12 +1332,13 @@ void VisualView::openMovedPictures(int row)
         const auto picture = block ? block->firstPicture() : std::nullopt;
         if (!picture)
             continue;
-        QImage image = block->pictureImage(*picture);
-        if (image.isNull())
+        // A diagram is drawn as shapes, sharp at any zoom.
+        ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing())};
+        if (entry.image.isNull())
             continue;
         if (r == row)
             index = int(pictures.size());
-        pictures.push_back({std::move(image), picture->title});
+        pictures.push_back(std::move(entry));
     }
     QApplication::restoreOverrideCursor();
     if (pictures.empty())

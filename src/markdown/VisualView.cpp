@@ -4,6 +4,7 @@
 #include "../Settings.h"
 #include "../Theme.h"
 #include "BlockViewer.h"
+#include "DiagramDrawing.h"
 #include "FigureBar.h"
 #include "ImageViewer.h"
 #include "MarkdownModel.h"
@@ -3666,12 +3667,14 @@ bool VisualView::openPicture(const RenderedBlock *block, const QPointF &point, c
     if (!picture)
         return false;
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    const QImage image = block->pictureImage(*picture);
+    // A diagram is drawn as shapes, sharp at any zoom.
+    std::vector<ImageViewer::Entry> pictures;
+    pictures.push_back({block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing())});
     QApplication::restoreOverrideCursor();
-    if (image.isNull())
+    if (pictures.front().image.isNull())
         return false;
     // Closes itself; the window is the parent so it stays on top of this tab.
-    (new ImageViewer(image, picture->title, window()))->show();
+    (new ImageViewer(std::move(pictures), 0, window()))->show();
     return true;
 }
 

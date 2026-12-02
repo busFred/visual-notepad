@@ -11,6 +11,7 @@
 #include <QPointF>
 #include <QRect>
 
+#include <functional>
 #include <vector>
 
 namespace vn {
@@ -33,6 +34,10 @@ public:
     {
         QImage image;
         QString title;
+        // Set for a picture made of shapes (a diagram): draws it into a
+        // rectangle, sharp at any zoom, instead of magnifying `image`
+        // (which then gives its size).
+        std::function<void(QPainter &, const QRectF &)> draw;
     };
     ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent = nullptr);
 
@@ -75,6 +80,7 @@ private:
     ZoomStrip *m_strip = nullptr;
     ZoomBar *m_bar = nullptr;
     QImage m_image;
+    std::function<void(QPainter &, const QRectF &)> m_draw; // See Entry::draw.
     qreal m_scale = 1;
     QPointF m_offset; // Where the image's top-left is, in widget coordinates.
     bool m_fitted = true; // Keep fitting when the window is resized.

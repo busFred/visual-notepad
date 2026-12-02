@@ -1,6 +1,7 @@
 #include "BlockRenderer.h"
 
 #include "../Theme.h"
+#include "DiagramDrawing.h"
 #include "Folding.h"
 #include "MarkdownEditing.h"
 #include "MathObject.h"
@@ -955,10 +956,11 @@ QImage fullSizeImage(const QString &path)
     return readImage(path);
 }
 
-// Mermaid diagrams by theme, scale and code; filled by worker threads.
+// Mermaid diagrams by theme and code, as shapes (for every zoom, screen and
+// printing alike); filled by worker threads.
 struct Diagram
 {
-    QImage image;
+    std::shared_ptr<const DiagramDrawing> drawing;
     QString error;
 };
 
@@ -976,8 +978,7 @@ std::atomic<int> diagramRenders{0};
 bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *result)
 {
     static QSet<QString> pending;
-    const qreal dpr = context.devicePixelRatio;
-    const QString key = context.mermaidTheme + u'|' + QString::number(dpr) + u'|' + code;
+    const QString key = context.mermaidTheme + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
         return true;
@@ -987,29 +988,25 @@ bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *
     pending.insert(key);
     // Made here, on the GUI thread, so the result is delivered there.
     DiagramNotifier *notifier = &DiagramNotifier::instance();
-    QThreadPool::globalInstance()->start([key, dpr, notifier, utf8 = code.toUtf8(),
+    QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(),
                                           themeName = context.mermaidTheme.toUtf8()] {
-        // mermaid_image is plain Rust (no Qt), and the QImage is built off the GUI thread.
+        // mermaid_drawing is plain Rust (no Qt); its shapes become Qt's off
+        // the GUI thread too.
         Diagram diagram;
         ++diagramRenders;
         try {
-            const core::RgbaImage raw = core::mermaid_image(rust::Str(utf8.constData(), utf8.size()),
-                                                            rust::Str(themeName.constData(), themeName.size()),
-                                                            float(dpr));
-            // tiny-skia pixmaps are premultiplied RGBA8888; copy so the image owns its pixels.
-            diagram.image = QImage(raw.pixels.data(), int(raw.width), int(raw.height), int(raw.width) * 4,
-                                   QImage::Format_RGBA8888_Premultiplied).copy();
-            // A diagram too big for the requested ratio comes back drawn at a lower one.
-            diagram.image.setDevicePixelRatio(raw.scale);
+            const core::DiagramDrawing drawing = core::mermaid_drawing(
+                rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()));
+            diagram.drawing = DiagramDrawing::make(drawing);
         } catch (const std::exception &e) { // rust::Error
             diagram.error = QString::fromUtf8(e.what());
         }
         QMetaObject::invokeMethod(notifier, [key, diagram]() mutable {
             // Every finished render must be found again, or the view would start
             // it over and over: what the cache cannot hold becomes an error.
-            qsizetype cost = imageCost(diagram.image);
+            qsizetype cost = diagram.drawing ? diagram.drawing->bytes() / 1024 + 1 : 1;
             if (cost > diagramCache().maxCost()) {
-                diagram.image = QImage();
+                diagram.drawing.reset();
                 diagram.error = QObject::tr("diagram too large");
                 cost = 1;
             }
@@ -3065,25 +3062,25 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         if (lang.compare(QLatin1String("mermaid"), Qt::CaseInsensitive) == 0) {
             Diagram diagram;
             r.m_pending = !mermaidDiagram(text, context, &diagram);
-            r.m_image = diagram.image;
             r.m_error = diagram.error;
-            if (!r.m_image.isNull()) {
+            if (diagram.drawing && !diagram.drawing->size().isEmpty()) {
                 r.m_kind = Kind::Image;
                 r.m_centered = true;
+                r.m_diagram = diagram.drawing;
                 r.m_diagramCode = text;
-                r.m_diagramTheme = context.mermaidTheme;
+                r.m_diagramRatio = context.devicePixelRatio;
                 // Fit the figure box (and what the user made of it), by
-                // changing the ratio the pixels are drawn at.
-                const QSizeF own = QSizeF(r.m_image.size()) / r.m_image.devicePixelRatio();
+                // changing the scale the shapes are drawn at.
+                const QSizeF own = r.m_diagram->size();
                 const QList<qreal> factors = context.figureScales.value(figureId(source));
                 const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first());
-                if (fit.size.width() > 0 && qAbs(fit.size.width() - own.width()) > 0.01)
-                    r.m_image.setDevicePixelRatio(r.m_image.devicePixelRatio() * own.width() / fit.size.width());
-                r.m_diagramFigure.percent = qRound(100 * fit.size.width() / own.width());
+                if (fit.size.width() > 0)
+                    r.m_diagramScale = fit.size.width() / own.width();
+                r.m_diagramFigure.percent = qRound(100 * r.m_diagramScale);
                 r.m_diagramFigure.factor = fit.factor;
                 r.m_diagramFigure.maxFactor = fit.maxFactor;
                 r.m_diagramFigure.fittedWidth = fit.fittedWidth;
-                r.m_height = r.m_image.height() / r.m_image.devicePixelRatio() + 2 * codePadY + blockGap;
+                r.m_height = r.pictureSize().height() + 2 * codePadY + blockGap;
                 return result;
             }
         }
@@ -3318,7 +3315,9 @@ QSizeF RenderedBlock::pictureSize() const
 {
     if (m_formula)
         return QSizeF(m_formula->width, m_formula->height()) * m_formulaScale;
-    return m_image.size() / m_image.devicePixelRatio();
+    if (m_diagram)
+        return m_diagram->size() * m_diagramScale;
+    return {};
 }
 
 QPointF RenderedBlock::contentOffset() const
@@ -3365,8 +3364,8 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         if (m_formula) {
             m_formula->draw(painter, imageRect.topLeft() + QPointF(0, m_formula->ascent * m_formulaScale),
                             m_formulaScale, theme::color(theme::Role::text));
-        } else {
-            painter.drawImage(imageRect, m_image);
+        } else if (m_diagram) {
+            m_diagram->draw(painter, imageRect);
         }
         if (selection.whole) {
             // A light tint and an outline keep the picture readable on
@@ -3912,8 +3911,8 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
 
 QList<QImage> RenderedBlock::picturePreviews() const
 {
-    if (m_kind == Kind::Image && !m_image.isNull())
-        return {m_image};
+    if (m_kind == Kind::Image && m_diagram)
+        return {m_diagram->toImage(m_diagramScale, m_diagramRatio)};
     if (m_kind == Kind::Rich)
         return static_cast<const ResourceDocument *>(m_doc.get())->figureImages();
     return {};
@@ -3925,17 +3924,10 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
         return fullSizeImage(picture.path);
     if (!picture.url.isEmpty())
         return RemoteImages::instance().fullImage(QUrl(picture.url)); // Not downloaded again.
-    if (!m_diagramCode.isNull()) {
-        // The diagram is vector: render it larger rather than magnify pixels.
-        try {
-            const QByteArray code = m_diagramCode.toUtf8();
-            const QByteArray theme = m_diagramTheme.toUtf8();
-            const core::RgbaImage raw = core::mermaid_image(rust::Str(code.constData(), code.size()),
-                                                            rust::Str(theme.constData(), theme.size()), 3.0f);
-            return QImage(raw.pixels.data(), int(raw.width), int(raw.height), int(raw.width) * 4,
-                          QImage::Format_RGBA8888_Premultiplied).copy();
-        } catch (const std::exception &) { // rust::Error
-        }
+    if (m_diagram) {
+        // Shapes: drawn larger rather than magnified (the viewer draws them
+        // as shapes too: see pictureDrawing()).
+        return m_diagram->toImage(diagramViewerScale);
     }
     if (m_formula) {
         // Shapes: drawn larger rather than magnified, as diagrams are.
@@ -3944,9 +3936,12 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
         style.color = theme::color(theme::Role::text);
         return math::toImage(*m_formula, style);
     }
-    QImage image = m_image;
-    image.setDevicePixelRatio(1);
-    return image;
+    return {};
+}
+
+std::shared_ptr<const DiagramDrawing> RenderedBlock::pictureDrawing() const
+{
+    return m_diagram;
 }
 
 QRectF RenderedBlock::scrollTrack(qreal width) const
@@ -4059,10 +4054,10 @@ int RenderedBlock::cost() const
     // still keeps them alive when this block is dropped, so it is a bit
     // generous).
     int kib = 1;
-    if (!m_image.isNull())
-        kib += int(m_image.sizeInBytes() / 1024);
     if (m_formula) // Shared with the formula cache, as pictures are.
         kib += int(m_formula->elements() * qsizetype(sizeof(QPainterPath::Element)) / 1024);
+    if (m_diagram) // Shared with the diagram cache.
+        kib += int(m_diagram->bytes() / 1024);
     kib += int(m_pictureBytes / 1024);
     if (m_doc) {
         const int characters = m_doc->characterCount();

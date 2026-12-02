@@ -97,6 +97,8 @@ add_library(vn_app STATIC
     src/markdown/BlockRenderer.h
     src/markdown/BlockViewer.cpp
     src/markdown/BlockViewer.h
+    src/markdown/DiagramDrawing.cpp
+    src/markdown/DiagramDrawing.h
     src/markdown/FigureBar.cpp
     src/markdown/FigureBar.h
     src/markdown/Folding.cpp

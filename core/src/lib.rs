@@ -67,13 +67,81 @@ mod ffi {
         front_matter: u8,
     }
 
-    /// A raster image: premultiplied RGBA8, `width * height * 4` bytes.
-    struct RgbaImage {
-        width: u32,
-        height: u32,
-        pixels: Vec<u8>,
-        /// Device pixel ratio the pixels were drawn at (may be below the one asked for).
-        scale: f32,
+    /// A Mermaid diagram as shapes, to be drawn at any size without losing
+    /// sharpness. Coordinates are the diagram's own units (pixels at 100 %),
+    /// its text already turned into outlines (with the fonts it was laid out
+    /// with). Shapes are drawn in order, each over the ones before.
+    struct DiagramDrawing {
+        width: f32,
+        height: f32,
+        /// The outlines of all shapes, one after another: 0 move to, 1 line
+        /// to, 2 quadratic curve to, 3 cubic curve to, 4 close.
+        verbs: Vec<u8>,
+        /// Their points as x, y: one for a move or a line, two for a
+        /// quadratic curve, three for a cubic one.
+        points: Vec<f32>,
+        shapes: Vec<DiagramShape>,
+        gradients: Vec<DiagramGradient>,
+        pictures: Vec<DiagramPicture>,
+    }
+
+    struct DiagramShape {
+        /// 0 fills its outline, 1 strokes it, 2 draws `picture`.
+        kind: u8,
+        /// Where its verbs and points end (they start where the previous
+        /// shape's end); in floats for the points.
+        verbs_end: u32,
+        points_end: u32,
+        /// From the shape's coordinates to the diagram's, as SVG's
+        /// matrix(a b c d e f).
+        transform: [f32; 6],
+        /// 0xAARRGGBB (not premultiplied), with the fill or stroke opacity in
+        /// the alpha; used when `gradient` is -1.
+        color: u32,
+        /// Index in `gradients`, or -1.
+        gradient: i32,
+        /// Of the groups around the shape, multiplied.
+        opacity: f32,
+        /// How it mixes with what is under it (CSS mix-blend-mode): 0
+        /// normal, 1 multiply, 2 screen, 3 overlay, 4 darken, 5 lighten, 6
+        /// color-dodge, 7 color-burn, 8 hard-light, 9 soft-light, 10
+        /// difference, 11 exclusion, 12 hue, 13 saturation, 14 color, 15
+        /// luminosity.
+        blend: u8,
+        even_odd: bool,
+        /// Of a stroke: its width, 0 butt / 1 round / 2 square caps, 0 miter
+        /// / 1 round / 2 bevel joins, the miter limit, and dashes and their
+        /// offset (none: solid), in the shape's units.
+        width: f32,
+        cap: u8,
+        join: u8,
+        miter_limit: f32,
+        dashes: Vec<f32>,
+        dash_offset: f32,
+        /// Index in `pictures`, or -1.
+        picture: i32,
+    }
+
+    struct DiagramGradient {
+        radial: bool,
+        /// Linear: x1, y1, x2, y2 (and two unused); radial: cx, cy, r, fx,
+        /// fy, fr. In the shape's units, after `transform`.
+        geometry: [f32; 6],
+        transform: [f32; 6],
+        /// 0 pad, 1 reflect, 2 repeat.
+        spread: u8,
+        offsets: Vec<f32>,
+        /// 0xAARRGGBB with the stop's and the paint's opacity in the alpha.
+        colors: Vec<u32>,
+    }
+
+    /// A picture carried in the diagram (data:), drawn over (0, 0) to
+    /// (width, height) of its shape's coordinates.
+    struct DiagramPicture {
+        /// PNG, JPEG, GIF or WebP.
+        data: Vec<u8>,
+        width: f32,
+        height: f32,
     }
 
     /// A link, image or definition destination in the source text.
@@ -201,8 +269,9 @@ mod ffi {
         fn blocks(self: &Document) -> &Vec<Block>;
         /// Whether `reparse` parsed only the blocks around the edits.
         fn spliced(self: &Document) -> bool;
-        /// Premultiplied RGBA pixels of a Mermaid diagram; throws with the parse error.
-        fn mermaid_image(code: &str, theme: &str, scale: f32) -> Result<RgbaImage>;
+        /// A Mermaid diagram as shapes; throws with the parse error, or
+        /// "diagram too large".
+        fn mermaid_drawing(code: &str, theme: &str) -> Result<DiagramDrawing>;
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
         /// Canonical CommonMark form of a document (GFM, front matter, math).
@@ -272,14 +341,8 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
     )
 }
 
-fn mermaid_image(code: &str, theme: &str, scale: f32) -> Result<ffi::RgbaImage, String> {
-    guarded(
-        || {
-            let (width, height, pixels, scale) = mermaid::raster(code, theme, scale)?;
-            Ok(ffi::RgbaImage { width, height, pixels, scale })
-        },
-        || Err("The diagram renderer failed.".to_owned()),
-    )
+fn mermaid_drawing(code: &str, theme: &str) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| mermaid::drawing(code, theme), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn heading_slug(text: &str) -> String {

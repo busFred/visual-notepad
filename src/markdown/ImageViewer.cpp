@@ -84,6 +84,7 @@ void ImageViewer::showIndex(int index)
     m_index = index;
     const Entry &entry = m_pictures[index];
     m_image = entry.image;
+    m_draw = entry.draw;
     setWindowTitle(count() > 1 ? tr("%1 (%2 of %3)").arg(entry.title).arg(index + 1).arg(count()) : entry.title);
     if (m_back) {
         m_back->setEnabled(index > 0);
@@ -212,8 +213,13 @@ void ImageViewer::paintEvent(QPaintEvent *)
     const QRect content = contentRect();
     painter.setClipRect(content);
     painter.fillRect(content, palette().color(QPalette::Base));
+    const QRectF shown(m_offset, QSizeF(m_image.width() * m_scale, m_image.height() * m_scale));
+    if (m_draw) {
+        m_draw(painter, shown);
+        return;
+    }
     painter.setRenderHint(QPainter::SmoothPixmapTransform, m_scale * devicePixelRatioF() < 4);
-    painter.drawImage(QRectF(m_offset, QSizeF(m_image.width() * m_scale, m_image.height() * m_scale)), m_image);
+    painter.drawImage(shown, m_image);
 }
 
 void ImageViewer::wheelEvent(QWheelEvent *event)

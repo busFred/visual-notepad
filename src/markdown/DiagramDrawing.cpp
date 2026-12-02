@@ -1,0 +1,272 @@
+#include "DiagramDrawing.h"
+
+#include "vn_core_bridge/lib.h"
+
+#include <QBuffer>
+#include <QImageReader>
+#include <QLinearGradient>
+#include <QPaintEngine>
+#include <QRadialGradient>
+
+#include <cmath>
+
+namespace vn {
+
+namespace {
+
+// Pictures carried in a diagram are small icons (the C4 person is 48 x 48);
+// one that says it is bigger is not decoded.
+constexpr int maxPictureSide = 4096;
+
+QTransform toQt(const std::array<float, 6> &m)
+{
+    // SVG's matrix(a b c d e f): x' = a x + c y + e, y' = b x + d y + f.
+    return QTransform(m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+// A rotation, a uniform scale and a move only: a stroke drawn after it is a
+// stroke of the scaled width along the moved path.
+bool keepsShape(const QTransform &t, qreal *scale)
+{
+    if (t.type() > QTransform::TxRotate)
+        return false;
+    const qreal sx = std::hypot(t.m11(), t.m12());
+    const qreal sy = std::hypot(t.m21(), t.m22());
+    if (!(sx > 0) || std::abs(sx - sy) > 1e-4 * sx || std::abs(t.m11() * t.m21() + t.m12() * t.m22()) > 1e-4 * sx * sx)
+        return false;
+    *scale = sx;
+    return true;
+}
+
+QPainter::CompositionMode compositionMode(quint8 blend)
+{
+    // As core's DiagramShape::blend; Qt has no hue, saturation, color or
+    // luminosity: those draw normally.
+    static constexpr QPainter::CompositionMode modes[] = {
+        QPainter::CompositionMode_SourceOver, QPainter::CompositionMode_Multiply,
+        QPainter::CompositionMode_Screen,     QPainter::CompositionMode_Overlay,
+        QPainter::CompositionMode_Darken,     QPainter::CompositionMode_Lighten,
+        QPainter::CompositionMode_ColorDodge, QPainter::CompositionMode_ColorBurn,
+        QPainter::CompositionMode_HardLight,  QPainter::CompositionMode_SoftLight,
+        QPainter::CompositionMode_Difference, QPainter::CompositionMode_Exclusion,
+    };
+    return blend < std::size(modes) ? modes[blend] : QPainter::CompositionMode_SourceOver;
+}
+
+QBrush gradientBrush(const core::DiagramGradient &g)
+{
+    const auto &v = g.geometry;
+    QGradient gradient;
+    if (g.radial)
+        gradient = QRadialGradient(QPointF(v[0], v[1]), v[2], QPointF(v[3], v[4]), v[5]);
+    else
+        gradient = QLinearGradient(v[0], v[1], v[2], v[3]);
+    gradient.setSpread(g.spread == 1 ? QGradient::ReflectSpread
+                       : g.spread == 2 ? QGradient::RepeatSpread
+                                       : QGradient::PadSpread);
+    QGradientStops stops;
+    for (size_t i = 0; i < g.offsets.size() && i < g.colors.size(); ++i)
+        stops.append({qBound(0.0, qreal(g.offsets[i]), 1.0), QColor::fromRgba(g.colors[i])});
+    gradient.setStops(stops);
+    QBrush brush(gradient);
+    brush.setTransform(toQt(g.transform));
+    return brush;
+}
+
+QImage decodePicture(const rust::Vec<uint8_t> &data)
+{
+    QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(data.data()), qsizetype(data.size()));
+    QBuffer buffer(&bytes);
+    QImageReader reader(&buffer);
+    const QSize size = reader.size();
+    if (!size.isValid() || size.width() > maxPictureSide || size.height() > maxPictureSide)
+        return {};
+    QImage image = reader.read();
+    image.detach(); // Owns its pixels, not the bytes'.
+    return image;
+}
+
+} // namespace
+
+std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDrawing &d)
+{
+    auto result = std::make_shared<DiagramDrawing>();
+    DiagramDrawing &out = *result;
+    out.m_size = QSizeF(d.width, d.height);
+    std::vector<QImage> pictures;
+    for (const core::DiagramPicture &picture : d.pictures)
+        pictures.push_back(decodePicture(picture.data));
+    out.m_shapes.reserve(d.shapes.size());
+    size_t verb = 0;
+    size_t point = 0;
+    for (const core::DiagramShape &s : d.shapes) {
+        Shape shape;
+        // The outline (bounds checked, though core makes them right).
+        const size_t verbsEnd = qMin<size_t>(s.verbs_end, d.verbs.size());
+        const size_t pointsEnd = qMin<size_t>(s.points_end, d.points.size());
+        const auto take = [&](int floats) {
+            if (point + floats > pointsEnd)
+                return false;
+            point += floats;
+            return true;
+        };
+        const auto at = [&](size_t i) { return QPointF(d.points[i], d.points[i + 1]); };
+        for (; verb < verbsEnd; ++verb) {
+            const size_t p = point;
+            switch (d.verbs[verb]) {
+            case 0:
+                if (take(2))
+                    shape.path.moveTo(at(p));
+                break;
+            case 1:
+                if (take(2))
+                    shape.path.lineTo(at(p));
+                break;
+            case 2:
+                if (take(4))
+                    shape.path.quadTo(at(p), at(p + 2));
+                break;
+            case 3:
+                if (take(6))
+                    shape.path.cubicTo(at(p), at(p + 2), at(p + 4));
+                break;
+            default:
+                shape.path.closeSubpath();
+            }
+        }
+        verb = qMax(verb, size_t(s.verbs_end));
+        point = qMax(point, size_t(s.points_end));
+
+        const QTransform transform = toQt(s.transform);
+        shape.opacity = s.opacity;
+        shape.mode = compositionMode(s.blend);
+        QBrush paint = s.gradient >= 0 && size_t(s.gradient) < d.gradients.size()
+                           ? gradientBrush(d.gradients[size_t(s.gradient)])
+                           : QBrush(QColor::fromRgba(s.color));
+        qreal scale = 1;
+        switch (s.kind) {
+        case 0: // Fill: an outline moved into place is the same fill.
+            shape.kind = Shape::Kind::Fill;
+            shape.path.setFillRule(s.even_odd ? Qt::OddEvenFill : Qt::WindingFill);
+            shape.path = transform.map(shape.path);
+            if (paint.style() != Qt::SolidPattern)
+                paint.setTransform(paint.transform() * transform);
+            shape.brush = paint;
+            break;
+        case 1: { // Stroke.
+            shape.kind = Shape::Kind::Stroke;
+            if (!(s.width > 0))
+                continue;
+            if (keepsShape(transform, &scale)) {
+                shape.path = transform.map(shape.path);
+                if (paint.style() != Qt::SolidPattern)
+                    paint.setTransform(paint.transform() * transform);
+            } else {
+                shape.transformed = true;
+                shape.transform = transform;
+            }
+            const Qt::PenCapStyle caps[] = {Qt::FlatCap, Qt::RoundCap, Qt::SquareCap};
+            const Qt::PenJoinStyle joins[] = {Qt::MiterJoin, Qt::RoundJoin, Qt::BevelJoin};
+            QPen pen(paint, s.width * scale, Qt::SolidLine, caps[qMin<int>(s.cap, 2)], joins[qMin<int>(s.join, 2)]);
+            // SVG's limit is on the miter's length over the stroke's width,
+            // Qt's on how far it reaches from the join point: half (SVG's
+            // default 4 is Qt's 2).
+            pen.setMiterLimit(s.miter_limit / 2);
+            if (!s.dashes.empty()) {
+                // Qt's dashes are in pen widths, and come in pairs.
+                QList<qreal> dashes;
+                qreal total = 0;
+                for (int twice = 0; twice < (s.dashes.size() % 2 ? 2 : 1); ++twice) {
+                    for (float dash : s.dashes) {
+                        dashes.append(qMax<qreal>(0, dash) / s.width);
+                        total += qMax<qreal>(0, dash);
+                    }
+                }
+                if (total > 0) {
+                    pen.setDashPattern(dashes);
+                    pen.setDashOffset(s.dash_offset / s.width);
+                }
+            }
+            shape.pen = pen;
+            break;
+        }
+        default: // Picture.
+            shape.kind = Shape::Kind::Picture;
+            if (s.picture < 0 || size_t(s.picture) >= pictures.size() || pictures[size_t(s.picture)].isNull())
+                continue;
+            shape.picture = pictures[size_t(s.picture)];
+            shape.pictureSize = QSizeF(d.pictures[size_t(s.picture)].width, d.pictures[size_t(s.picture)].height);
+            shape.transformed = true;
+            shape.transform = transform;
+            out.m_bytes += shape.picture.sizeInBytes();
+            break;
+        }
+        out.m_bytes += qsizetype(sizeof(Shape)) + shape.path.elementCount() * qsizetype(sizeof(QPainterPath::Element));
+        out.m_shapes.push_back(std::move(shape));
+    }
+    return result;
+}
+
+void DiagramDrawing::draw(QPainter &painter, const QRectF &target) const
+{
+    if (m_size.isEmpty() || target.isEmpty())
+        return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.translate(target.topLeft());
+    painter.scale(target.width() / m_size.width(), target.height() / m_size.height());
+    const QTransform base = painter.transform();
+    const qreal opacity = painter.opacity();
+    // Printing to PDF has no blend modes: those shapes draw normally there.
+    const bool blends = painter.paintEngine() && painter.paintEngine()->hasFeature(QPaintEngine::BlendModes);
+    bool moved = false;
+    for (const Shape &shape : m_shapes) {
+        if (shape.transformed) {
+            painter.setTransform(shape.transform * base);
+            moved = true;
+        } else if (moved) {
+            painter.setTransform(base);
+            moved = false;
+        }
+        painter.setOpacity(opacity * shape.opacity);
+        if (blends)
+            painter.setCompositionMode(shape.mode);
+        switch (shape.kind) {
+        case Shape::Kind::Fill:
+            painter.fillPath(shape.path, shape.brush);
+            break;
+        case Shape::Kind::Stroke:
+            painter.strokePath(shape.path, shape.pen);
+            break;
+        case Shape::Kind::Picture:
+            painter.drawImage(QRectF(QPointF(0, 0), shape.pictureSize), shape.picture);
+            break;
+        }
+    }
+    painter.restore();
+}
+
+QImage DiagramDrawing::toImage(qreal scale, qreal devicePixelRatio) const
+{
+    const QSizeF size = m_size * scale;
+    const QSize pixels(qMax(1, qCeil(size.width() * devicePixelRatio)), qMax(1, qCeil(size.height() * devicePixelRatio)));
+    QImage image(pixels, QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull())
+        return {};
+    image.fill(Qt::transparent);
+    image.setDevicePixelRatio(devicePixelRatio);
+    QPainter painter(&image);
+    draw(painter, QRectF(QPointF(0, 0), size));
+    painter.end();
+    return image;
+}
+
+std::function<void(QPainter &, const QRectF &)> drawInto(std::shared_ptr<const DiagramDrawing> drawing)
+{
+    if (!drawing)
+        return {};
+    return [drawing](QPainter &painter, const QRectF &rect) { drawing->draw(painter, rect); };
+}
+
+} // namespace vn
