@@ -435,6 +435,7 @@ private Q_SLOTS:
     void inverseMapping();
     void picturesInTextMapToTheirSource();
     void hiddenMarkupIsNotTakenForAPicture();
+    void unclosedMarkupDoesNotSlowTheMapping();
     void pointingPastInlineMath_data();
     void pointingPastInlineMath();
     void backspaceAfterInlineMath();
@@ -1568,6 +1569,30 @@ void TestVisualView::hiddenMarkupIsNotTakenForAPicture()
     const QString typed = QStringLiteral("a") + object + QStringLiteral("b c");
     QCOMPARE(caretSourceOffset(typed, typed, 2), 2);
     QCOMPARE(renderedOffsetFor(typed, typed, int(typed.size())), int(typed.size()));
+}
+
+// Hidden text full of openers that never close (each one a scan to the end
+// of the paragraph) keeps the mapping fast: the scans share a budget.
+void TestVisualView::unclosedMarkupDoesNotSlowTheMapping()
+{
+    const QChar object = QChar::ObjectReplacementCharacter;
+    QString hidden;
+    for (int i = 0; i < 4000; ++i)
+        hidden += QStringLiteral("![");
+    const QString source = QStringLiteral("a <!-- ") + hidden + QStringLiteral(" --> $x$ end");
+    const QString rendered = QStringLiteral("a ") + object + QStringLiteral(" end");
+    QElapsedTimer timer;
+    timer.start();
+    for (int k = 0; k <= rendered.size(); ++k)
+        caretSourceOffset(rendered, source, k);
+    QVERIFY2(timer.elapsed() < 200, qPrintable(QString::number(timer.elapsed())));
+    // Ordinary text is not affected by the budget: a long one still maps.
+    QString words;
+    for (int i = 0; i < 2000; ++i)
+        words += QStringLiteral("word ");
+    const QString longSource = words + QStringLiteral("$x$ after");
+    const QString longRendered = words + object + QStringLiteral(" after");
+    QCOMPARE(caretSourceOffset(longRendered, longSource, int(words.size()) + 1), int(longSource.indexOf(QLatin1String(" after"))));
 }
 
 void TestVisualView::pointingPastInlineMath_data()

@@ -159,6 +159,35 @@ bool asciiSpace(QChar c)
     return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f' || c == u'\v';
 }
 
+// The scans for a picture's end share a budget per walk of the text (some
+// 64 steps a source character): hidden text full of openers that never
+// close would otherwise scan to the end of the paragraph from each of them.
+// Spent, a picture is not found (the walk maps on as before pictures were
+// matched); ordinary text never comes near it.
+thread_local qsizetype scanBudget = 0;
+
+class ScanBudget
+{
+public:
+    explicit ScanBudget(const QString &source)
+        : m_saved(scanBudget)
+    {
+        scanBudget = 64 * source.size() + 4096;
+    }
+    ~ScanBudget() { scanBudget = m_saved; }
+    ScanBudget(const ScanBudget &) = delete;
+    ScanBudget &operator=(const ScanBudget &) = delete;
+
+private:
+    qsizetype m_saved;
+};
+
+// Takes one step from the budget; false when it is spent.
+bool scanStep()
+{
+    return --scanBudget >= 0;
+}
+
 // After the bracketed run that opens at source[at] ('[' or '('), nested
 // pairs and escapes skipped, or -1 when it does not close. In parentheses
 // (a link's destination and title) a <...> destination and a quoted title
@@ -170,6 +199,8 @@ int closingAfter(const QString &source, int at)
     int depth = 0;
     QChar quote;
     for (int i = at; i < source.size(); ++i) {
+        if (!scanStep())
+            return -1;
         const QChar c = source.at(i);
         if (escapedAt(source, i))
             continue;
@@ -195,6 +226,8 @@ int tagEnd(const QString &source, int at)
 {
     QChar quote;
     for (int i = at + 1; i < source.size(); ++i) {
+        if (!scanStep())
+            return -1;
         const QChar c = source.at(i);
         if (!quote.isNull()) {
             if (c == quote)
@@ -221,11 +254,14 @@ int objectEnd(const QString &source, int at)
         const bool display = at + 1 < source.size() && source.at(at + 1) == u'$';
         if (display) {
             const int close = int(source.indexOf(QLatin1String("$$"), at + 2));
-            return close < 0 ? -1 : close + 2;
+            scanBudget -= (close < 0 ? source.size() : close) - at;
+            return close < 0 || scanBudget < 0 ? -1 : close + 2;
         }
         if (at + 1 >= source.size() || asciiSpace(source.at(at + 1)))
             return -1;
         for (int i = at + 1; i < source.size(); ++i) {
+            if (!scanStep())
+                return -1;
             if (source.at(i) == u'$' && source.at(i - 1) != u'\\')
                 return i + 1;
         }
@@ -281,6 +317,7 @@ int skipHidden(QChar c, const QString &source, int at)
 // (as sourceOffsetFor matches them), or {-1, -1}.
 std::pair<int, int> spanOf(const QString &rendered, const QString &source, int index)
 {
+    const ScanBudget budget(source);
     int r = 0;
     for (int s = 0; s < source.size() && r <= index; ++s) {
         const int end = matchEnd(rendered.at(r), source, s);
@@ -753,6 +790,7 @@ int caretSourceOffset(const QString &rendered, const QString &source, int k)
 
 int sourceOffsetFor(const QString &renderedPrefix, const QString &source)
 {
+    const ScanBudget budget(source);
     int r = 0;
     for (int s = 0; s < source.size(); ++s) {
         if (r >= renderedPrefix.size())
@@ -770,6 +808,7 @@ int sourceOffsetFor(const QString &renderedPrefix, const QString &source)
 
 int renderedOffsetFor(const QString &rendered, const QString &source, int sourceOffset)
 {
+    const ScanBudget budget(source);
     int r = 0;
     const int end = qMin(sourceOffset, int(source.size()));
     for (int s = 0; s < end && r < rendered.size(); ++s) {
@@ -4561,6 +4600,7 @@ bool isDelimiter(QChar c)
 // from source; *at is where the first of them was.
 QString removeRendered(const QString &rendered, const QString &source, int from, int to, int *at)
 {
+    const ScanBudget budget(source);
     std::vector<bool> removed(source.size(), false);
     int r = 0;
     for (int s = 0; s < source.size() && r < to; ++s) {
