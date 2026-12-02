@@ -3,6 +3,7 @@
 #include "Commands.h"
 #include "CustomizeColorsDialog.h"
 #include "Encodings.h"
+#include "PrefWidgets.h"
 #include "Settings.h"
 #include "Theme.h"
 #include "TouchScrollArea.h"
@@ -40,6 +41,13 @@
 
 namespace vn {
 
+using pref::assignMnemonics;
+using pref::repolish;
+using pref::rowIndent;
+using pref::smallButton;
+using pref::Switch;
+using pref::textButton;
+
 struct PreferencesDialog::ComboItem
 {
     QString text;
@@ -49,82 +57,6 @@ struct PreferencesDialog::ComboItem
 namespace {
 
 QPointer<PreferencesDialog> s_instance;
-
-// Gives every row label on `page` an Alt+letter that moves focus to its
-// control, unique on the page (only the visible page's shortcuts are live).
-// Prefers the first letter of a word, then any letter.
-void assignMnemonics(QWidget *page, QSet<QChar> used)
-{
-    for (QLabel *label : page->findChildren<QLabel *>()) {
-        const QString text = label->text();
-        if (!label->buddy() || text.contains(QLatin1Char('&')) || Qt::mightBeRichText(text))
-            continue;
-        const auto usable = [&](int i) {
-            const QChar c = text[i].toLower();
-            return c.isLetterOrNumber() && c.unicode() < 128 && !used.contains(c);
-        };
-        int at = -1;
-        for (int i = 0; i < text.size() && at < 0; ++i) {
-            if ((i == 0 || text[i - 1].isSpace()) && usable(i))
-                at = i;
-        }
-        for (int i = 0; i < text.size() && at < 0; ++i) {
-            if (usable(i))
-                at = i;
-        }
-        if (at < 0)
-            continue;
-        used.insert(text[at].toLower());
-        label->setText(QString(text).insert(at, QLatin1Char('&')));
-    }
-}
-
-constexpr int rowIndent = 28;
-
-void repolish(QWidget *w)
-{
-    w->style()->unpolish(w);
-    w->style()->polish(w);
-    w->update();
-}
-
-// Toggle switch. Space (or a click) flips it.
-class Switch : public QAbstractButton
-{
-public:
-    explicit Switch(QWidget *parent = nullptr)
-        : QAbstractButton(parent)
-    {
-        setCheckable(true);
-        setFocusPolicy(Qt::StrongFocus);
-        setCursor(Qt::PointingHandCursor);
-        setFixedSize(40, 22);
-    }
-
-    QSize sizeHint() const override { return {40, 22}; }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        p.setBrush(isChecked() ? theme::color(theme::Role::switchOn) : theme::color(theme::Role::divider));
-        p.drawRoundedRect(QRectF(0, 0, 40, 22), 11, 11);
-
-        const qreal x = isChecked() ? 20 : 2;
-        p.setBrush(QColor(0, 0, 0, 50));
-        p.drawEllipse(QRectF(x, 3, 18, 18));
-        p.setBrush(Qt::white);
-        p.drawEllipse(QRectF(x, 2, 18, 18));
-
-        if (hasFocus()) {
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(theme::color(theme::Role::accent), 1));
-            p.drawRoundedRect(QRectF(0.5, 0.5, 39, 21), 10.5, 10.5);
-        }
-    }
-};
 
 // A read-only input that acts like a button.
 class ClickableLineEdit : public QLineEdit
@@ -298,26 +230,6 @@ void removeConflictingShortcuts(const QString &id)
         Settings::instance().setShortcutOverride(it.key(), it.value());
 }
 
-QToolButton *smallButton(const QString &text, const QString &name, QWidget *parent = nullptr)
-{
-    auto *button = new QToolButton(parent);
-    button->setObjectName(name);
-    button->setText(text);
-    button->setCursor(Qt::PointingHandCursor);
-    button->setFixedSize(26, 26);
-    button->setProperty("prefSmall", true);
-    return button;
-}
-
-QPushButton *textButton(const QString &text, const QString &name, QWidget *parent = nullptr)
-{
-    auto *button = new QPushButton(text, parent);
-    button->setObjectName(name);
-    button->setCursor(Qt::PointingHandCursor);
-    button->setFocusPolicy(Qt::StrongFocus);
-    return button;
-}
-
 QStringList registryCategories()
 {
     QStringList categories;
@@ -479,26 +391,12 @@ void PreferencesDialog::addHeading(const QString &text)
     if (!m_firstHeading)
         m_page->addSpacing(10);
     m_firstHeading = false;
-    auto *label = new QLabel(text);
-    label->setObjectName(QStringLiteral("PrefHeading"));
-    m_page->addWidget(label);
+    m_page->addWidget(pref::heading(text));
 }
 
 QWidget *PreferencesDialog::addRow(const QString &label, QWidget *control)
 {
-    auto *row = new QWidget;
-    row->setObjectName(QStringLiteral("PrefRow"));
-    row->setMinimumHeight(30);
-    auto *layout = new QHBoxLayout(row);
-    layout->setContentsMargins(rowIndent, 0, 0, 0);
-    layout->setSpacing(12);
-    auto *text = new QLabel(label);
-    text->setWordWrap(true);
-    layout->addWidget(text, 1);
-    if (control) {
-        layout->addWidget(control, 0, Qt::AlignRight | Qt::AlignVCenter);
-        text->setBuddy(control);
-    }
+    QWidget *row = pref::row(label, control);
     m_page->addWidget(row);
     return row;
 }
@@ -604,11 +502,8 @@ void PreferencesDialog::addSwitch(const QString &label, const char *settingKey)
 
 void PreferencesDialog::addCombo(const QString &label, const char *settingKey, const QList<ComboItem> &items)
 {
-    auto *combo = new QComboBox;
-    touch::enableKineticScrolling(combo->view());
+    auto *combo = pref::comboBox(140);
     combo->setObjectName(QString::fromLatin1(settingKey));
-    combo->setMinimumWidth(140);
-    combo->setFixedHeight(26);
     for (const ComboItem &item : items)
         combo->addItem(item.text, item.value);
     addReset(addRow(label, combo), combo, settingKey);

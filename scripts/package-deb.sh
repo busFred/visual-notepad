@@ -47,10 +47,11 @@ install -m 755 "$build/visnotepad" "$opt/bin/visnotepad"
 cp -r "$build/microtex" "$opt/share/visnotepad/microtex"
 
 # Qt plugins the app needs: X11 and Wayland, the XDG portal (native file
-# dialogs), input methods, images, icons, TLS (https pictures in Markdown).
+# dialogs), input methods, images, icons, TLS (https pictures in Markdown),
+# printing (printsupport: the CUPS plugin, which brings libcups).
 qtplugins="$env_prefix/lib/qt6/plugins"
 for dir in platforms platformthemes platforminputcontexts imageformats iconengines tls xcbglintegrations \
-    wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client; do
+    wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client printsupport; do
     [ -d "$qtplugins/$dir" ] || continue
     mkdir -p "$opt/plugins/$dir"
     cp "$qtplugins/$dir"/*.so "$opt/plugins/$dir/"
@@ -103,12 +104,23 @@ for lib in "$opt"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$lib"; done
 find "$opt/plugins" -name '*.so' -exec patchelf --set-rpath '$ORIGIN/../../lib' {} \;
 
 # The bundled fontconfig, xkbcommon and libX11 look for their data under the
-# conda prefix; point them at the system's.
+# conda prefix; point them at the system's. So does the bundled libcups, for
+# its settings (client.conf, lpoptions) and the scheduler's socket. With no
+# client.conf naming a server it would try localhost:631, which a cupsd
+# started on demand by systemd (cups.socket) does not listen on until it
+# runs; the socket works either way (CUPS_SERVER, cups/usersys.c).
 cat >"$stage/usr/bin/visnotepad" <<'EOF'
 #!/bin/sh
 [ -z "${FONTCONFIG_FILE:-}" ] && [ -f /etc/fonts/fonts.conf ] && export FONTCONFIG_FILE=/etc/fonts/fonts.conf
 [ -z "${XKB_CONFIG_ROOT:-}" ] && [ -d /usr/share/X11/xkb ] && export XKB_CONFIG_ROOT=/usr/share/X11/xkb
 [ -z "${XLOCALEDIR:-}" ] && [ -d /usr/share/X11/locale ] && export XLOCALEDIR=/usr/share/X11/locale
+[ -z "${CUPS_SERVERROOT:-}" ] && [ -d /etc/cups ] && export CUPS_SERVERROOT=/etc/cups
+[ -z "${CUPS_DATADIR:-}" ] && [ -d /usr/share/cups ] && export CUPS_DATADIR=/usr/share/cups
+if [ -z "${CUPS_SERVER:-}" ] && [ ! -f "${HOME:-/nonexistent}/.cups/client.conf" ] && [ ! -f /etc/cups/client.conf ]; then
+    for sock in /run/cups/cups.sock /var/run/cups/cups.sock; do
+        [ -S "$sock" ] && { export CUPS_SERVER="$sock"; break; }
+    done
+fi
 exec /opt/visnotepad/bin/visnotepad "$@"
 EOF
 chmod 755 "$stage/usr/bin/visnotepad"

@@ -81,6 +81,14 @@ inline constexpr char zoom[] = "view/zoom"; // percent
 inline constexpr char theme[] = "view/theme"; // "modern" | "standard" | "classic"
 inline constexpr char lastTabClosed[] = "view/lastTabClosed"; // "keep" | "close"
 inline constexpr char externalFilesWindow[] = "view/externalFilesWindow"; // "active" | "new"
+// Print window: the last choices, for every file (not per file).
+inline constexpr char printHeader[] = "print/header"; // "none" | "fileName" | "fileNameAndDate" | "filePath" | "date" | "documentTitle"
+inline constexpr char printFooter[] = "print/footer"; // "none" | "pageNumber" | "pageOfTotal" | "fileNameAndPage"
+inline constexpr char printLineNumbers[] = "print/lineNumbers";
+inline constexpr char printWrap[] = "print/wrap";
+inline constexpr char printFontSize[] = "print/fontSize"; // points
+inline constexpr char printMargins[] = "print/margins"; // "normal" | "narrow" | "wide"
+inline constexpr char printOrientation[] = "print/orientation"; // "portrait" | "landscape"
 // Not a preference: announced through changed() when the list changes.
 inline constexpr char recentFiles[] = "state/recentFiles";
 // Shortcut overrides live under "shortcuts/<command id>".

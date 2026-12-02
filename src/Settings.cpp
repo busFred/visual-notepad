@@ -73,6 +73,13 @@ const QHash<QString, QVariant> &defaults()
         {key::theme, QStringLiteral("modern")},
         {key::lastTabClosed, QStringLiteral("keep")},
         {key::externalFilesWindow, QStringLiteral("active")},
+        {key::printHeader, QStringLiteral("fileNameAndDate")},
+        {key::printFooter, QStringLiteral("pageOfTotal")},
+        {key::printLineNumbers, true},
+        {key::printWrap, true},
+        {key::printFontSize, 10},
+        {key::printMargins, QStringLiteral("normal")},
+        {key::printOrientation, QStringLiteral("portrait")},
     };
     return values;
 }

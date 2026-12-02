@@ -216,6 +216,8 @@ private:
     void openWithDialog();
     bool save(DocumentTab *tab);
     bool saveAs(DocumentTab *tab);
+    // Opens the Print window for the tab (a snapshot of its text).
+    void print(DocumentTab *tab);
     SaveConflictChoice askSaveConflict(DocumentTab *tab);
     // Asks and acts; true when nothing is left unsaved.
     bool resolveSaveConflict(DocumentTab *tab);

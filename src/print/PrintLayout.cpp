@@ -1,0 +1,551 @@
+#include "print/PrintLayout.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFontMetricsF>
+#include <QImage>
+#include <QPainter>
+#include <QPrinter>
+#include <QPrinterInfo>
+#include <QTextLayout>
+
+#include <algorithm>
+#include <cmath>
+
+namespace vn::print {
+
+namespace {
+
+// Text is drawn with fonts sized in pixels, in a painter scaled to
+// twentieths of a point ("twips"): a pixel size does not depend on the
+// device's resolution (a point size would be re-resolved by QPainter for
+// each device), and at 20 units per point the whole-pixel sizes still give
+// every half point. Hinting is off so advances are the font's own, not
+// rounded for one resolution.
+constexpr qreal twips = 20;
+
+QString tr(const char *text)
+{
+    return QCoreApplication::translate("Print", text);
+}
+
+QFont sized(QFont font, qreal points)
+{
+    font.setPixelSize(qMax(1, qRound(points * twips)));
+    font.setHintingPreference(QFont::PreferNoHinting);
+    return font;
+}
+
+// Paper colours: the page is printed in black on white whatever the theme.
+const QColor textColor(0x1f, 0x1f, 0x1f);
+const QColor lineNumberColor(0x99, 0x99, 0x99);
+const QColor headerColor(0x5f, 0x5f, 0x5f);
+const QColor ruleColor(0xd0, 0xd0, 0xd0);
+constexpr qreal headerPoints = 8;
+constexpr qreal ruleGap = 8;    // Rule above the content, points
+constexpr qreal headerGap = 3;  // Header text above the rule
+constexpr qreal footerGap = 10; // Footer text below the content
+
+QString expandTabs(const QString &line, int tabSize)
+{
+    if (!line.contains(u'\t'))
+        return line;
+    tabSize = qMax(1, tabSize);
+    QString result;
+    result.reserve(line.size() + 4 * tabSize);
+    for (const QChar c : line) {
+        if (c == u'\t')
+            result.append(QString(tabSize - result.size() % tabSize, u' '));
+        else
+            result.append(c);
+    }
+    return result;
+}
+
+bool isPlainAscii(const QString &s)
+{
+    for (const QChar c : s) {
+        if (c.unicode() < 0x20 || c.unicode() > 0x7e)
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
+QString headerId(Header header)
+{
+    switch (header) {
+    case Header::None: return QStringLiteral("none");
+    case Header::FileName: return QStringLiteral("fileName");
+    case Header::FileNameAndDate: return QStringLiteral("fileNameAndDate");
+    case Header::FilePath: return QStringLiteral("filePath");
+    case Header::Date: return QStringLiteral("date");
+    case Header::DocumentTitle: return QStringLiteral("documentTitle");
+    }
+    return {};
+}
+
+Header headerFromId(const QString &id)
+{
+    for (Header h : {Header::None, Header::FileName, Header::FileNameAndDate, Header::FilePath, Header::Date,
+                     Header::DocumentTitle}) {
+        if (headerId(h) == id)
+            return h;
+    }
+    return Header::FileNameAndDate;
+}
+
+QString footerId(Footer footer)
+{
+    switch (footer) {
+    case Footer::None: return QStringLiteral("none");
+    case Footer::PageNumber: return QStringLiteral("pageNumber");
+    case Footer::PageOfTotal: return QStringLiteral("pageOfTotal");
+    case Footer::FileNameAndPage: return QStringLiteral("fileNameAndPage");
+    }
+    return {};
+}
+
+Footer footerFromId(const QString &id)
+{
+    for (Footer f : {Footer::None, Footer::PageNumber, Footer::PageOfTotal, Footer::FileNameAndPage}) {
+        if (footerId(f) == id)
+            return f;
+    }
+    return Footer::PageOfTotal;
+}
+
+QString marginsId(Margins margins)
+{
+    switch (margins) {
+    case Margins::Normal: return QStringLiteral("normal");
+    case Margins::Narrow: return QStringLiteral("narrow");
+    case Margins::Wide: return QStringLiteral("wide");
+    }
+    return {};
+}
+
+Margins marginsFromId(const QString &id)
+{
+    for (Margins m : {Margins::Normal, Margins::Narrow, Margins::Wide}) {
+        if (marginsId(m) == id)
+            return m;
+    }
+    return Margins::Normal;
+}
+
+// PageSetup -----------------------------------------------------------------
+
+QSizeF PageSetup::paperSize() const
+{
+    const QSizeF size = paper.size(QPageSize::Point);
+    return orientation == QPageLayout::Landscape ? size.transposed() : size;
+}
+
+QMarginsF PageSetup::margin() const
+{
+    switch (margins) {
+    case Margins::Narrow: return {36, 36, 36, 36};
+    case Margins::Wide: return {144, 72, 144, 72};
+    case Margins::Normal: break;
+    }
+    return {72, 72, 72, 72};
+}
+
+QRectF PageSetup::contentRect() const
+{
+    return QRectF(QPointF(0, 0), paperSize()).marginsRemoved(margin());
+}
+
+HeaderText headerText(Header header, const DocumentInfo &info)
+{
+    const QString date = info.date.isValid() ? info.date.toString(Qt::ISODate) : QString();
+    const QString path = info.path.isEmpty() ? info.name : QDir::toNativeSeparators(info.path);
+    switch (header) {
+    case Header::None: return {};
+    case Header::FileName: return {info.name, {}};
+    case Header::FileNameAndDate: return {info.name, date};
+    case Header::FilePath: return {path, {}};
+    case Header::Date: return {{}, date};
+    case Header::DocumentTitle: return {info.title.isEmpty() ? info.name : info.title, {}};
+    }
+    return {};
+}
+
+QString footerText(Footer footer, const DocumentInfo &info, int page, int pageCount)
+{
+    switch (footer) {
+    case Footer::None: return {};
+    case Footer::PageNumber: return tr("Page %1").arg(page);
+    case Footer::PageOfTotal: return tr("Page %1 of %2").arg(page).arg(pageCount);
+    case Footer::FileNameAndPage: return tr("%1 · Page %2").arg(info.name).arg(page);
+    }
+    return {};
+}
+
+// PlainTextSource -------------------------------------------------------------
+
+PlainTextSource::PlainTextSource(const QString &text, const Options &options)
+    : m_options(options)
+{
+    qsizetype start = 0;
+    while (true) {
+        const qsizetype end = text.indexOf(u'\n', start);
+        QString line = text.mid(start, (end < 0 ? text.size() : end) - start);
+        if (line.endsWith(u'\r'))
+            line.chop(1);
+        m_lineStarts.append(int(start));
+        m_raw.append(std::move(line));
+        if (end < 0)
+            break;
+        start = end + 1;
+    }
+    // The empty line after a final line break is not printed.
+    if (m_raw.size() > 1 && m_raw.constLast().isEmpty()) {
+        m_raw.removeLast();
+        m_lineStarts.removeLast();
+    }
+}
+
+QFont PlainTextSource::layoutFont() const
+{
+    return sized(m_options.font, m_options.pointSize);
+}
+
+qreal PlainTextSource::textLeft() const
+{
+    return m_gutter / twips;
+}
+
+qreal PlainTextSource::textWidth() const
+{
+    return m_textWidthTw / twips;
+}
+
+void PlainTextSource::paginate(const QSizeF &size)
+{
+    m_size = size;
+    const QFont font = layoutFont();
+    const QFontMetricsF metrics(font);
+    m_lineHeight = metrics.lineSpacing();
+    m_ascent = metrics.ascent();
+
+    // A monospaced font measures ASCII lines without shaping them.
+    const qreal advance = metrics.horizontalAdvance(u'0');
+    m_charAdvance = advance;
+    for (const QChar c : QStringLiteral(" iWm._@")) {
+        if (std::abs(metrics.horizontalAdvance(c) - advance) > 0.01) {
+            m_charAdvance = 0;
+            break;
+        }
+    }
+
+    m_gutter = 0;
+    if (m_options.lineNumbers) {
+        const int last = m_options.firstLineNumber + int(m_raw.size()) - 1;
+        m_gutter = metrics.horizontalAdvance(QString::number(qMax(1, last))) + 2 * advance;
+    }
+    m_textWidthTw = qMax(advance, size.width() * twips - m_gutter);
+    m_linesPerPage = qMax(1, int(std::floor(size.height() * twips / m_lineHeight + 1e-6)));
+
+    if (m_expandedTabSize != m_options.tabSize) {
+        m_lines.clear();
+        m_lines.reserve(m_raw.size());
+        for (const QString &line : std::as_const(m_raw))
+            m_lines.append(expandTabs(line, m_options.tabSize)); // Shared when it has no tab
+        m_expandedTabSize = m_options.tabSize;
+    }
+
+    m_visual.clear();
+    m_visual.reserve(m_lines.size());
+    m_firstVisual.resize(m_lines.size());
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    for (int i = 0; i < m_lines.size(); ++i) {
+        const QString &line = m_lines.at(i);
+        m_firstVisual[i] = int(m_visual.size());
+        const auto fits = [&] {
+            if (m_charAdvance > 0 && isPlainAscii(line))
+                return line.size() * m_charAdvance <= m_textWidthTw + 0.01;
+            return metrics.horizontalAdvance(line) <= m_textWidthTw + 0.01;
+        };
+        if (!m_options.wrap || line.isEmpty() || fits()) {
+            m_visual.append({i, 0, int(line.size()), true});
+            continue;
+        }
+        QTextLayout layout(line, font);
+        layout.setTextOption(option);
+        layout.setCacheEnabled(false);
+        layout.beginLayout();
+        bool first = true;
+        for (QTextLine textLine = layout.createLine(); textLine.isValid(); textLine = layout.createLine()) {
+            textLine.setLineWidth(m_textWidthTw);
+            m_visual.append({i, textLine.textStart(), textLine.textLength(), first});
+            first = false;
+        }
+        layout.endLayout();
+        if (first)
+            m_visual.append({i, 0, int(line.size()), true});
+    }
+}
+
+int PlainTextSource::pageCount() const
+{
+    return qMax(1, int((m_visual.size() + m_linesPerPage - 1) / m_linesPerPage));
+}
+
+void PlainTextSource::paintPage(QPainter &painter, int index) const
+{
+    const int from = index * m_linesPerPage;
+    const int to = qMin(int(m_visual.size()), from + m_linesPerPage);
+    if (from >= to)
+        return;
+    painter.save();
+    painter.scale(1 / twips, 1 / twips);
+    const QFont font = layoutFont();
+    painter.setFont(font);
+    const QFontMetricsF metrics(font);
+    const qreal numberRight = m_gutter - 2 * metrics.horizontalAdvance(u'0');
+
+    if (m_options.lineNumbers) {
+        painter.setPen(lineNumberColor);
+        for (int k = from; k < to; ++k) {
+            const VisualLine &v = m_visual.at(k);
+            if (!v.first)
+                continue;
+            const QString number = QString::number(m_options.firstLineNumber + v.line);
+            const qreal baseline = (k - from) * m_lineHeight + m_ascent;
+            painter.drawText(QPointF(numberRight - metrics.horizontalAdvance(number), baseline), number);
+        }
+    }
+
+    painter.setPen(textColor);
+    // Lines that do not wrap stop at the margin.
+    painter.setClipRect(QRectF(m_gutter, 0, m_textWidthTw, m_size.height() * twips), Qt::IntersectClip);
+    // Characters past the margin are not drawn at all (a minified file has
+    // lines of megabytes): even at a quarter of a digit's width each, no
+    // more than this many can show.
+    const int maxShown = int(m_textWidthTw / qMax(1.0, metrics.horizontalAdvance(u'0') / 4)) + 16;
+    for (int k = from; k < to; ++k) {
+        const VisualLine &v = m_visual.at(k);
+        const qreal baseline = (k - from) * m_lineHeight + m_ascent;
+        painter.drawText(QPointF(m_gutter, baseline),
+                         m_lines.at(v.line).mid(v.start, qMin(v.length, maxShown)));
+    }
+    painter.restore();
+}
+
+int PlainTextSource::pageAt(int position) const
+{
+    if (m_visual.isEmpty())
+        return 0;
+    const auto it = std::upper_bound(m_lineStarts.cbegin(), m_lineStarts.cend(), position);
+    const int line = qBound(0, int(it - m_lineStarts.cbegin()) - 1, int(m_lines.size()) - 1);
+    return qMin(pageCount() - 1, m_firstVisual.value(line) / m_linesPerPage);
+}
+
+QStringList PlainTextSource::pageText(int index) const
+{
+    QStringList result;
+    const int from = index * m_linesPerPage;
+    for (int k = from; k < qMin(int(m_visual.size()), from + m_linesPerPage); ++k) {
+        const VisualLine &v = m_visual.at(k);
+        result.append(m_lines.at(v.line).mid(v.start, v.length));
+    }
+    return result;
+}
+
+QList<int> PlainTextSource::pageLineNumbers(int index) const
+{
+    QList<int> result;
+    const int from = index * m_linesPerPage;
+    for (int k = from; k < qMin(int(m_visual.size()), from + m_linesPerPage); ++k) {
+        const VisualLine &v = m_visual.at(k);
+        result.append(v.first ? m_options.firstLineNumber + v.line : 0);
+    }
+    return result;
+}
+
+// Pages -------------------------------------------------------------------------
+
+void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
+               int index)
+{
+    const QRectF content = setup.contentRect();
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::TextAntialiasing);
+
+    // Header and footer, in twips like the text (see `twips`).
+    const HeaderText header = headerText(setup.header, info);
+    const QString footer = footerText(setup.footer, info, index + 1, source.pageCount());
+    if (!header.left.isEmpty() || !header.right.isEmpty() || !footer.isEmpty()) {
+        painter.save();
+        painter.scale(1 / twips, 1 / twips);
+        const QFont font = sized(QApplication::font(), headerPoints);
+        painter.setFont(font);
+        const QFontMetricsF metrics(font);
+        const qreal left = content.left() * twips;
+        const qreal width = content.width() * twips;
+        if (!header.left.isEmpty() || !header.right.isEmpty()) {
+            const qreal rule = (content.top() - ruleGap) * twips;
+            const qreal baseline = rule - headerGap * twips - metrics.descent();
+            painter.setPen(headerColor);
+            const qreal rightWidth = metrics.horizontalAdvance(header.right);
+            if (!header.right.isEmpty())
+                painter.drawText(QPointF(left + width - rightWidth, baseline), header.right);
+            if (!header.left.isEmpty()) {
+                const qreal room = width - (header.right.isEmpty() ? 0 : rightWidth + 2 * metrics.height());
+                painter.drawText(QPointF(left, baseline), metrics.elidedText(header.left, Qt::ElideMiddle, room));
+            }
+            painter.setPen(QPen(ruleColor, 0.5 * twips));
+            painter.drawLine(QPointF(left, rule), QPointF(left + width, rule));
+        }
+        if (!footer.isEmpty()) {
+            const QString shown = metrics.elidedText(footer, Qt::ElideMiddle, width);
+            const qreal baseline = (content.bottom() + footerGap) * twips + metrics.ascent();
+            painter.setPen(headerColor);
+            painter.drawText(QPointF(left + (width - metrics.horizontalAdvance(shown)) / 2, baseline), shown);
+        }
+        painter.restore();
+    }
+
+    painter.translate(content.topLeft());
+    painter.setClipRect(QRectF(QPointF(0, 0), content.size()), Qt::IntersectClip);
+    source.paintPage(painter, index);
+    painter.restore();
+}
+
+QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index, int width)
+{
+    const QSizeF paper = setup.paperSize();
+    const qreal scale = width / paper.width();
+    QImage image(qMax(1, width), qMax(1, qRound(paper.height() * scale)), QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.scale(scale, scale);
+    paintPage(painter, setup, info, source, index);
+    return image;
+}
+
+bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
+                const QList<int> &pages)
+{
+    // Our own margins: the coordinates start at the paper's corner.
+    printer.setFullPage(true);
+    QPainter painter;
+    if (!painter.begin(&printer))
+        return false;
+    const qreal scale = printer.resolution() / 72.0;
+    bool first = true;
+    for (const int index : pages) {
+        if (index < 0 || index >= source.pageCount())
+            continue;
+        if (!first && !printer.newPage()) {
+            painter.end();
+            return false;
+        }
+        first = false;
+        painter.save();
+        painter.scale(scale, scale);
+        paintPage(painter, setup, info, source, index);
+        painter.restore();
+    }
+    return painter.end();
+}
+
+QList<int> parsePageRanges(const QString &text, int pageCount, QString *error)
+{
+    const auto fail = [error](const QString &message) {
+        if (error)
+            *error = message;
+        return QList<int>();
+    };
+    const auto number = [](QString s, bool *ok) {
+        s = s.trimmed();
+        return s.toInt(ok);
+    };
+    QList<int> pages;
+    const QStringList parts = text.split(u',');
+    for (QString part : parts) {
+        part.replace(QChar(0x2013), u'-'); // En dash
+        part = part.trimmed();
+        if (part.isEmpty())
+            continue;
+        const QString bad = tr("“%1” is not a page or a range of pages, such as 1-3, 5.").arg(part);
+        int first = 0;
+        int last = 0;
+        bool ok = false;
+        if (const qsizetype dash = part.indexOf(u'-'); dash >= 0) {
+            first = number(part.left(dash), &ok);
+            if (!ok)
+                return fail(bad);
+            const QString rest = part.mid(dash + 1).trimmed();
+            if (rest.isEmpty()) {
+                last = pageCount;
+            } else {
+                last = number(rest, &ok);
+                if (!ok)
+                    return fail(bad);
+            }
+        } else {
+            first = last = number(part, &ok);
+            if (!ok)
+                return fail(bad);
+        }
+        if (first < 1 || last < 1 || first > pageCount || last > pageCount)
+            return fail(pageCount == 1 ? tr("This document has 1 page.")
+                                       : tr("This document has %1 pages.").arg(pageCount));
+        if (first > last)
+            return fail(tr("“%1” goes backwards: write the lower page first.").arg(part));
+        for (int page = first; page <= last; ++page)
+            pages.append(page - 1);
+    }
+    if (pages.isEmpty())
+        return fail(tr("Type the pages to print, such as 1-3, 5."));
+    std::sort(pages.begin(), pages.end());
+    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    if (error)
+        error->clear();
+    return pages;
+}
+
+QPageSize paperForLocale(const QLocale &locale)
+{
+    // CLDR common/supplemental/supplementalData.xml: <paperSize type="US-Letter"
+    // territories="BZ CA CL CO CR GT MX NI PA PH PR SV US VE"/>; A4 elsewhere.
+    switch (locale.territory()) {
+    case QLocale::Belize:
+    case QLocale::Canada:
+    case QLocale::Chile:
+    case QLocale::Colombia:
+    case QLocale::CostaRica:
+    case QLocale::Guatemala:
+    case QLocale::Mexico:
+    case QLocale::Nicaragua:
+    case QLocale::Panama:
+    case QLocale::Philippines:
+    case QLocale::PuertoRico:
+    case QLocale::ElSalvador:
+    case QLocale::UnitedStates:
+    case QLocale::Venezuela:
+        return QPageSize(QPageSize::Letter);
+    default:
+        return QPageSize(QPageSize::A4);
+    }
+}
+
+QPageSize defaultPaper()
+{
+    const QPrinterInfo printer = QPrinterInfo::defaultPrinter();
+    if (!printer.isNull()) {
+        const QPageSize size = printer.defaultPageSize();
+        if (size.isValid())
+            return size;
+    }
+    return paperForLocale(QLocale::system());
+}
+
+} // namespace vn::print

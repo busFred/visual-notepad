@@ -13,6 +13,7 @@
 #include "editor/TextView.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/VisualView.h"
+#include "print/PrintDialog.h"
 #include "vn_core_bridge/lib.h"
 
 #include <QAction>
@@ -591,6 +592,10 @@ void MainWindow::createActions()
         if (auto *tab = currentTab())
             saveAs(tab);
     });
+    makeAction(QStringLiteral("file.print"), [this] {
+        if (auto *tab = currentTab())
+            print(tab);
+    })->setEnabled(false);
     makeAction(QStringLiteral("file.closeTab"), [this] { closeTab(m_activeGroup, m_activeGroup->currentIndex()); });
     makeAction(QStringLiteral("file.closeWindow"), [this] { close(); });
     makeAction(QStringLiteral("file.quit"), [] { SessionManager::instance().quit(); });
@@ -827,7 +832,7 @@ void MainWindow::createMenus()
     QMenu *file = menuBar()->addMenu(menus.at(0));
     add(file, {"file.new", "file.newWindow", "file.open"});
     m_recentMenu = file->addMenu(tr("Open &Recent"));
-    add(file, {"-", "file.save", "file.saveAs", "-", "file.closeTab", "file.closeWindow", "-", "file.quit"});
+    add(file, {"-", "file.save", "file.saveAs", "-", "file.print", "-", "file.closeTab", "file.closeWindow", "-", "file.quit"});
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     m_recentMenu->menuAction()->setVisible(Settings::instance().flag(key::rememberRecent));
 
@@ -3101,6 +3106,24 @@ void MainWindow::updateTableActions()
     }
 }
 
+void MainWindow::print(DocumentTab *tab)
+{
+    print::PrintDocument document;
+    document.text = tab->text();
+    document.info.name = tab->displayName();
+    document.info.path = tab->path();
+    document.info.date = QDate::currentDate();
+    const TextView::CaretRange caret = tab->editor()->primaryCaret();
+    document.caretPosition = caret.position;
+    document.selectionStart = caret.start();
+    document.selectionEnd = caret.end();
+    document.tabSize = tab->indentation().tabSize;
+    document.markdown = tab->isMarkdown();
+    auto *dialog = new print::PrintDialog(document, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->open();
+}
+
 void MainWindow::insertTable()
 {
     DocumentTab *tab = currentTab();
@@ -3118,6 +3141,7 @@ void MainWindow::updateModeControls()
     // active tab.
     DocumentTab *tab = currentTab();
     const bool markdown = tab && tab->isMarkdown();
+    action(QStringLiteral("file.print"))->setEnabled(tab != nullptr);
     action(QStringLiteral("edit.format"))->setEnabled(markdown);
     for (auto it = m_actions.cbegin(); it != m_actions.cend(); ++it) {
         if (it.key().startsWith(QLatin1String("format.")))

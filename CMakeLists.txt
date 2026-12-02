@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Gui Network)
+find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Gui Network PrintSupport)
 find_package(KF6SyntaxHighlighting 6.31 REQUIRED)
 
 include(FetchContent)
@@ -51,6 +51,8 @@ add_library(vn_app STATIC
     src/PlainText.h
     src/PreferencesDialog.cpp
     src/PreferencesDialog.h
+    src/PrefWidgets.cpp
+    src/PrefWidgets.h
     src/TouchScrollArea.cpp
     src/TouchScrollArea.h
     src/SafeWrite.cpp
@@ -126,6 +128,10 @@ add_library(vn_app STATIC
     src/markdown/VisualView.cpp
     src/markdown/VisualViewRead.cpp
     src/markdown/VisualView.h
+    src/print/PrintDialog.cpp
+    src/print/PrintDialog.h
+    src/print/PrintLayout.cpp
+    src/print/PrintLayout.h
 )
 target_include_directories(vn_app PUBLIC src)
 
@@ -143,6 +149,7 @@ target_compile_definitions(vn_app PRIVATE VN_MICROTEX_RES="${VN_MICROTEX_RES_BUI
 target_link_libraries(vn_app PUBLIC
     Qt6::Widgets
     Qt6::Network
+    Qt6::PrintSupport
     KF6::SyntaxHighlighting
     vn_core_bridge
     microtex

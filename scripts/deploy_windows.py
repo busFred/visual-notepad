@@ -85,6 +85,9 @@ def main():
                     if os.path.isfile(cand):
                         copied.append(cand)
                         break
+    # Printing needs no plugin on Windows: it is built into Qt6PrintSupport.dll
+    # (qtbase src/printsupport/CMakeLists.txt, platform/windows), which
+    # windeployqt copies with the app and which uses winspool and comdlg32.
     # Qt plugins live under Library/lib/qt6/plugins in the env.
     plugroot = os.path.join(env, "Library", "lib", "qt6", "plugins")
     for dirpath, _, files in os.walk(out):

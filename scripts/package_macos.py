@@ -36,6 +36,9 @@ PLUGINS = {
     "imageformats": None,
     "iconengines": None,
     "tls": None,
+    # No printsupport folder: on macOS printing is built into QtPrintSupport
+    # (qtbase src/printsupport/CMakeLists.txt, platform/macos), which uses
+    # the system's CUPS (/usr/lib).
 }
 SYSTEM = ("/System/", "/usr/lib/")
 

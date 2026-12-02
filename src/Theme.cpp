@@ -383,47 +383,48 @@ QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; border: none; 
 QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 
 /* Preferences */
-#PreferencesDialog { background: @statusBar; }
+#PreferencesDialog, #PrintDialog { background: @statusBar; }
 #PrefFrame { background: @surface; border: 1px solid @divider; }
 #PrefCategories { background: @sideBar; border: none; border-right: 1px solid @divider; outline: 0; }
+#PrintPreviewPane { background: @sideBar; border: none; border-right: 1px solid @divider; }
 #PrefCategories::item { padding: 8px 14px; color: @text; }
 #PrefCategories::item:hover { background: @sideBarHover; }
 #PrefCategories::item:selected { background: @selection; color: @selectionText; font-weight: bold; }
 #PrefScroll { background: @surface; border: none; }
 #PrefPage { background: @surface; }
-#PrefPage QLabel, #PrefRow QLabel { background: transparent; color: @text; }
+#PrefPage QLabel, #PrefRow QLabel, #PrintPreviewPane QLabel { background: transparent; color: @text; }
 QLabel#PrefHeading { font-size: 14px; font-weight: bold; }
 QLabel#PrefMuted { color: @mutedText; }
 QLabel[warning="true"] { color: @warning; }
 
-#PreferencesDialog QLineEdit { background: @editor; border: 1px solid @divider; border-radius: 3px; padding: 0 8px;
+#PreferencesDialog QLineEdit, #PrintDialog QLineEdit { background: @editor; border: 1px solid @divider; border-radius: 3px; padding: 0 8px;
                                min-height: 24px; selection-background-color: @selection; selection-color: @selectionText; }
-#PreferencesDialog QLineEdit:focus { border-color: @switchOn; }
-#PreferencesDialog QComboBox { combobox-popup: 0; background: @editor; border: 1px solid @divider; border-radius: 3px;
+#PreferencesDialog QLineEdit:focus, #PrintDialog QLineEdit:focus { border-color: @switchOn; }
+#PreferencesDialog QComboBox, #PrintDialog QComboBox { combobox-popup: 0; background: @editor; border: 1px solid @divider; border-radius: 3px;
                                padding: 0 8px; min-height: 24px; color: @text; }
-#PreferencesDialog QComboBox:focus, #PreferencesDialog QComboBox:on { border-color: @switchOn; }
-#PreferencesDialog QComboBox::drop-down { border: none; width: 22px; }
-#PreferencesDialog QComboBox::down-arrow { image: url(:/vn/icons/chevron-down.svg); width: 8px; height: 8px; }
-#PreferencesDialog QComboBox QAbstractItemView { background: @editor; border: 1px solid @divider; outline: 0;
+#PreferencesDialog QComboBox:focus, #PreferencesDialog QComboBox:on, #PrintDialog QComboBox:focus, #PrintDialog QComboBox:on { border-color: @switchOn; }
+#PreferencesDialog QComboBox::drop-down, #PrintDialog QComboBox::drop-down { border: none; width: 22px; }
+#PreferencesDialog QComboBox::down-arrow, #PrintDialog QComboBox::down-arrow { image: url(:/vn/icons/chevron-down.svg); width: 8px; height: 8px; }
+#PreferencesDialog QComboBox QAbstractItemView, #PrintDialog QComboBox QAbstractItemView { background: @editor; border: 1px solid @divider; outline: 0;
                                                  selection-background-color: @menuHover; selection-color: @menuHoverText; }
-#PreferencesDialog QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 8px; color: @text; }
-#PreferencesDialog QComboBox QAbstractItemView::item:hover,
-#PreferencesDialog QComboBox QAbstractItemView::item:selected { background: @menuHover; color: @menuHoverText; }
+#PreferencesDialog QComboBox QAbstractItemView::item, #PrintDialog QComboBox QAbstractItemView::item { min-height: 24px; padding: 0 8px; color: @text; }
+#PreferencesDialog QComboBox QAbstractItemView::item:hover, #PreferencesDialog QComboBox QAbstractItemView::item:selected, #PrintDialog QComboBox QAbstractItemView::item:hover, #PrintDialog QComboBox QAbstractItemView::item:selected { background: @menuHover; color: @menuHoverText; }
 
-#PreferencesDialog QPushButton { background: @button; border: 1px solid @divider; border-radius: 3px; padding: 3px 14px; }
-#PreferencesDialog QPushButton:hover { background: @buttonHover; }
-#PreferencesDialog QPushButton:pressed { background: @panelTitle; }
-#PreferencesDialog QPushButton:focus { border-color: @switchOn; }
+#PreferencesDialog QPushButton, #PrintDialog QPushButton { background: @button; border: 1px solid @divider; border-radius: 3px; padding: 3px 14px; }
+#PreferencesDialog QPushButton:hover, #PrintDialog QPushButton:hover { background: @buttonHover; }
+#PreferencesDialog QPushButton:pressed, #PrintDialog QPushButton:pressed { background: @panelTitle; }
+#PreferencesDialog QPushButton:focus, #PrintDialog QPushButton:focus { border-color: @switchOn; }
 #PreferencesDialog QPushButton[link="true"] { background: transparent; border: none; color: @accent; padding: 3px 0; }
 #PreferencesDialog QPushButton[link="true"]:hover { text-decoration: underline; }
-#PreferencesDialog QToolButton[prefSmall="true"] { background: @button; border: 1px solid @divider; border-radius: 3px; color: @text; }
-#PreferencesDialog QToolButton[prefSmall="true"]:hover { background: @buttonHover; }
-#PreferencesDialog QToolButton[prefSmall="true"]:pressed { background: @panelTitle; }
+#PreferencesDialog QToolButton[prefSmall="true"], #PrintDialog QToolButton[prefSmall="true"] { background: @button; border: 1px solid @divider; border-radius: 3px; color: @text; }
+#PreferencesDialog QToolButton[prefSmall="true"]:hover, #PrintDialog QToolButton[prefSmall="true"]:hover { background: @buttonHover; }
+#PreferencesDialog QToolButton[prefSmall="true"]:pressed, #PrintDialog QToolButton[prefSmall="true"]:pressed { background: @panelTitle; }
 #PreferencesDialog QPushButton[shortcutCell="true"] { background: @editor; border: 1px solid @divider; border-radius: 3px;
                                                        padding: 1px 6px; text-align: left; }
 #PreferencesDialog QPushButton[shortcutCell="true"][empty="true"] { color: @mutedText; }
 #PreferencesDialog QPushButton[shortcutCell="true"][modified="true"] { color: @accent; font-weight: bold; }
 #PreferencesDialog QPushButton[shortcutCell="true"][capturing="true"] { border-color: @switchOn; color: @text; font-weight: normal; }
+#PrintDialog QPushButton:disabled, #PrintDialog QToolButton[prefSmall="true"]:disabled { color: @mutedText; }
 
 /* Customize Colors */
 #CustomizeColorsDialog { background: @statusBar; }

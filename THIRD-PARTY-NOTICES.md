@@ -8,7 +8,7 @@ texts of every bundled library in their `licenses/` folder.
 
 | Component | License | Source |
 |---|---|---|
-| Qt 6 (Core, Gui, Widgets, Svg, platform plugins) | LGPL-3.0-only | <https://code.qt.io/cgit/qt/>; the packages use conda-forge's `qt6-main` build |
+| Qt 6 (Core, Gui, Widgets, Svg, PrintSupport, platform and print plugins) | LGPL-3.0-only | <https://code.qt.io/cgit/qt/>; the packages use conda-forge's `qt6-main` build |
 | KDE KSyntaxHighlighting 6.31 | MIT (library code); syntax definition files carry their own licenses (see below) | <https://invent.kde.org/frameworks/syntax-highlighting/-/tree/v6.31.0> |
 | MicroTeX (math rendering) | MIT | <https://github.com/NanoMichael/MicroTeX/tree/0e3707f6dafebb121d98b53c64364d16fefe481d> |
 | TinyXML-2 10.0.0 | Zlib | <https://github.com/leethomason/tinyxml2/tree/10.0.0> |
@@ -55,3 +55,8 @@ The Linux and Windows packages bundle the libraries the app needs at run time
 (for example FreeType, HarfBuzz, fontconfig, libpng, zlib, libjpeg-turbo,
 PCRE2, GLib, libxkbcommon). Their licenses (FreeType License, MIT, zlib, IJG,
 BSD, LGPL-2.1-or-later and others) are included with each package.
+
+For printing, the Linux package also bundles the CUPS client library libcups
+(Apache-2.0, <https://github.com/OpenPrinting/cups>) and the libraries it
+uses, MIT Kerberos (MIT) and keyutils (LGPL-2.1-or-later). On macOS and
+Windows printing uses the system's own print services.
