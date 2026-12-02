@@ -5,6 +5,7 @@
 #include "markdown/BlockRenderer.h"
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/VisualView.h"
 
 #include <QFontInfo>
 #include <QFontMetricsF>
@@ -61,6 +62,7 @@ struct MarkdownSource::Row
     int height = 0;
     QList<int> tops;
     QList<int> cuts;
+    QStringList addresses; // Of links, added after their text (withLinkAddresses)
     int headerTop = 0;
     int headerHeight = 0;
     bool pending = false;
@@ -156,7 +158,7 @@ void MarkdownSource::picturesArrived()
         m_arrived = true;
 }
 
-QString MarkdownSource::withLinkAddresses(const QString &html)
+QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *added)
 {
     if (!html.contains(QLatin1String("<a ")))
         return html;
@@ -182,6 +184,8 @@ QString MarkdownSource::withLinkAddresses(const QString &html)
         if (!text.isEmpty() && (text == href || text == shown || text == bare))
             continue;
         out += QStringLiteral(" (") + shown.toHtmlEscaped() + u')';
+        if (added)
+            added->append(QStringLiteral(" (") + shown + u')');
     }
     out += QStringView(html).mid(at);
     return out;
@@ -211,7 +215,10 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     // A dark diagram on white paper would waste ink: the light one instead.
     const QString mermaid = Settings::instance().text(key::mermaidTheme);
     ctx.mermaidTheme = mermaid == QLatin1String("dark") ? QStringLiteral("default") : mermaid;
-    ctx.allowRemoteImages = false;
+    // Pictures already downloaded for the Visual view of a document the
+    // user agreed to; none is downloaded for printing.
+    ctx.allowRemoteImages = options.remoteImages;
+    ctx.requestRemoteImages = false;
     // Pictures fit the column, and its height (with room around them).
     ctx.figureWidth = 0;
     ctx.figureHeight = qMax<qreal>(base, height - RenderedBlock::stripHeight(ctx) - 2 * base * ctx.lineHeight);
@@ -226,9 +233,10 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         return;
     RenderContext ctx = context;
     core::Block block = row.block;
+    row.addresses.clear();
     if (m_options.linkAddresses && block.kind == core::BlockKind::Html) {
         const QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
-        const QString linked = withLinkAddresses(html);
+        const QString linked = withLinkAddresses(html, &row.addresses);
         if (linked != html) {
             const QByteArray utf8 = linked.toUtf8();
             block.html = rust::String(utf8.constData(), size_t(utf8.size()));
@@ -466,7 +474,55 @@ int MarkdownSource::pageAt(int position) const
     const auto it = std::upper_bound(m_lineStarts.cbegin(), m_lineStarts.cend(), position);
     const int line = qBound(0, int(it - m_lineStarts.cbegin()) - 1, int(m_lineStarts.size()) - 1);
     const int row = m_source->rowForLine(line);
-    const int y = row < int(m_rows.size()) && m_rows[size_t(row)].firstLine <= line ? m_source->yOfLine(row, line) : 0;
+    int y = 0;
+    if (row < int(m_rows.size()) && m_rows[size_t(row)].firstLine <= line) {
+        const Row &r = m_rows[size_t(row)];
+        y = m_source->yOfLine(row, line);
+        // Text and code: the laid-out line holding the character, as the
+        // Visual view places a caret there (VisualView's paintCarets).
+        const RenderedBlock *b = r.rendered.get();
+        if (b && (b->kind() == RenderedBlock::Kind::Rich || b->kind() == RenderedBlock::Kind::Code)) {
+            const int from = m_lineStarts[size_t(r.firstLine)];
+            const int to = size_t(r.lastLine + 1) < m_lineStarts.size() ? m_lineStarts[size_t(r.lastLine + 1)] - 1
+                                                                         : int(m_text.size());
+            const QStringView before = QStringView(m_text).mid(from, qBound(from, position, to) - from);
+            int k = int(before.size() - before.count(u'\r')); // As render() made the block, without CRs.
+            if (b->kind() == RenderedBlock::Kind::Rich) {
+                QString source = m_text.mid(from, to - from);
+                source.remove(u'\r');
+                // Links' addresses added after them are not in the source:
+                // matched without them, then counted in again.
+                const QString rendered = b->renderedText();
+                QString matched;
+                QList<std::pair<int, int>> added; // (where in `matched`, length)
+                qsizetype at = 0;
+                for (const QString &address : std::as_const(r.addresses)) {
+                    const qsizetype found = rendered.indexOf(address, at);
+                    if (found < 0)
+                        continue;
+                    matched += QStringView(rendered).mid(at, found - at);
+                    added.append({int(matched.size()), int(address.size())});
+                    at = found + address.size();
+                }
+                matched += QStringView(rendered).mid(at);
+                k = renderedOffsetFor(matched, source, k);
+                int shift = 0;
+                for (const auto &[where, length] : std::as_const(added)) {
+                    if (where < k)
+                        shift += length;
+                }
+                k += shift;
+            }
+            if (const std::optional<QRectF> caret = b->caretRect(k)) {
+                const qreal top = caret->top() * r.scale;
+                for (const int t : r.tops) {
+                    if (t > top + 0.5)
+                        break;
+                    y = t;
+                }
+            }
+        }
+    }
     // The last part that starts at or before the place; a place on a blank
     // line that was not printed is on the page of what follows it.
     auto spot = std::upper_bound(m_spots.cbegin(), m_spots.cend(), std::pair(row, y),

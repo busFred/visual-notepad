@@ -5,6 +5,8 @@
 #include <QDir>
 #include <QFontMetricsF>
 #include <QImage>
+#include <QPageRanges>
+#include <QPagedPaintDevice>
 #include <QPainter>
 #include <QPrinter>
 #include <QPrinterInfo>
@@ -178,9 +180,10 @@ QString footerText(Footer footer, const DocumentInfo &info, int page, int pageCo
 {
     switch (footer) {
     case Footer::None: return {};
+    // (One arg() for all: a name with "%1" or "%2" in it stays as it is.)
     case Footer::PageNumber: return tr("Page %1").arg(page);
-    case Footer::PageOfTotal: return tr("Page %1 of %2").arg(page).arg(pageCount);
-    case Footer::FileNameAndPage: return tr("%1 · Page %2").arg(info.name).arg(page);
+    case Footer::PageOfTotal: return tr("Page %1 of %2").arg(QString::number(page), QString::number(pageCount));
+    case Footer::FileNameAndPage: return tr("%1 · Page %2").arg(info.name, QString::number(page));
     }
     return {};
 }
@@ -226,7 +229,10 @@ qreal PlainTextSource::textWidth() const
 
 void PlainTextSource::paginate(const QSizeF &size)
 {
+    if (size == m_size && m_options == m_laidOut && !m_visual.isEmpty())
+        return;
     m_size = size;
+    m_laidOut = m_options;
     const QFont font = layoutFont();
     const QFontMetricsF metrics(font);
     m_lineHeight = metrics.lineSpacing();
@@ -258,6 +264,7 @@ void PlainTextSource::paginate(const QSizeF &size)
         m_expandedTabSize = m_options.tabSize;
     }
 
+    ++m_layoutCount;
     m_visual.clear();
     m_visual.reserve(m_lines.size());
     m_firstVisual.resize(m_lines.size());
@@ -343,7 +350,23 @@ int PlainTextSource::pageAt(int position) const
         return 0;
     const auto it = std::upper_bound(m_lineStarts.cbegin(), m_lineStarts.cend(), position);
     const int line = qBound(0, int(it - m_lineStarts.cbegin()) - 1, int(m_lines.size()) - 1);
-    return qMin(pageCount() - 1, m_firstVisual.value(line) / m_linesPerPage);
+    // Its column as printed: a tab is the spaces it expanded to.
+    const QString &raw = m_raw.at(line);
+    const int column = qBound(0, position - m_lineStarts.at(line), int(raw.size()));
+    int printed = column;
+    if (raw.left(column).contains(u'\t')) {
+        const int tabSize = qMax(1, m_expandedTabSize);
+        printed = 0;
+        for (int i = 0; i < column; ++i)
+            printed += raw.at(i) == u'\t' ? tabSize - printed % tabSize : 1;
+    }
+    // The last of the line's visual lines that starts at or before it.
+    const auto first = m_visual.cbegin() + m_firstVisual.value(line);
+    const auto end = line + 1 < m_firstVisual.size() ? m_visual.cbegin() + m_firstVisual.at(line + 1) : m_visual.cend();
+    const auto after = std::upper_bound(first + 1, end, printed,
+                                        [](int column, const VisualLine &v) { return column < v.start; });
+    const int visual = int(after - m_visual.cbegin()) - 1;
+    return qMin(pageCount() - 1, visual / m_linesPerPage);
 }
 
 QStringList PlainTextSource::pageText(int index) const
@@ -433,20 +456,40 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
     return image;
 }
 
+namespace {
+bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+                const PageSource &source, const QList<int> &pages);
+}
+
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                 const QList<int> &pages)
 {
     // Our own margins: the coordinates start at the paper's corner.
     printer.setFullPage(true);
+    return paintPages(printer, setup, info, source, pages);
+}
+
+bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+                const PageSource &source, const QList<int> &pages)
+{
+    device.setPageMargins(QMarginsF(), QPageLayout::Point);
+    return paintPages(device, setup, info, source, pages);
+}
+
+namespace {
+
+bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+                const PageSource &source, const QList<int> &pages)
+{
     QPainter painter;
-    if (!painter.begin(&printer))
+    if (!painter.begin(&device))
         return false;
-    const qreal scale = printer.resolution() / 72.0;
+    const qreal scale = device.logicalDpiX() / 72.0;
     bool first = true;
     for (const int index : pages) {
         if (index < 0 || index >= source.pageCount())
             continue;
-        if (!first && !printer.newPage()) {
+        if (!first && !device.newPage()) {
             painter.end();
             return false;
         }
@@ -457,6 +500,53 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
         painter.restore();
     }
     return painter.end();
+}
+
+} // namespace
+
+QList<int> printOrder(const QList<int> &pages, bool lastPageFirst, int copies, bool collate)
+{
+    QList<int> ordered = pages;
+    if (lastPageFirst)
+        std::reverse(ordered.begin(), ordered.end());
+    copies = qMax(1, copies);
+    QList<int> result;
+    result.reserve(ordered.size() * copies);
+    if (collate) {
+        for (int copy = 0; copy < copies; ++copy)
+            result.append(ordered);
+    } else {
+        for (const int page : std::as_const(ordered)) {
+            for (int copy = 0; copy < copies; ++copy)
+                result.append(page);
+        }
+    }
+    return result;
+}
+
+QList<int> applyCupsPageChoices(const QList<int> &pages, QStringList *cupsOptions, bool parityFlipped)
+{
+    // Takes an option out, its value with it (key, value, key, value, ...).
+    const auto take = [cupsOptions](const QString &key) {
+        for (qsizetype i = 0; i + 1 < cupsOptions->size(); i += 2) {
+            if (cupsOptions->at(i) == key) {
+                const QString value = cupsOptions->at(i + 1);
+                cupsOptions->remove(i, 2);
+                return value;
+            }
+        }
+        return QString();
+    };
+    const QString set = take(QStringLiteral("page-set"));
+    const QString typed = take(QStringLiteral("page-ranges"));
+    QList<int> result = pages;
+    if (const QPageRanges ranges = QPageRanges::fromString(typed); !ranges.isEmpty())
+        result.removeIf([&ranges](int page) { return !ranges.contains(page + 1); });
+    if (set == QLatin1String("odd") || set == QLatin1String("even")) {
+        const bool odd = (set == QLatin1String("odd")) != parityFlipped;
+        result.removeIf([odd](int page) { return ((page + 1) % 2 == 1) != odd; });
+    }
+    return result;
 }
 
 QList<int> parsePageRanges(const QString &text, int pageCount, QString *error)

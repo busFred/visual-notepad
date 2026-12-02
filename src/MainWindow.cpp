@@ -12,6 +12,7 @@
 #include "editor/TableSizePicker.h"
 #include "editor/TextView.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
 #include "print/PrintDialog.h"
 #include "vn_core_bridge/lib.h"
@@ -3119,6 +3120,9 @@ void MainWindow::print(DocumentTab *tab)
     document.selectionEnd = caret.end();
     document.tabSize = tab->indentation().tabSize;
     document.markdown = tab->isMarkdown();
+    // As the Visual view shows them (VisualView::remoteImagesAllowed).
+    document.remoteImages = document.markdown && Settings::instance().text(key::remoteImages) != QLatin1String("never")
+                            && tab->file()->markdownModel()->remoteConsent() == MarkdownModel::RemoteConsent::Allow;
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();

@@ -80,6 +80,7 @@ const QHash<QString, QVariant> &defaults()
         {key::printFontSize, 10},
         {key::printMargins, QStringLiteral("normal")},
         {key::printOrientation, QStringLiteral("portrait")},
+        {key::printPaper, QString()}, // The printer's, or the locale's
         {key::printMarkdownHeader, QStringLiteral("documentTitle")},
         {key::printMarkdown, QStringLiteral("visual")},
         {key::printColumns, 1},

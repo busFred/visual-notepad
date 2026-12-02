@@ -15,6 +15,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -33,6 +34,13 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
+#include <QTimer>
+#include <QMessageBox>
+
+#ifdef Q_OS_LINUX
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 using namespace vn;
 using namespace vn::print;
@@ -156,6 +164,40 @@ std::pair<int, qreal> greys(const QImage &image, const QRect &rect)
     return {darkest, qreal(sum) / (rect.width() * rect.height())};
 }
 
+// Answers the next message box with `button` (and keeps its text in *text).
+void answerNextBox(QObject *context, QMessageBox::StandardButton button, QString *text = nullptr)
+{
+    auto *timer = new QTimer(context);
+    timer->setInterval(20);
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, button, text] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box)
+            return;
+        if (text)
+            *text = box->text();
+        timer->stop();
+        timer->deleteLater();
+        if (QAbstractButton *b = box->button(button))
+            b->click();
+        else
+            box->reject();
+    });
+    timer->start();
+}
+
+QByteArray fileBytes(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+// A Mermaid diagram no earlier test drew (so it is drawn on another thread).
+QString freshDiagram()
+{
+    static int n = 0;
+    return QStringLiteral("```mermaid\nflowchart LR\n  Fresh%1-->Paper%2\n```\n").arg(++n).arg(QDateTime::currentMSecsSinceEpoch());
+}
+
 } // namespace
 
 class TestPrinting : public QObject
@@ -205,6 +247,23 @@ private Q_SLOTS:
     void markdownLargeIsFast();
     void markdownScreenshots();
 
+    // Review fixes.
+    void waitKeepsWindowSafe();
+    void selectionDiagramsWaitedForSystemPrint();
+    void saveAsPdfAsksBeforeReplacing();
+    void failedPdfKeepsOldFile();
+    void systemPrintKeepsGappedRange();
+    void systemPrintCurrentPageAfterRelayout();
+    void systemPrintSelectionIsTheJob();
+    void systemPrintOrderAndCopies();
+    void cupsPageChoices();
+    void markdownCurrentPageWithLinkAddresses();
+    void currentPageInWrappedLine();
+    void markdownCurrentPageInParagraph();
+    void typingRangeDoesNotLayOutAgain();
+    void footerNameWithPlaceholder();
+    void paperIsRemembered();
+
 private:
     PrintDialog *openDialog(const PrintDocument &document);
     QTemporaryDir m_dir;
@@ -222,7 +281,7 @@ void TestPrinting::init()
     for (const char *k : {key::printHeader, key::printFooter, key::printLineNumbers, key::printWrap, key::printFontSize,
                           key::printMargins, key::printOrientation, key::fontFamily, key::fontSize,
                           key::printMarkdownHeader, key::printMarkdown, key::printColumns, key::printLinkAddresses,
-                          key::printTextSize})
+                          key::printTextSize, key::printPaper})
         Settings::instance().reset(k);
 }
 
@@ -1332,6 +1391,460 @@ void TestPrinting::markdownScreenshots()
         QVERIFY(dialog->writePdf(dir + QStringLiteral("/print-md-%1.pdf").arg(name)));
         delete dialog;
     }
+}
+
+// Review fixes -----------------------------------------------------------------
+
+void TestPrinting::waitKeepsWindowSafe()
+{
+    // Saving waits for diagrams in a loop of its own: the window may be
+    // closed (Esc, Cancel, its close button) or its buttons pressed meanwhile.
+    PrintDocument document;
+    document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
+    document.info.name = QStringLiteral("flow.md");
+    document.markdown = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // (Shown without waiting: the diagram would come in meanwhile.)
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown && markdown->isPending());
+    auto *pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
+    auto *next = dialog->findChild<QPushButton *>(QStringLiteral("next"));
+    bool tried = false;
+    bool buttonsEnabled = true;
+    QTimer::singleShot(0, dialog, [&] {
+        tried = true;
+        buttonsEnabled = pdf->isEnabled() || next->isEnabled();
+        QTest::keyClick(dialog, Qt::Key_Escape);
+        if (dialog)
+            dialog->reject();
+        if (dialog)
+            dialog->close();
+    });
+    const QString file = m_dir.filePath(QStringLiteral("wait.pdf"));
+    QVERIFY(dialog->writePdf(file));
+    QVERIFY(tried);
+    QVERIFY2(dialog, "the window was deleted while saving");
+    QVERIFY(!buttonsEnabled);
+    QVERIFY(dialog->isVisible());
+    QVERIFY(!markdown->isPending());
+    QCOMPARE(pdfPageCount(file), 1);
+    // Usable again afterwards.
+    QVERIFY(pdf->isEnabled());
+    QVERIFY(next->isEnabled());
+    dialog->reject();
+    QTRY_VERIFY(!dialog);
+}
+
+void TestPrinting::selectionDiagramsWaitedForSystemPrint()
+{
+    // The system window chose Selection (and landscape): the selection's
+    // pages are laid out only now, and their diagram is waited for.
+    PrintDocument document;
+    const QString diagram = freshDiagram();
+    document.text = QStringLiteral("# Flow\n\nIntro.\n\n") + diagram + QStringLiteral("\nAfter.\n");
+    document.selectionStart = int(document.text.indexOf(QStringLiteral("```")));
+    document.selectionEnd = int(document.text.indexOf(QStringLiteral("After.")));
+    document.info.name = QStringLiteral("flow.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(m_dir.filePath(QStringLiteral("selection-flow.pdf")));
+    printer.setPageSize(QPageSize(QPageSize::Letter));
+    printer.setPageOrientation(QPageLayout::Landscape);
+    printer.setPrintRange(QPrinter::Selection);
+    QVERIFY(dialog->printWithSystemChoices(printer));
+    const auto *selection = dynamic_cast<const MarkdownSource *>(dialog->selectionSource());
+    QVERIFY(selection);
+    QVERIFY(!selection->isPending());
+    delete dialog;
+}
+
+void TestPrinting::saveAsPdfAsksBeforeReplacing()
+{
+    PrintDocument document;
+    document.text = numberedLines(10);
+    document.info.name = QStringLiteral("report.txt");
+    PrintDialog *dialog = openDialog(document);
+    const QString existing = m_dir.filePath(QStringLiteral("report.pdf"));
+    {
+        QFile file(existing);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("old report");
+    }
+    // "report" typed: report.pdf exists, which the file window never saw.
+    QString asked;
+    answerNextBox(dialog, QMessageBox::No, &asked);
+    QVERIFY(!dialog->saveAsPdfTo(m_dir.filePath(QStringLiteral("report"))));
+    QCOMPARE(fileBytes(existing), QByteArray("old report"));
+    QVERIFY2(asked.contains(QStringLiteral("report.pdf")), qPrintable(asked));
+    // Yes replaces it.
+    answerNextBox(dialog, QMessageBox::Yes);
+    QVERIFY(dialog->saveAsPdfTo(m_dir.filePath(QStringLiteral("report"))));
+    QCOMPARE(pdfPageCount(existing), 1);
+    // A name with its suffix was confirmed by the file window: not asked again.
+    QVERIFY(dialog->saveAsPdfTo(existing));
+    delete dialog;
+}
+
+void TestPrinting::failedPdfKeepsOldFile()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("Uses /dev/full and a file size limit (Linux).");
+#else
+    PrintDocument document;
+    document.text = numberedLines(400);
+    document.info.name = QStringLiteral("big.txt");
+    PrintDialog *dialog = openDialog(document);
+    // A device that takes nothing: the failure is reported.
+    if (QFileInfo::exists(QStringLiteral("/dev/full"))) {
+        QString error;
+        QVERIFY(!dialog->writePdf(QStringLiteral("/dev/full"), &error));
+        QVERIFY(!error.isEmpty());
+    }
+    // A disk that fills up halfway: the old file is kept as it was.
+    const QString existing = m_dir.filePath(QStringLiteral("big.pdf"));
+    const QByteArray old(3000, 'x');
+    {
+        QFile file(existing);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(old);
+    }
+    rlimit saved {};
+    QCOMPARE(getrlimit(RLIMIT_FSIZE, &saved), 0);
+    const auto oldHandler = std::signal(SIGXFSZ, SIG_IGN);
+    rlimit small = saved;
+    small.rlim_cur = 8192;
+    QCOMPARE(setrlimit(RLIMIT_FSIZE, &small), 0);
+    QString error;
+    const bool written = dialog->writePdf(existing, &error);
+    setrlimit(RLIMIT_FSIZE, &saved);
+    std::signal(SIGXFSZ, oldHandler);
+    QVERIFY(!written);
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(fileBytes(existing), old);
+    // No stray temporary file is left beside it.
+    QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("big*")}, QDir::Files), QStringList{QStringLiteral("big.pdf")});
+    delete dialog;
+#endif
+}
+
+namespace {
+
+// Prints through printWithSystemChoices as a system window left `printer`,
+// to a PDF file; the pages painted, in order.
+QList<int> printedPages(PrintDialog *dialog, QPrinter &printer, const QString &file)
+{
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(file);
+    QSignalSpy spy(dialog, &PrintDialog::pagesPrinted);
+    if (!dialog->printWithSystemChoices(printer) || spy.isEmpty())
+        return {-1};
+    return spy.constLast().constFirst().value<QList<int>>();
+}
+
+} // namespace
+
+void TestPrinting::systemPrintKeepsGappedRange()
+{
+    PrintDocument document;
+    document.text = numberedLines(400);
+    PrintDialog *dialog = openDialog(document);
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Custom)));
+    dialog->findChild<QLineEdit *>(QStringLiteral("customPages"))->setText(QStringLiteral("1, 4"));
+    QCOMPARE(dialog->pagesToPrint(), QList<int>({0, 3}));
+    const QString file = m_dir.filePath(QStringLiteral("gapped.pdf"));
+    const auto shown = [&](int first, int last, QPageLayout::Orientation orientation) {
+        QPrinter printer(QPrinter::HighResolution);
+        QPrintDialog system(&printer);
+        dialog->prepareSystemPrint(printer, system);
+        // As Linux's window gives it back: the first to the last page.
+        printer.setPrintRange(QPrinter::PageRange);
+        printer.setFromTo(first, last);
+        printer.setPageOrientation(orientation);
+        return printedPages(dialog, printer, file);
+    };
+    // The paper turned there: the pages typed here still stand.
+    QCOMPARE(shown(1, 4, QPageLayout::Landscape), QList<int>({0, 3}));
+    QCOMPARE(shown(1, 4, QPageLayout::Portrait), QList<int>({0, 3}));
+    // A range changed there is obeyed.
+    QCOMPARE(shown(2, 3, QPageLayout::Landscape), QList<int>({1, 2}));
+    delete dialog;
+}
+
+void TestPrinting::systemPrintCurrentPageAfterRelayout()
+{
+    PrintDocument document;
+    document.text = numberedLines(400);
+    document.caretPosition = int(document.text.indexOf(QStringLiteral("line 200\n")));
+    PrintDialog *dialog = openDialog(document);
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
+    const int portraitPage = dialog->pagesToPrint().constFirst();
+    // The caret's page in landscape, laid out as the window lays it out.
+    PlainTextSource landscape(document.text, dynamic_cast<const PlainTextSource &>(dialog->source()).options());
+    PageSetup turned = dialog->pageSetup();
+    turned.orientation = QPageLayout::Landscape;
+    landscape.paginate(turned.contentRect().size());
+    const int landscapePage = landscape.pageAt(document.caretPosition);
+    QVERIFY(landscapePage != portraitPage);
+
+    QPrinter printer(QPrinter::HighResolution);
+    QPrintDialog system(&printer);
+    dialog->prepareSystemPrint(printer, system);
+    QCOMPARE(printer.printRange(), QPrinter::PageRange);
+    printer.setPageOrientation(QPageLayout::Landscape);
+    QCOMPARE(printedPages(dialog, printer, m_dir.filePath(QStringLiteral("current.pdf"))),
+             QList<int>({landscapePage}));
+    delete dialog;
+}
+
+void TestPrinting::systemPrintSelectionIsTheJob()
+{
+    PrintDocument document;
+    document.text = numberedLines(400);
+    document.selectionStart = int(document.text.indexOf(QStringLiteral("line 100\n")));
+    document.selectionEnd = int(document.text.indexOf(QStringLiteral("line 220\n")));
+    PrintDialog *dialog = openDialog(document);
+    const int total = dialog->source().pageCount();
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
+    const int selected = dialog->source().pageCount();
+    QVERIFY(selected > 1 && selected < total);
+    const auto pagesUpTo = [](int count) {
+        QList<int> pages;
+        for (int i = 0; i < count; ++i)
+            pages.append(i);
+        return pages;
+    };
+    const QString file = m_dir.filePath(QStringLiteral("selection.pdf"));
+
+    // Linux and Windows: the system window has Selection of its own; All
+    // and page numbers there are the whole document's.
+    dialog->setSystemWindowGivesSelection(true);
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        QPrintDialog system(&printer);
+        dialog->prepareSystemPrint(printer, system);
+        QCOMPARE(system.maxPage(), total);
+        QCOMPARE(printer.printRange(), QPrinter::Selection);
+        QCOMPARE(printedPages(dialog, printer, file), pagesUpTo(selected));
+        QCOMPARE(pdfPageCount(file), selected);
+        printer.setPrintRange(QPrinter::AllPages);
+        QCOMPARE(printedPages(dialog, printer, file), pagesUpTo(total));
+        QCOMPARE(pdfPageCount(file), total);
+        printer.setPrintRange(QPrinter::PageRange);
+        printer.setFromTo(total, total);
+        QCOMPARE(printedPages(dialog, printer, file), QList<int>({total - 1}));
+    }
+    // macOS gives All (or a page range) back, never Selection: the job is
+    // the selection, and the system window counts its pages.
+    dialog->setSystemWindowGivesSelection(false);
+    {
+        QPrinter printer(QPrinter::HighResolution);
+        QPrintDialog system(&printer);
+        dialog->prepareSystemPrint(printer, system);
+        QCOMPARE(system.maxPage(), selected);
+        printer.setPrintRange(QPrinter::AllPages);
+        QCOMPARE(printedPages(dialog, printer, file), pagesUpTo(selected));
+        QCOMPARE(pdfPageCount(file), selected);
+        printer.setPrintRange(QPrinter::PageRange);
+        printer.setFromTo(2, 2);
+        QCOMPARE(printedPages(dialog, printer, file), QList<int>({1}));
+        QCOMPARE(pdfPageCount(file), 1);
+    }
+    delete dialog;
+}
+
+void TestPrinting::cupsPageChoices()
+{
+    // Odd pages of 1-4, last page first: pages 3 and 1 (CUPS would pick the
+    // odd places of the reversed pages, 4 and 2).
+    QStringList options{QStringLiteral("page-set"), QStringLiteral("odd"), QStringLiteral("job-priority"),
+                        QStringLiteral("50")};
+    const QList<int> odd = applyCupsPageChoices({0, 1, 2, 3}, &options, false);
+    QCOMPARE(odd, QList<int>({0, 2}));
+    QCOMPARE(printOrder(odd, true, 1, true), QList<int>({2, 0}));
+    QCOMPARE(options, QStringList({QStringLiteral("job-priority"), QStringLiteral("50")}));
+    // Pages 2-4 chosen, odd: Qt's window stored "even" (it counts from page 2).
+    options = QStringList{QStringLiteral("page-set"), QStringLiteral("even")};
+    QCOMPARE(applyCupsPageChoices({1, 2, 3}, &options, true), QList<int>({2}));
+    QVERIFY(options.isEmpty());
+    // Page numbers typed under "Pages" (CUPS's page-ranges), with a gap.
+    options = QStringList{QStringLiteral("page-ranges"), QStringLiteral("2-3,5"), QStringLiteral("page-set"),
+                          QStringLiteral("all")};
+    QCOMPARE(applyCupsPageChoices({0, 1, 2, 3, 4, 5}, &options, false), QList<int>({1, 2, 4}));
+    QVERIFY(options.isEmpty());
+    // Nothing of theirs: as given.
+    options = QStringList{QStringLiteral("job-priority"), QStringLiteral("50")};
+    QCOMPARE(applyCupsPageChoices({3, 5}, &options, false), QList<int>({3, 5}));
+    QCOMPARE(options.size(), 2);
+}
+
+void TestPrinting::systemPrintOrderAndCopies()
+{
+    PrintDocument document;
+    document.text = numberedLines(150);
+    PrintDialog *dialog = openDialog(document);
+    QCOMPARE(dialog->source().pageCount(), 3);
+    const QString file = m_dir.filePath(QStringLiteral("order.pdf"));
+    {
+        // Last page first: Qt leaves it to the application (QPrinter::setPageOrder).
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setPageOrder(QPrinter::LastPageFirst);
+        printer.setPrintRange(QPrinter::AllPages);
+        QCOMPARE(printedPages(dialog, printer, file), QList<int>({2, 1, 0}));
+    }
+    {
+        // A PDF file (Linux's "Print to File") makes no copies itself.
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        QVERIFY(!printer.supportsMultipleCopies());
+        printer.setCopyCount(2);
+        printer.setCollateCopies(true);
+        printer.setPrintRange(QPrinter::AllPages);
+        QCOMPARE(printedPages(dialog, printer, file), QList<int>({0, 1, 2, 0, 1, 2}));
+        QCOMPARE(pdfPageCount(file), 6);
+        printer.setCollateCopies(false);
+        printer.setPageOrder(QPrinter::LastPageFirst);
+        QCOMPARE(printedPages(dialog, printer, file), QList<int>({2, 2, 1, 1, 0, 0}));
+    }
+    delete dialog;
+}
+
+void TestPrinting::currentPageInWrappedLine()
+{
+    // One long line, wrapped over several pages, with tabs (8 columns each)
+    // that push its words further on than their characters' count.
+    QString line;
+    for (int i = 0; i < 400; ++i)
+        line += (i % 3 == 0 ? QStringLiteral("\t\t") : QString()) + QStringLiteral("w%1 ").arg(i);
+    const QString text = QStringLiteral("first\n") + line + QStringLiteral("\nlast\n");
+    PlainTextSource::Options options = textOptions();
+    options.tabSize = 8;
+    PlainTextSource source(text, options);
+    // Two lines a page.
+    source.paginate(QSizeF(300, 2.5 * 10 * 1.2));
+    QVERIFY(source.linesPerPage() <= 3);
+    QVERIFY(source.pageCount() > 10);
+    for (const int word : {5, 100, 222, 399}) {
+        const QString marker = QStringLiteral("w%1 ").arg(word);
+        const int position = int(text.indexOf(marker));
+        int expected = -1;
+        for (int page = 0; page < source.pageCount() && expected < 0; ++page) {
+            const QStringList lines = source.pageText(page);
+            if (std::any_of(lines.begin(), lines.end(), [&](const QString &l) { return l.contains(marker); }))
+                expected = page;
+        }
+        QVERIFY(expected >= 0);
+        QCOMPARE(source.pageAt(position), expected);
+    }
+    QCOMPARE(source.pageAt(0), 0);
+    QCOMPARE(source.pageAt(int(text.indexOf(QStringLiteral("last")))), source.pageCount() - 1);
+}
+
+void TestPrinting::markdownCurrentPageInParagraph()
+{
+    // One paragraph over several pages: the caret near its end is on its last page.
+    const QString text = QStringLiteral("# Title\n\n") + paragraph(7, 3000) + QStringLiteral("\n\nAfter.\n");
+    MarkdownSource source(text, markdownOptions());
+    source.paginate(letter().contentRect().size());
+    QVERIFY(source.pageCount() > 2);
+    const int paragraphLine = 2;
+    int lastPage = -1;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+        if (std::any_of(placed.begin(), placed.end(), [&](const auto &p) { return p.firstLine == paragraphLine; }))
+            lastPage = page;
+    }
+    QVERIFY(lastPage > 0);
+    const int nearEnd = int(text.indexOf(QStringLiteral("p7w2997")));
+    QVERIFY(nearEnd > 0);
+    QCOMPARE(source.pageAt(nearEnd), lastPage);
+    QCOMPARE(source.pageAt(int(text.indexOf(QStringLiteral("p7w0")))), 0);
+}
+
+void TestPrinting::markdownCurrentPageWithLinkAddresses()
+{
+    // A paragraph of several pages with links: printed with their addresses
+    // after them, the caret near its end is still on its last page.
+    QString words;
+    for (int i = 0; i < 2500; ++i) {
+        words += i % 25 == 0 ? QStringLiteral("[link%1](https://example.com/a%20long%20path/%1) ").arg(i)
+                             : QStringLiteral("p7w%1 ").arg(i);
+    }
+    const QString text = QStringLiteral("# Title\n\n") + words + QStringLiteral("\n\nAfter.\n");
+    MarkdownSource::Options options = markdownOptions();
+    options.linkAddresses = true;
+    MarkdownSource source(text, options);
+    source.paginate(letter().contentRect().size());
+    QVERIFY(source.pageCount() > 3);
+    int lastPage = -1;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+        if (std::any_of(placed.begin(), placed.end(), [](const auto &p) { return p.firstLine == 2; }))
+            lastPage = page;
+    }
+    QVERIFY(lastPage > 2);
+    QCOMPARE(source.pageAt(int(text.indexOf(QStringLiteral("p7w2498")))), lastPage);
+    QCOMPARE(source.pageAt(int(text.indexOf(QStringLiteral("p7w1 ")))), 0);
+}
+
+void TestPrinting::typingRangeDoesNotLayOutAgain()
+{
+    // Typing a custom range, or a new header or footer: the same pages.
+    QString text;
+    for (int i = 0; i < 10000; ++i)
+        text += QStringLiteral("%1 the quick brown fox jumps over the lazy dog; the quick brown fox jumps over it again\n").arg(i);
+    PrintDocument document;
+    document.text = text;
+    PrintDialog *dialog = openDialog(document);
+    const auto &source = dynamic_cast<const PlainTextSource &>(dialog->source());
+    const int layouts = source.layoutCount();
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    QElapsedTimer timer;
+    timer.start();
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Custom)));
+    QTest::keyClicks(dialog->findChild<QLineEdit *>(QStringLiteral("customPages")), QStringLiteral("1-3, 5"));
+    dialog->findChild<QComboBox *>(QStringLiteral("footer"))->setCurrentIndex(1);
+    dialog->findChild<QComboBox *>(QStringLiteral("header"))->setCurrentIndex(1);
+    const qint64 typed = timer.elapsed();
+    qInfo("10k lines: a range typed and the header and footer changed in %lld ms", typed);
+    QCOMPARE(dialog->pagesToPrint(), QList<int>({0, 1, 2, 4}));
+    QCOMPARE(source.layoutCount(), layouts);
+    // A real change still lays the lines out again.
+    auto *size = dialog->findChild<QComboBox *>(QStringLiteral("fontSize"));
+    size->setCurrentIndex(size->findData(12));
+    QCOMPARE(source.layoutCount(), layouts + 1);
+    delete dialog;
+}
+
+void TestPrinting::footerNameWithPlaceholder()
+{
+    DocumentInfo info;
+    info.name = QStringLiteral("100%2 done %1.txt");
+    QCOMPARE(footerText(Footer::FileNameAndPage, info, 3, 9), QStringLiteral("100%2 done %1.txt · Page 3"));
+}
+
+void TestPrinting::paperIsRemembered()
+{
+    PrintDocument document;
+    document.text = numberedLines(10);
+    PrintDialog *dialog = new PrintDialog(document);
+    // Not set: the printer's, or the locale's.
+    const QPageSize expected = defaultPaper();
+    QCOMPARE(dialog->pageSetup().paper.id(),
+             expected.id() == QPageSize::Custom ? paperForLocale(QLocale::system()).id() : expected.id());
+    auto *paper = dialog->findChild<QComboBox *>(QStringLiteral("paper"));
+    paper->setCurrentIndex(paper->findData(int(QPageSize::A5)));
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("a5.pdf"))));
+    delete dialog;
+    dialog = new PrintDialog(document);
+    QCOMPARE(dialog->pageSetup().paper.id(), QPageSize::A5);
+    delete dialog;
 }
 
 QTEST_MAIN(TestPrinting)

@@ -31,6 +31,9 @@ public:
         bool linkAddresses = false; // A link's address after its text
         int textPercent = 100;      // Of the Visual view's text size
         QString baseDirectory;      // For pictures named by relative paths
+        // The user agreed to this document's remote pictures: those already
+        // downloaded print (nothing is downloaded for printing).
+        bool remoteImages = false;
         bool operator==(const Options &) const = default;
     };
     // Between two columns, in points (a quarter of an inch).
@@ -59,7 +62,8 @@ public:
     // `html` with the address of each link after its text, in brackets: not
     // for a link to a place in the document, nor for one whose text is its
     // address (an autolink).
-    static QString withLinkAddresses(const QString &html);
+    // The text added, in order, goes to *added (as it shows: " (address)").
+    static QString withLinkAddresses(const QString &html, QStringList *added = nullptr);
 
     // For tests: what a page shows, block by block (blank lines left out).
     struct Placed

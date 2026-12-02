@@ -12,6 +12,7 @@
 #include "markdown/MarkdownModel.h"
 #include "markdown/RemoteImages.h"
 #include "markdown/VisualView.h"
+#include "print/MarkdownPrint.h"
 
 #include <QBuffer>
 #include <QFrame>
@@ -258,6 +259,7 @@ private Q_SLOTS:
     void localHostsAreNeverContacted();
     void namesResolvingToThisMachineAreRefused();
     void namesKeepTheirHostHeader();
+    void printingUsesDownloadedPictures();
 
 private:
     std::unique_ptr<HttpStub> m_stub;
@@ -1085,6 +1087,38 @@ void TestRemoteImages::tinyFontSizesAreClamped()
     const auto block = renderHtml(QStringLiteral("<p><span style=\"font-size:0.1pt\">t</span></p>"), context(false));
     QVERIFY(block->height() > 0);
     QVERIFY2(timer.elapsed() < 2000, qPrintable(QString::number(timer.elapsed())));
+}
+
+void TestRemoteImages::printingUsesDownloadedPictures()
+{
+    // A picture of a document the user agreed to, already downloaded for the
+    // Visual view, prints; nothing is downloaded for printing.
+    const QUrl url = m_stub->url(QStringLiteral("/ok.png"));
+    QVERIFY(RemoteImages::instance().request(url) != RemoteImages::State::Missing);
+    QTRY_COMPARE(RemoteImages::instance().state(url), RemoteImages::State::Loaded);
+    const qsizetype requests = m_stub->requests.size();
+    const QSizeF letter(468, 648);
+    const auto firstKind = [&](const QUrl &address, bool agreed, bool *pending = nullptr) {
+        print::MarkdownSource::Options options;
+        options.remoteImages = agreed;
+        print::MarkdownSource source(QStringLiteral("![pic](%1)\n").arg(address.toString()), options);
+        source.paginate(letter);
+        if (pending)
+            *pending = source.isPending();
+        const auto placed = source.pageContents(0);
+        return placed.isEmpty() ? md::RowKind::Gap : placed.constFirst().kind;
+    };
+    QCOMPARE(firstKind(url, true), md::RowKind::Picture);
+    // Without the user's agreement it stays missing.
+    QVERIFY(firstKind(url, false) != md::RowKind::Picture);
+    // One not downloaded yet is not fetched now, and nothing waits for it.
+    const QUrl other = m_stub->url(QStringLiteral("/wide.png"));
+    bool pending = true;
+    QVERIFY(firstKind(other, true, &pending) != md::RowKind::Picture);
+    QVERIFY(!pending);
+    QTest::qWait(200);
+    QCOMPARE(m_stub->requests.size(), requests);
+    QCOMPARE(RemoteImages::instance().state(other), RemoteImages::State::Missing);
 }
 
 QTEST_MAIN(TestRemoteImages)

@@ -18,6 +18,7 @@
 #include <QStringList>
 
 class QImage;
+class QPagedPaintDevice;
 class QPainter;
 class QPrinter;
 
@@ -105,6 +106,7 @@ public:
         bool lineNumbers = true;
         bool wrap = true;
         int firstLineNumber = 1;  // Of the first line (printing a selection)
+        bool operator==(const Options &) const = default;
     };
 
     PlainTextSource(const QString &text, const Options &options);
@@ -112,9 +114,13 @@ public:
     void setOptions(const Options &options) { m_options = options; }
     const Options &options() const { return m_options; }
 
+    // Nothing is done when the size and options are those of the last time
+    // (a new page range, header or footer).
     void paginate(const QSizeF &size) override;
     int pageCount() const override;
     void paintPage(QPainter &painter, int index) const override;
+    // The page of the visual line holding the character (tabs as the
+    // spaces they print as), not only of its source line.
     int pageAt(int position) const override;
 
     // For tests: the printed lines of a page (tabs expanded) and the number
@@ -122,6 +128,8 @@ public:
     QStringList pageText(int index) const;
     QList<int> pageLineNumbers(int index) const;
     int linesPerPage() const { return m_linesPerPage; }
+    // For tests: how many times the lines were laid out (wrapped) again.
+    int layoutCount() const { return m_layoutCount; }
     // Where the text starts (after the gutter) and its width, in points.
     qreal textLeft() const;
     qreal textWidth() const;
@@ -144,6 +152,7 @@ private:
     QList<int> m_firstVisual; // Index of each line's first visual line
     QList<VisualLine> m_visual;
     Options m_options;
+    Options m_laidOut; // The options of the last layout
     QSizeF m_size;
     int m_linesPerPage = 1;
     // In twips (1/20 pt): line height, gutter width, digit advance.
@@ -152,6 +161,7 @@ private:
     qreal m_gutter = 0;
     qreal m_textWidthTw = 0;
     qreal m_charAdvance = 0; // If every ASCII character has this advance, else 0
+    int m_layoutCount = 0;
 };
 
 // Paints a whole page: the source's page in the content area, the header
@@ -163,11 +173,24 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
 // The page on white paper, `width` pixels wide.
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index,
                   int width);
-// Prints the pages (indices from 0, in order) to a printer or a PDF file.
-// The printer's paper and orientation must match setup. Returns false if
-// the printer could not start (its error is the reason).
+// Prints the pages (indices from 0, in the order given, repeats allowed)
+// to a printer or a PDF writer. The device's paper and orientation must
+// match setup; its margins are set to none. Returns false if the device
+// could not start or take a new page.
+bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+                const PageSource &source, const QList<int> &pages);
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                 const QList<int> &pages);
+// The pages in the order to paint them: `pages` (ascending) last page first
+// if asked, and `copies` times, each copy whole (collated) or each page
+// `copies` times over.
+QList<int> printOrder(const QList<int> &pages, bool lastPageFirst, int copies, bool collate);
+// The pages (ascending) that CUPS options of the system print window pick:
+// "page-set" (odd or even pages) and "page-ranges", by the document's page
+// numbers; those options are taken out of *cupsOptions (key, value, ...).
+// `parityFlipped`: Qt's window stored the other parity (it does when the
+// range it was given starts on an even page).
+QList<int> applyCupsPageChoices(const QList<int> &pages, QStringList *cupsOptions, bool parityFlipped);
 
 // "1-3, 5" -> {0, 1, 2, 4} (indices from 0, sorted, no repeats). Also "7-"
 // (to the end). On a mistake: an empty list and a message in *error.

@@ -46,6 +46,9 @@ struct RenderContext
     // The user agreed to download the pictures this block names with http(s)
     // addresses; otherwise they show as missing and nothing is requested.
     bool allowRemoteImages = false;
+    // With allowRemoteImages, false shows only the pictures already
+    // downloaded (printing): nothing is requested and nothing is pending.
+    bool requestRemoteImages = true;
     // The box a picture or diagram fits (formulas are not figures): no wider
     // than figureWidth (0: no limit but the column) and no higher than
     // figureHeight (0: no limit), and never enlarged past its own size.

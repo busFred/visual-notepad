@@ -39,6 +39,8 @@ struct PrintDocument
     // A Markdown file prints as the Visual view shows it (MarkdownSource),
     // or as its source text, as the Markdown section of the window says.
     bool markdown = false;
+    // The user agreed to the file's remote pictures (see MarkdownSource::Options).
+    bool remoteImages = false;
 };
 
 class PrintDialog : public QDialog
@@ -61,23 +63,46 @@ public:
     // Page of source() in the preview, from 0.
     int previewPage() const { return m_previewPage; }
 
-    // Writes the chosen pages to a PDF file. Returns false (and why in
-    // *error) if it could not. Printing or saving remembers the choices
-    // (Settings, print/...) for the next time.
+    // Writes the chosen pages to a PDF file, first waiting (a while) for
+    // diagrams still being drawn. The file is replaced only once all of it
+    // is written: if it could not be, an existing one is kept as it was, and
+    // false is returned (and why in *error). Printing or saving remembers
+    // the choices (Settings, print/...) for the next time.
+    // While it waits the window takes no input and cannot be closed.
     bool writePdf(const QString &fileName, QString *error = nullptr);
-    // Sets up a printer and the system print window from the choices.
+    // Sets up a printer and the system print window from the choices: the
+    // pages it counts are the selection's when Selection is chosen.
     void prepareSystemPrint(QPrinter &printer, QPrintDialog &dialog) const;
-    // Prints to `printer` as the system print window left it (its paper,
-    // orientation and page range).
+    // Prints to `printer` as the system print window left it: its paper and
+    // orientation, its page range (the pages chosen here if it left them as
+    // shown: see the .cpp), the page order and, when the printer does not
+    // make copies itself, the copies. Waits for diagrams as writePdf does.
     bool printWithSystemChoices(QPrinter &printer);
     // The path Save as PDF suggests: the file's own name with .pdf, beside it.
     QString suggestedPdfPath() const;
+    // Save as PDF after the file window: to `chosen` (".pdf" added when it
+    // has no suffix). Shows what went wrong; true if it was saved.
+    bool saveAsPdfTo(const QString &chosen);
+    // For tests: whether the system print window can give Selection back
+    // (not on macOS).
+    void setSystemWindowGivesSelection(bool gives) { m_systemGivesSelection = gives; }
+    // For tests: the selection's source (null without a selection).
+    const PageSource *selectionSource() const { return m_selectionSource.get(); }
+
+    // While saving or printing waits for diagrams, the window stays open.
+    void done(int result) override;
 
 Q_SIGNALS:
     // The preview was redrawn for new choices (for tests).
     void previewChanged();
+    // Pages were printed or saved: their indices in the order painted (for tests).
+    void pagesPrinted(const QList<int> &pages);
+
+protected:
+    void closeEvent(QCloseEvent *event) override;
 
 private:
+    class Busy;
     void buildOptions(QVBoxLayout *page);
     void loadSettings();
     void saveSettings() const;
@@ -99,8 +124,16 @@ private:
     void paginate(PageSource &source, int firstLine, const QSizeF &content) const;
     // Shows the sections that apply to the choices.
     void updateSections();
-    // Waits (a while) for diagrams still being drawn, so that they print.
-    void waitForPictures();
+    // Lays `source` out for `content` and waits (a while) for its diagrams
+    // still being drawn, laying it out again as they come, so that they
+    // print. Meanwhile the window takes no input and cannot be closed.
+    // False if the window was deleted meanwhile (by its parent): then
+    // nothing of it may be touched.
+    bool layOutForPrinting(PageSource &source, const QSizeF &content);
+    int firstLineOf(const PageSource &source) const;
+    // The caret's page in `source` as it is laid out now.
+    int caretPage(const PageSource &source) const;
+    void setBusy(bool busy);
 
     PrintDocument m_document;
     PageSetup m_setup;
@@ -110,6 +143,12 @@ private:
     QString m_baseDirectory; // Of a Markdown file's pictures
     int m_previewPage = 0;
     QList<int> m_pages;
+    bool m_busy = false;
+#ifdef Q_OS_MACOS
+    bool m_systemGivesSelection = false;
+#else
+    bool m_systemGivesSelection = true;
+#endif
 
     PagePreview *m_preview = nullptr;
     QLabel *m_pageLabel = nullptr;
@@ -133,6 +172,8 @@ private:
     QComboBox *m_columns = nullptr;
     pref::Switch *m_linkAddresses = nullptr;
     QComboBox *m_textSize = nullptr;
+    QWidget *m_frame = nullptr;
+    QPushButton *m_cancelButton = nullptr;
     QPushButton *m_pdfButton = nullptr;
     QPushButton *m_nextButton = nullptr;
 };

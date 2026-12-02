@@ -89,6 +89,7 @@ inline constexpr char printWrap[] = "print/wrap";
 inline constexpr char printFontSize[] = "print/fontSize"; // points
 inline constexpr char printMargins[] = "print/margins"; // "normal" | "narrow" | "wide"
 inline constexpr char printOrientation[] = "print/orientation"; // "portrait" | "landscape"
+inline constexpr char printPaper[] = "print/paper"; // QPageSize::key(), e.g. "A4"; unset: the printer's or the locale's
 // Markdown files: their own header choice (Document title by default), and how they print.
 inline constexpr char printMarkdownHeader[] = "print/markdownHeader"; // as printHeader
 inline constexpr char printMarkdown[] = "print/markdown"; // "visual" | "source"

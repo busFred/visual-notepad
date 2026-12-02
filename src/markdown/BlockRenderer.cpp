@@ -1703,9 +1703,10 @@ private:
         if (!m_context.allowRemoteImages)
             return brokenPicture();
         RemoteImages &remote = RemoteImages::instance();
-        switch (remote.request(url)) {
+        const RemoteImages::State state = m_context.requestRemoteImages ? remote.request(url) : remote.state(url);
+        switch (state) {
         case RemoteImages::State::Loading:
-            m_pending = true;
+            m_pending = m_context.requestRemoteImages;
             return brokenPicture();
         case RemoteImages::State::Loaded: {
             const QImage image = cachedRemoteImage(url, m_context.width, m_context.devicePixelRatio);
