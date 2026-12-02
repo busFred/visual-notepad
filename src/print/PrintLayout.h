@@ -43,6 +43,7 @@ struct PageSetup
     Margins margins = Margins::Normal;
     Header header = Header::FileNameAndDate;
     Footer footer = Footer::PageOfTotal;
+    qreal headerPoints = 8; // The header's and footer's text size
 
     // The paper as it lies (landscape is wider), in points.
     QSizeF paperSize() const;

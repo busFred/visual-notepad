@@ -1,10 +1,16 @@
-// The Print window: a live preview of the pages on the left, the choices on
-// the right (in the Preferences window's style), Save as PDF, and Next to
-// the system's print window, which picks the printer.
+// The Print window: the choices on the left (in the Preferences window's
+// style), a live preview of the pages on the right (with its zoom), Save as
+// PDF, and Next to the system's print window, which picks the printer.
+// A Markdown file's choices are in three tabs (Page and Text, Figures and
+// Tables, Code and More) and can be kept in print settings files beside it
+// (PrintSettings.h): the window starts from the newest, and asks before
+// printing whether to save choices changed from those it started from.
+// A plain-text file has one page of choices.
 #pragma once
 
 #include "print/MarkdownPrint.h"
 #include "print/PrintLayout.h"
+#include "print/PrintSettings.h"
 
 #include <QDialog>
 #include <QUrl>
@@ -17,6 +23,8 @@ class QLineEdit;
 class QPrintDialog;
 class QPrinter;
 class QPushButton;
+class QScrollArea;
+class QTabWidget;
 class QTimer;
 class QToolButton;
 class QVBoxLayout;
@@ -99,6 +107,30 @@ public:
     // While saving or printing waits for diagrams, the window stays open.
     void done(int result) override;
 
+    // The choices shown, and showing others (as the window opens: those of
+    // the newest settings file beside a Markdown file, else the last used).
+    PrintSettings settings() const;
+    void applySettings(const PrintSettings &settings);
+    // Print settings files (a Markdown file saved somewhere): the window
+    // starts from one ("Start from"), or from the last choices used (empty).
+    bool savesSettingsFiles() const;
+    QString startedFrom() const { return m_startedFrom; }
+    // Starts from a settings file anywhere (Open Settings File…); shows what
+    // went wrong and returns false if it cannot be read.
+    bool openSettingsFile(const QString &path);
+    // Before Save as PDF and Next: if the choices differ from those the
+    // window started from, asks whether to save them (as the next version
+    // when it started from Defaults, else over the file it started from, if
+    // the user agrees to replace it) and does. False if the user cancels,
+    // or the file could not be written: nothing is printed then.
+    bool saveSettingsIfChanged();
+    // The preview's zoom: 0 to fit the page, else 1, 1.5 or 2 (of its size).
+    qreal zoom() const;
+    void setZoom(qreal zoom);
+    void zoomBy(int steps);
+    // For tests: the preview's page widget.
+    QWidget *previewWidget() const;
+
 Q_SIGNALS:
     // The preview was redrawn for new choices (for tests).
     void previewChanged();
@@ -110,8 +142,22 @@ protected:
 
 private:
     class Busy;
-    void buildOptions(QVBoxLayout *page);
-    void loadSettings();
+    // The choices: of a plain-text file (or all of the Page and Text tab),
+    // and of the other tabs.
+    void buildPageOptions(QVBoxLayout *page);
+    void buildFiguresOptions(QVBoxLayout *page);
+    void buildCodeOptions(QVBoxLayout *page);
+    QWidget *buildPreviewPane();
+    // The Start from list for the settings files beside the document, with
+    // `selected` (a path; empty: Defaults) chosen.
+    void fillStartFrom(const QString &selected);
+    void startFromChosen(int index);
+    // Shows a file's choices: false (with no message) if it cannot be read.
+    bool loadSettingsFile(const QString &path, QString *error);
+    void startFrom(const PrintSettings &settings, const QString &path);
+    // The sizes the Other sizes rows show and allow, for Scale the other sizes.
+    void updateSizes();
+    void choicesChanged();
     void saveSettings() const;
     // Lays the pages out again for the current choices and redraws: as many
     // as are ready at once, the rest a part at a time (layOutStep).
@@ -141,8 +187,10 @@ private:
     // Sets a source's options from the choices, and starts laying it out for
     // `content` (see PageSource::beginPaginate).
     void beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const;
-    // Shows the sections that apply to the choices.
+    // Shows the sections and tabs that apply to the choices.
     void updateSections();
+    // The preview pane goes with the tab shown.
+    void tabChanged(int index);
     // Lays all of `source` out for `content`, a part at a time, and waits
     // (a while) for its diagrams still being drawn and its web pictures
     // still downloading, laying it out again as they come, so that they
@@ -182,7 +230,21 @@ private:
     bool m_systemGivesSelection = true;
 #endif
 
+    // Where the window started from (Start from): a settings file, or the
+    // last choices used (empty); and its choices as the window showed them.
+    QString m_startedFrom;
+    PrintSettings m_started;
+    int m_startIndex = -1; // In m_startFrom, to go back to
+    bool m_fillingStartFrom = false;
+    bool m_applying = false;
+
+    QTabWidget *m_tabs = nullptr; // Markdown files only
+    QWidget *m_previewPane = nullptr;
+    QScrollArea *m_previewScroll = nullptr;
     PagePreview *m_preview = nullptr;
+    QComboBox *m_zoom = nullptr;
+    QToolButton *m_zoomOut = nullptr;
+    QToolButton *m_zoomIn = nullptr;
     QLabel *m_pageLabel = nullptr;
     QLabel *m_status = nullptr; // Under the preview: pages being laid out, pictures downloading
     QToolButton *m_previous = nullptr;
@@ -200,11 +262,44 @@ private:
     pref::Switch *m_lineNumbers = nullptr;
     pref::Switch *m_wrap = nullptr;
     QComboBox *m_fontSize = nullptr;
+    QWidget *m_savedSection = nullptr;
+    QComboBox *m_startFrom = nullptr;
     QComboBox *m_markdownMode = nullptr;
-    QWidget *m_renderedRows = nullptr; // Columns, links and text size
+    QWidget *m_renderedRows = nullptr; // Columns and links
     QComboBox *m_columns = nullptr;
-    pref::Switch *m_linkAddresses = nullptr;
-    QComboBox *m_textSize = nullptr;
+    QComboBox *m_linkAddresses = nullptr;
+    // Figures and tables (the Page and Text tab's section).
+    QWidget *m_figuresSection = nullptr;
+    pref::Switch *m_numberFigures = nullptr;
+    QComboBox *m_captions = nullptr;
+    pref::Switch *m_mentionMoved = nullptr;
+    pref::Switch *m_wrapNarrow = nullptr;
+    // Text size.
+    QWidget *m_sizesSection = nullptr;
+    QComboBox *m_bodySize = nullptr;
+    pref::Switch *m_scaleSizes = nullptr;
+    QToolButton *m_otherSizesButton = nullptr;
+    QWidget *m_otherSizes = nullptr;
+    struct SizeRow
+    {
+        qreal TextSizes::*size;
+        QComboBox *combo;
+    };
+    QList<SizeRow> m_sizeRows; // Heading 1 ... Header and footer (not the smallest table text)
+    QComboBox *m_smallestTable = nullptr;
+    // Code and More.
+    QComboBox *m_codeLines = nullptr;
+    pref::Switch *m_codeLineNumbers = nullptr;
+    QComboBox *m_codeColors = nullptr;
+    pref::Switch *m_codeShading = nullptr;
+    pref::Switch *m_numberEquations = nullptr;
+    QComboBox *m_wideEquations = nullptr;
+    pref::Switch *m_breakBeforeHeading = nullptr;
+    pref::Switch *m_breakAtRules = nullptr;
+    pref::Switch *m_avoidSingleLines = nullptr;
+    QComboBox *m_footnotes = nullptr;
+    QComboBox *m_frontMatter = nullptr;
+    QComboBox *m_taskBoxes = nullptr;
     QWidget *m_frame = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_pdfButton = nullptr;

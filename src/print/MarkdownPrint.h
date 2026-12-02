@@ -8,6 +8,7 @@
 
 #include "markdown/ReadFlow.h"
 #include "print/PrintLayout.h"
+#include "print/PrintSettings.h"
 
 #include <QList>
 #include <QString>
@@ -30,7 +31,23 @@ public:
     {
         int columns = 1;            // 1 or 2
         bool linkAddresses = false; // A link's address after its text
-        int textPercent = 100;      // Of the Visual view's text size
+        // The body text's size and the others' (TextSizes::resolved); the
+        // header and footer are PageSetup's. 0 for the body: the Visual
+        // view's text size.
+        TextSizes sizes;
+        // Code boxes (see RenderContext's printing choices).
+        CodeLines codeLines = CodeLines::Wrap;
+        bool codeLineNumbers = false;
+        bool codeColors = true;
+        bool codeShading = true;
+        // Display equations numbered (1), (2), ... at the right of the column.
+        bool numberEquations = false;
+        // A new page before each heading of level 1, and at each thematic
+        // break (---), which is not printed then.
+        bool breakBeforeTopHeading = false;
+        bool breakAtRules = false;
+        FrontMatter frontMatter = FrontMatter::Visual; // Visual: as Preferences say
+        bool taskBoxes = true;      // Task list items' boxes; false: left out
         QString baseDirectory;      // For pictures named by relative paths
         // The user agreed to this document's remote pictures: those already
         // downloaded print (nothing is downloaded for printing).
@@ -122,6 +139,8 @@ private:
     struct Page;
 
     static RenderContext context(const Options &options, qreal width, int height, qreal *scale);
+    // Room at the right of a column for an equation's number, in units.
+    qreal equationRoom() const;
     // The rows of the blocks and blank lines, not rendered yet.
     void parse();
     QString sourceOf(const Row &row) const;

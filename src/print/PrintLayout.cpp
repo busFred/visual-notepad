@@ -44,7 +44,6 @@ const QColor textColor(0x1f, 0x1f, 0x1f);
 const QColor lineNumberColor(0x99, 0x99, 0x99);
 const QColor headerColor(0x5f, 0x5f, 0x5f);
 const QColor ruleColor(0xd0, 0xd0, 0xd0);
-constexpr qreal headerPoints = 8;
 constexpr qreal ruleGap = 8;    // Rule above the content, points
 constexpr qreal headerGap = 3;  // Header text above the rule
 constexpr qreal footerGap = 10; // Footer text below the content
@@ -413,7 +412,7 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     if (!header.left.isEmpty() || !header.right.isEmpty() || !footer.isEmpty()) {
         painter.save();
         painter.scale(1 / twips, 1 / twips);
-        const QFont font = sized(QApplication::font(), headerPoints);
+        const QFont font = sized(QApplication::font(), qBound<qreal>(4, setup.headerPoints, 36));
         painter.setFont(font);
         const QFontMetricsF metrics(font);
         const qreal left = content.left() * twips;

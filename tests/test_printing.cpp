@@ -11,6 +11,7 @@
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
+#include "print/PrintSettings.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -41,6 +42,13 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QBuffer>
+#include <QJsonDocument>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QToolButton>
+#include <QWheelEvent>
 
 #include <functional>
 
@@ -456,6 +464,25 @@ private Q_SLOTS:
     void diagramPreviewKeepsThinLines();
     void darkDiagramsPrintLight();
 
+    // The tabbed window (stage A).
+    void tabsOnlyInThePrintWindow();
+    void windowSizedFromTheScreen();
+    void optionsScrollWhenShort();
+    void plainTextKeepsOnePage();
+    void previewZooms();
+    void codeLineNumbers();
+    void codeLongLines();
+    void codeColoursAndShading();
+    void equationNumbers();
+    void pageBreaks();
+    void frontMatterAndTaskBoxes();
+    void textSizes();
+    void textSizesInTheWindow();
+    void settingsFileRoundTrip();
+    void startFromSettingsFiles();
+    void askToSaveSettings();
+    void printWindowScreenshots();
+
 private:
     PrintDialog *openDialog(const PrintDocument &document);
     QTemporaryDir m_dir;
@@ -473,7 +500,7 @@ void TestPrinting::init()
     for (const char *k : {key::printHeader, key::printFooter, key::printLineNumbers, key::printWrap, key::printFontSize,
                           key::printMargins, key::printOrientation, key::fontFamily, key::fontSize,
                           key::printMarkdownHeader, key::printMarkdown, key::printColumns, key::printLinkAddresses,
-                          key::printTextSize, key::printPaper})
+                          key::printTextSize, key::printPaper, key::printMore})
         Settings::instance().reset(k);
 }
 
@@ -1304,7 +1331,7 @@ void TestPrinting::markdownTextSize()
     QList<int> counts;
     for (const int percent : {90, 100, 110}) {
         MarkdownSource::Options options = markdownOptions();
-        options.textPercent = percent;
+        options.sizes.body = TextSizes::visualBody() * percent / 100;
         MarkdownSource source(sections(40), options);
         source.paginate(letter().contentRect().size());
         counts.append(source.pageCount());
@@ -1369,20 +1396,21 @@ void TestPrinting::markdownWindow()
 
     // The choices are remembered, the header apart from text files'.
     dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
-    dialog->findChild<QAbstractButton *>(QStringLiteral("linkAddresses"))->setChecked(true);
-    auto *size = dialog->findChild<QComboBox *>(QStringLiteral("textSize"));
-    size->setCurrentIndex(size->findData(110));
+    auto *links = dialog->findChild<QComboBox *>(QStringLiteral("linkAddresses"));
+    links->setCurrentIndex(links->findData(QStringLiteral("after")));
+    auto *size = dialog->findChild<QComboBox *>(QStringLiteral("bodySize"));
+    size->setCurrentIndex(size->findData(12.0));
     header->setCurrentIndex(header->findData(QStringLiteral("fileName")));
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("notes.pdf"))));
     QCOMPARE(Settings::instance().number(key::printColumns), 2);
     QVERIFY(Settings::instance().flag(key::printLinkAddresses));
-    QCOMPARE(Settings::instance().number(key::printTextSize), 110);
+    QVERIFY(Settings::instance().text(key::printMore).contains(QLatin1String("\"body\":12")));
     QCOMPARE(Settings::instance().text(key::printMarkdownHeader), QStringLiteral("fileName"));
     QCOMPARE(Settings::instance().text(key::printHeader), QStringLiteral("fileNameAndDate"));
     delete dialog;
     dialog = openDialog(document);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
-    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("textSize"))->currentData().toInt(), 110);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("bodySize"))->currentData().toDouble(), 12.0);
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown);
     QCOMPARE(markdown->options().columns, 2);
@@ -2327,7 +2355,8 @@ void TestPrinting::selectionKeepsDefinitions()
     document.info.name = QStringLiteral("notes.md");
     document.markdown = true;
     PrintDialog *dialog = openDialog(document);
-    dialog->findChild<QAbstractButton *>(QStringLiteral("linkAddresses"))->setChecked(true);
+    auto *links = dialog->findChild<QComboBox *>(QStringLiteral("linkAddresses"));
+    links->setCurrentIndex(links->findData(QStringLiteral("after")));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
     const auto *selection = dynamic_cast<const MarkdownSource *>(&dialog->source());
@@ -2427,6 +2456,878 @@ void TestPrinting::darkDiagramsPrintLight()
     QVERIFY2(darkest < 120, qPrintable(QString::number(darkest))); // The diagram is there,
     QVERIFY2(mean > 200, qPrintable(QString::number(mean)));      // on white.
     settings.setValue(key::mermaidTheme, mermaid);
+}
+
+// The tabbed Print window ------------------------------------------------------
+
+namespace {
+
+// Answers the next message box by the text of one of its buttons, keeping
+// its text and detail (and a picture of it in `shot`, if given).
+void answerBoxWith(QObject *context, const QString &button, QString *text = nullptr, QString *detail = nullptr,
+                   const QString &shot = {})
+{
+    auto *timer = new QTimer(context);
+    timer->setInterval(20);
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, button, text, detail, shot] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box || !box->isVisible())
+            return;
+        timer->stop();
+        timer->deleteLater();
+        if (text)
+            *text = box->text();
+        if (detail)
+            *detail = box->informativeText();
+        if (!shot.isEmpty())
+            box->grab().save(shot);
+        for (QAbstractButton *b : box->buttons()) {
+            if (b->text() == button) {
+                b->click();
+                return;
+            }
+        }
+        box->reject();
+    });
+    timer->start();
+}
+
+// Whether a message box shows within `ms` (it is then closed).
+bool boxShows(int ms = 300)
+{
+    bool shown = false;
+    QTimer timer;
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [&shown] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            shown = true;
+            box->reject();
+        }
+    });
+    timer.start();
+    QTest::qWait(ms);
+    return shown;
+}
+
+PrintDocument markdownDocument(const QString &text, const QString &path = {})
+{
+    PrintDocument document;
+    document.text = text;
+    document.info.name = path.isEmpty() ? QStringLiteral("notes.md") : QFileInfo(path).fileName();
+    document.info.path = path;
+    document.markdown = true;
+    return document;
+}
+
+// The x ranges (in pixels) of the columns of `rect` with ink in them.
+QList<std::pair<int, int>> inkRuns(const QImage &image, const QRect &rect)
+{
+    QList<std::pair<int, int>> runs;
+    int start = -1;
+    for (int x = rect.left(); x <= rect.right() + 1; ++x) {
+        const bool ink = x <= rect.right() && hasInk(image, QRect(x, rect.top(), 1, rect.height()));
+        if (ink && start < 0)
+            start = x;
+        if (!ink && start >= 0) {
+            runs.append({start, x - 1});
+            start = -1;
+        }
+    }
+    return runs;
+}
+
+// A row of a page, in pixels of an image `scale` pixels a point.
+QRect placedRect(const MarkdownSource::Placed &placed, const PageSetup &setup, qreal scale)
+{
+    const QRectF content = setup.contentRect();
+    return QRectF(content.left() * scale, (content.top() + placed.top) * scale, content.width() * scale,
+                  placed.height * scale)
+        .toAlignedRect()
+        .adjusted(0, 1, 0, -1);
+}
+
+// The first block of `kind` on a page.
+std::optional<MarkdownSource::Placed> firstOf(const MarkdownSource &source, int page, std::function<bool(const MarkdownSource::Placed &)> is)
+{
+    for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+        if (is(p))
+            return p;
+    }
+    return std::nullopt;
+}
+
+int colouredPixels(const QImage &image, const QRect &rect)
+{
+    int count = 0;
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+        for (int x = rect.left(); x <= rect.right(); ++x) {
+            const QColor c = image.pixelColor(x, y);
+            if (qMax(c.red(), qMax(c.green(), c.blue())) - qMin(c.red(), qMin(c.green(), c.blue())) > 40)
+                ++count;
+        }
+    }
+    return count;
+}
+
+const QString codeSample = QStringLiteral("Before.\n\n```python\nx\nx\nx\n```\n\nAfter.\n");
+
+} // namespace
+
+void TestPrinting::tabsOnlyInThePrintWindow()
+{
+    // An editor-like tab bar outside the Print window keeps the editor's look.
+    QTabBar outside;
+    outside.addTab(QStringLiteral("notes.md"));
+    outside.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&outside));
+    const int editorHeight = outside.tabRect(0).height();
+    QVERIFY2(editorHeight >= 30, qPrintable(QString::number(editorHeight)));
+
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"));
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Page and Text"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("Figures and Tables"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("Code and More"));
+    // Compact: about 22 pixels high, the selected one with its accent line.
+    const int height = tabs->tabBar()->tabRect(0).height();
+    QVERIFY2(height >= 20 && height <= 26, qPrintable(QString::number(height)));
+    QCOMPARE(outside.tabRect(0).height(), editorHeight);
+    // Selected: the pane's colour; the others the status bar's.
+    const QImage bar = tabs->tabBar()->grab().toImage();
+    const qreal ratio = bar.devicePixelRatio();
+    const QRect second = tabs->tabBar()->tabRect(1);
+    const QPoint inSelected(qRound(4 * ratio), qRound((tabs->tabBar()->tabRect(0).bottom() - 3) * ratio));
+    const QPoint inOther(qRound((second.left() + 4) * ratio), qRound((second.bottom() - 3) * ratio));
+    QCOMPARE(bar.pixelColor(inSelected), theme::color(theme::Role::surface));
+    QCOMPARE(bar.pixelColor(inOther), theme::color(theme::Role::statusBar));
+    QCOMPARE(bar.pixelColor(QPoint(qRound(second.center().x() * ratio) - qRound(second.width() * ratio), 0)),
+             theme::color(theme::Role::switchOn));
+    // The preview goes with the tab shown.
+    QWidget *pane = dialog->findChild<QWidget *>(QStringLiteral("PrintPreviewPane"));
+    QCOMPARE(pane->parentWidget(), tabs->widget(0));
+    tabs->setCurrentIndex(2);
+    QCOMPARE(pane->parentWidget(), tabs->widget(2));
+    QVERIFY(pane->isVisible());
+    // The Figures and Tables tab: for the next step.
+    QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("figuresTabNote")));
+    delete dialog;
+}
+
+void TestPrinting::windowSizedFromTheScreen()
+{
+    PrintDocument document;
+    document.text = numberedLines(20);
+    PrintDialog *dialog = openDialog(document);
+    const QRect available = dialog->screen()->availableGeometry();
+    QVERIFY(dialog->width() <= available.width());
+    QVERIFY(dialog->height() <= available.height());
+    QCOMPARE(dialog->height(), qMin(available.height(), qBound(480, int(available.height() * 0.8), 1000)));
+    QVERIFY(dialog->width() >= qMin(available.width(), int(available.width() * 0.8)));
+    // Not the old fixed size.
+    QVERIFY(dialog->size() != QSize(880, 620));
+    delete dialog;
+}
+
+void TestPrinting::optionsScrollWhenShort()
+{
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    dialog->resize(dialog->width(), dialog->minimumHeight());
+    QTest::qWait(50);
+    auto *scroll = dialog->findChild<QTabWidget *>()->widget(0)->findChild<QScrollArea *>(QStringLiteral("PrefScroll"));
+    QVERIFY(scroll);
+    QCOMPARE(scroll->width(), 390);
+    QVERIFY2(scroll->verticalScrollBar()->maximum() > 0, qPrintable(QString::number(scroll->height())));
+    // The preview is on the right of the choices.
+    QWidget *pane = dialog->findChild<QWidget *>(QStringLiteral("PrintPreviewPane"));
+    QVERIFY(pane->mapTo(dialog, QPoint()).x() > scroll->mapTo(dialog, QPoint()).x() + 380);
+    delete dialog;
+}
+
+void TestPrinting::plainTextKeepsOnePage()
+{
+    PrintDocument document;
+    document.text = numberedLines(40);
+    document.info.name = QStringLiteral("lines.txt");
+    document.info.path = m_dir.filePath(QStringLiteral("lines.txt"));
+    PrintDialog *dialog = openDialog(document);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QVERIFY(!dialog->findChild<QTabWidget *>());
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("startFrom")));
+    QVERIFY(!dialog->savesSettingsFiles());
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("codeLines")));
+    // Today's choices, and the preview on the right.
+    for (const char *name : {"pages", "paper", "orientation", "margins", "header", "footer", "fontSize"})
+        QVERIFY2(dialog->findChild<QComboBox *>(QLatin1String(name)), name);
+    auto *scroll = dialog->findChild<QScrollArea *>(QStringLiteral("PrefScroll"));
+    QWidget *pane = dialog->findChild<QWidget *>(QStringLiteral("PrintPreviewPane"));
+    QVERIFY(pane->mapTo(dialog, QPoint()).x() > scroll->mapTo(dialog, QPoint()).x());
+    // Nothing is asked before printing.
+    QVERIFY(dialog->saveSettingsIfChanged());
+    delete dialog;
+}
+
+void TestPrinting::previewZooms()
+{
+    PrintDialog *dialog = openDialog(markdownDocument(sections(4)));
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto *zoom = dialog->findChild<QComboBox *>(QStringLiteral("zoom"));
+    QCOMPARE(zoom->count(), 4);
+    QCOMPARE(zoom->itemText(0), QStringLiteral("Fit page"));
+    QCOMPARE(zoom->itemText(1), QStringLiteral("100%"));
+    QCOMPARE(zoom->itemText(2), QStringLiteral("150%"));
+    QCOMPARE(zoom->itemText(3), QStringLiteral("200%"));
+    auto *scroll = dialog->findChild<QScrollArea *>(QStringLiteral("PrintPreviewScroll"));
+    QWidget *preview = dialog->previewWidget();
+    // Fitted: nothing to scroll.
+    QCOMPARE(dialog->zoom(), 0.0);
+    QCOMPARE(scroll->horizontalScrollBar()->maximum(), 0);
+    QCOMPARE(scroll->verticalScrollBar()->maximum(), 0);
+    // 200%: twice the page's size on the screen, scrolled in the pane.
+    zoom->setCurrentIndex(3);
+    QCOMPARE(dialog->zoom(), 2.0);
+    const int pageWidth = qRound(612 * 2 * preview->logicalDpiX() / 72.0);
+    QVERIFY2(preview->width() >= pageWidth, qPrintable(QString::number(preview->width())));
+    QVERIFY(scroll->horizontalScrollBar()->maximum() > 0);
+    QVERIFY(scroll->verticalScrollBar()->maximum() > 0);
+    // − and +.
+    auto *out = dialog->findChild<QToolButton *>(QStringLiteral("zoomOut"));
+    auto *in = dialog->findChild<QToolButton *>(QStringLiteral("zoomIn"));
+    QVERIFY(!in->isEnabled());
+    out->click();
+    QCOMPARE(dialog->zoom(), 1.5);
+    QCOMPARE(zoom->currentText(), QStringLiteral("150%"));
+    out->click();
+    out->click();
+    QCOMPARE(dialog->zoom(), 0.0);
+    QVERIFY(!out->isEnabled());
+    // Ctrl + the wheel over the page zooms; the wheel alone does not.
+    const QPointF at(preview->width() / 2.0, preview->height() / 2.0);
+    QWheelEvent up(at, preview->mapToGlobal(at), QPoint(), QPoint(0, 120), Qt::NoButton, Qt::ControlModifier,
+                   Qt::NoScrollPhase, false);
+    QApplication::sendEvent(preview, &up);
+    QCOMPARE(dialog->zoom(), 1.0);
+    QWheelEvent plain(at, preview->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(preview, &plain);
+    QCOMPARE(dialog->zoom(), 1.0);
+    QWheelEvent down(at, preview->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::ControlModifier,
+                     Qt::NoScrollPhase, false);
+    QApplication::sendEvent(preview, &down);
+    QCOMPARE(dialog->zoom(), 0.0);
+    delete dialog;
+}
+
+void TestPrinting::codeLineNumbers()
+{
+    const PageSetup setup = letter();
+    const qreal scale = 2;
+    const auto runs = [&](bool numbers) {
+        MarkdownSource::Options options = markdownOptions();
+        options.codeLineNumbers = numbers;
+        options.codeShading = false; // (Only the text is ink.)
+        MarkdownSource source(codeSample, options);
+        source.paginate(setup.contentRect().size());
+        const auto code = firstOf(source, 0, [](const MarkdownSource::Placed &p) { return p.firstLine == 2; });
+        const QImage page = renderPage(setup, DocumentInfo(), source, 0, qRound(612 * scale));
+        // The lines of x's (not the fences): the middle of the box.
+        QRect box = placedRect(*code, setup, scale);
+        box.setTop(box.top() + box.height() * 2 / 5);
+        box.setBottom(box.bottom() - box.height() * 2 / 5);
+        return inkRuns(page, box);
+    };
+    // Without: the x's, one under the other.
+    const QList<std::pair<int, int>> plain = runs(false);
+    QCOMPARE(plain.size(), 1);
+    // With: the numbers in a gutter, then the text further right.
+    const QList<std::pair<int, int>> numbered = runs(true);
+    QVERIFY2(numbered.size() >= 2, qPrintable(QString::number(numbered.size())));
+    QVERIFY(numbered.constLast().first > plain.constFirst().first + 10);
+    // Indented code is numbered too; a heading is not code.
+    MarkdownSource::Options options = markdownOptions();
+    options.codeLineNumbers = true;
+    MarkdownSource heading(QStringLiteral("# Heading\n"), options);
+    heading.paginate(setup.contentRect().size());
+    MarkdownSource plainHeading(QStringLiteral("# Heading\n"), markdownOptions());
+    plainHeading.paginate(setup.contentRect().size());
+    QCOMPARE(renderPage(setup, DocumentInfo(), heading, 0, 612), renderPage(setup, DocumentInfo(), plainHeading, 0, 612));
+}
+
+void TestPrinting::codeLongLines()
+{
+    const PageSetup setup = letter();
+    const QString text = QStringLiteral("```\nx = ") + QStringLiteral("abcdefghij ").repeated(40)
+                         + QStringLiteral("\ny = 1\n```\n");
+    QHash<int, qreal> heights;
+    QHash<int, QImage> pages;
+    for (const CodeLines lines : {CodeLines::Wrap, CodeLines::Shrink, CodeLines::Cut}) {
+        MarkdownSource::Options options = markdownOptions();
+        options.codeLines = lines;
+        MarkdownSource source(text, options);
+        source.paginate(setup.contentRect().size());
+        const QList<MarkdownSource::Placed> placed = source.pageContents(0);
+        QCOMPARE(placed.size(), 1);
+        heights[int(lines)] = placed.constFirst().height;
+        pages[int(lines)] = renderPage(setup, DocumentInfo(), source, 0, 612);
+    }
+    // Wrapped: many lines; shrunk: one line made smaller; cut off: one line.
+    QVERIFY2(heights[int(CodeLines::Wrap)] > heights[int(CodeLines::Cut)] + 20,
+             qPrintable(QStringLiteral("%1 %2").arg(heights[int(CodeLines::Wrap)]).arg(heights[int(CodeLines::Cut)])));
+    QVERIFY2(heights[int(CodeLines::Cut)] > heights[int(CodeLines::Shrink)] + 5,
+             qPrintable(QStringLiteral("%1 %2").arg(heights[int(CodeLines::Cut)]).arg(heights[int(CodeLines::Shrink)])));
+    // Neither prints past the margin; cut off, the line runs to the box's edge.
+    for (const QImage &page : std::as_const(pages))
+        QVERIFY(!hasInk(page, QRect(541, 72, 70, 200)));
+    QVERIFY(hasInk(pages[int(CodeLines::Cut)], QRect(520, 72, 18, 80)));
+}
+
+void TestPrinting::codeColoursAndShading()
+{
+    const PageSetup setup = letter();
+    const QString text = QStringLiteral("```python\ndef feasible(a, b):\n    return \"yes\" if a <= b else 42  # note\n```\n");
+    const auto page = [&](bool colours, bool shading, QRect *box) {
+        MarkdownSource::Options options = markdownOptions();
+        options.codeColors = colours;
+        options.codeShading = shading;
+        MarkdownSource source(text, options);
+        source.paginate(setup.contentRect().size());
+        *box = placedRect(source.pageContents(0).constFirst(), setup, 2);
+        return renderPage(setup, DocumentInfo(), source, 0, 612 * 2);
+    };
+    QRect box;
+    const QImage visual = page(true, true, &box);
+    QVERIFY2(colouredPixels(visual, box) > 20, qPrintable(QString::number(colouredPixels(visual, box))));
+    const QImage blackAndWhite = page(false, true, &box);
+    QCOMPARE(colouredPixels(blackAndWhite, box), 0);
+    QVERIFY(hasInk(blackAndWhite, box));
+    // The shading: a light grey in the box's empty right part, or the paper.
+    const QPoint empty(box.right() - 20, box.center().y());
+    QVERIFY2(qGray(visual.pixel(empty)) < 252, qPrintable(QString::number(qGray(visual.pixel(empty)))));
+    const QImage unshaded = page(true, false, &box);
+    QCOMPARE(qGray(unshaded.pixel(empty)), 255);
+}
+
+void TestPrinting::equationNumbers()
+{
+    const PageSetup setup = letter();
+    const QString text = QStringLiteral("Text.\n\n$$\na^2 + b^2 = c^2\n$$\n\nMore.\n\n$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$\n");
+    const auto render = [&](bool numbers, QList<QRect> *rows) {
+        MarkdownSource::Options options = markdownOptions();
+        options.numberEquations = numbers;
+        MarkdownSource source(text, options);
+        source.paginate(setup.contentRect().size());
+        rows->clear();
+        for (const MarkdownSource::Placed &p : source.pageContents(0)) {
+            if (p.firstLine == 2 || p.firstLine == 8)
+                rows->append(placedRect(p, setup, 2));
+        }
+        return renderPage(setup, DocumentInfo(), source, 0, 612 * 2);
+    };
+    QList<QRect> rows;
+    const QImage plain = render(false, &rows);
+    QCOMPARE(rows.size(), 2);
+    // At the right of the column: nothing, or "(1)" and "(2)".
+    for (const QRect &row : std::as_const(rows))
+        QVERIFY(!hasInk(plain, QRect(row.right() - 50, row.top(), 50, row.height())));
+    const QImage numbered = render(true, &rows);
+    for (const QRect &row : std::as_const(rows)) {
+        QVERIFY(hasInk(numbered, QRect(row.right() - 50, row.top(), 50, row.height())));
+        // The equation itself stays in the middle.
+        QVERIFY(hasInk(numbered, QRect(row.center().x() - 20, row.top(), 40, row.height())));
+    }
+}
+
+void TestPrinting::pageBreaks()
+{
+    const QSizeF size = letter().contentRect().size();
+    const QString text = QStringLiteral("# One\n\nFirst part.\n\n---\n\nSecond part.\n\n# Two\n\nThird part.\n");
+    const auto pages = [&](bool headings, bool rules) {
+        MarkdownSource::Options options = markdownOptions();
+        options.breakBeforeTopHeading = headings;
+        options.breakAtRules = rules;
+        MarkdownSource source(text, options);
+        source.paginate(size);
+        QList<QList<int>> lines; // The first line of each block, page by page.
+        for (int page = 0; page < source.pageCount(); ++page) {
+            QList<int> blocks;
+            for (const MarkdownSource::Placed &p : source.pageContents(page))
+                blocks.append(p.firstLine);
+            lines.append(blocks);
+        }
+        return lines;
+    };
+    QCOMPARE(pages(false, false), QList<QList<int>>({{0, 2, 4, 6, 8, 10}}));
+    // A new page before "# Two" (not before the first heading: no blank page).
+    QCOMPARE(pages(true, false), QList<QList<int>>({{0, 2, 4, 6}, {8, 10}}));
+    // A new page at the rule, which is not printed.
+    QCOMPARE(pages(false, true), QList<QList<int>>({{0, 2}, {6, 8, 10}}));
+    QCOMPARE(pages(true, true), QList<QList<int>>({{0, 2}, {6}, {8, 10}}));
+    // Changing only the breaks lays the same blocks out again.
+    MarkdownSource::Options options = markdownOptions();
+    MarkdownSource source(text, options);
+    source.paginate(size);
+    const int rendered = source.renderCount();
+    options.breakBeforeTopHeading = true;
+    source.setOptions(options);
+    source.paginate(size);
+    QCOMPARE(source.pageCount(), 2);
+    QCOMPARE(source.renderCount(), rendered);
+}
+
+void TestPrinting::frontMatterAndTaskBoxes()
+{
+    const QSizeF size = letter().contentRect().size();
+    const QString text = QStringLiteral("---\ntitle: Field notes\nauthor: Sam\n---\n\n- [ ] open task\n- [x] done task\n");
+    const auto texts = [&](FrontMatter front, bool boxes) {
+        MarkdownSource::Options options = markdownOptions();
+        options.frontMatter = front;
+        options.taskBoxes = boxes;
+        MarkdownSource source(text, options);
+        source.paginate(size);
+        return source.renderedTexts().join(u'|');
+    };
+    // As the Visual view shows it (Preferences: a table by default, or code).
+    QVERIFY(texts(FrontMatter::Visual, true).contains(QStringLiteral("Field notes")));
+    QVERIFY(!texts(FrontMatter::Visual, true).contains(QStringLiteral("---")));
+    Settings::instance().setValue(key::frontMatter, QStringLiteral("code"));
+    QVERIFY(texts(FrontMatter::Visual, true).contains(QStringLiteral("---")));
+    QVERIFY(!texts(FrontMatter::Table, true).contains(QStringLiteral("---")));
+    QVERIFY(texts(FrontMatter::Table, true).contains(QStringLiteral("Sam")));
+    Settings::instance().reset(key::frontMatter);
+    const QString hidden = texts(FrontMatter::Hide, true);
+    QVERIFY2(!hidden.contains(QStringLiteral("Field notes")), qPrintable(hidden));
+    QVERIFY(hidden.contains(QStringLiteral("open task")));
+    // Task boxes: ticks shown, or the items' text only.
+    QVERIFY(hidden.contains(QChar(0x2610)) && hidden.contains(QChar(0x2611)));
+    const QString noBoxes = texts(FrontMatter::Hide, false);
+    QVERIFY2(!noBoxes.contains(QChar(0x2610)) && !noBoxes.contains(QChar(0x2611)), qPrintable(noBoxes));
+    QVERIFY(noBoxes.contains(QStringLiteral("open task")) && noBoxes.contains(QStringLiteral("done task")));
+}
+
+void TestPrinting::textSizes()
+{
+    const QSizeF size = letter().contentRect().size();
+    const QString text = QStringLiteral("# A heading\n\nBody text.\n\n```\ncode\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+    const auto heights = [&](const TextSizes &sizes) {
+        MarkdownSource::Options options = markdownOptions();
+        options.sizes = sizes;
+        MarkdownSource source(text, options);
+        source.paginate(size);
+        QList<qreal> result;
+        for (const MarkdownSource::Placed &p : source.pageContents(0))
+            result.append(p.height);
+        return result; // Heading, paragraph, code, table
+    };
+    const TextSizes visual;
+    const QList<qreal> base = heights(visual);
+    QCOMPARE(base.size(), 4);
+    // Today's sizes, set out in points: the same pages.
+    TextSizes same = visual.resolved();
+    QCOMPARE(same.body, TextSizes::visualBody());
+    QCOMPARE(heights(same), base);
+    // A larger body: everything larger with it.
+    TextSizes larger;
+    larger.body = TextSizes::visualBody() * 1.5;
+    const QList<qreal> grown = heights(larger);
+    for (int i = 0; i < 4; ++i)
+        QVERIFY2(grown[i] > base[i], qPrintable(QStringLiteral("%1: %2 %3").arg(i).arg(grown[i]).arg(base[i])));
+    // Not scaled: each as set.
+    TextSizes own = visual.resolved();
+    own.scale = false;
+    own.heading1 = 36;
+    own.code = 16;
+    own.table = 15;
+    const QList<qreal> set = heights(own);
+    QVERIFY(set[0] > base[0] + 10);
+    QCOMPARE(set[1], base[1]);
+    QVERIFY(set[2] > base[2] + 3);
+    QVERIFY(set[3] > base[3] + 3);
+    // Scaled, they follow the body's in the Visual view's proportions.
+    TextSizes scaled;
+    scaled.body = 10;
+    const TextSizes r = scaled.resolved();
+    QCOMPARE(r.heading1, 20.0); // (As Qt's rich text sizes a level 1 heading.)
+    QCOMPARE(r.footnote, 9.0);
+    QCOMPARE(r.headerFooter, 8 * 10 / TextSizes::visualBody());
+    QCOMPARE(r.smallestTable, 7.0); // Never scaled.
+
+    // The header and footer's size.
+    PageSetup setup = letter();
+    setup.header = Header::FileName;
+    DocumentInfo info;
+    info.name = QStringLiteral("notes.md");
+    PlainTextSource blank(QString(), textOptions());
+    blank.paginate(setup.contentRect().size());
+    const auto headerInk = [&](qreal points) {
+        setup.headerPoints = points;
+        const QImage page = renderPage(setup, info, blank, 0, 612);
+        int top = -1;
+        for (int y = 0; y < 72 && top < 0; ++y) {
+            if (hasInk(page, QRect(72, y, 200, 1)))
+                top = y;
+        }
+        return top;
+    };
+    QVERIFY(headerInk(16) < headerInk(8));
+}
+
+void TestPrinting::textSizesInTheWindow()
+{
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    auto *body = dialog->findChild<QComboBox *>(QStringLiteral("bodySize"));
+    auto *scale = dialog->findChild<QAbstractButton *>(QStringLiteral("scaleSizes"));
+    auto *heading = dialog->findChild<QComboBox *>(QStringLiteral("heading1Size"));
+    auto *smallest = dialog->findChild<QComboBox *>(QStringLiteral("smallestTableSize"));
+    QVERIFY(body && scale && heading && smallest);
+    QVERIFY(scale->isChecked());
+    // Scaling: greyed, showing the sizes they take.
+    QVERIFY(!heading->isEnabled());
+    body->setCurrentIndex(body->findData(10.0));
+    QCOMPARE(heading->currentData().toDouble(), 20.0);
+    QCOMPARE(smallest->currentData().toDouble(), 7.0);
+    QCOMPARE(dialog->settings().sizes.body, 10.0);
+    QCOMPARE(dialog->pageSetup().headerPoints, 8 * 10 / TextSizes::visualBody());
+    // Each as set.
+    scale->setChecked(false);
+    QVERIFY(heading->isEnabled());
+    heading->setCurrentIndex(heading->findData(24.0));
+    const PrintSettings s = dialog->settings();
+    QVERIFY(!s.sizes.scale);
+    QCOMPARE(s.sizes.heading1, 24.0);
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QCOMPARE(markdown->options().sizes.heading1, 24.0);
+    // Other sizes: shown on demand.
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QWidget *others = dialog->findChild<QWidget *>(QStringLiteral("otherSizes"));
+    QVERIFY(!others->isVisible());
+    dialog->findChild<QToolButton *>(QStringLiteral("otherSizesButton"))->click();
+    QVERIFY(others->isVisible());
+    // The figure choices are kept but do nothing yet.
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("numberFigures"))->isEnabled());
+    // Source text: no text sizes, nor the other tabs.
+    auto *mode = dialog->findChild<QComboBox *>(QStringLiteral("markdownMode"));
+    mode->setCurrentIndex(mode->findData(QStringLiteral("source")));
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("sizesSection"))->isVisible());
+    QVERIFY(!dialog->findChild<QTabWidget *>()->isTabEnabled(2));
+    QCOMPARE(dialog->pageSetup().headerPoints, 8.0);
+    delete dialog;
+}
+
+void TestPrinting::settingsFileRoundTrip()
+{
+    PrintSettings s;
+    s.range = QStringLiteral("custom");
+    s.customPages = QStringLiteral("2-3");
+    s.paper = QStringLiteral("A4");
+    s.orientation = QStringLiteral("landscape");
+    s.header = QStringLiteral("fileName");
+    s.columns = 2;
+    s.linkAddresses = LinkAddresses::Footnotes;
+    s.numberFigures = true;
+    s.captions = Captions::None;
+    s.sizes.body = 12;
+    s.sizes.scale = false;
+    s.sizes.heading1 = 20;
+    s.sizes.code = 9;
+    s.sizes.smallestTable = 6;
+    s.codeLines = CodeLines::Cut;
+    s.codeLineNumbers = true;
+    s.codeColors = false;
+    s.codeShading = false;
+    s.numberEquations = true;
+    s.breakBeforeTopHeading = true;
+    s.breakAtRules = true;
+    s.avoidSingleLines = false;
+    s.footnotes = FootnotePlace::PageBottom;
+    s.frontMatter = FrontMatter::Hide;
+    s.taskBoxes = false;
+    s.items = QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("figure:profile.png")},
+                                     {QStringLiteral("width"), 25}}};
+    const QJsonObject json = s.toJson();
+    QCOMPARE(json.value(QStringLiteral("format")).toString(), QStringLiteral("visual-notepad-print-settings"));
+    QCOMPARE(json.value(QStringLiteral("version")).toInt(), 1);
+    QCOMPARE(PrintSettings::fromJson(json), std::optional<PrintSettings>(s));
+    // Not print settings: refused.
+    QString error;
+    QVERIFY(!PrintSettings::fromJson(QJsonObject{{QStringLiteral("version"), 1}}, &error));
+    QVERIFY(!error.isEmpty());
+    // Unknown values keep their defaults; unknown keys and newer versions load.
+    QJsonObject odd = json;
+    odd.insert(QStringLiteral("version"), 7);
+    odd.insert(QStringLiteral("somethingNew"), true);
+    QJsonObject code = odd.value(QStringLiteral("code")).toObject();
+    code.insert(QStringLiteral("longLines"), QStringLiteral("spiral"));
+    odd.insert(QStringLiteral("code"), code);
+    const std::optional<PrintSettings> read = PrintSettings::fromJson(odd);
+    QVERIFY(read);
+    QCOMPARE(read->codeLines, CodeLines::Wrap);
+    QCOMPARE(read->columns, 2);
+
+    // Files beside the document, newest first.
+    QTemporaryDir dir;
+    const QString document = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    QCOMPARE(settingsFilePath(document, 0), QDir(dir.path()).filePath(QStringLiteral("notes.md.v0.vnprint")));
+    QCOMPARE(nextSettingsVersion(document), 0);
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 0), PrintSettings()));
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 2), s));
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 10), PrintSettings()));
+    QVERIFY(writeSettingsFile(QDir(dir.path()).filePath(QStringLiteral("other.md.v5.vnprint")), s));
+    QVERIFY(writeSettingsFile(QDir(dir.path()).filePath(QStringLiteral("notes.md.vx.vnprint")), s));
+    const QList<SettingsFile> files = settingsFiles(document);
+    QCOMPARE(files.size(), 3);
+    QCOMPARE(files[0].version, 10);
+    QCOMPARE(files[1].version, 2);
+    QCOMPARE(files[2].version, 0);
+    QCOMPARE(nextSettingsVersion(document), 11);
+    QCOMPARE(readSettingsFile(files[1].path), std::optional<PrintSettings>(s));
+    // Readable JSON.
+    QFile file(files[1].path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QJsonObject onDisk = QJsonDocument::fromJson(file.readAll()).object();
+    QCOMPARE(onDisk.value(QStringLiteral("code")).toObject().value(QStringLiteral("longLines")).toString(),
+             QStringLiteral("cut"));
+    // Not JSON: refused, with a reason.
+    QFile junk(QDir(dir.path()).filePath(QStringLiteral("junk.vnprint")));
+    QVERIFY(junk.open(QIODevice::WriteOnly));
+    junk.write("not json");
+    junk.close();
+    QVERIFY(!readSettingsFile(junk.fileName(), &error));
+    QVERIFY(!error.isEmpty());
+}
+
+void TestPrinting::startFromSettingsFiles()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const PrintDocument document = markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path);
+    // No files yet: from the last choices used, Defaults.
+    PrintDialog *dialog = openDialog(document);
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    QVERIFY(start);
+    QCOMPARE(start->currentText(), QStringLiteral("Defaults"));
+    QCOMPARE(dialog->startedFrom(), QString());
+    delete dialog;
+
+    PrintSettings v0;
+    v0.paper = QStringLiteral("Letter");
+    v0.columns = 2;
+    PrintSettings v1 = v0;
+    v1.columns = 1;
+    v1.codeLineNumbers = true;
+    v1.items = QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("table:1")}}};
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 0), v0));
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 1), v1));
+    dialog = openDialog(document);
+    start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    // v1 (newest), v0, Defaults, a separator, Open Settings File….
+    QCOMPARE(start->count(), 5);
+    QCOMPARE(start->itemText(0), QStringLiteral("v1 (newest)"));
+    QCOMPARE(start->itemText(1), QStringLiteral("v0"));
+    QCOMPARE(start->itemText(2), QStringLiteral("Defaults"));
+    QCOMPARE(start->itemText(4), QStringLiteral("Open Settings File…"));
+    QCOMPARE(start->itemData(0, Qt::ToolTipRole).toString(), QStringLiteral("notes.md.v1.vnprint"));
+    QCOMPARE(start->itemData(1, Qt::ToolTipRole).toString(), QStringLiteral("notes.md.v0.vnprint"));
+    // The newest is shown.
+    QCOMPARE(start->currentIndex(), 0);
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    QVERIFY(dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->isChecked());
+    QCOMPARE(dialog->settings().items, v1.items); // (Kept for the per-figure settings.)
+    QVERIFY(dialog->saveSettingsIfChanged()); // Nothing changed: nothing asked.
+    // v0.
+    start->setCurrentIndex(1);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
+    QVERIFY(!dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->isChecked());
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 0));
+    // Defaults: the last used.
+    Settings::instance().setValue(key::printColumns, 1);
+    start->setCurrentIndex(2);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 1);
+    QCOMPARE(dialog->startedFrom(), QString());
+    // Any file (renamed, elsewhere).
+    QTemporaryDir other;
+    const QString renamed = QDir(other.path()).filePath(QStringLiteral("for the report.vnprint"));
+    PrintSettings report;
+    report.orientation = QStringLiteral("landscape");
+    report.breakAtRules = true;
+    QVERIFY(writeSettingsFile(renamed, report));
+    QVERIFY(dialog->openSettingsFile(renamed));
+    QCOMPARE(start->currentText(), QStringLiteral("for the report.vnprint"));
+    QCOMPARE(dialog->startedFrom(), renamed);
+    QCOMPARE(dialog->pageSetup().orientation, QPageLayout::Landscape);
+    QVERIFY(dialog->findChild<QAbstractButton *>(QStringLiteral("breakAtRules"))->isChecked());
+    // One that is not print settings: said so, nothing changes.
+    QFile junk(QDir(other.path()).filePath(QStringLiteral("junk.vnprint")));
+    QVERIFY(junk.open(QIODevice::WriteOnly));
+    junk.write("{}");
+    junk.close();
+    QString text;
+    answerBoxWith(dialog, QStringLiteral("OK"), &text);
+    QVERIFY(!dialog->openSettingsFile(junk.fileName()));
+    QVERIFY(text.contains(QStringLiteral("junk.vnprint")));
+    QCOMPARE(dialog->startedFrom(), renamed);
+    delete dialog;
+
+    // An untitled document has no files.
+    dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n")));
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("startFrom")));
+    QVERIFY(!dialog->savesSettingsFiles());
+    dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
+    QVERIFY(!boxShows(0) && dialog->saveSettingsIfChanged());
+    delete dialog;
+}
+
+void TestPrinting::askToSaveSettings()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    // A change from what it started from.
+    auto *margins = dialog->findChild<QComboBox *>(QStringLiteral("margins"));
+    margins->setCurrentIndex(margins->findData(QStringLiteral("narrow")));
+    QString text;
+    QString detail;
+    answerBoxWith(dialog, QStringLiteral("Don't Save"), &text, &detail);
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(text, QStringLiteral("Save these print settings?"));
+    QCOMPARE(detail, QStringLiteral("As notes.md.v0.vnprint"));
+    QVERIFY(settingsFiles(path).isEmpty());
+    // Cancel: nothing printed, nothing saved.
+    answerBoxWith(dialog, QStringLiteral("Cancel"));
+    QVERIFY(!dialog->saveSettingsIfChanged());
+    QVERIFY(settingsFiles(path).isEmpty());
+    // Save: as the next version, which the window now starts from.
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    columns->setCurrentIndex(columns->findData(2));
+    answerBoxWith(dialog, QStringLiteral("Save"));
+    QVERIFY(dialog->saveSettingsIfChanged());
+    const QString v0 = settingsFilePath(path, 0);
+    QVERIFY(QFileInfo::exists(v0));
+    QCOMPARE(readSettingsFile(v0)->columns, 2);
+    QCOMPARE(dialog->startedFrom(), v0);
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    QCOMPARE(start->currentText(), QStringLiteral("v0 (newest)"));
+    // Unchanged since: nothing asked.
+    QVERIFY(!boxShows(0));
+    QVERIFY(dialog->saveSettingsIfChanged());
+    // Changed again: over the file it started from, or as the next version.
+    auto *numbers = dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"));
+    numbers->setChecked(true);
+    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, &detail);
+    QString replaceText;
+    QString replaceDetail;
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Save as v1"), &replaceText, &replaceDetail); });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(detail, QStringLiteral("As notes.md.v0.vnprint"));
+    QCOMPARE(replaceText, QStringLiteral("notes.md.v0.vnprint already exists."));
+    QCOMPARE(replaceDetail, QStringLiteral("Replace it?"));
+    QVERIFY(!readSettingsFile(v0)->codeLineNumbers); // Kept as it was.
+    const QString v1 = settingsFilePath(path, 1);
+    QVERIFY(readSettingsFile(v1)->codeLineNumbers);
+    QCOMPARE(dialog->startedFrom(), v1);
+    QCOMPARE(start->itemText(0), QStringLiteral("v1 (newest)"));
+    // Replace.
+    columns->setCurrentIndex(columns->findData(1));
+    answerBoxWith(dialog, QStringLiteral("Save"));
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace")); });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(readSettingsFile(v1)->columns, 1);
+    QCOMPARE(settingsFiles(path).size(), 2);
+    // Cancel at the second question: nothing written, nothing printed.
+    columns->setCurrentIndex(columns->findData(2));
+    answerBoxWith(dialog, QStringLiteral("Save"));
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Cancel")); });
+    QVERIFY(!dialog->saveSettingsIfChanged());
+    QCOMPARE(readSettingsFile(v1)->columns, 1);
+    // Save as PDF asks first; Cancel there opens no file window.
+    answerBoxWith(dialog, QStringLiteral("Cancel"), &text);
+    dialog->findChild<QPushButton *>(QStringLiteral("pdf"))->click();
+    QCOMPARE(text, QStringLiteral("Save these print settings?"));
+    QVERIFY(!QApplication::activeModalWidget());
+    QVERIFY(dialog->isVisible());
+    delete dialog;
+}
+
+void TestPrinting::printWindowScreenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("Set VN_SCREENSHOT_DIR to save the tabs of the Print window and its questions.");
+    QVERIFY(QDir().mkpath(dir));
+    QTemporaryDir files;
+    makePicture(files.path(), 800, 450);
+    const QString path = QDir(files.path()).filePath(QStringLiteral("notes.md"));
+    PrintDocument document = markdownDocument(
+        QStringLiteral("# Notes on feasibility\n\n"
+                       "When the problem is feasible, set $k^*(x) = K + 1$ and keep going.\n\n"
+                       "## Setup\n\n$$\n\\sum_{i=1}^{n} a_i x_i \\le b.\n$$\n\n"
+                       "- [x] Items are sorted first.\n- [ ] Ties keep the input order.\n\n## Results\n\n")
+            + paragraph(1, 120) + QStringLiteral("\n\n") + table(8)
+            + QStringLiteral("\n```python\ndef feasible(a, x, b):\n    return sum(ai * xi for ai, xi in zip(a, x)) <= b  "
+                             "# a long line, wrapped on paper\n```\n\n## Discussion\n\n![The search space](picture.png)\n\n")
+            + paragraph(2, 80) + QStringLiteral("\n"),
+        path);
+    document.info.date = QDate::currentDate();
+    PrintSettings v0;
+    v0.paper = QStringLiteral("Letter");
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 0), v0));
+    v0.codeLineNumbers = true;
+    v0.numberEquations = true;
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 1), v0));
+    PrintDialog *dialog = openDialog(document);
+    dialog->resize(1000, 760);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QTRY_VERIFY(dialog->source().isComplete());
+    auto *tabs = dialog->findChild<QTabWidget *>();
+    const QStringList names = {QStringLiteral("tab1-page-and-text"), QStringLiteral("tab2-figures-and-tables"),
+                               QStringLiteral("tab3-code-and-more")};
+    for (int i = 0; i < 3; ++i) {
+        tabs->setCurrentIndex(i);
+        QTest::qWait(100);
+        QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-%1.png").arg(names[i])));
+    }
+    tabs->setCurrentIndex(0);
+    dialog->findChild<QToolButton *>(QStringLiteral("otherSizesButton"))->click();
+    QTest::qWait(100);
+    auto *scroll = tabs->widget(0)->findChild<QScrollArea *>(QStringLiteral("PrefScroll"));
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+    QTest::qWait(100);
+    QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-tab1-text-sizes.png")));
+    scroll->verticalScrollBar()->setValue(0);
+    dialog->setZoom(2);
+    QTest::qWait(100);
+    QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-zoom-200.png")));
+    dialog->setZoom(0);
+    // The questions.
+    dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
+    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, nullptr, dir + QStringLiteral("/print-window-ask-save.png"));
+    QTimer::singleShot(400, dialog, [&] {
+        answerBoxWith(dialog, QStringLiteral("Cancel"), nullptr, nullptr, dir + QStringLiteral("/print-window-ask-replace.png"));
+    });
+    QVERIFY(!dialog->saveSettingsIfChanged());
+    delete dialog;
+    // A plain-text file: one page.
+    PrintDocument text;
+    text.text = numberedLines(80);
+    text.info.name = QStringLiteral("lines.txt");
+    dialog = openDialog(text);
+    dialog->resize(1000, 760);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QTest::qWait(100);
+    QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-plain-text.png")));
+    delete dialog;
 }
 
 QTEST_MAIN(TestPrinting)

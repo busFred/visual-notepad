@@ -16,6 +16,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -28,19 +29,39 @@
 #include <QPrintEngine>
 #include <QPrinter>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QSaveFile>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStandardPaths>
+#include <QTabBar>
+#include <QTabWidget>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <cmath>
+#include <tuple>
 
 namespace vn::print {
 
-// The page in the preview, scaled to fit, on white paper with a thin border.
+namespace {
+
+// The preview's zoom levels: 0 fits the page in the pane.
+constexpr qreal zoomLevels[] = {0, 1, 1.5, 2};
+constexpr int zoomLevelCount = int(std::size(zoomLevels));
+// Room around the page in the preview, in pixels.
+constexpr int previewMargin = 12;
+
+} // namespace
+
+// The page in the preview, on white paper with a thin border: fitted to the
+// widget, or at a zoom of its size (the widget then as large as the page
+// and its margins, in a scroll area).
 class PagePreview : public QWidget
 {
 public:
@@ -49,27 +70,31 @@ public:
     {
         setObjectName(QStringLiteral("PrintPreview"));
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        setMinimumSize(200, 240);
+        setMinimumSize(120, 160);
     }
 
     // Draws a page `width` device pixels wide.
     std::function<QImage(int width)> render;
+    // Ctrl + the wheel: steps of zoom (up is in).
+    std::function<void(int steps)> zoomed;
 
-    // Shown centred just below the page (the page number and its buttons).
-    void setFooter(QWidget *footer)
-    {
-        m_footer = footer;
-        m_footer->setParent(this);
-        placeFooter();
-    }
     void setPaper(const QSizeF &paper)
     {
         if (paper != m_paper) {
             m_paper = paper;
             invalidate();
+            updateSize();
         }
-        placeFooter(); // Also after the page number changed width
     }
+    void setZoom(qreal zoom)
+    {
+        if (zoom != m_zoom) {
+            m_zoom = zoom;
+            invalidate();
+            updateSize();
+        }
+    }
+    qreal zoom() const { return m_zoom; }
     void invalidate()
     {
         m_image = QImage();
@@ -78,18 +103,22 @@ public:
     // Where the page is drawn, in widget coordinates.
     QRect pageRect() const
     {
-        const int footer = m_footer ? m_footer->sizeHint().height() + 8 : 0;
-        const QRectF area = QRectF(rect()).adjusted(20, 16, -20, -8 - footer);
-        if (m_paper.isEmpty() || area.isEmpty())
+        if (m_paper.isEmpty())
             return {};
-        const qreal scale = qMin(area.width() / m_paper.width(), area.height() / m_paper.height());
-        const QSize size(qMax(1, qRound(m_paper.width() * scale)), qMax(1, qRound(m_paper.height() * scale)));
-        return QRect(QPoint(int(area.left() + (area.width() - size.width()) / 2), int(area.top())), size);
+        QSize size;
+        if (m_zoom > 0) {
+            size = zoomedSize();
+        } else {
+            const QRectF area = QRectF(rect()).adjusted(previewMargin, previewMargin, -previewMargin, -previewMargin);
+            if (area.isEmpty())
+                return {};
+            const qreal scale = qMin(area.width() / m_paper.width(), area.height() / m_paper.height());
+            size = QSize(qMax(1, qRound(m_paper.width() * scale)), qMax(1, qRound(m_paper.height() * scale)));
+        }
+        return QRect(QPoint(qMax(previewMargin, (width() - size.width()) / 2), previewMargin), size);
     }
 
 protected:
-    void resizeEvent(QResizeEvent *) override { placeFooter(); }
-
     void paintEvent(QPaintEvent *) override
     {
         const QRect page = pageRect();
@@ -107,20 +136,40 @@ protected:
         painter.drawRect(page.adjusted(-1, -1, 0, 0));
     }
 
-private:
-    void placeFooter()
+    void wheelEvent(QWheelEvent *event) override
     {
-        if (!m_footer)
+        if (event->modifiers() & Qt::ControlModifier) {
+            m_wheel += event->angleDelta().y();
+            const int steps = m_wheel / QWheelEvent::DefaultDeltasPerStep;
+            m_wheel -= steps * QWheelEvent::DefaultDeltasPerStep;
+            if (steps != 0 && zoomed)
+                zoomed(steps);
+            event->accept();
             return;
-        const QSize size = m_footer->sizeHint();
-        const QRect page = pageRect();
-        const int top = page.isEmpty() ? height() - size.height() - 8 : page.bottom() + 9;
-        m_footer->setGeometry((width() - size.width()) / 2, top, size.width(), size.height());
+        }
+        event->ignore(); // The scroll area scrolls.
+    }
+
+private:
+    // The page at the zoom: 1 is its size on the screen (72 points an inch).
+    QSize zoomedSize() const
+    {
+        const qreal pixels = m_zoom * logicalDpiX() / 72.0;
+        return QSize(qMax(1, qRound(m_paper.width() * pixels)), qMax(1, qRound(m_paper.height() * pixels)));
+    }
+    void updateSize()
+    {
+        // Zoomed, as large as the page: the scroll area scrolls it.
+        if (m_zoom > 0 && !m_paper.isEmpty())
+            setMinimumSize(zoomedSize() + QSize(2 * previewMargin, 2 * previewMargin));
+        else
+            setMinimumSize(120, 160);
     }
 
     QSizeF m_paper;
+    qreal m_zoom = 0;
     QImage m_image;
-    QWidget *m_footer = nullptr;
+    int m_wheel = 0;
 };
 
 namespace {
@@ -177,6 +226,76 @@ void selectData(QComboBox *combo, const QVariant &value)
         combo->setCurrentIndex(index);
 }
 
+// A note under a row, in the muted colour.
+QLabel *note(const QString &text)
+{
+    auto *label = new QLabel(text);
+    label->setObjectName(QStringLiteral("PrefMuted"));
+    label->setWordWrap(true);
+    label->setContentsMargins(pref::rowIndent, 0, 0, 4);
+    return label;
+}
+
+// A page of choices in a scroll area as wide as the options pane.
+constexpr int optionsWidth = 390;
+constexpr int previewWidth = 356;
+
+QScrollArea *optionsPane(const std::function<void(QVBoxLayout *)> &fill)
+{
+    auto *pageWidget = new QWidget;
+    pageWidget->setObjectName(QStringLiteral("PrefPage"));
+    auto *page = new QVBoxLayout(pageWidget);
+    page->setContentsMargins(14, 4, 14, 12);
+    page->setSpacing(2);
+    fill(page);
+    page->addStretch(1);
+    pref::assignMnemonics(pageWidget, {});
+    auto *scroll = new QScrollArea;
+    scroll->setObjectName(QStringLiteral("PrefScroll"));
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->setWidget(pageWidget);
+    scroll->setFixedWidth(optionsWidth);
+    touch::enableKineticScrolling(scroll);
+    return scroll;
+}
+
+// Point sizes: "10 pt", "10.5 pt".
+QString pointsText(qreal points)
+{
+    return QObject::tr("%1 pt").arg(QLocale().toString(points, 'g', 3));
+}
+
+qreal halfPoints(qreal points)
+{
+    return std::round(points * 2) / 2;
+}
+
+// Selects `points` (to half a point) in a list of sizes, adding it where it
+// goes if it is not there.
+void selectPoints(QComboBox *combo, qreal points)
+{
+    points = halfPoints(points);
+    int at = 0;
+    for (; at < combo->count(); ++at) {
+        const qreal value = combo->itemData(at).toDouble();
+        if (value <= 0)
+            continue; // (The Visual view's size.)
+        if (qFuzzyCompare(value, points)) {
+            combo->setCurrentIndex(at);
+            return;
+        }
+        if (value > points)
+            break;
+    }
+    combo->insertItem(at, pointsText(points), points);
+    combo->setCurrentIndex(at);
+}
+
+enum StartKind { StartFile, StartDefaults, StartOpen };
+constexpr int kindRole = Qt::UserRole + 1;
+
 } // namespace
 
 PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
@@ -191,76 +310,48 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
         m_document.info.title = MarkdownSource::titleOf(m_document.text);
     if (m_document.markdown && !m_document.info.path.isEmpty())
         m_baseDirectory = QFileInfo(m_document.info.path).absolutePath();
-    makeSources();
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(12, 12, 12, 12);
     outer->setSpacing(10);
 
-    auto *frame = new QFrame(this);
-    m_frame = frame;
-    frame->setObjectName(QStringLiteral("PrefFrame"));
-    auto *frameLayout = new QHBoxLayout(frame);
-    frameLayout->setContentsMargins(1, 1, 1, 1);
-    frameLayout->setSpacing(0);
-
-    // Left: the preview, and the page shown.
-    auto *pane = new QFrame(frame);
-    pane->setObjectName(QStringLiteral("PrintPreviewPane"));
-    pane->setFixedWidth(380);
-    auto *paneLayout = new QVBoxLayout(pane);
-    paneLayout->setContentsMargins(0, 0, 0, 10);
-    paneLayout->setSpacing(6);
-    m_preview = new PagePreview(pane);
-    m_preview->render = [this](int width) {
-        return renderPage(m_setup, m_document.info, source(), m_previewPage, width);
-    };
-    paneLayout->addWidget(m_preview, 1);
-    auto *navBox = new QWidget;
-    auto *nav = new QHBoxLayout(navBox);
-    nav->setContentsMargins(0, 0, 0, 0);
-    nav->setSpacing(8);
-    m_previous = pref::smallButton(QStringLiteral("‹"), QStringLiteral("previousPage"));
-    m_previous->setToolTip(tr("Previous page"));
-    m_next = pref::smallButton(QStringLiteral("›"), QStringLiteral("nextPage"));
-    m_next->setToolTip(tr("Next page"));
-    m_pageLabel = new QLabel;
-    m_pageLabel->setObjectName(QStringLiteral("PrintPageLabel"));
-    m_pageLabel->setAlignment(Qt::AlignCenter);
-    nav->addWidget(m_previous);
-    nav->addWidget(m_pageLabel);
-    nav->addWidget(m_next);
-    m_preview->setFooter(navBox);
-    // Under the preview: what is not on the pages yet. Its room is kept
-    // when it is hidden, so that the page does not move.
-    m_status = new QLabel;
-    m_status->setObjectName(QStringLiteral("PrintStatus"));
-    m_status->setAlignment(Qt::AlignCenter);
-    QSizePolicy policy = m_status->sizePolicy();
-    policy.setRetainSizeWhenHidden(m_document.markdown);
-    m_status->setSizePolicy(policy);
-    m_status->hide();
-    paneLayout->addWidget(m_status);
-    frameLayout->addWidget(pane);
-
-    // Right: the choices, as a Preferences page.
-    auto *pageWidget = new QWidget;
-    pageWidget->setObjectName(QStringLiteral("PrefPage"));
-    auto *page = new QVBoxLayout(pageWidget);
-    page->setContentsMargins(14, 4, 14, 12);
-    page->setSpacing(2);
-    buildOptions(page);
-    page->addStretch(1);
-    pref::assignMnemonics(pageWidget, {});
-    auto *scroll = new QScrollArea;
-    scroll->setObjectName(QStringLiteral("PrefScroll"));
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setWidget(pageWidget);
-    touch::enableKineticScrolling(scroll);
-    frameLayout->addWidget(scroll, 1);
-    outer->addWidget(frame, 1);
+    // The choices on the left, the preview on the right: for a Markdown file
+    // in each tab (the preview goes with the tab shown).
+    m_previewPane = buildPreviewPane();
+    if (m_document.markdown) {
+        m_tabs = new QTabWidget(this);
+        m_tabs->setObjectName(QStringLiteral("PrintTabs"));
+        m_tabs->setDocumentMode(false);
+        m_tabs->tabBar()->setExpanding(false);
+        m_tabs->tabBar()->setDrawBase(false);
+        const auto addTab = [this](const QString &title, const QString &name,
+                                   void (PrintDialog::*build)(QVBoxLayout *)) {
+            auto *tab = new QWidget;
+            tab->setObjectName(name);
+            auto *row = new QHBoxLayout(tab);
+            row->setContentsMargins(0, 0, 0, 0);
+            row->setSpacing(0);
+            row->addWidget(optionsPane([this, build](QVBoxLayout *page) { (this->*build)(page); }));
+            m_tabs->addTab(tab, title);
+        };
+        addTab(tr("Page and Text"), QStringLiteral("pageTab"), &PrintDialog::buildPageOptions);
+        addTab(tr("Figures and Tables"), QStringLiteral("figuresTab"), &PrintDialog::buildFiguresOptions);
+        addTab(tr("Code and More"), QStringLiteral("codeTab"), &PrintDialog::buildCodeOptions);
+        tabChanged(0);
+        connect(m_tabs, &QTabWidget::currentChanged, this, &PrintDialog::tabChanged);
+        m_frame = m_tabs;
+        outer->addWidget(m_tabs, 1);
+    } else {
+        auto *frame = new QFrame(this);
+        m_frame = frame;
+        frame->setObjectName(QStringLiteral("PrefFrame"));
+        auto *frameLayout = new QHBoxLayout(frame);
+        frameLayout->setContentsMargins(1, 1, 1, 1);
+        frameLayout->setSpacing(0);
+        frameLayout->addWidget(optionsPane([this](QVBoxLayout *page) { buildPageOptions(page); }));
+        frameLayout->addWidget(m_previewPane, 1);
+        outer->addWidget(frame, 1);
+    }
 
     auto *buttons = new QHBoxLayout;
     m_pdfButton = pref::textButton(tr("Save as PDF…"), QStringLiteral("pdf"), this);
@@ -275,22 +366,44 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     buttons->addWidget(m_nextButton);
     outer->addLayout(buttons);
 
-    loadSettings();
+    // The choices to start from: the newest settings file beside the
+    // document, else the last used.
+    if (savesSettingsFiles()) {
+        const QList<SettingsFile> files = settingsFiles(m_document.info.path);
+        QString path;
+        PrintSettings settings = PrintSettings::lastUsed(true);
+        if (!files.isEmpty()) {
+            if (std::optional<PrintSettings> read = readSettingsFile(files.constFirst().path)) {
+                settings = *read;
+                path = files.constFirst().path;
+            }
+        }
+        fillStartFrom(path);
+        startFrom(settings, path);
+    } else {
+        startFrom(PrintSettings::lastUsed(m_document.markdown), {});
+    }
 
-    for (QComboBox *combo : {m_range, m_paper, m_orientation, m_margins, m_header, m_footer, m_fontSize})
-        connect(combo, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
-    for (pref::Switch *toggle : {m_lineNumbers, m_wrap})
-        connect(toggle, &QAbstractButton::toggled, this, &PrintDialog::refresh);
+    const QList<QComboBox *> combos = findChildren<QComboBox *>();
+    for (QComboBox *combo : combos) {
+        if (combo != m_startFrom && combo != m_zoom && combo != m_markdownMode)
+            connect(combo, &QComboBox::currentIndexChanged, this, &PrintDialog::choicesChanged);
+    }
+    for (QAbstractButton *button : findChildren<QAbstractButton *>()) {
+        if (dynamic_cast<pref::Switch *>(button))
+            connect(button, &QAbstractButton::toggled, this, &PrintDialog::choicesChanged);
+    }
     if (m_markdownMode) {
-        connect(m_columns, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
-        connect(m_textSize, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
-        connect(m_linkAddresses, &QAbstractButton::toggled, this, &PrintDialog::refresh);
         connect(m_markdownMode, &QComboBox::currentIndexChanged, this, [this] {
+            if (m_applying)
+                return;
             makeSources();
             updateSections();
             refresh();
         });
     }
+    if (m_startFrom)
+        connect(m_startFrom, &QComboBox::currentIndexChanged, this, &PrintDialog::startFromChosen);
     // A diagram drawn or a picture downloaded: the pages that show it as
     // its source or as missing for now change. (While printing waits for
     // them, layOutForPrinting lays out the pages being printed, for their
@@ -312,7 +425,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     m_layoutTimer = new QTimer(this);
     m_layoutTimer->setInterval(0);
     connect(m_layoutTimer, &QTimer::timeout, this, &PrintDialog::layOutStep);
-    connect(m_custom, &QLineEdit::textChanged, this, &PrintDialog::refresh);
+    connect(m_custom, &QLineEdit::textChanged, this, &PrintDialog::choicesChanged);
     connect(m_previous, &QToolButton::clicked, this, [this] { stepPage(-1); });
     connect(m_next, &QToolButton::clicked, this, [this] { stepPage(1); });
     connect(m_pdfButton, &QPushButton::clicked, this, &PrintDialog::saveAsPdf);
@@ -322,15 +435,156 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     updateSections();
     refresh();
 
-    if (const QScreen *screen = this->screen()) {
+    // About 80% of the screen, within reason; the choices scroll on a small one.
+    setMinimumSize(optionsWidth + previewWidth / 2 + 40, 320);
+    QSize size(1000, 760);
+    if (const QScreen *screen = parent ? parent->screen() : this->screen()) {
         const QRect available = screen->availableGeometry();
-        resize(qMin(880, available.width()), qMin(620, available.height() - 120));
-    } else {
-        resize(880, 620);
+        size = QSize(qBound(optionsWidth + previewWidth + 30, int(available.width() * 0.8), 1280),
+                     qBound(480, int(available.height() * 0.8), 1000))
+                   .boundedTo(available.size());
     }
+    resize(size.expandedTo(minimumSize()));
 }
 
 PrintDialog::~PrintDialog() = default;
+
+QWidget *PrintDialog::buildPreviewPane()
+{
+    auto *pane = new QFrame;
+    pane->setObjectName(QStringLiteral("PrintPreviewPane"));
+    pane->setMinimumWidth(previewWidth);
+    auto *paneLayout = new QVBoxLayout(pane);
+    paneLayout->setContentsMargins(0, 0, 0, 10);
+    paneLayout->setSpacing(6);
+    m_previewScroll = new QScrollArea(pane);
+    m_previewScroll->setObjectName(QStringLiteral("PrintPreviewScroll"));
+    m_previewScroll->setFrameShape(QFrame::NoFrame);
+    m_previewScroll->setWidgetResizable(true);
+    m_preview = new PagePreview(m_previewScroll);
+    m_preview->render = [this](int width) {
+        return renderPage(m_setup, m_document.info, source(), m_previewPage, width);
+    };
+    m_preview->zoomed = [this](int steps) { zoomBy(steps); };
+    m_previewScroll->setWidget(m_preview);
+    touch::enableKineticScrolling(m_previewScroll);
+    paneLayout->addWidget(m_previewScroll, 1);
+
+    // Under it: the page shown, and the zoom.
+    auto *nav = new QHBoxLayout;
+    nav->setContentsMargins(10, 0, 10, 0);
+    nav->setSpacing(8);
+    m_previous = pref::smallButton(QStringLiteral("‹"), QStringLiteral("previousPage"));
+    m_previous->setToolTip(tr("Previous page"));
+    m_next = pref::smallButton(QStringLiteral("›"), QStringLiteral("nextPage"));
+    m_next->setToolTip(tr("Next page"));
+    m_pageLabel = new QLabel;
+    m_pageLabel->setObjectName(QStringLiteral("PrintPageLabel"));
+    m_pageLabel->setAlignment(Qt::AlignCenter);
+    m_zoomOut = pref::smallButton(QStringLiteral("−"), QStringLiteral("zoomOut"));
+    m_zoomOut->setToolTip(tr("Zoom out"));
+    m_zoomIn = pref::smallButton(QStringLiteral("+"), QStringLiteral("zoomIn"));
+    m_zoomIn->setToolTip(tr("Zoom in"));
+    m_zoom = pref::comboBox(96);
+    m_zoom->setObjectName(QStringLiteral("zoom"));
+    m_zoom->setToolTip(tr("Zoom (Ctrl + the mouse wheel over the page)"));
+    for (const qreal level : zoomLevels)
+        m_zoom->addItem(level == 0 ? tr("Fit page") : tr("%1%").arg(qRound(level * 100)), level);
+    nav->addStretch(1);
+    nav->addWidget(m_previous);
+    nav->addWidget(m_pageLabel);
+    nav->addWidget(m_next);
+    nav->addSpacing(10);
+    nav->addWidget(m_zoomOut);
+    nav->addWidget(m_zoom);
+    nav->addWidget(m_zoomIn);
+    nav->addStretch(1);
+    paneLayout->addLayout(nav);
+    connect(m_zoom, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (index >= 0)
+            setZoom(m_zoom->itemData(index).toReal());
+    });
+    connect(m_zoomOut, &QToolButton::clicked, this, [this] { zoomBy(-1); });
+    connect(m_zoomIn, &QToolButton::clicked, this, [this] { zoomBy(1); });
+    setZoom(0);
+
+    // Under that: what is not on the pages yet. Its room is kept when it is
+    // hidden, so that the page does not move.
+    m_status = new QLabel;
+    m_status->setObjectName(QStringLiteral("PrintStatus"));
+    m_status->setAlignment(Qt::AlignCenter);
+    QSizePolicy policy = m_status->sizePolicy();
+    policy.setRetainSizeWhenHidden(m_document.markdown);
+    m_status->setSizePolicy(policy);
+    m_status->hide();
+    paneLayout->addWidget(m_status);
+    return pane;
+}
+
+void PrintDialog::tabChanged(int index)
+{
+    QWidget *tab = m_tabs ? m_tabs->widget(index) : nullptr;
+    if (!tab)
+        return;
+    auto *row = static_cast<QHBoxLayout *>(tab->layout());
+    if (m_previewPane->parentWidget() != tab) {
+        row->addWidget(m_previewPane, 1);
+        m_previewPane->show(); // (Hidden by the move.)
+    }
+}
+
+qreal PrintDialog::zoom() const
+{
+    return m_preview->zoom();
+}
+
+void PrintDialog::setZoom(qreal zoom)
+{
+    int level = 0;
+    for (int i = 0; i < zoomLevelCount; ++i) {
+        if (qFuzzyCompare(1 + zoomLevels[i], 1 + zoom))
+            level = i;
+    }
+    {
+        const QSignalBlocker blocker(m_zoom);
+        m_zoom->setCurrentIndex(level);
+    }
+    // The middle of what shows stays in the middle.
+    QScrollBar *h = m_previewScroll->horizontalScrollBar();
+    QScrollBar *v = m_previewScroll->verticalScrollBar();
+    const auto share = [](const QScrollBar *bar) {
+        return bar->maximum() > 0 ? (bar->value() + bar->pageStep() / 2.0) / (bar->maximum() + bar->pageStep()) : 0.5;
+    };
+    // (From the fitted page: its top left, where the text starts.)
+    const bool fitted = m_preview->zoom() <= 0;
+    const qreal x = fitted ? 0 : share(h);
+    const qreal y = fitted ? 0 : share(v);
+    m_preview->setZoom(zoomLevels[level]);
+    m_zoomOut->setEnabled(level > 0);
+    m_zoomIn->setEnabled(level + 1 < zoomLevelCount);
+    // (Now, not when the scroll area next lays itself out: the scroll bars too.)
+    m_preview->resize(m_preview->minimumSize().expandedTo(m_previewScroll->viewport()->size()));
+    if (zoomLevels[level] > 0 && fitted) {
+        const qreal pixels = zoomLevels[level] * m_preview->logicalDpiX() / 72.0;
+        h->setValue(qRound(m_setup.contentRect().left() * pixels - previewMargin));
+        v->setValue(0);
+    } else if (zoomLevels[level] > 0) {
+        h->setValue(qRound(x * (h->maximum() + h->pageStep()) - h->pageStep() / 2.0));
+        v->setValue(qRound(y * (v->maximum() + v->pageStep()) - v->pageStep() / 2.0));
+    }
+}
+
+void PrintDialog::zoomBy(int steps)
+{
+    int level = m_zoom->currentIndex();
+    level = qBound(0, level + steps, zoomLevelCount - 1);
+    setZoom(zoomLevels[level]);
+}
+
+QWidget *PrintDialog::previewWidget() const
+{
+    return m_preview;
+}
 
 std::unique_ptr<PageSource> PrintDialog::makeSource(const QString &text, int firstLineNumber) const
 {
@@ -372,11 +626,24 @@ bool PrintDialog::printsRendered() const
 MarkdownSource::Options PrintDialog::markdownOptions() const
 {
     MarkdownSource::Options options;
-    options.columns = m_columns ? m_columns->currentData().toInt() : 1;
-    options.linkAddresses = m_linkAddresses && m_linkAddresses->isChecked();
-    options.textPercent = m_textSize ? m_textSize->currentData().toInt() : 100;
     options.baseDirectory = m_baseDirectory;
     options.remoteImages = m_document.remoteImages;
+    if (!m_columns)
+        return options;
+    const PrintSettings s = settings();
+    options.columns = s.columns;
+    // (Addresses as footnotes are not made yet: after the text meanwhile.)
+    options.linkAddresses = s.linkAddresses != LinkAddresses::None;
+    options.sizes = s.sizes;
+    options.codeLines = s.codeLines;
+    options.codeLineNumbers = s.codeLineNumbers;
+    options.codeColors = s.codeColors;
+    options.codeShading = s.codeShading;
+    options.numberEquations = s.numberEquations;
+    options.breakBeforeTopHeading = s.breakBeforeTopHeading;
+    options.breakAtRules = s.breakAtRules;
+    options.frontMatter = s.frontMatter;
+    options.taskBoxes = s.taskBoxes;
     return options;
 }
 
@@ -396,6 +663,41 @@ void PrintDialog::updateSections()
     const bool rendered = printsRendered();
     m_textSection->setVisible(!rendered);
     m_renderedRows->setVisible(rendered);
+    m_figuresSection->setVisible(rendered);
+    m_sizesSection->setVisible(rendered);
+    // The other tabs are for printing as the Visual view shows it.
+    m_tabs->setTabEnabled(1, rendered);
+    m_tabs->setTabEnabled(2, rendered);
+    const QString why = rendered ? QString() : tr("For printing as shown in Visual");
+    m_tabs->setTabToolTip(1, why);
+    m_tabs->setTabToolTip(2, why);
+}
+
+void PrintDialog::choicesChanged()
+{
+    if (m_applying)
+        return;
+    updateSizes();
+    refresh();
+}
+
+void PrintDialog::updateSizes()
+{
+    if (!m_scaleSizes)
+        return;
+    const bool scale = m_scaleSizes->isChecked();
+    if (scale) {
+        // The sizes they take with the body text's.
+        TextSizes sizes;
+        sizes.body = m_bodySize->currentData().toDouble();
+        sizes = sizes.resolved();
+        for (const SizeRow &row : std::as_const(m_sizeRows)) {
+            const QSignalBlocker blocker(row.combo);
+            selectPoints(row.combo, sizes.*row.size);
+        }
+    }
+    for (const SizeRow &row : std::as_const(m_sizeRows))
+        row.combo->setEnabled(!scale);
 }
 
 // The window while printing waits for diagrams: no input (so neither a
@@ -587,7 +889,60 @@ PlainTextSource::Options PrintDialog::textOptions(int firstLineNumber) const
     return options;
 }
 
-void PrintDialog::buildOptions(QVBoxLayout *page)
+namespace {
+
+QComboBox *namedCombo(const QString &name)
+{
+    QComboBox *box = pref::comboBox(170);
+    box->setObjectName(name);
+    return box;
+}
+
+pref::Switch *namedSwitch(const QString &name)
+{
+    auto *box = new pref::Switch;
+    box->setObjectName(name);
+    return box;
+}
+
+// An item not made yet: there, but not to be chosen.
+void addComingItem(QComboBox *combo, const QString &text, const QVariant &data)
+{
+    combo->addItem(text, data);
+    const int index = combo->count() - 1;
+    setItemEnabled(combo, index, false);
+    combo->setItemData(index, QObject::tr("Coming soon"), Qt::ToolTipRole);
+}
+
+// A choice kept but not made yet: greyed (a switch has no look of its own
+// for that, so it is faded).
+void disableForNow(QWidget *widget)
+{
+    widget->setEnabled(false);
+    if (dynamic_cast<pref::Switch *>(widget)) {
+        auto *fade = new QGraphicsOpacityEffect(widget);
+        fade->setOpacity(0.45);
+        widget->setGraphicsEffect(fade);
+    }
+}
+
+// A section that can be hidden: its heading and rows in a box of their own.
+QVBoxLayout *section(QVBoxLayout *page, const QString &name, const QString &title)
+{
+    auto *box = new QWidget;
+    box->setObjectName(name);
+    auto *layout = new QVBoxLayout(box);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(2);
+    layout->addSpacing(10);
+    layout->addWidget(pref::heading(title));
+    page->addWidget(box);
+    return layout;
+}
+
+} // namespace
+
+void PrintDialog::buildPageOptions(QVBoxLayout *page)
 {
     bool firstHeading = true;
     const auto heading = [&](const QString &text) {
@@ -596,24 +951,33 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
         firstHeading = false;
         page->addWidget(pref::heading(text));
     };
-    const auto combo = [](const QString &name) {
-        QComboBox *box = pref::comboBox(170);
-        box->setObjectName(name);
-        return box;
-    };
-    const auto toggle = [](const QString &name) {
-        auto *box = new pref::Switch;
-        box->setObjectName(name);
-        return box;
-    };
+    const auto combo = namedCombo;
+    const auto toggle = namedSwitch;
 
-    heading(tr("Pages"));
+    if (savesSettingsFiles()) {
+        // Saved settings: the files beside the document, and the last used.
+        m_savedSection = new QWidget;
+        m_savedSection->setObjectName(QStringLiteral("savedSection"));
+        auto *saved = new QVBoxLayout(m_savedSection);
+        saved->setContentsMargins(0, 0, 0, 0);
+        saved->setSpacing(2);
+        saved->addWidget(pref::heading(tr("Saved settings")));
+        m_startFrom = combo(QStringLiteral("startFrom"));
+        m_startFrom->setToolTip(tr("Print settings saved beside the file, or the last ones used"));
+        saved->addWidget(pref::row(tr("Start from"), m_startFrom));
+        page->addWidget(m_savedSection);
+        firstHeading = false;
+        page->addSpacing(10);
+        page->addWidget(pref::heading(tr("Pages")));
+    } else {
+        heading(tr("Pages"));
+    }
     m_range = combo(QStringLiteral("pages"));
     m_range->addItem(tr("All"), int(Range::All));
     m_range->addItem(tr("Current page"), int(Range::CurrentPage));
     m_range->addItem(tr("Selection"), int(Range::Selection));
     m_range->addItem(tr("Custom…"), int(Range::Custom));
-    setItemEnabled(m_range, 2, m_selectionSource != nullptr);
+    setItemEnabled(m_range, 2, m_document.selectionEnd > m_document.selectionStart);
     page->addWidget(pref::row(tr("Pages"), m_range));
 
     m_custom = new QLineEdit;
@@ -672,21 +1036,8 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
     m_footer->addItem(tr("File name and page"), footerId(Footer::FileNameAndPage));
     page->addWidget(pref::row(tr("Footer"), m_footer));
 
-    // A section that can be hidden: its heading and rows in a box of their own.
-    const auto section = [&](const QString &name) {
-        auto *box = new QWidget;
-        box->setObjectName(name);
-        auto *layout = new QVBoxLayout(box);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(2);
-        layout->addSpacing(10);
-        page->addWidget(box);
-        return layout;
-    };
-
     if (m_document.markdown) {
-        QVBoxLayout *markdown = section(QStringLiteral("markdownSection"));
-        markdown->addWidget(pref::heading(tr("Markdown")));
+        QVBoxLayout *markdown = section(page, QStringLiteral("markdownSection"), tr("Markdown"));
         m_markdownMode = combo(QStringLiteral("markdownMode"));
         m_markdownMode->addItem(tr("As shown in Visual"), QStringLiteral("visual"));
         m_markdownMode->addItem(tr("Source text"), QStringLiteral("source"));
@@ -699,20 +1050,119 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
         m_columns->addItem(tr("One"), 1);
         m_columns->addItem(tr("Two"), 2);
         rows->addWidget(pref::row(tr("Columns"), m_columns));
-        m_linkAddresses = toggle(QStringLiteral("linkAddresses"));
-        m_linkAddresses->setToolTip(tr("Print the address of each link after its text"));
-        rows->addWidget(pref::row(tr("Show link addresses"), m_linkAddresses));
-        m_textSize = combo(QStringLiteral("textSize"));
-        for (const int percent : {90, 100, 110})
-            m_textSize->addItem(tr("%1%").arg(percent), percent);
-        m_textSize->setToolTip(tr("Of the text size in Visual mode"));
-        rows->addWidget(pref::row(tr("Text size"), m_textSize));
+        m_linkAddresses = combo(QStringLiteral("linkAddresses"));
+        m_linkAddresses->setToolTip(tr("Where the address of each link is printed"));
+        m_linkAddresses->addItem(tr("Not shown"), linkAddressesId(LinkAddresses::None));
+        m_linkAddresses->addItem(tr("After the link text"), linkAddressesId(LinkAddresses::After));
+        addComingItem(m_linkAddresses, tr("As footnotes"), linkAddressesId(LinkAddresses::Footnotes));
+        rows->addWidget(pref::row(tr("Link addresses"), m_linkAddresses));
         markdown->addWidget(m_renderedRows);
+
+        // Figures and tables: kept now, printed by the coming per-figure layout.
+        QVBoxLayout *figures = section(page, QStringLiteral("figuresSection"), tr("Figures and tables"));
+        m_figuresSection = figures->parentWidget();
+        m_numberFigures = toggle(QStringLiteral("numberFigures"));
+        figures->addWidget(pref::row(tr("Number them (Figure 1, Table 1)"), m_numberFigures));
+        m_captions = combo(QStringLiteral("captions"));
+        m_captions->addItem(tr("From each picture's description"), QStringLiteral("description"));
+        m_captions->addItem(tr("None"), QStringLiteral("none"));
+        // As wide as the other lists (the long item shows whole when open).
+        m_captions->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_captions->setMinimumContentsLength(12);
+        figures->addWidget(pref::row(tr("Captions"), m_captions));
+        m_mentionMoved = toggle(QStringLiteral("mentionMoved"));
+        figures->addWidget(pref::row(tr("Where a figure moved, mention it"), m_mentionMoved));
+        m_wrapNarrow = toggle(QStringLiteral("wrapNarrow"));
+        figures->addWidget(pref::row(tr("Wrap text around narrow pictures"), m_wrapNarrow));
+        for (QWidget *w : std::initializer_list<QWidget *>{m_numberFigures, m_captions, m_mentionMoved, m_wrapNarrow})
+            disableForNow(w);
+        auto *later = note(tr("Coming soon: these are kept with the settings and take effect in a coming version."));
+        later->setObjectName(QStringLiteral("figuresNote"));
+        figures->addWidget(later);
+
+        // Text size.
+        QVBoxLayout *sizes = section(page, QStringLiteral("sizesSection"), tr("Text size"));
+        m_sizesSection = sizes->parentWidget();
+        const auto sizeCombo = [&](const QString &name, std::initializer_list<qreal> points) {
+            QComboBox *box = combo(name);
+            for (const qreal p : points)
+                box->addItem(pointsText(p), p);
+            return box;
+        };
+        m_bodySize = sizeCombo(QStringLiteral("bodySize"), {8, 9, 10, 10.5, 11, 12, 13, 14, 16, 18});
+        m_bodySize->insertItem(0, tr("As in Visual (%1)").arg(pointsText(halfPoints(TextSizes::visualBody()))), 0.0);
+        m_bodySize->setToolTip(tr("The size of the body text"));
+        sizes->addWidget(pref::row(tr("Body text"), m_bodySize));
+        m_scaleSizes = toggle(QStringLiteral("scaleSizes"));
+        m_scaleSizes->setToolTip(tr("Headings, code, tables, footnotes and the header and footer follow the body text"));
+        sizes->addWidget(pref::row(tr("Scale the other sizes with it"), m_scaleSizes));
+        // Other sizes: shown on demand.
+        auto *toggleRow = new QWidget;
+        toggleRow->setObjectName(QStringLiteral("PrefRow"));
+        auto *toggleLayout = new QHBoxLayout(toggleRow);
+        toggleLayout->setContentsMargins(pref::rowIndent - 22, 4, 0, 4);
+        toggleLayout->setSpacing(4);
+        m_otherSizesButton = new QToolButton;
+        m_otherSizesButton->setObjectName(QStringLiteral("otherSizesButton"));
+        m_otherSizesButton->setAutoRaise(true);
+        m_otherSizesButton->setCheckable(true);
+        m_otherSizesButton->setIcon(QIcon(QStringLiteral(":/vn/icons/chevron-right.svg")));
+        m_otherSizesButton->setIconSize(QSize(10, 10));
+        m_otherSizesButton->setFixedSize(18, 18);
+        m_otherSizesButton->setToolTip(tr("Show the other sizes"));
+        auto *otherLabel = new QLabel(tr("Other sizes"));
+        QFont bold = otherLabel->font();
+        bold.setBold(true);
+        otherLabel->setFont(bold);
+        otherLabel->setBuddy(m_otherSizesButton);
+        toggleLayout->addWidget(m_otherSizesButton);
+        toggleLayout->addWidget(otherLabel);
+        toggleLayout->addStretch(1);
+        sizes->addWidget(toggleRow);
+        m_otherSizes = new QWidget;
+        m_otherSizes->setObjectName(QStringLiteral("otherSizes"));
+        auto *others = new QVBoxLayout(m_otherSizes);
+        others->setContentsMargins(0, 0, 0, 0);
+        others->setSpacing(2);
+        const std::initializer_list<qreal> points = {6, 7, 8, 9, 10, 10.5, 11, 12, 13, 14, 16, 18, 20, 24, 28, 32};
+        const QList<std::tuple<qreal TextSizes::*, QString, QString>> rowsOfSizes = {
+            {&TextSizes::heading1, QStringLiteral("heading1Size"), tr("Heading 1")},
+            {&TextSizes::heading2, QStringLiteral("heading2Size"), tr("Heading 2")},
+            {&TextSizes::heading3, QStringLiteral("heading3Size"), tr("Heading 3")},
+            {&TextSizes::heading4, QStringLiteral("heading4Size"), tr("Headings 4 to 6")},
+            {&TextSizes::code, QStringLiteral("codeSize"), tr("Code")},
+            {&TextSizes::table, QStringLiteral("tableSize"), tr("Table text")},
+        };
+        for (const auto &[member, name, label] : rowsOfSizes) {
+            QComboBox *box = sizeCombo(name, points);
+            m_sizeRows.append({member, box});
+            others->addWidget(pref::row(label, box));
+        }
+        // Not scaled: the least a wide table is shrunk to.
+        m_smallestTable = sizeCombo(QStringLiteral("smallestTableSize"), {5, 6, 6.5, 7, 7.5, 8, 9, 10});
+        m_smallestTable->setToolTip(tr("A table too wide for the page is made no smaller than this (not scaled)"));
+        others->addWidget(pref::row(tr("Smallest table text"), m_smallestTable));
+        for (const auto &[member, name, label] :
+             QList<std::tuple<qreal TextSizes::*, QString, QString>>{
+                 {&TextSizes::footnote, QStringLiteral("footnoteSize"), tr("Footnotes and captions")},
+                 {&TextSizes::headerFooter, QStringLiteral("headerFooterSize"), tr("Header and footer")}}) {
+            QComboBox *box = sizeCombo(name, points);
+            m_sizeRows.append({member, box});
+            others->addWidget(pref::row(label, box));
+        }
+        m_otherSizes->hide();
+        sizes->addWidget(m_otherSizes);
+        connect(m_otherSizesButton, &QToolButton::toggled, this, [this](bool open) {
+            m_otherSizes->setVisible(open);
+            m_otherSizesButton->setIcon(QIcon(open ? QStringLiteral(":/vn/icons/chevron-down.svg")
+                                                   : QStringLiteral(":/vn/icons/chevron-right.svg")));
+            m_otherSizesButton->setToolTip(open ? tr("Hide the other sizes") : tr("Show the other sizes"));
+        });
     }
 
-    QVBoxLayout *text = section(QStringLiteral("textSection"));
+    // Text printed as text (a plain-text file, or Markdown as its source).
+    QVBoxLayout *text = section(page, QStringLiteral("textSection"), tr("Text"));
     m_textSection = text->parentWidget();
-    text->addWidget(pref::heading(tr("Text")));
     m_lineNumbers = toggle(QStringLiteral("lineNumbers"));
     text->addWidget(pref::row(tr("Line numbers"), m_lineNumbers));
     m_wrap = toggle(QStringLiteral("wrap"));
@@ -723,75 +1173,405 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
     text->addWidget(pref::row(tr("Font size"), m_fontSize));
 }
 
-void PrintDialog::loadSettings()
+void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
 {
-    const Settings &settings = Settings::instance();
-    const QSignalBlocker blockers[] = {QSignalBlocker(m_paper), QSignalBlocker(m_orientation),
-                                       QSignalBlocker(m_margins), QSignalBlocker(m_header),
-                                       QSignalBlocker(m_footer), QSignalBlocker(m_fontSize),
-                                       QSignalBlocker(m_lineNumbers), QSignalBlocker(m_wrap),
-                                       QSignalBlocker(m_markdownMode), QSignalBlocker(m_columns),
-                                       QSignalBlocker(m_linkAddresses), QSignalBlocker(m_textSize)};
-    // The paper chosen last time, else the printer's or the locale's.
-    QPageSize paper = paperFromKey(settings.text(key::printPaper));
-    if (!paper.isValid() || paper.id() == QPageSize::Custom)
-        paper = defaultPaper();
-    if (paper.id() == QPageSize::Custom)
-        paper = paperForLocale(QLocale::system());
-    if (m_paper->findData(int(paper.id())) < 0)
-        m_paper->addItem(paper.name(), int(paper.id()));
-    selectData(m_paper, int(paper.id()));
-    selectData(m_orientation, settings.text(key::printOrientation));
-    selectData(m_margins, marginsId(marginsFromId(settings.text(key::printMargins))));
-    // Markdown files have a header choice of their own: their title by default.
-    const QString header = settings.text(m_document.markdown ? key::printMarkdownHeader : key::printHeader);
-    if (m_header->findData(header) >= 0)
-        selectData(m_header, header);
-    else if (m_document.markdown && !m_document.info.title.isEmpty())
-        selectData(m_header, headerId(Header::DocumentTitle));
-    else
-        selectData(m_header, headerId(Header::FileNameAndDate));
-    selectData(m_footer, footerId(footerFromId(settings.text(key::printFooter))));
-    const int size = settings.number(key::printFontSize);
-    if (size > 0 && m_fontSize->findData(size) < 0) {
-        int at = 0;
-        while (at < m_fontSize->count() && m_fontSize->itemData(at).toInt() < size)
-            ++at;
-        m_fontSize->insertItem(at, tr("%1 pt").arg(size), size);
+    auto *coming = note(tr("Coming next: per-figure and per-table settings."));
+    coming->setObjectName(QStringLiteral("figuresTabNote"));
+    coming->setContentsMargins(0, 8, 0, 4);
+    page->addWidget(coming);
+}
+
+void PrintDialog::buildCodeOptions(QVBoxLayout *page)
+{
+    bool first = true;
+    const auto heading = [&](const QString &text) {
+        if (!first)
+            page->addSpacing(10);
+        first = false;
+        page->addWidget(pref::heading(text));
+    };
+    const auto combo = namedCombo;
+    const auto toggle = namedSwitch;
+
+    heading(tr("Code blocks"));
+    m_codeLines = combo(QStringLiteral("codeLines"));
+    m_codeLines->addItem(tr("Wrap"), codeLinesId(CodeLines::Wrap));
+    m_codeLines->addItem(tr("Shrink to fit"), codeLinesId(CodeLines::Shrink));
+    m_codeLines->addItem(tr("Cut off at the margin"), codeLinesId(CodeLines::Cut));
+    m_codeLines->setItemData(1, tr("The whole block smaller, so that its longest line fits"), Qt::ToolTipRole);
+    page->addWidget(pref::row(tr("Long lines"), m_codeLines));
+    m_codeLineNumbers = toggle(QStringLiteral("codeLineNumbers"));
+    page->addWidget(pref::row(tr("Line numbers"), m_codeLineNumbers));
+    m_codeColors = combo(QStringLiteral("codeColors"));
+    m_codeColors->addItem(tr("As in the Visual view"), QStringLiteral("visual"));
+    m_codeColors->addItem(tr("Black and white"), QStringLiteral("blackAndWhite"));
+    page->addWidget(pref::row(tr("Colours"), m_codeColors));
+    m_codeShading = toggle(QStringLiteral("codeShading"));
+    page->addWidget(pref::row(tr("Shaded background"), m_codeShading));
+
+    heading(tr("Equations"));
+    m_numberEquations = toggle(QStringLiteral("numberEquations"));
+    page->addWidget(pref::row(tr("Number display equations"), m_numberEquations));
+    page->addWidget(note(tr("(1), (2), … at the right of each one.")));
+    m_wideEquations = combo(QStringLiteral("wideEquations"));
+    m_wideEquations->addItem(tr("Shrink to fit"), QStringLiteral("shrink"));
+    addComingItem(m_wideEquations, tr("Own sideways page"), QStringLiteral("sideways"));
+    page->addWidget(pref::row(tr("Too wide for the line"), m_wideEquations));
+
+    heading(tr("Page breaks"));
+    m_breakBeforeHeading = toggle(QStringLiteral("breakBeforeHeading"));
+    m_breakBeforeHeading->setToolTip(tr("Before each heading of level 1 (# Heading)"));
+    page->addWidget(pref::row(tr("New page before each top heading"), m_breakBeforeHeading));
+    m_breakAtRules = toggle(QStringLiteral("breakAtRules"));
+    m_breakAtRules->setToolTip(tr("A line of --- starts a new page instead of being printed"));
+    page->addWidget(pref::row(tr("New page at each --- line"), m_breakAtRules));
+    m_avoidSingleLines = toggle(QStringLiteral("avoidSingleLines"));
+    disableForNow(m_avoidSingleLines);
+    page->addWidget(pref::row(tr("Avoid single lines at a page edge"), m_avoidSingleLines));
+    page->addWidget(note(tr("Coming soon. A heading always stays with what follows it.")));
+
+    heading(tr("Footnotes"));
+    m_footnotes = combo(QStringLiteral("footnotes"));
+    addComingItem(m_footnotes, tr("Bottom of their page"), QStringLiteral("pageBottom"));
+    m_footnotes->addItem(tr("End of the document"), QStringLiteral("end"));
+    page->addWidget(pref::row(tr("Place"), m_footnotes));
+
+    heading(tr("Other"));
+    m_frontMatter = combo(QStringLiteral("frontMatter"));
+    m_frontMatter->addItem(tr("As in the Visual view"), frontMatterId(FrontMatter::Visual));
+    m_frontMatter->addItem(tr("Hide"), frontMatterId(FrontMatter::Hide));
+    m_frontMatter->addItem(tr("Table"), frontMatterId(FrontMatter::Table));
+    m_frontMatter->setToolTip(tr("The block of --- lines at the top of the file"));
+    page->addWidget(pref::row(tr("Front matter"), m_frontMatter));
+    m_taskBoxes = combo(QStringLiteral("taskBoxes"));
+    m_taskBoxes->addItem(tr("Show ticks"), QStringLiteral("show"));
+    m_taskBoxes->addItem(tr("Hide boxes"), QStringLiteral("hide"));
+    page->addWidget(pref::row(tr("Task boxes"), m_taskBoxes));
+}
+
+PrintSettings PrintDialog::settings() const
+{
+    PrintSettings s;
+    static const QHash<int, QString> ranges = {{int(Range::All), QStringLiteral("all")},
+                                               {int(Range::CurrentPage), QStringLiteral("currentPage")},
+                                               {int(Range::Selection), QStringLiteral("selection")},
+                                               {int(Range::Custom), QStringLiteral("custom")}};
+    s.range = ranges.value(int(range()), QStringLiteral("all"));
+    s.customPages = range() == Range::Custom ? m_custom->text() : QString();
+    s.paper = QPageSize::key(QPageSize::PageSizeId(m_paper->currentData().toInt()));
+    s.orientation = m_orientation->currentData().toString();
+    s.margins = m_margins->currentData().toString();
+    s.header = m_header->currentData().toString();
+    s.footer = m_footer->currentData().toString();
+    s.lineNumbers = m_lineNumbers->isChecked();
+    s.wrap = m_wrap->isChecked();
+    s.fontSize = m_fontSize->currentData().toInt();
+    s.items = m_started.items;
+    if (!m_markdownMode)
+        return s;
+    s.sourceText = m_markdownMode->currentData().toString() == QLatin1String("source");
+    s.columns = m_columns->currentData().toInt();
+    const QString links = m_linkAddresses->currentData().toString();
+    s.linkAddresses = links == linkAddressesId(LinkAddresses::After)       ? LinkAddresses::After
+                      : links == linkAddressesId(LinkAddresses::Footnotes) ? LinkAddresses::Footnotes
+                                                                           : LinkAddresses::None;
+    s.numberFigures = m_numberFigures->isChecked();
+    s.captions = m_captions->currentData().toString() == QLatin1String("none") ? Captions::None : Captions::Description;
+    s.mentionMoved = m_mentionMoved->isChecked();
+    s.wrapNarrow = m_wrapNarrow->isChecked();
+    s.sizes.body = m_bodySize->currentData().toDouble();
+    s.sizes.scale = m_scaleSizes->isChecked();
+    s.sizes.smallestTable = m_smallestTable->currentData().toDouble();
+    if (!s.sizes.scale) {
+        for (const SizeRow &row : m_sizeRows)
+            s.sizes.*row.size = row.combo->currentData().toDouble();
     }
-    selectData(m_fontSize, size > 0 ? size : 10);
-    m_lineNumbers->setChecked(settings.flag(key::printLineNumbers));
-    m_wrap->setChecked(settings.flag(key::printWrap));
-    if (m_markdownMode) {
-        selectData(m_markdownMode, settings.text(key::printMarkdown));
-        selectData(m_columns, qBound(1, settings.number(key::printColumns), 2));
-        m_linkAddresses->setChecked(settings.flag(key::printLinkAddresses));
-        selectData(m_textSize, settings.number(key::printTextSize));
-        if (m_textSize->currentIndex() < 0)
-            selectData(m_textSize, 100);
-        // The sources were made from the settings before these were read.
-        makeSources();
+    const QString lines = m_codeLines->currentData().toString();
+    s.codeLines = lines == codeLinesId(CodeLines::Shrink) ? CodeLines::Shrink
+                  : lines == codeLinesId(CodeLines::Cut)  ? CodeLines::Cut
+                                                          : CodeLines::Wrap;
+    s.codeLineNumbers = m_codeLineNumbers->isChecked();
+    s.codeColors = m_codeColors->currentData().toString() != QLatin1String("blackAndWhite");
+    s.codeShading = m_codeShading->isChecked();
+    s.numberEquations = m_numberEquations->isChecked();
+    s.wideEquations = m_wideEquations->currentData().toString() == QLatin1String("sideways") ? WideEquations::Sideways
+                                                                                             : WideEquations::Shrink;
+    s.breakBeforeTopHeading = m_breakBeforeHeading->isChecked();
+    s.breakAtRules = m_breakAtRules->isChecked();
+    s.avoidSingleLines = m_avoidSingleLines->isChecked();
+    s.footnotes = m_footnotes->currentData().toString() == QLatin1String("pageBottom") ? FootnotePlace::PageBottom
+                                                                                       : FootnotePlace::End;
+    const QString front = m_frontMatter->currentData().toString();
+    s.frontMatter = front == frontMatterId(FrontMatter::Hide)    ? FrontMatter::Hide
+                    : front == frontMatterId(FrontMatter::Table) ? FrontMatter::Table
+                                                                 : FrontMatter::Visual;
+    s.taskBoxes = m_taskBoxes->currentData().toString() != QLatin1String("hide");
+    return s;
+}
+
+void PrintDialog::applySettings(const PrintSettings &s)
+{
+    {
+        // One refresh for all of it, after.
+        const QScopedValueRollback<bool> applying(m_applying, true);
+        static const QHash<QString, int> ranges = {{QStringLiteral("all"), int(Range::All)},
+                                                   {QStringLiteral("currentPage"), int(Range::CurrentPage)},
+                                                   {QStringLiteral("selection"), int(Range::Selection)},
+                                                   {QStringLiteral("custom"), int(Range::Custom)}};
+        Range chosen = Range(ranges.value(s.range, int(Range::All)));
+        if (chosen == Range::Selection && m_document.selectionEnd <= m_document.selectionStart)
+            chosen = Range::All;
+        selectData(m_range, int(chosen));
+        m_custom->setText(chosen == Range::Custom ? s.customPages : QString());
+        // The paper chosen, else the printer's or the locale's.
+        QPageSize paper = paperFromKey(s.paper);
+        if (!paper.isValid() || paper.id() == QPageSize::Custom)
+            paper = defaultPaper();
+        if (paper.id() == QPageSize::Custom)
+            paper = paperForLocale(QLocale::system());
+        if (m_paper->findData(int(paper.id())) < 0)
+            m_paper->addItem(paper.name(), int(paper.id()));
+        selectData(m_paper, int(paper.id()));
+        selectData(m_orientation, s.orientation);
+        selectData(m_margins, marginsId(marginsFromId(s.margins)));
+        // A Markdown file's title by default, if it has one.
+        if (m_header->findData(s.header) >= 0)
+            selectData(m_header, s.header);
+        else if (m_document.markdown && !m_document.info.title.isEmpty())
+            selectData(m_header, headerId(Header::DocumentTitle));
+        else
+            selectData(m_header, headerId(Header::FileNameAndDate));
+        selectData(m_footer, footerId(footerFromId(s.footer)));
+        const int size = s.fontSize;
+        if (size > 0 && m_fontSize->findData(size) < 0) {
+            int at = 0;
+            while (at < m_fontSize->count() && m_fontSize->itemData(at).toInt() < size)
+                ++at;
+            m_fontSize->insertItem(at, tr("%1 pt").arg(size), size);
+        }
+        selectData(m_fontSize, size > 0 ? size : 10);
+        m_lineNumbers->setChecked(s.lineNumbers);
+        m_wrap->setChecked(s.wrap);
+        if (m_markdownMode) {
+            selectData(m_markdownMode, s.sourceText ? QStringLiteral("source") : QStringLiteral("visual"));
+            selectData(m_columns, qBound(1, s.columns, 2));
+            selectData(m_linkAddresses, linkAddressesId(s.linkAddresses));
+            m_numberFigures->setChecked(s.numberFigures);
+            selectData(m_captions, s.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"));
+            m_mentionMoved->setChecked(s.mentionMoved);
+            m_wrapNarrow->setChecked(s.wrapNarrow);
+            if (s.sizes.body > 0)
+                selectPoints(m_bodySize, s.sizes.body);
+            else
+                m_bodySize->setCurrentIndex(0);
+            m_scaleSizes->setChecked(s.sizes.scale);
+            const TextSizes resolved = s.sizes.resolved();
+            for (const SizeRow &row : std::as_const(m_sizeRows))
+                selectPoints(row.combo, resolved.*row.size);
+            selectPoints(m_smallestTable, resolved.smallestTable);
+            selectData(m_codeLines, codeLinesId(s.codeLines));
+            m_codeLineNumbers->setChecked(s.codeLineNumbers);
+            selectData(m_codeColors, s.codeColors ? QStringLiteral("visual") : QStringLiteral("blackAndWhite"));
+            m_codeShading->setChecked(s.codeShading);
+            m_numberEquations->setChecked(s.numberEquations);
+            selectData(m_wideEquations, s.wideEquations == WideEquations::Sideways ? QStringLiteral("sideways")
+                                                                                   : QStringLiteral("shrink"));
+            m_breakBeforeHeading->setChecked(s.breakBeforeTopHeading);
+            m_breakAtRules->setChecked(s.breakAtRules);
+            m_avoidSingleLines->setChecked(s.avoidSingleLines);
+            selectData(m_footnotes, s.footnotes == FootnotePlace::PageBottom ? QStringLiteral("pageBottom")
+                                                                             : QStringLiteral("end"));
+            selectData(m_frontMatter, frontMatterId(s.frontMatter));
+            selectData(m_taskBoxes, s.taskBoxes ? QStringLiteral("show") : QStringLiteral("hide"));
+        }
     }
+    updateSizes();
+    // Printed as text or as the Visual view shows it: the sources for it.
+    makeSources();
+    updateSections();
+    if (m_layoutTimer)
+        refresh();
+}
+
+bool PrintDialog::savesSettingsFiles() const
+{
+    return m_document.markdown && !m_document.info.path.isEmpty();
+}
+
+void PrintDialog::startFrom(const PrintSettings &settings, const QString &path)
+{
+    m_started = settings;
+    applySettings(settings);
+    // As the window shows them (a choice it does not have, as it shows instead).
+    m_started = this->settings();
+    m_startedFrom = path;
+    m_startIndex = m_startFrom ? m_startFrom->currentIndex() : -1;
+}
+
+void PrintDialog::fillStartFrom(const QString &selected)
+{
+    if (!m_startFrom)
+        return;
+    const QScopedValueRollback<bool> filling(m_fillingStartFrom, true);
+    const QSignalBlocker blocker(m_startFrom);
+    m_startFrom->clear();
+    const QList<SettingsFile> files = settingsFiles(m_document.info.path);
+    int select = -1;
+    for (const SettingsFile &file : files) {
+        const QString name = QFileInfo(file.path).fileName();
+        m_startFrom->addItem(file.version == files.constFirst().version ? tr("v%1 (newest)").arg(file.version)
+                                                                        : tr("v%1").arg(file.version),
+                             file.path);
+        const int index = m_startFrom->count() - 1;
+        m_startFrom->setItemData(index, StartFile, kindRole);
+        m_startFrom->setItemData(index, name, Qt::ToolTipRole);
+        if (QFileInfo(file.path) == QFileInfo(selected))
+            select = index;
+    }
+    if (select < 0 && !selected.isEmpty()) {
+        // A file from elsewhere (Open Settings File…).
+        m_startFrom->addItem(QFileInfo(selected).fileName(), selected);
+        const int index = m_startFrom->count() - 1;
+        m_startFrom->setItemData(index, StartFile, kindRole);
+        m_startFrom->setItemData(index, QDir::toNativeSeparators(selected), Qt::ToolTipRole);
+        select = index;
+    }
+    m_startFrom->addItem(tr("Defaults"), QString());
+    m_startFrom->setItemData(m_startFrom->count() - 1, StartDefaults, kindRole);
+    m_startFrom->setItemData(m_startFrom->count() - 1, tr("The choices last used for printing"), Qt::ToolTipRole);
+    if (select < 0)
+        select = m_startFrom->count() - 1;
+    m_startFrom->insertSeparator(m_startFrom->count());
+    m_startFrom->addItem(tr("Open Settings File…"), QString());
+    m_startFrom->setItemData(m_startFrom->count() - 1, StartOpen, kindRole);
+    m_startFrom->setCurrentIndex(select);
+    m_startIndex = select;
+}
+
+bool PrintDialog::loadSettingsFile(const QString &path, QString *error)
+{
+    const std::optional<PrintSettings> read = readSettingsFile(path, error);
+    if (!read)
+        return false;
+    startFrom(*read, path);
+    return true;
+}
+
+void PrintDialog::startFromChosen(int index)
+{
+    if (m_fillingStartFrom || index < 0)
+        return;
+    const int kind = m_startFrom->itemData(index, kindRole).toInt();
+    const auto back = [this] {
+        const QSignalBlocker blocker(m_startFrom);
+        m_startFrom->setCurrentIndex(m_startIndex);
+    };
+    if (kind == StartDefaults) {
+        startFrom(PrintSettings::lastUsed(true), {});
+        m_startIndex = index;
+        return;
+    }
+    if (kind == StartOpen) {
+        back(); // (Shown as it was while the file window is open.)
+        QPointer<PrintDialog> self(this);
+        const QString path = QFileDialog::getOpenFileName(this, tr("Open Print Settings"),
+                                                          QFileInfo(m_document.info.path).absolutePath(),
+                                                          tr("Print settings (*%1)").arg(QLatin1String(settingsSuffix)));
+        if (self && !path.isEmpty())
+            openSettingsFile(path);
+        return;
+    }
+    const QString path = m_startFrom->itemData(index).toString();
+    QString error;
+    if (!loadSettingsFile(path, &error)) {
+        back();
+        QMessageBox::warning(this, windowTitle(),
+                             tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
+        return;
+    }
+    m_startIndex = index;
+}
+
+bool PrintDialog::openSettingsFile(const QString &path)
+{
+    QString error;
+    const std::optional<PrintSettings> read = readSettingsFile(path, &error);
+    if (!read) {
+        QMessageBox::warning(this, windowTitle(), tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
+        return false;
+    }
+    fillStartFrom(path);
+    startFrom(*read, path);
+    return true;
+}
+
+bool PrintDialog::saveSettingsIfChanged()
+{
+    if (!savesSettingsFiles())
+        return true;
+    const PrintSettings now = settings();
+    if (now == m_started)
+        return true;
+    const QString document = m_document.info.path;
+    QString target = m_startedFrom.isEmpty() ? settingsFilePath(document, nextSettingsVersion(document)) : m_startedFrom;
+    QPointer<PrintDialog> self(this);
+    // As the other questions here: on the heap, were this window deleted
+    // meanwhile (by its parent), the box would go with it.
+    const auto ask = [&](const QString &text, const QString &detail,
+                         const QList<std::pair<QString, QMessageBox::ButtonRole>> &buttons) -> int {
+        QPointer<QMessageBox> box = new QMessageBox(QMessageBox::Question, windowTitle(), text, QMessageBox::NoButton, this);
+        box->setObjectName(QStringLiteral("PrintSettingsQuestion"));
+        box->setInformativeText(detail);
+        makePlainText(*box);
+        box->setWindowModality(Qt::WindowModal);
+        QList<QPushButton *> made;
+        for (const auto &[label, role] : buttons)
+            made.append(box->addButton(label, role));
+        box->setDefaultButton(made.constFirst());
+        box->setEscapeButton(made.constLast());
+        box->exec();
+        if (!self || !box)
+            return -1;
+        const int answer = int(made.indexOf(qobject_cast<QPushButton *>(box->clickedButton())));
+        delete box;
+        return answer;
+    };
+    const int save = ask(tr("Save these print settings?"), tr("As %1").arg(QFileInfo(target).fileName()),
+                         {{tr("Save"), QMessageBox::AcceptRole},
+                          {tr("Don't Save"), QMessageBox::DestructiveRole},
+                          {tr("Cancel"), QMessageBox::RejectRole}});
+    if (save == 1)
+        return true;
+    if (save != 0)
+        return false; // Cancelled, or the window is gone.
+    if (QFileInfo::exists(target)) {
+        const int free = nextSettingsVersion(document);
+        const int replace = ask(tr("%1 already exists.").arg(QFileInfo(target).fileName()), tr("Replace it?"),
+                                {{tr("Replace"), QMessageBox::AcceptRole},
+                                 {tr("Save as v%1").arg(free), QMessageBox::ActionRole},
+                                 {tr("Cancel"), QMessageBox::RejectRole}});
+        if (replace == 1)
+            target = settingsFilePath(document, free);
+        else if (replace != 0)
+            return false;
+    }
+    QString error;
+    if (!writeSettingsFile(target, now, &error)) {
+        QMessageBox::warning(this, windowTitle(),
+                             tr("Could not save the print settings as “%1”.").arg(QFileInfo(target).fileName()) + u' '
+                                 + error);
+        return false;
+    }
+    // Saved: the window starts from it now.
+    fillStartFrom(target);
+    m_started = now;
+    m_startedFrom = target;
+    return true;
 }
 
 void PrintDialog::saveSettings() const
 {
-    Settings &settings = Settings::instance();
-    const Settings::ChangeBatch batch;
-    settings.setValue(m_document.markdown ? key::printMarkdownHeader : key::printHeader, m_header->currentData());
-    if (m_markdownMode) {
-        settings.setValue(key::printMarkdown, m_markdownMode->currentData());
-        settings.setValue(key::printColumns, m_columns->currentData());
-        settings.setValue(key::printLinkAddresses, m_linkAddresses->isChecked());
-        settings.setValue(key::printTextSize, m_textSize->currentData());
-    }
-    settings.setValue(key::printFooter, m_footer->currentData());
-    settings.setValue(key::printLineNumbers, m_lineNumbers->isChecked());
-    settings.setValue(key::printWrap, m_wrap->isChecked());
-    settings.setValue(key::printFontSize, m_fontSize->currentData());
-    settings.setValue(key::printMargins, m_margins->currentData());
-    settings.setValue(key::printOrientation, m_orientation->currentData());
-    settings.setValue(key::printPaper, QPageSize::key(QPageSize::PageSizeId(m_paper->currentData().toInt())));
+    settings().remember(m_document.markdown);
 }
 
 const PageSource &PrintDialog::source() const
@@ -817,6 +1597,9 @@ void PrintDialog::refresh()
     m_setup.margins = marginsFromId(m_margins->currentData().toString());
     m_setup.header = headerFromId(m_header->currentData().toString());
     m_setup.footer = footerFromId(m_footer->currentData().toString());
+    // Printed as the Visual view shows it, the header and footer have a size of their own.
+    m_setup.headerPoints = printsRendered() && m_bodySize ? settings().sizes.resolved().headerFooter
+                                                          : TextSizes::headerFooterPoints;
 
     const QSizeF content = m_setup.contentRect().size();
     beginPaginate(*m_source, 1, content);
@@ -1159,6 +1942,8 @@ void PrintDialog::saveAsPdf()
     if (m_busy)
         return;
     QPointer<PrintDialog> self(this);
+    if (!saveSettingsIfChanged() || !self)
+        return;
     const QString path = QFileDialog::getSaveFileName(this, tr("Save as PDF"), suggestedPdfPath(), tr("PDF files (*.pdf)"));
     if (self && !path.isEmpty() && saveAsPdfTo(path) && self)
         accept();
@@ -1195,6 +1980,8 @@ void PrintDialog::next()
     if (m_busy)
         return;
     QPointer<PrintDialog> self(this);
+    if (!saveSettingsIfChanged() || !self)
+        return;
     QPrinter printer(QPrinter::HighResolution);
     {
         // On the heap: were this window deleted while the system one is open

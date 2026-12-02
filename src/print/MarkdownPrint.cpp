@@ -73,6 +73,10 @@ struct MarkdownSource::Row
     bool stale = true;      // To be rendered (again) when the layout reaches it
     bool figures = false;   // May have a picture or diagram: fits the column's height
     bool addresses = false; // Has a link withLinkAddresses() adds an address to
+    bool tasks = false;     // Has task list boxes
+    bool topHeading = false; // A heading of level 1
+    bool rule = false;       // A thematic break
+    int equation = 0;        // A display equation: its number (from 1)
 };
 
 struct MarkdownSource::Page
@@ -104,6 +108,12 @@ public:
     QList<int> lineTops(int row) override { return rendered(row).tops; }
     int headerHeight(int row) override { return rendered(row).headerHeight; }
     int minPieceLines(int row) override { return rendered(row).kind == md::RowKind::Table ? 1 : 2; }
+    bool breaksPageBefore(int row) override
+    {
+        const Row &r = at(row);
+        const Options &options = m_source->m_options;
+        return (options.breakBeforeTopHeading && r.topHeading) || (options.breakAtRules && r.rule);
+    }
 
     // The top of the visual line that has the start of a source line, by the
     // block's line anchors.
@@ -377,16 +387,38 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
 // to a point (the scale the pages are drawn at).
 RenderContext MarkdownSource::context(const Options &options, qreal width, int height, qreal *scale)
 {
-    const qreal percent = qBound(50, options.textPercent, 200) / 100.0;
+    const TextSizes sizes = options.sizes.resolved();
     const QFont text = theme::textFont();
-    const qreal points = (text.pointSizeF() > 0 ? text.pointSizeF() : 11) * percent;
+    const qreal points = sizes.body;
     const qreal pixels = qMax(1, qRound(points * unitsPerInch / 72));
     *scale = pixels / points;
     RenderContext ctx;
     ctx.baseDirectory = options.baseDirectory;
     ctx.font = pixelFont(text, pixels);
-    const QFont code = theme::editorFont();
-    ctx.codeFont = pixelFont(code, (code.pointSizeF() > 0 ? code.pointSizeF() : 10) * percent * *scale);
+    ctx.codeFont = pixelFont(theme::editorFont(), sizes.code * *scale);
+    if (!options.sizes.scale) {
+        // (Scaled, the style sheet sizes them from the body as the Visual view does.)
+        ctx.heading1Pixels = sizes.heading1 * *scale;
+        ctx.heading2Pixels = sizes.heading2 * *scale;
+        ctx.heading3Pixels = sizes.heading3 * *scale;
+        ctx.heading4Pixels = sizes.heading4 * *scale;
+        ctx.tablePixels = sizes.table * *scale;
+        ctx.footnotePixels = sizes.footnote * *scale;
+    }
+    switch (options.codeLines) {
+    case CodeLines::Wrap:
+        ctx.codeLines = RenderContext::CodeLines::Wrap;
+        break;
+    case CodeLines::Shrink:
+        ctx.codeLines = RenderContext::CodeLines::Shrink;
+        break;
+    case CodeLines::Cut:
+        ctx.codeLines = RenderContext::CodeLines::Cut;
+        break;
+    }
+    ctx.codeLineNumbers = options.codeLineNumbers;
+    ctx.codeColors = options.codeColors;
+    ctx.codeShading = options.codeShading;
     // As VisualView::bodyLineHeightRatio.
     const qreal base = proportionBase(ctx.font);
     const qreal factor = Settings::instance().value(key::textLineHeight).toDouble();
@@ -421,6 +453,18 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         const QByteArray utf8 = linked.toUtf8();
         block.html = rust::String(utf8.constData(), size_t(utf8.size()));
     }
+    if (!m_options.taskBoxes && row.tasks) {
+        // The boxes (and the space after them) left out: the items' text only.
+        static const QRegularExpression box(QStringLiteral("<a class=\"task\" href=\"vn-task:[0-9]*\">[^<]*</a> ?"));
+        QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
+        html.remove(box);
+        const QByteArray utf8 = html.toUtf8();
+        block.html = rust::String(utf8.constData(), size_t(utf8.size()));
+    }
+    // A numbered equation leaves room for its number at the right (and as
+    // much at the left, so that it stays in the middle).
+    if (row.equation > 0 && m_options.numberEquations)
+        ctx.width = qMax<qreal>(1, ctx.width - 2 * equationRoom());
     const QString source = sourceOf(row);
     // A table fits the column as read mode fits it (as a browser would); one
     // that still cannot is drawn smaller, never cut off.
@@ -448,7 +492,13 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
 
     // The kinds of VisualView's ReadRows.
     const folding::FoldKind fold = folding::classify(row.block).kind;
-    if (block.kind == core::BlockKind::Hidden)
+    if (row.rule && m_options.breakAtRules) {
+        // A page break instead: nothing on paper.
+        row.kind = md::RowKind::Gap;
+        row.height = 0;
+        row.tops = {0};
+        row.cuts.clear();
+    } else if (block.kind == core::BlockKind::Hidden)
         row.kind = md::RowKind::Gap;
     else if (breaks.table)
         row.kind = md::RowKind::Table;
@@ -463,6 +513,13 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         row.kind = md::RowKind::Unbreakable;
     else
         row.kind = md::RowKind::Normal;
+}
+
+qreal MarkdownSource::equationRoom() const
+{
+    // Up to three digits, and a space before.
+    const QFontMetricsF metrics(m_context->font);
+    return metrics.horizontalAdvance(QStringLiteral(" (999)"));
 }
 
 QString MarkdownSource::sourceOf(const Row &row) const
@@ -481,8 +538,14 @@ void MarkdownSource::parse()
     m_rows.clear();
     m_lineToRow.assign(m_lineStarts.size(), 0);
     const QByteArray utf8 = m_text.toUtf8();
-    const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), MarkdownModel::options());
+    core::RenderOptions parsing = MarkdownModel::options();
+    if (m_options.frontMatter == FrontMatter::Hide)
+        parsing.front_matter = 0;
+    else if (m_options.frontMatter == FrontMatter::Table)
+        parsing.front_matter = 2;
+    const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), parsing);
     const int lines = int(m_lineStarts.size());
+    int equations = 0;
     // The Visual view's gap for each blank line (its height is set by
     // beginPaginate, from the font).
     const auto gapRow = [&](int line) {
@@ -519,6 +582,11 @@ void MarkdownSource::parse()
                     const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));
                     row.addresses = withLinkAddresses(text) != text;
                 }
+                row.tasks = html.find("<a class=\"task\"") != std::string_view::npos;
+                row.topHeading = html.starts_with("<h1>") || html.starts_with("<h1 ");
+                row.rule = html.starts_with("<hr");
+            } else if (block.kind == core::BlockKind::Math) {
+                row.equation = ++equations;
             }
         }
         for (int l = first; l <= last; ++l)
@@ -556,13 +624,23 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
 
-    // What has to be rendered again.
+    // What has to be rendered again. (Front matter is parsed differently;
+    // page breaks before headings change only the layout.)
+    if (m_parsed && m_laidOut.frontMatter != m_options.frontMatter)
+        m_parsed = false;
     Options linked = m_laidOut;
     linked.linkAddresses = m_options.linkAddresses;
+    linked.breakBeforeTopHeading = m_options.breakBeforeTopHeading;
+    linked.breakAtRules = m_options.breakAtRules;
     const bool all = !m_parsed || !(linked == m_options) || m_renderedWidth != width;
-    bool changed = all;
+    bool changed = all || m_laidOut.breakBeforeTopHeading != m_options.breakBeforeTopHeading;
     if (!m_parsed)
         parse();
+    if (!all && m_laidOut.breakAtRules != m_options.breakAtRules) {
+        changed = true;
+        for (Row &row : m_rows)
+            row.stale = row.stale || row.rule;
+    }
     if (all) {
         const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
         for (Row &row : m_rows) {
@@ -695,6 +773,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
     const theme::PaperColors paper;
     const Page &page = m_pages[size_t(index)];
     const qreal width = qFloor(m_columnWidth * m_scale);
+    const qreal room = m_options.numberEquations ? equationRoom() : 0;
     const auto paintRow = [&](const Row &row, qreal top) {
         const RenderedBlock &b = *row.rendered;
         if (row.scale != 1) {
@@ -702,6 +781,15 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
             painter.translate(0, top);
             painter.scale(row.scale, row.scale);
             b.paint(painter, QPointF(0, 0), b.contentWidth());
+            painter.restore();
+        } else if (row.equation > 0 && room > 0) {
+            // In the middle of the room it was rendered for, its number at the right.
+            b.paint(painter, QPointF(room, top), width - 2 * room);
+            painter.save();
+            painter.setFont(m_context->font);
+            painter.setPen(theme::color(theme::Role::text));
+            painter.drawText(QRectF(width - room, top + b.stripHeight(), room, b.height() - b.stripHeight()),
+                             Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("(%1)").arg(row.equation));
             painter.restore();
         } else {
             b.paint(painter, QPointF(0, top), width);
