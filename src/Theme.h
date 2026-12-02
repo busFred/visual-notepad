@@ -68,6 +68,19 @@ QColor color(Role role);
 // Built-in colour of a theme, ignoring overrides.
 QColor defaultColor(const QString &themeId, Role role);
 
+// While one is alive, color() gives the default theme's own colours (the
+// user's overrides and theme left out): what printing puts on white paper,
+// whatever the screen shows. Nothing is repainted or announced; for the GUI
+// thread, around laying out and painting printed pages.
+class PaperColors
+{
+public:
+    PaperColors();
+    ~PaperColors();
+    PaperColors(const PaperColors &) = delete;
+    PaperColors &operator=(const PaperColors &) = delete;
+};
+
 // Announces that colours changed. apply() emits it after the palette and
 // style sheet are replaced; widgets that cache colours or rendered output
 // connect to it.

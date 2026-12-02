@@ -80,6 +80,11 @@ const QHash<QString, QVariant> &defaults()
         {key::printFontSize, 10},
         {key::printMargins, QStringLiteral("normal")},
         {key::printOrientation, QStringLiteral("portrait")},
+        {key::printMarkdownHeader, QStringLiteral("documentTitle")},
+        {key::printMarkdown, QStringLiteral("visual")},
+        {key::printColumns, 1},
+        {key::printLinkAddresses, false},
+        {key::printTextSize, 100},
     };
     return values;
 }

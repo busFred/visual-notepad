@@ -4,9 +4,12 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "TouchScrollArea.h"
+#include "markdown/BlockRenderer.h"
 
 #include <QComboBox>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
@@ -24,6 +27,7 @@
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -155,13 +159,12 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     setObjectName(QStringLiteral("PrintDialog"));
     setWindowTitle(tr("Print"));
 
-    m_source = makeSource(m_document.text, 1);
-    if (m_document.selectionEnd > m_document.selectionStart) {
-        const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
-        const int end = qBound(start, m_document.selectionEnd, int(m_document.text.size()));
-        m_selectionFirstLine = int(QStringView(m_document.text).left(start).count(u'\n')) + 1;
-        m_selectionSource = makeSource(m_document.text.mid(start, end - start), m_selectionFirstLine);
-    }
+    // A Markdown file's title (its first heading), for the header.
+    if (m_document.markdown && m_document.info.title.isEmpty())
+        m_document.info.title = MarkdownSource::titleOf(m_document.text);
+    if (m_document.markdown && !m_document.info.path.isEmpty())
+        m_baseDirectory = QFileInfo(m_document.info.path).absolutePath();
+    makeSources();
 
     auto *outer = new QVBoxLayout(this);
     outer->setContentsMargins(12, 12, 12, 12);
@@ -239,6 +242,30 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
         connect(combo, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
     for (pref::Switch *toggle : {m_lineNumbers, m_wrap})
         connect(toggle, &QAbstractButton::toggled, this, &PrintDialog::refresh);
+    if (m_markdownMode) {
+        connect(m_columns, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
+        connect(m_textSize, &QComboBox::currentIndexChanged, this, &PrintDialog::refresh);
+        connect(m_linkAddresses, &QAbstractButton::toggled, this, &PrintDialog::refresh);
+        connect(m_markdownMode, &QComboBox::currentIndexChanged, this, [this] {
+            makeSources();
+            updateSections();
+            refresh();
+        });
+    }
+    // A diagram drawn: the pages that show it as its source for now change.
+    connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, [this] {
+        bool pending = false;
+        for (PageSource *source : {m_source.get(), m_selectionSource.get()}) {
+            if (auto *markdown = dynamic_cast<MarkdownSource *>(source); markdown && markdown->isPending()) {
+                markdown->picturesArrived();
+                pending = true;
+            }
+        }
+        if (pending) {
+            refresh();
+            m_preview->invalidate();
+        }
+    });
     connect(m_custom, &QLineEdit::textChanged, this, &PrintDialog::refresh);
     connect(m_previous, &QToolButton::clicked, this, [this] { stepPage(-1); });
     connect(m_next, &QToolButton::clicked, this, [this] { stepPage(1); });
@@ -246,6 +273,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_nextButton, &QPushButton::clicked, this, &PrintDialog::next);
 
+    updateSections();
     refresh();
 
     if (const QScreen *screen = this->screen()) {
@@ -260,8 +288,77 @@ PrintDialog::~PrintDialog() = default;
 
 std::unique_ptr<PageSource> PrintDialog::makeSource(const QString &text, int firstLineNumber) const
 {
-    // Steps to come: a Markdown file printed as shown makes its own source here.
+    if (printsRendered())
+        return std::make_unique<MarkdownSource>(text, markdownOptions());
     return std::make_unique<PlainTextSource>(text, textOptions(firstLineNumber));
+}
+
+void PrintDialog::makeSources()
+{
+    m_source = makeSource(m_document.text, 1);
+    m_selectionSource.reset();
+    if (m_document.selectionEnd > m_document.selectionStart) {
+        const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
+        const int end = qBound(start, m_document.selectionEnd, int(m_document.text.size()));
+        m_selectionFirstLine = int(QStringView(m_document.text).left(start).count(u'\n')) + 1;
+        m_selectionSource = makeSource(m_document.text.mid(start, end - start), m_selectionFirstLine);
+    }
+}
+
+bool PrintDialog::printsRendered() const
+{
+    if (!m_document.markdown)
+        return false;
+    const QString mode = m_markdownMode ? m_markdownMode->currentData().toString()
+                                        : Settings::instance().text(key::printMarkdown);
+    return mode != QLatin1String("source");
+}
+
+MarkdownSource::Options PrintDialog::markdownOptions() const
+{
+    MarkdownSource::Options options;
+    options.columns = m_columns ? m_columns->currentData().toInt() : 1;
+    options.linkAddresses = m_linkAddresses && m_linkAddresses->isChecked();
+    options.textPercent = m_textSize ? m_textSize->currentData().toInt() : 100;
+    options.baseDirectory = m_baseDirectory;
+    return options;
+}
+
+void PrintDialog::paginate(PageSource &source, int firstLine, const QSizeF &content) const
+{
+    if (auto *text = dynamic_cast<PlainTextSource *>(&source))
+        text->setOptions(textOptions(firstLine));
+    else if (auto *markdown = dynamic_cast<MarkdownSource *>(&source))
+        markdown->setOptions(markdownOptions());
+    source.paginate(content);
+}
+
+void PrintDialog::updateSections()
+{
+    if (!m_markdownMode)
+        return;
+    const bool rendered = printsRendered();
+    m_textSection->setVisible(!rendered);
+    m_renderedRows->setVisible(rendered);
+}
+
+void PrintDialog::waitForPictures()
+{
+    QElapsedTimer timer;
+    timer.start();
+    const auto pending = [this] {
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&source());
+        return markdown && markdown->isPending();
+    };
+    // Each one drawn lays the pages out again (see the constructor).
+    while (pending() && timer.elapsed() < 20000) {
+        QEventLoop loop;
+        const QMetaObject::Connection ready =
+            connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+        QTimer::singleShot(200, &loop, &QEventLoop::quit);
+        loop.exec();
+        disconnect(ready);
+    }
 }
 
 PlainTextSource::Options PrintDialog::textOptions(int firstLineNumber) const
@@ -346,7 +443,7 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
     heading(tr("Header and footer"));
     m_header = combo(QStringLiteral("header"));
     m_header->addItem(tr("None"), headerId(Header::None));
-    if (!source().documentTitle().isEmpty())
+    if (!m_document.info.title.isEmpty())
         m_header->addItem(tr("Document title"), headerId(Header::DocumentTitle));
     m_header->addItem(tr("File name"), headerId(Header::FileName));
     m_header->addItem(tr("File name and date"), headerId(Header::FileNameAndDate));
@@ -361,15 +458,55 @@ void PrintDialog::buildOptions(QVBoxLayout *page)
     m_footer->addItem(tr("File name and page"), footerId(Footer::FileNameAndPage));
     page->addWidget(pref::row(tr("Footer"), m_footer));
 
-    heading(tr("Text"));
+    // A section that can be hidden: its heading and rows in a box of their own.
+    const auto section = [&](const QString &name) {
+        auto *box = new QWidget;
+        box->setObjectName(name);
+        auto *layout = new QVBoxLayout(box);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        layout->addSpacing(10);
+        page->addWidget(box);
+        return layout;
+    };
+
+    if (m_document.markdown) {
+        QVBoxLayout *markdown = section(QStringLiteral("markdownSection"));
+        markdown->addWidget(pref::heading(tr("Markdown")));
+        m_markdownMode = combo(QStringLiteral("markdownMode"));
+        m_markdownMode->addItem(tr("As shown in Visual"), QStringLiteral("visual"));
+        m_markdownMode->addItem(tr("Source text"), QStringLiteral("source"));
+        markdown->addWidget(pref::row(tr("Print"), m_markdownMode));
+        m_renderedRows = new QWidget;
+        auto *rows = new QVBoxLayout(m_renderedRows);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(2);
+        m_columns = combo(QStringLiteral("columns"));
+        m_columns->addItem(tr("One"), 1);
+        m_columns->addItem(tr("Two"), 2);
+        rows->addWidget(pref::row(tr("Columns"), m_columns));
+        m_linkAddresses = toggle(QStringLiteral("linkAddresses"));
+        m_linkAddresses->setToolTip(tr("Print the address of each link after its text"));
+        rows->addWidget(pref::row(tr("Show link addresses"), m_linkAddresses));
+        m_textSize = combo(QStringLiteral("textSize"));
+        for (const int percent : {90, 100, 110})
+            m_textSize->addItem(tr("%1%").arg(percent), percent);
+        m_textSize->setToolTip(tr("Of the text size in Visual mode"));
+        rows->addWidget(pref::row(tr("Text size"), m_textSize));
+        markdown->addWidget(m_renderedRows);
+    }
+
+    QVBoxLayout *text = section(QStringLiteral("textSection"));
+    m_textSection = text->parentWidget();
+    text->addWidget(pref::heading(tr("Text")));
     m_lineNumbers = toggle(QStringLiteral("lineNumbers"));
-    page->addWidget(pref::row(tr("Line numbers"), m_lineNumbers));
+    text->addWidget(pref::row(tr("Line numbers"), m_lineNumbers));
     m_wrap = toggle(QStringLiteral("wrap"));
-    page->addWidget(pref::row(tr("Wrap long lines"), m_wrap));
+    text->addWidget(pref::row(tr("Wrap long lines"), m_wrap));
     m_fontSize = combo(QStringLiteral("fontSize"));
     for (const int size : {7, 8, 9, 10, 11, 12, 14, 16, 18})
         m_fontSize->addItem(tr("%1 pt").arg(size), size);
-    page->addWidget(pref::row(tr("Font size"), m_fontSize));
+    text->addWidget(pref::row(tr("Font size"), m_fontSize));
 }
 
 void PrintDialog::loadSettings()
@@ -378,15 +515,21 @@ void PrintDialog::loadSettings()
     const QSignalBlocker blockers[] = {QSignalBlocker(m_paper), QSignalBlocker(m_orientation),
                                        QSignalBlocker(m_margins), QSignalBlocker(m_header),
                                        QSignalBlocker(m_footer), QSignalBlocker(m_fontSize),
-                                       QSignalBlocker(m_lineNumbers), QSignalBlocker(m_wrap)};
+                                       QSignalBlocker(m_lineNumbers), QSignalBlocker(m_wrap),
+                                       QSignalBlocker(m_markdownMode), QSignalBlocker(m_columns),
+                                       QSignalBlocker(m_linkAddresses), QSignalBlocker(m_textSize)};
     const QPageSize paper = defaultPaper();
     if (m_paper->findData(int(paper.id())) < 0 && paper.id() != QPageSize::Custom)
         m_paper->addItem(paper.name(), int(paper.id()));
     selectData(m_paper, int(paper.id() == QPageSize::Custom ? paperForLocale(QLocale::system()).id() : paper.id()));
     selectData(m_orientation, settings.text(key::printOrientation));
     selectData(m_margins, marginsId(marginsFromId(settings.text(key::printMargins))));
-    if (m_header->findData(settings.text(key::printHeader)) >= 0)
-        selectData(m_header, settings.text(key::printHeader));
+    // Markdown files have a header choice of their own: their title by default.
+    const QString header = settings.text(m_document.markdown ? key::printMarkdownHeader : key::printHeader);
+    if (m_header->findData(header) >= 0)
+        selectData(m_header, header);
+    else if (m_document.markdown && !m_document.info.title.isEmpty())
+        selectData(m_header, headerId(Header::DocumentTitle));
     else
         selectData(m_header, headerId(Header::FileNameAndDate));
     selectData(m_footer, footerId(footerFromId(settings.text(key::printFooter))));
@@ -400,13 +543,29 @@ void PrintDialog::loadSettings()
     selectData(m_fontSize, size > 0 ? size : 10);
     m_lineNumbers->setChecked(settings.flag(key::printLineNumbers));
     m_wrap->setChecked(settings.flag(key::printWrap));
+    if (m_markdownMode) {
+        selectData(m_markdownMode, settings.text(key::printMarkdown));
+        selectData(m_columns, qBound(1, settings.number(key::printColumns), 2));
+        m_linkAddresses->setChecked(settings.flag(key::printLinkAddresses));
+        selectData(m_textSize, settings.number(key::printTextSize));
+        if (m_textSize->currentIndex() < 0)
+            selectData(m_textSize, 100);
+        // The sources were made from the settings before these were read.
+        makeSources();
+    }
 }
 
 void PrintDialog::saveSettings() const
 {
     Settings &settings = Settings::instance();
     const Settings::ChangeBatch batch;
-    settings.setValue(key::printHeader, m_header->currentData());
+    settings.setValue(m_document.markdown ? key::printMarkdownHeader : key::printHeader, m_header->currentData());
+    if (m_markdownMode) {
+        settings.setValue(key::printMarkdown, m_markdownMode->currentData());
+        settings.setValue(key::printColumns, m_columns->currentData());
+        settings.setValue(key::printLinkAddresses, m_linkAddresses->isChecked());
+        settings.setValue(key::printTextSize, m_textSize->currentData());
+    }
     settings.setValue(key::printFooter, m_footer->currentData());
     settings.setValue(key::printLineNumbers, m_lineNumbers->isChecked());
     settings.setValue(key::printWrap, m_wrap->isChecked());
@@ -440,14 +599,9 @@ void PrintDialog::refresh()
     m_setup.footer = footerFromId(m_footer->currentData().toString());
 
     const QSizeF content = m_setup.contentRect().size();
-    const auto paginate = [&](PageSource &source, int firstLine) {
-        if (auto *text = dynamic_cast<PlainTextSource *>(&source))
-            text->setOptions(textOptions(firstLine));
-        source.paginate(content);
-    };
-    paginate(*m_source, 1);
+    paginate(*m_source, 1, content);
     if (m_selectionSource && range() == Range::Selection)
-        paginate(*m_selectionSource, m_selectionFirstLine);
+        paginate(*m_selectionSource, m_selectionFirstLine, content);
 
     const Range chosen = range();
     m_customRow->setVisible(chosen == Range::Custom);
@@ -530,6 +684,7 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
             *error = tr("Could not write “%1”.").arg(QDir::toNativeSeparators(fileName));
         return false;
     };
+    waitForPictures();
     if (m_pages.isEmpty())
         return fail();
     QPrinter printer(QPrinter::HighResolution);
@@ -581,11 +736,10 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
     setup.orientation = layout.orientation();
     const bool sameLayout = setup.paper.isEquivalentTo(m_setup.paper) && setup.orientation == m_setup.orientation;
 
+    waitForPictures();
     const bool selection = printer.printRange() == QPrinter::Selection && m_selectionSource;
     PageSource &chosen = selection ? *m_selectionSource : *m_source;
-    if (auto *text = dynamic_cast<PlainTextSource *>(&chosen))
-        text->setOptions(textOptions(selection ? m_selectionFirstLine : 1));
-    chosen.paginate(setup.contentRect().size());
+    paginate(chosen, selection ? m_selectionFirstLine : 1, setup.contentRect().size());
 
     QList<int> pages;
     switch (printer.printRange()) {

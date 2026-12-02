@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "editor/TextView.h"
+#include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 
@@ -22,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPageRanges>
+#include <QPainter>
 #include <QPrintDialog>
 #include <QPointer>
 #include <QPrinter>
@@ -86,6 +88,74 @@ bool hasInk(const QImage &image, const QRect &rect)
     return false;
 }
 
+MarkdownSource::Options markdownOptions(int columns = 1)
+{
+    MarkdownSource::Options options;
+    options.columns = columns;
+    return options;
+}
+
+// A paragraph of about `words` words, numbered so that it reads differently.
+QString paragraph(int n, int words = 60)
+{
+    QStringList list;
+    for (int i = 0; i < words; ++i)
+        list.append(i % 9 == 0 ? QStringLiteral("p%1w%2").arg(n).arg(i) : QStringLiteral("lorem"));
+    return list.join(u' ');
+}
+
+// Sections of a heading and paragraphs of varying length.
+QString sections(int count)
+{
+    QString text;
+    for (int i = 0; i < count; ++i) {
+        text += QStringLiteral("## Section %1\n\n").arg(i);
+        for (int k = 0; k < 1 + i % 3; ++k)
+            text += paragraph(i * 10 + k, 30 + (i * 37 + k * 11) % 90) + QStringLiteral("\n\n");
+    }
+    return text;
+}
+
+QString table(int rows)
+{
+    QString text = QStringLiteral("| Method | Time (s) | Gap |\n|---|---:|---:|\n");
+    for (int i = 0; i < rows; ++i)
+        text += QStringLiteral("| Method %1 | %2.%3 | %4% |\n").arg(i).arg(i % 13).arg(i % 10).arg(i % 7);
+    return text;
+}
+
+// A picture file (a gradient with a frame), `width` x `height` pixels.
+QString makePicture(const QString &dir, int width, int height)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    QPainter painter(&image);
+    QLinearGradient gradient(0, 0, width, height);
+    gradient.setColorAt(0, QColor(0x2f, 0x6f, 0xb8));
+    gradient.setColorAt(1, QColor(0xe8, 0xa0, 0x3c));
+    painter.fillRect(image.rect(), gradient);
+    painter.setPen(QPen(Qt::black, 4));
+    painter.drawRect(image.rect().adjusted(2, 2, -3, -3));
+    painter.end();
+    const QString path = QDir(dir).filePath(QStringLiteral("picture.png"));
+    image.save(path);
+    return path;
+}
+
+// The darkest and the mean grey of a part of an image.
+std::pair<int, qreal> greys(const QImage &image, const QRect &rect)
+{
+    int darkest = 255;
+    qint64 sum = 0;
+    for (int y = rect.top(); y <= rect.bottom(); ++y) {
+        for (int x = rect.left(); x <= rect.right(); ++x) {
+            const int g = qGray(image.pixel(x, y));
+            darkest = qMin(darkest, g);
+            sum += g;
+        }
+    }
+    return {darkest, qreal(sum) / (rect.width() * rect.height())};
+}
+
 } // namespace
 
 class TestPrinting : public QObject
@@ -120,6 +190,21 @@ private Q_SLOTS:
     void largeFileIsFast();
     void screenshots();
 
+    void markdownHeadingNotLastInColumn();
+    void markdownTableRepeatsHeader();
+    void markdownPictureMovesWhole();
+    void markdownTwoColumns();
+    void markdownWideTableFits();
+    void markdownLinkAddresses();
+    void markdownTextSize();
+    void markdownDarkColorsPrintOnWhite();
+    void markdownWindow();
+    void markdownSourceText();
+    void markdownPdf();
+    void markdownCurrentPage();
+    void markdownLargeIsFast();
+    void markdownScreenshots();
+
 private:
     PrintDialog *openDialog(const PrintDocument &document);
     QTemporaryDir m_dir;
@@ -135,7 +220,9 @@ void TestPrinting::initTestCase()
 void TestPrinting::init()
 {
     for (const char *k : {key::printHeader, key::printFooter, key::printLineNumbers, key::printWrap, key::printFontSize,
-                          key::printMargins, key::printOrientation, key::fontFamily, key::fontSize})
+                          key::printMargins, key::printOrientation, key::fontFamily, key::fontSize,
+                          key::printMarkdownHeader, key::printMarkdown, key::printColumns, key::printLinkAddresses,
+                          key::printTextSize})
         Settings::instance().reset(k);
 }
 
@@ -774,6 +861,477 @@ void TestPrinting::screenshots()
     // And as a PDF.
     QVERIFY(dialog->writePdf(dir + QStringLiteral("/print-text.pdf")));
     delete dialog;
+}
+
+// Markdown ------------------------------------------------------------------
+
+void TestPrinting::markdownHeadingNotLastInColumn()
+{
+    for (const int columns : {1, 2}) {
+        MarkdownSource source(sections(60), markdownOptions(columns));
+        source.paginate(letter().contentRect().size());
+        QVERIFY(source.pageCount() > 3);
+        int headings = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+            QVERIFY(!placed.isEmpty());
+            for (int c = 0; c < columns; ++c) {
+                QList<MarkdownSource::Placed> column;
+                for (const MarkdownSource::Placed &p : placed) {
+                    if (p.column == c)
+                        column.append(p);
+                }
+                if (column.isEmpty())
+                    continue;
+                // A heading is never the last thing in a column (unless alone).
+                QVERIFY2(column.size() == 1 || column.constLast().kind != md::RowKind::Heading,
+                         qPrintable(QStringLiteral("page %1 column %2").arg(page + 1).arg(c + 1)));
+                // Nothing goes past the column's bottom.
+                QVERIFY(column.constLast().top + column.constLast().height <= letter().contentRect().height() + 0.5);
+                for (const MarkdownSource::Placed &p : std::as_const(column))
+                    headings += p.kind == md::RowKind::Heading;
+            }
+        }
+        QCOMPARE(headings, 60);
+    }
+}
+
+void TestPrinting::markdownTableRepeatsHeader()
+{
+    const QString text = QStringLiteral("# Results\n\n") + paragraph(1, 200) + QStringLiteral("\n\n") + table(80)
+                         + QStringLiteral("\nAfter the table.\n");
+    MarkdownSource source(text, markdownOptions());
+    source.paginate(letter().contentRect().size());
+    QVERIFY(source.pageCount() >= 2);
+    QList<MarkdownSource::Placed> parts;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (p.kind == md::RowKind::Table)
+                parts.append(p);
+        }
+    }
+    // Cut between pages: the first part has the header, the next repeat it
+    // at the top of their column.
+    QVERIFY(parts.size() >= 2);
+    QVERIFY(!parts.first().repeatHeader);
+    QVERIFY(!parts.first().whole);
+    for (qsizetype i = 1; i < parts.size(); ++i) {
+        QVERIFY(parts[i].repeatHeader);
+        QCOMPARE(parts[i].top, 0.0);
+    }
+}
+
+void TestPrinting::markdownPictureMovesWhole()
+{
+    QTemporaryDir dir;
+    makePicture(dir.path(), 1200, 900);
+    // Text that leaves less room on the first page than the picture needs.
+    QString text = QStringLiteral("# Pictures\n\n");
+    for (int i = 0; i < 5; ++i)
+        text += paragraph(i, 70) + QStringLiteral("\n\n");
+    text += QStringLiteral("![A gradient](picture.png)\n\nAfter the picture.\n");
+    MarkdownSource::Options options = markdownOptions();
+    options.baseDirectory = dir.path();
+    MarkdownSource source(text, options);
+    source.paginate(letter().contentRect().size());
+    int found = 0;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+        for (const MarkdownSource::Placed &p : placed) {
+            if (p.kind != md::RowKind::Picture)
+                continue;
+            ++found;
+            QVERIFY(p.whole);
+            // On the page after the text, at its top: it did not fit below it.
+            QCOMPARE(page, 1);
+            QCOMPARE(p.top, 0.0);
+            // Scaled to the column's width (the picture is wider), its shape kept.
+            QVERIFY(p.height > 300);
+        }
+    }
+    QCOMPARE(found, 1);
+    // The text before it ends on the first page with room to spare.
+    const QList<MarkdownSource::Placed> first = source.pageContents(0);
+    QVERIFY(first.constLast().top + first.constLast().height < letter().contentRect().height() - 100);
+}
+
+void TestPrinting::markdownTwoColumns()
+{
+    MarkdownSource one(sections(30), markdownOptions(1));
+    MarkdownSource two(sections(30), markdownOptions(2));
+    const QSizeF size = letter().contentRect().size();
+    one.paginate(size);
+    two.paginate(size);
+    // A column is half the width, less the gap of a quarter inch.
+    QCOMPARE(two.columnWidth(), (size.width() - 18) / 2);
+    QCOMPARE(one.columnWidth(), size.width());
+    // Left column first, then the right: in source order.
+    const QList<MarkdownSource::Placed> page = two.pageContents(0);
+    QVERIFY(std::any_of(page.begin(), page.end(), [](const auto &p) { return p.column == 1; }));
+    for (qsizetype i = 1; i < page.size(); ++i) {
+        QVERIFY(page[i].column >= page[i - 1].column);
+        QVERIFY(page[i].firstLine >= page[i - 1].firstLine);
+    }
+    // Narrow columns take about as many pages as wide ones, not twice as many.
+    QVERIFY(two.pageCount() <= one.pageCount() + 2);
+}
+
+void TestPrinting::markdownWideTableFits()
+{
+    // Ten columns of long words: wider than a column of two, so drawn smaller.
+    QString text = QStringLiteral("|");
+    for (int c = 0; c < 10; ++c)
+        text += QStringLiteral(" Heading%1 |").arg(c);
+    text += QStringLiteral("\n|") + QStringLiteral("---|").repeated(10) + u'\n';
+    for (int r = 0; r < 6; ++r) {
+        text += u'|';
+        for (int c = 0; c < 10; ++c)
+            text += QStringLiteral(" Supercalifragilistic%1 |").arg(r * 10 + c);
+        text += u'\n';
+    }
+    MarkdownSource source(text, markdownOptions(2));
+    const PageSetup setup = letter();
+    source.paginate(setup.contentRect().size());
+    const QList<MarkdownSource::Placed> placed = source.pageContents(0);
+    QCOMPARE(placed.size(), 1);
+    QCOMPARE(placed.first().kind, md::RowKind::Table);
+    // Its right border is inside the column: a line down the table's height
+    // just left of the column's edge (at 2 pixels a point).
+    const QImage page = renderPage(setup, DocumentInfo(), source, 0, 1224);
+    const qreal right = 72 + source.columnWidth();
+    // (The middle of the block: the room for a strip is above the table, a gap below.)
+    const int top = qRound((72 + placed.first().top + placed.first().height * 0.4) * 2);
+    const int bottom = qRound((72 + placed.first().top + placed.first().height * 0.7) * 2);
+    QVERIFY(bottom > top + 10);
+    int best = 0;
+    for (int x = qRound(right * 2) - 12; x <= qRound(right * 2); ++x) {
+        int lined = 0;
+        for (int y = top; y <= bottom; ++y)
+            lined += qGray(page.pixel(x, y)) < 252; // (A hairline, scaled down with it.)
+        best = qMax(best, lined);
+    }
+    QVERIFY2(best > (bottom - top) * 9 / 10, qPrintable(QStringLiteral("%1 of %2").arg(best).arg(bottom - top)));
+    // Nothing of it in the gap between the columns.
+    QVERIFY(!hasInk(page, QRect(qRound(right * 2) + 4, top, 24, bottom - top)));
+}
+
+void TestPrinting::markdownLinkAddresses()
+{
+    QCOMPARE(MarkdownSource::withLinkAddresses(QStringLiteral("<p>See <a href=\"https://example.com/a?b=1&amp;c=2\">the notes</a>.</p>")),
+             QStringLiteral("<p>See <a href=\"https://example.com/a?b=1&amp;c=2\">the notes</a> (https://example.com/a?b=1&amp;c=2).</p>"));
+    // Not for an autolink, a link to a place in the document, a mail link written as the address.
+    for (const char *html : {"<p><a href=\"https://example.com\">https://example.com</a></p>",
+                             "<p><a href=\"http://www.example.com\">www.example.com</a></p>",
+                             "<p><a href=\"#setup\">Setup</a></p>",
+                             "<p><a href=\"mailto:me@example.com\">me@example.com</a></p>"}) {
+        const QString source = QString::fromUtf8(html);
+        QCOMPARE(MarkdownSource::withLinkAddresses(source), source);
+    }
+    // Percent-encoded addresses read as written.
+    QCOMPARE(MarkdownSource::withLinkAddresses(QStringLiteral("<a href=\"notes/caf%C3%A9.md\">Café</a>")),
+             QStringLiteral("<a href=\"notes/caf%C3%A9.md\">Café</a> (notes/café.md)"));
+
+    // On paper: the line with the link is longer with its address.
+    const QString text = QStringLiteral("See [the notes](https://example.com/a/very/long/address/for/the/notes) here.\n");
+    MarkdownSource off(text, markdownOptions());
+    MarkdownSource::Options options = markdownOptions();
+    options.linkAddresses = true;
+    MarkdownSource on(text, options);
+    const PageSetup setup = letter();
+    off.paginate(setup.contentRect().size());
+    on.paginate(setup.contentRect().size());
+    const QImage a = renderPage(setup, DocumentInfo(), off, 0, 612);
+    const QImage b = renderPage(setup, DocumentInfo(), on, 0, 612);
+    // The first line, from the middle of the page on: ink only with the address.
+    const QRect right(320, 72, 540 - 320, 20);
+    QVERIFY(!hasInk(a, right));
+    QVERIFY(hasInk(b, right));
+}
+
+void TestPrinting::markdownTextSize()
+{
+    QList<int> counts;
+    for (const int percent : {90, 100, 110}) {
+        MarkdownSource::Options options = markdownOptions();
+        options.textPercent = percent;
+        MarkdownSource source(sections(40), options);
+        source.paginate(letter().contentRect().size());
+        counts.append(source.pageCount());
+    }
+    QVERIFY2(counts[0] < counts[1] && counts[1] < counts[2],
+             qPrintable(QStringLiteral("%1 %2 %3").arg(counts[0]).arg(counts[1]).arg(counts[2])));
+}
+
+void TestPrinting::markdownDarkColorsPrintOnWhite()
+{
+    Settings &settings = Settings::instance();
+    const QString themeId = theme::currentThemeId();
+    const QList<std::pair<QString, QColor>> dark = {{QStringLiteral("editor"), QColor(0x101010)},
+                                                    {QStringLiteral("text"), QColor(0xF0F0F0)},
+                                                    {QStringLiteral("codeBlock"), QColor(0x303030)},
+                                                    {QStringLiteral("accent"), QColor(0x80C0FF)}};
+    for (const auto &[role, color] : dark)
+        settings.setColorOverride(themeId, role, color);
+    QCOMPARE(theme::color(theme::Role::text), QColor(0xF0F0F0));
+    const QString text = QStringLiteral("# Dark theme\n\n") + paragraph(1, 120)
+                         + QStringLiteral("\n\n```cpp\nint main() { return 0; }\n```\n");
+    MarkdownSource source(text, markdownOptions());
+    const PageSetup setup = letter();
+    source.paginate(setup.contentRect().size());
+    const QImage page = renderPage(setup, DocumentInfo(), source, 0, 612);
+    // The text: dark ink on a light page.
+    const auto [darkest, mean] = greys(page, QRect(72, 72, 468, 120));
+    QVERIFY2(darkest < 80, qPrintable(QString::number(darkest)));
+    QVERIFY2(mean > 200, qPrintable(QString::number(mean)));
+    // The code box is light grey, as in the default theme.
+    const QList<MarkdownSource::Placed> placed = source.pageContents(0);
+    const MarkdownSource::Placed code = placed.constLast();
+    const QPoint inBox(72 + 2, qRound(72 + code.top + code.height / 2));
+    QVERIFY2(qGray(page.pixel(inBox)) > 220, qPrintable(QString::number(qGray(page.pixel(inBox)))));
+    // The app keeps its colours.
+    QCOMPARE(theme::color(theme::Role::text), QColor(0xF0F0F0));
+    for (const auto &[role, color] : dark)
+        settings.resetColorOverride(themeId, role);
+}
+
+void TestPrinting::markdownWindow()
+{
+    PrintDocument document;
+    document.text = QStringLiteral("Intro line.\n\n# Notes on *feasibility*\n\nText.\n");
+    document.info.name = QStringLiteral("notes.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    QVERIFY(dynamic_cast<const MarkdownSource *>(&dialog->source()));
+    // The header: the document's title by default.
+    auto *header = dialog->findChild<QComboBox *>(QStringLiteral("header"));
+    QCOMPARE(header->currentData().toString(), QStringLiteral("documentTitle"));
+    QCOMPARE(dialog->pageSetup().header, Header::DocumentTitle);
+    QCOMPARE(dialog->source().documentTitle(), QStringLiteral("Notes on feasibility"));
+    DocumentInfo info = document.info;
+    info.title = dialog->source().documentTitle();
+    QCOMPARE(headerText(Header::DocumentTitle, info).left, QStringLiteral("Notes on feasibility"));
+    // The Markdown section instead of the Text one.
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("markdownSection"))->isVisible());
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
+
+    // The choices are remembered, the header apart from text files'.
+    dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
+    dialog->findChild<QAbstractButton *>(QStringLiteral("linkAddresses"))->setChecked(true);
+    auto *size = dialog->findChild<QComboBox *>(QStringLiteral("textSize"));
+    size->setCurrentIndex(size->findData(110));
+    header->setCurrentIndex(header->findData(QStringLiteral("fileName")));
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("notes.pdf"))));
+    QCOMPARE(Settings::instance().number(key::printColumns), 2);
+    QVERIFY(Settings::instance().flag(key::printLinkAddresses));
+    QCOMPARE(Settings::instance().number(key::printTextSize), 110);
+    QCOMPARE(Settings::instance().text(key::printMarkdownHeader), QStringLiteral("fileName"));
+    QCOMPARE(Settings::instance().text(key::printHeader), QStringLiteral("fileNameAndDate"));
+    delete dialog;
+    dialog = openDialog(document);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("textSize"))->currentData().toInt(), 110);
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown);
+    QCOMPARE(markdown->options().columns, 2);
+    QVERIFY(markdown->options().linkAddresses);
+    delete dialog;
+
+    // A text file has no Markdown section nor title.
+    document.markdown = false;
+    dialog = openDialog(document);
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("markdownSection")));
+    header = dialog->findChild<QComboBox *>(QStringLiteral("header"));
+    QCOMPARE(header->findData(QStringLiteral("documentTitle")), -1);
+    delete dialog;
+}
+
+void TestPrinting::markdownSourceText()
+{
+    PrintDocument document;
+    document.text = QStringLiteral("# Title\n\nSome *text*.\n");
+    document.info.name = QStringLiteral("notes.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    dialog->show();
+    QVERIFY(QTest::qWaitForWindowExposed(dialog));
+    auto *mode = dialog->findChild<QComboBox *>(QStringLiteral("markdownMode"));
+    mode->setCurrentIndex(mode->findData(QStringLiteral("source")));
+    // Step 1's text, and its section back.
+    const auto *text = dynamic_cast<const PlainTextSource *>(&dialog->source());
+    QVERIFY(text);
+    QCOMPARE(text->pageText(0).first(), QStringLiteral("# Title"));
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("columns"))->isVisible());
+    // The title stays a header choice.
+    QCOMPARE(dialog->pageSetup().header, Header::DocumentTitle);
+    mode->setCurrentIndex(mode->findData(QStringLiteral("visual")));
+    QVERIFY(dynamic_cast<const MarkdownSource *>(&dialog->source()));
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
+    delete dialog;
+}
+
+void TestPrinting::markdownPdf()
+{
+    PrintDocument document;
+    document.text = sections(30) + table(40);
+    document.info.name = QStringLiteral("long.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    const int total = dialog->source().pageCount();
+    QVERIFY(total > 2);
+    const QString file = m_dir.filePath(QStringLiteral("long.pdf"));
+    QString error;
+    QVERIFY2(dialog->writePdf(file, &error), qPrintable(error));
+    QCOMPARE(pdfPageCount(file), total);
+    // Two columns: fewer or as many pages, and the PDF follows.
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    columns->setCurrentIndex(columns->findData(2));
+    const QString two = m_dir.filePath(QStringLiteral("long-two.pdf"));
+    QVERIFY(dialog->writePdf(two));
+    QCOMPARE(pdfPageCount(two), dialog->source().pageCount());
+    delete dialog;
+
+    // A diagram is drawn on another thread: saving waits for it.
+    document.text = QStringLiteral("# Flow\n\n```mermaid\nflowchart LR\n  Print-->Paper\n```\n");
+    dialog = openDialog(document);
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown);
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("flow.pdf"))));
+    QVERIFY(!markdown->isPending());
+    const QList<MarkdownSource::Placed> placed = markdown->pageContents(0);
+    QCOMPARE(placed.constLast().kind, md::RowKind::Picture);
+    delete dialog;
+}
+
+void TestPrinting::markdownCurrentPage()
+{
+    PrintDocument document;
+    document.text = sections(40);
+    document.info.name = QStringLiteral("long.md");
+    document.markdown = true;
+    const int line = int(document.text.left(document.text.indexOf(QStringLiteral("## Section 33"))).count(u'\n'));
+    document.caretPosition = int(document.text.indexOf(QStringLiteral("p330w18")));
+    PrintDialog *dialog = openDialog(document);
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
+    const auto &source = dynamic_cast<const MarkdownSource &>(dialog->source());
+    const int page = source.pageAt(document.caretPosition);
+    QVERIFY(page > 0);
+    QCOMPARE(dialog->pagesToPrint(), QList<int>({page}));
+    // The page shows the paragraph the caret is in.
+    const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+    const int caretLine = int(document.text.left(document.caretPosition).count(u'\n'));
+    QVERIFY(std::any_of(placed.begin(), placed.end(),
+                        [caretLine](const auto &p) { return p.firstLine <= caretLine && caretLine <= p.lastLine; }));
+    // A heading's page is the page it is on; the start is the first page.
+    const int headingPage = source.pageAt(int(document.text.indexOf(QStringLiteral("## Section 33"))));
+    const QList<MarkdownSource::Placed> there = source.pageContents(headingPage);
+    QVERIFY(std::any_of(there.begin(), there.end(), [line](const auto &p) { return p.firstLine == line; }));
+    QCOMPARE(source.pageAt(0), 0);
+    QCOMPARE(source.pageAt(int(document.text.size())), source.pageCount() - 1);
+    delete dialog;
+}
+
+void TestPrinting::markdownLargeIsFast()
+{
+    // 2,000 blocks: headings, paragraphs with inline math, lists, code, tables, equations.
+    QString text;
+    for (int i = 0; i < 400; ++i) {
+        text += QStringLiteral("## Part %1\n\n").arg(i);
+        text += paragraph(i, 40) + QStringLiteral(" with $x_%1^2 + y$ inline.\n\n").arg(i);
+        text += QStringLiteral("- one %1\n- two\n- three\n\n").arg(i);
+        if (i % 2)
+            text += QStringLiteral("```cpp\nint f%1(int x) {\n    return x * %1;\n}\n```\n\n").arg(i);
+        else
+            text += table(4) + u'\n';
+        text += i % 5 == 0 ? QStringLiteral("$$\n\\sum_{k=1}^{%1} k = \\frac{n(n+1)}{2}\n$$\n\n").arg(i)
+                           : paragraph(i + 1000, 25) + QStringLiteral("\n\n");
+    }
+    QElapsedTimer timer;
+    timer.start();
+    MarkdownSource source(text, markdownOptions());
+    source.paginate(letter().contentRect().size());
+    const qint64 laidOut = timer.restart();
+    QVERIFY(source.pageCount() > 100);
+    const QImage page = renderPage(letter(), DocumentInfo(), source, source.pageCount() / 2, 800);
+    const qint64 rendered = timer.restart();
+    // The header or footer changed: the same pages, at once.
+    source.paginate(letter().contentRect().size());
+    const qint64 again = timer.restart();
+
+    PrintDocument document;
+    document.text = text;
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    const qint64 opened = timer.restart();
+    dialog->findChild<QComboBox *>(QStringLiteral("footer"))->setCurrentIndex(1);
+    const qint64 footer = timer.restart();
+    delete dialog;
+    qInfo("2,000 blocks, %d pages: laid out %lld ms, a page %lld ms, again %lld ms, window %lld ms, new footer %lld ms",
+          source.pageCount(), laidOut, rendered, again, opened, footer);
+    // Generous for a Debug build on a slow machine (the first layout also
+    // loads the math fonts); about a third of it here.
+    QVERIFY2(laidOut < 5000, qPrintable(QString::number(laidOut)));
+    QVERIFY2(opened < 3000, qPrintable(QString::number(opened)));
+    QVERIFY2(rendered < 1000, qPrintable(QString::number(rendered)));
+    QVERIFY2(again < 50, qPrintable(QString::number(again)));
+    QVERIFY2(footer < 200, qPrintable(QString::number(footer)));
+    QVERIFY(!page.isNull());
+}
+
+void TestPrinting::markdownScreenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("Set VN_SCREENSHOT_DIR to save the Print window and pages of a Markdown file.");
+    QVERIFY(QDir().mkpath(dir));
+    QTemporaryDir files;
+    makePicture(files.path(), 800, 450);
+    PrintDocument document;
+    document.text = QStringLiteral(
+        "# Notes on feasibility\n\n"
+        "When the problem is feasible, set $k^*(x) = K + 1$ and keep going. Otherwise the bound "
+        "$\\lambda_{\\min}(A) > 0$ fails and the search stops at the last good $k$.\n\n"
+        "## Setup\n\n"
+        "Every instance has $n$ items with weights $a_i$, and one budget $b$. A choice $x \\in \\{0,1\\}^n$ "
+        "is feasible when\n\n"
+        "$$\n\\sum_{i=1}^{n} a_i x_i \\le b.\n$$\n\n"
+        "- Items are sorted by $a_i / c_i$ first.\n- Ties keep the input order.\n"
+        "- The budget is checked once per round.\n\n"
+        "## Results\n\n") + paragraph(1, 180) + QStringLiteral("\n\n") + table(26) + QStringLiteral(
+        "\nThe [solver notes](https://example.com/solver/notes) have the full tables. Greedy is fast but "
+        "leaves a gap; the exact methods close it at a cost.\n\n"
+        "```python\ndef feasible(a, x, b):\n    return sum(ai * xi for ai, xi in zip(a, x)) <= b  "
+        "# a long line, wrapped on paper rather than cut off at the margin\n```\n\n"
+        "## Discussion\n\n"
+        "![The search space](picture.png)\n\n"
+        "The dynamic program grows with $b$, so large budgets favour branch and bound. Both find the same "
+        "optimum on every instance here, which is a useful check on each.\n\n") + paragraph(2, 120)
+        + QStringLiteral("\n");
+    document.info.name = QStringLiteral("notes.md");
+    document.info.path = QDir(files.path()).filePath(QStringLiteral("notes.md"));
+    document.info.date = QDate::currentDate();
+    document.markdown = true;
+    for (const int columns : {1, 2}) {
+        Settings::instance().setValue(key::printColumns, columns);
+        Settings::instance().setValue(key::printLinkAddresses, columns == 2);
+        PrintDialog *dialog = openDialog(document);
+        dialog->show();
+        QVERIFY(QTest::qWaitForWindowExposed(dialog));
+        QTest::qWait(100);
+        const QString name = columns == 1 ? QStringLiteral("one") : QStringLiteral("two");
+        QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-md-%1-window.png").arg(name)));
+        // The pages at 150 dpi.
+        for (int page = 0; page < dialog->source().pageCount(); ++page) {
+            const QImage image = renderPage(dialog->pageSetup(), document.info, dialog->source(), page,
+                                            qRound(dialog->pageSetup().paperSize().width() * 150 / 72));
+            QVERIFY(image.save(dir + QStringLiteral("/print-md-%1-page%2.png").arg(name).arg(page + 1)));
+        }
+        QVERIFY(dialog->writePdf(dir + QStringLiteral("/print-md-%1.pdf").arg(name)));
+        delete dialog;
+    }
 }
 
 QTEST_MAIN(TestPrinting)

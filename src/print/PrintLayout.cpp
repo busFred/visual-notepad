@@ -379,7 +379,10 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     painter.setRenderHint(QPainter::TextAntialiasing);
 
     // Header and footer, in twips like the text (see `twips`).
-    const HeaderText header = headerText(setup.header, info);
+    DocumentInfo shown = info;
+    if (shown.title.isEmpty())
+        shown.title = source.documentTitle();
+    const HeaderText header = headerText(setup.header, shown);
     const QString footer = footerText(setup.footer, info, index + 1, source.pageCount());
     if (!header.left.isEmpty() || !header.right.isEmpty() || !footer.isEmpty()) {
         painter.save();

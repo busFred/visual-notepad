@@ -128,6 +128,8 @@ add_library(vn_app STATIC
     src/markdown/VisualView.cpp
     src/markdown/VisualViewRead.cpp
     src/markdown/VisualView.h
+    src/print/MarkdownPrint.cpp
+    src/print/MarkdownPrint.h
     src/print/PrintDialog.cpp
     src/print/PrintDialog.h
     src/print/PrintLayout.cpp

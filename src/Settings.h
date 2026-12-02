@@ -89,6 +89,12 @@ inline constexpr char printWrap[] = "print/wrap";
 inline constexpr char printFontSize[] = "print/fontSize"; // points
 inline constexpr char printMargins[] = "print/margins"; // "normal" | "narrow" | "wide"
 inline constexpr char printOrientation[] = "print/orientation"; // "portrait" | "landscape"
+// Markdown files: their own header choice (Document title by default), and how they print.
+inline constexpr char printMarkdownHeader[] = "print/markdownHeader"; // as printHeader
+inline constexpr char printMarkdown[] = "print/markdown"; // "visual" | "source"
+inline constexpr char printColumns[] = "print/columns"; // 1 | 2
+inline constexpr char printLinkAddresses[] = "print/linkAddresses";
+inline constexpr char printTextSize[] = "print/textSize"; // percent of the Visual view's text size
 // Not a preference: announced through changed() when the list changes.
 inline constexpr char recentFiles[] = "state/recentFiles";
 // Shortcut overrides live under "shortcuts/<command id>".

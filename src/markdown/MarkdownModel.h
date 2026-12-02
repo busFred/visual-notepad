@@ -118,7 +118,8 @@ public:
 
     // Bumped whenever rendering options change, so views drop cached renders.
     int optionsRevision() const { return m_optionsRevision; }
-    core::RenderOptions options() const;
+    // The parse settings of Preferences (every model has the same).
+    static core::RenderOptions options();
 
     // Whether the user agreed to download the document's remote pictures,
     // for this session. Nothing is fetched while Undecided; Deny is final

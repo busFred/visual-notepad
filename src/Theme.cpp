@@ -99,6 +99,7 @@ std::array<QColor, size_t(Role::Count)> s_colors;
 bool s_colorsBuilt = false;
 int s_blockers = 0;
 bool s_pending = false;
+int s_paper = 0; // PaperColors alive
 
 void rebuildColors()
 {
@@ -485,6 +486,8 @@ QString roleName(Role role)
 
 QColor color(Role role)
 {
+    if (s_paper > 0)
+        return defaultColor(themeList().first().id, role);
     if (!s_colorsBuilt)
         rebuildColors();
     return s_colors[size_t(role)];
@@ -496,6 +499,16 @@ QColor defaultColor(const QString &themeId, Role role)
     return QColor(themeId == QLatin1String("standard")  ? info.standard
                   : themeId == QLatin1String("classic") ? info.classic
                                                         : info.modern);
+}
+
+PaperColors::PaperColors()
+{
+    ++s_paper;
+}
+
+PaperColors::~PaperColors()
+{
+    --s_paper;
 }
 
 Notifier &notifier()

@@ -117,7 +117,7 @@ void MarkdownModel::setRemoteConsent(RemoteConsent consent)
     Q_EMIT remoteConsentChanged();
 }
 
-core::RenderOptions MarkdownModel::options() const
+core::RenderOptions MarkdownModel::options()
 {
     Settings &s = Settings::instance();
     const QString frontMatter = s.text(key::frontMatter);

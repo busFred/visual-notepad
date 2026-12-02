@@ -3,6 +3,7 @@
 // the system's print window, which picks the printer.
 #pragma once
 
+#include "print/MarkdownPrint.h"
 #include "print/PrintLayout.h"
 
 #include <QDialog>
@@ -35,9 +36,8 @@ struct PrintDocument
     int selectionStart = 0; // For "Selection"; empty when start == end
     int selectionEnd = 0;
     int tabSize = 4;
-    // Steps to come: a Markdown file prints rendered (a Markdown PageSource,
-    // a "Markdown" section, Header::DocumentTitle). Until then it prints as
-    // text like any file.
+    // A Markdown file prints as the Visual view shows it (MarkdownSource),
+    // or as its source text, as the Markdown section of the window says.
     bool markdown = false;
 };
 
@@ -89,13 +89,25 @@ private:
     void saveAsPdf();
     void next();
     std::unique_ptr<PageSource> makeSource(const QString &text, int firstLineNumber) const;
+    // The sources again, for a change between rendered and source text.
+    void makeSources();
     PlainTextSource::Options textOptions(int firstLineNumber) const;
+    // A Markdown file printed as the Visual view shows it.
+    bool printsRendered() const;
+    MarkdownSource::Options markdownOptions() const;
+    // Sets a source's options from the choices, and lays it out for `content`.
+    void paginate(PageSource &source, int firstLine, const QSizeF &content) const;
+    // Shows the sections that apply to the choices.
+    void updateSections();
+    // Waits (a while) for diagrams still being drawn, so that they print.
+    void waitForPictures();
 
     PrintDocument m_document;
     PageSetup m_setup;
     std::unique_ptr<PageSource> m_source;          // Whole document
     std::unique_ptr<PageSource> m_selectionSource; // Selection, if any
     int m_selectionFirstLine = 1;
+    QString m_baseDirectory; // Of a Markdown file's pictures
     int m_previewPage = 0;
     QList<int> m_pages;
 
@@ -112,9 +124,15 @@ private:
     QComboBox *m_margins = nullptr;
     QComboBox *m_header = nullptr;
     QComboBox *m_footer = nullptr;
+    QWidget *m_textSection = nullptr;
     pref::Switch *m_lineNumbers = nullptr;
     pref::Switch *m_wrap = nullptr;
     QComboBox *m_fontSize = nullptr;
+    QComboBox *m_markdownMode = nullptr;
+    QWidget *m_renderedRows = nullptr; // Columns, links and text size
+    QComboBox *m_columns = nullptr;
+    pref::Switch *m_linkAddresses = nullptr;
+    QComboBox *m_textSize = nullptr;
     QPushButton *m_pdfButton = nullptr;
     QPushButton *m_nextButton = nullptr;
 };
