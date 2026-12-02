@@ -25,17 +25,18 @@ ImageViewer::ImageViewer(const QImage &image, const QString &title, QWidget *par
     : QDialog(parent)
     , m_image(image)
 {
+    useOrdinaryWindow(this);
     setWindowTitle(title);
     setAttribute(Qt::WA_DeleteOnClose);
     setCursor(Qt::OpenHandCursor);
     setMinimumSize(320, 180);
 
-    // The controls float over the bottom of the picture.
-    m_bar = new ZoomBar(this);
+    // The controls are in a strip under the picture.
+    m_strip = new ZoomStrip(this);
+    m_bar = m_strip->bar();
     // Never narrower than the bar, which a small picture's window would cut.
     setMinimumWidth(qMax(minimumWidth(), m_bar->sizeHint().width() + int(2 * margin)));
-    // The content is centred, so leave room on both sides of the floating bar.
-    resize(viewerWindowSize(QSizeF(m_image.size()) / devicePixelRatioF(), QSize(int(2 * margin), int(2 * (margin + m_bar->height()))), this));
+    resize(viewerWindowSize(QSizeF(m_image.size()) / devicePixelRatioF(), QSize(int(2 * margin), int(2 * margin) + m_strip->height()), this));
 
     connect(m_bar, &ZoomBar::fitRequested, this, [this] { fit(); });
     connect(m_bar, &ZoomBar::zoomOutRequested, this, [this] { zoomAt(windowCentre(), 1 / 1.25); });
@@ -95,16 +96,27 @@ void ImageViewer::placeSteps()
 {
     if (!m_back)
         return;
-    const int top = (height() - columns::pageArrowSize) / 2;
+    const QRect content = contentRect();
+    const int top = (content.height() - columns::pageArrowSize) / 2;
     m_back->move(columns::pageArrowInset, top);
-    m_forward->move(width() - columns::pageArrowInset - columns::pageArrowSize, top);
+    m_forward->move(content.width() - columns::pageArrowInset - columns::pageArrowSize, top);
     m_back->raise();
     m_forward->raise();
 }
 
+QRect ImageViewer::contentRect() const
+{
+    return QRect(0, 0, width(), qMax(0, height() - (m_strip ? m_strip->height() : 0)));
+}
+
+void ImageViewer::placeStrip()
+{
+    m_strip->setGeometry(0, height() - m_strip->height(), width(), m_strip->height());
+}
+
 QPointF ImageViewer::windowCentre() const
 {
-    return QPointF(width() / 2.0, height() / 2.0);
+    return QRectF(contentRect()).center();
 }
 
 qreal ImageViewer::lowestScale() const
@@ -116,7 +128,7 @@ void ImageViewer::refresh()
 {
     const qreal low = lowestScale();
     m_bar->setZoom(std::log(m_scale / low) / std::log(maxScale / low), qRound(m_scale * devicePixelRatioF() * 100));
-    m_bar->move((width() - m_bar->width()) / 2, height() - m_bar->height() - int(margin));
+    placeStrip();
     placeSteps();
     update();
 }
@@ -125,8 +137,9 @@ qreal ImageViewer::fitScale() const
 {
     if (m_image.isNull())
         return 1;
-    const qreal w = qMax<qreal>(1, width() - 2 * margin);
-    const qreal h = qMax<qreal>(1, height() - 2 * (margin + m_bar->height()));
+    const QRect content = contentRect();
+    const qreal w = qMax<qreal>(1, content.width() - 2 * margin);
+    const qreal h = qMax<qreal>(1, content.height() - 2 * margin);
     // Small pictures stay at their real size rather than blow up.
     return std::min({w / m_image.width(), h / m_image.height(), 1 / devicePixelRatioF()});
 }
@@ -135,7 +148,8 @@ void ImageViewer::fit()
 {
     m_fitted = true;
     m_scale = fitScale();
-    m_offset = QPointF(width() - m_image.width() * m_scale, height() - m_image.height() * m_scale) / 2;
+    const QRect content = contentRect();
+    m_offset = QPointF(content.width() - m_image.width() * m_scale, content.height() - m_image.height() * m_scale) / 2;
     refresh();
 }
 
@@ -164,13 +178,14 @@ void ImageViewer::setScale(qreal scale, const QPointF &anchor, const QPointF &pa
 
 void ImageViewer::clampOffset()
 {
-    // A picture smaller than the window is centred; a larger one cannot
-    // be dragged off so that the window shows empty space beside it.
+    // A picture smaller than the content area is centred; a larger one cannot
+    // be dragged off so that the area shows empty space beside it.
     const QSizeF shown(m_image.width() * m_scale, m_image.height() * m_scale);
     auto clamp = [](qreal offset, qreal image, qreal view) {
         return image <= view ? (view - image) / 2 : qBound(view - image, offset, qreal(0));
     };
-    m_offset = QPointF(clamp(m_offset.x(), shown.width(), width()), clamp(m_offset.y(), shown.height(), height()));
+    const QRect content = contentRect();
+    m_offset = QPointF(clamp(m_offset.x(), shown.width(), content.width()), clamp(m_offset.y(), shown.height(), content.height()));
 }
 
 void ImageViewer::showEvent(QShowEvent *event)
@@ -194,7 +209,9 @@ void ImageViewer::resizeEvent(QResizeEvent *event)
 void ImageViewer::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.fillRect(rect(), palette().color(QPalette::Base));
+    const QRect content = contentRect();
+    painter.setClipRect(content);
+    painter.fillRect(content, palette().color(QPalette::Base));
     painter.setRenderHint(QPainter::SmoothPixmapTransform, m_scale * devicePixelRatioF() < 4);
     painter.drawImage(QRectF(m_offset, QSizeF(m_image.width() * m_scale, m_image.height() * m_scale)), m_image);
 }

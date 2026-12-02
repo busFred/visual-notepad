@@ -22,7 +22,7 @@ namespace vn {
 namespace {
 
 constexpr qreal maxScale = 32;
-constexpr qreal margin = 12; // Around the block, and under the bar.
+constexpr qreal margin = 12; // Around the block.
 
 } // namespace
 
@@ -154,23 +154,24 @@ BlockViewer::BlockViewer(std::unique_ptr<RenderedBlock> block, const QString &ti
     : QDialog(parent)
     , m_block(std::move(block))
 {
+    useOrdinaryWindow(this); // A window to move about, size, minimise and maximise.
     setWindowTitle(title);
     setAttribute(Qt::WA_DeleteOnClose);
-    // A window to move about and size: it has its maximise button.
-    setWindowFlag(Qt::WindowMaximizeButtonHint);
     setMinimumSize(320, 180);
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     m_canvas = new Canvas(this);
-    layout->addWidget(m_canvas);
+    layout->addWidget(m_canvas, 1);
 
-    // The controls float over the bottom of the block.
-    m_bar = new ZoomBar(m_canvas->viewport());
+    // The controls are in a strip under the block.
+    m_strip = new ZoomStrip(this);
+    layout->addWidget(m_strip);
+    m_bar = m_strip->bar();
     // Never narrower than the bar, which a small block's window would cut.
     setMinimumWidth(qMax(minimumWidth(), m_bar->sizeHint().width() + int(2 * margin)));
-    // The content is centred, so leave room on both sides of the floating bar.
-    resize(viewerWindowSize(m_block->contentSize(), QSize(int(2 * margin), int(2 * (margin + m_bar->height()))), this));
+    resize(viewerWindowSize(m_block->contentSize(), QSize(int(2 * margin), int(2 * margin) + m_strip->height()), this));
 
     connect(m_bar, &ZoomBar::fitRequested, this, [this] { fit(); });
     connect(m_bar, &ZoomBar::zoomOutRequested, this, [this] { zoomAt(viewCentre(), 1 / 1.25); });
@@ -212,7 +213,7 @@ qreal BlockViewer::fitScale() const
     if (size.isEmpty())
         return 1;
     const qreal w = qMax<qreal>(1, m_canvas->viewport()->width() - 2 * margin);
-    const qreal h = qMax<qreal>(1, m_canvas->viewport()->height() - 2 * (margin + (m_bar ? m_bar->height() : 0)));
+    const qreal h = qMax<qreal>(1, m_canvas->viewport()->height() - 2 * margin);
     // Smaller than the window stays at its real size rather than blow up.
     return std::min({w / size.width(), h / size.height(), 1.0});
 }
@@ -231,9 +232,6 @@ void BlockViewer::refresh()
     m_canvas->updateRanges();
     const qreal low = lowestScale();
     m_bar->setZoom(maxScale > low ? std::log(m_scale / low) / std::log(maxScale / low) : 0, qRound(m_scale * 100));
-    const QWidget *view = m_canvas->viewport();
-    m_bar->move((view->width() - m_bar->width()) / 2, view->height() - m_bar->height() - int(margin));
-    m_bar->raise();
 }
 
 void BlockViewer::fit()

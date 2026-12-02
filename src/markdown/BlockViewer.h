@@ -3,8 +3,9 @@
 // view paints it (the same fonts and colours; formulas as shapes), not a
 // picture of it. It scrolls when it is larger than the window, zooms by
 // painting at the new size (so it is sharp at any zoom), and its text can be
-// selected and copied. It does not block the window it came from: it can be
-// moved aside, and several can be open.
+// selected and copied. It is an ordinary window (Minimise, Maximise, Close)
+// and does not block the window it came from: it can be moved aside, and
+// several can be open. The zoom controls are in a strip under the block.
 #pragma once
 
 #include "BlockRenderer.h"
@@ -18,6 +19,7 @@
 namespace vn {
 
 class ZoomBar;
+class ZoomStrip;
 
 class BlockViewer : public QDialog
 {
@@ -63,6 +65,7 @@ private:
 
     std::unique_ptr<RenderedBlock> m_block;
     Canvas *m_canvas = nullptr;
+    ZoomStrip *m_strip = nullptr;
     ZoomBar *m_bar = nullptr;
     qreal m_scale = 1;
     bool m_fitted = false;

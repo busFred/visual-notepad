@@ -1,7 +1,10 @@
 #include "ZoomBar.h"
 
+#include "../Theme.h"
+
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QPainter>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -13,6 +16,7 @@ namespace vn {
 namespace {
 
 constexpr int sliderSteps = 1000;
+constexpr int stripPadding = 6; // Above and below the bar, apart from the divider.
 
 } // namespace
 
@@ -60,6 +64,36 @@ void ZoomBar::setZoom(qreal fraction, int percent)
     const QSignalBlocker block(m_slider);
     m_slider->setValue(qRound(qBound<qreal>(0, fraction, 1) * sliderSteps));
     m_percent->setText(QStringLiteral("%1%").arg(percent));
+}
+
+ZoomStrip::ZoomStrip(QWidget *parent)
+    : QWidget(parent)
+{
+    setAttribute(Qt::WA_NoMousePropagation);
+    setCursor(Qt::ArrowCursor);
+    m_bar = new ZoomBar(this);
+    m_bar->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    auto *layout = new QHBoxLayout(this);
+    layout->setContentsMargins(8, 1 + stripPadding, 8, stripPadding); // 1: the divider.
+    layout->setSpacing(0);
+    layout->addStretch();
+    layout->addWidget(m_bar);
+    layout->addStretch();
+    setFixedHeight(1 + 2 * stripPadding + m_bar->height());
+}
+
+void ZoomStrip::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.fillRect(rect(), theme::color(theme::Role::statusBar));
+    painter.fillRect(QRect(0, 0, width(), 1), theme::color(theme::Role::divider));
+}
+
+void useOrdinaryWindow(QWidget *window)
+{
+    // (A QDialog is of the dialog kind, whose title bar has only Close.)
+    window->setWindowFlags(Qt::Window | Qt::WindowTitleHint | Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint
+                           | Qt::WindowCloseButtonHint);
 }
 
 QSize viewerWindowSize(const QSizeF &natural, const QSize &padding, const QWidget *window)

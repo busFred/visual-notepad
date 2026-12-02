@@ -14,6 +14,7 @@
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/TableLayout.h"
+#include "markdown/ZoomBar.h"
 #include "markdown/VisualView.h"
 #include "editor/TextView.h"
 
@@ -41,6 +42,7 @@
 #include <QPointingDevice>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -533,6 +535,11 @@ private Q_SLOTS:
     void tableViewerIsTheRealTable();
     void pictureViewerTouchZoomsAndTogglesSize();
     void blockViewerTouchPans();
+    void viewersAreOrdinaryWindows();
+    void pictureViewerKeepsTheBarBelowThePicture();
+    void pictureViewerArrowsAndTouchUseTheContentArea();
+    void pictureViewerOpensWithRoomForTheBar();
+    void blockViewerKeepsTheBarBelowTheBlock();
     void tableGridLooksAsQtDrawsIt();
     void reflowedBlocksAreMadeBlocks();
     void zoomedBlocksLookAsFreshOnes_data();
@@ -7052,6 +7059,279 @@ void TestVisualView::blockViewerTouchPans()
     closeViewers(m_view->window());
 }
 
+namespace {
+
+// A picture red all over, so that where it is drawn can be found.
+QImage redPicture(const QSize &size)
+{
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(QColor(220, 30, 30));
+    return image;
+}
+
+QColor pixelAt(const QImage &image, const QPoint &logical)
+{
+    return image.pixelColor(logical * image.devicePixelRatio());
+}
+
+bool isRed(const QColor &colour)
+{
+    return colour.red() > 200 && colour.green() < 60;
+}
+
+// The bar's rectangle in `window`'s coordinates.
+QRect rectIn(const QWidget *window, const QWidget *widget)
+{
+    return QRect(widget->mapTo(window, QPoint(0, 0)), widget->size());
+}
+
+} // namespace
+
+void TestVisualView::viewersAreOrdinaryWindows()
+{
+    const QString text = wideDocument();
+    const int table = lineHolding(text, QStringLiteral("| Run"));
+    startReading(text, 1000, 1000);
+    QWidget *host = m_view->window();
+    QPointer<ImageViewer> first = new ImageViewer(redPicture(QSize(800, 400)), QStringLiteral("One"), host);
+    QPointer<ImageViewer> second = new ImageViewer(redPicture(QSize(300, 300)), QStringLiteral("Two"), host);
+    first->show();
+    second->show();
+    BlockViewer *block = openViewer(m_view, m_view->readOpenRect(table));
+    QVERIFY(block);
+    QVERIFY(QTest::qWaitForWindowExposed(first));
+    for (QWidget *viewer : {static_cast<QWidget *>(first), static_cast<QWidget *>(second), static_cast<QWidget *>(block)}) {
+        // An ordinary top-level window (not a dialog), with the title bar's
+        // Minimise, Maximise and Close.
+        QCOMPARE(viewer->windowType(), Qt::Window);
+        const Qt::WindowFlags flags = viewer->windowFlags();
+        QVERIFY(flags & Qt::WindowMinimizeButtonHint);
+        QVERIFY(flags & Qt::WindowMaximizeButtonHint);
+        QVERIFY(flags & Qt::WindowCloseButtonHint);
+        QVERIFY(flags & Qt::WindowTitleHint);
+        QVERIFY(flags & Qt::WindowSystemMenuHint);
+        // Still a window of the main window that never blocks it.
+        QVERIFY(!viewer->isModal());
+        QVERIFY(viewer->testAttribute(Qt::WA_DeleteOnClose));
+        QCOMPARE(viewer->parentWidget(), host);
+        QVERIFY(viewer->windowHandle());
+        QCOMPARE(viewer->windowHandle()->transientParent(), host->windowHandle());
+    }
+    QVERIFY(!QApplication::activeModalWidget());
+    QVERIFY(host->isEnabled());
+    // Escape still closes the one that has the focus.
+    first->activateWindow();
+    QTest::keyClick(first, Qt::Key_Escape);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!first);
+    QVERIFY(second);
+    second->close();
+    closeViewers(host);
+}
+
+void TestVisualView::pictureViewerKeepsTheBarBelowThePicture()
+{
+    ImageViewer viewer(redPicture(QSize(1600, 800)), QStringLiteral("Picture"));
+    viewer.setAttribute(Qt::WA_DeleteOnClose, false);
+    viewer.resize(700, 430);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    auto *bar = viewer.findChild<ZoomBar *>();
+    QVERIFY(bar);
+    const qreal ratio = viewer.devicePixelRatioF();
+    const QColor divider = theme::color(theme::Role::divider);
+    const QColor strip = theme::color(theme::Role::statusBar);
+    const QSize screen = viewer.screen()->availableGeometry().size();
+    for (const QSize size : {QSize(700, 430), QSize(1000, 700), QSize(480, 300), screen}) {
+        viewer.resize(size); // (Maximising is a resize to the screen's size.)
+        QCOMPARE(viewer.size(), size);
+        const QRect content = viewer.contentRect();
+        const QRect barRect = rectIn(&viewer, bar);
+        QCOMPARE(content.topLeft(), QPoint(0, 0));
+        QCOMPARE(content.width(), size.width());
+        QVERIFY(content.height() < size.height());
+        // The bar is in the strip under the content: not over it, inside the
+        // window, and in the middle.
+        QVERIFY2(barRect.top() > content.bottom(), qPrintable(QString::number(barRect.top())));
+        QVERIFY(!barRect.intersects(content));
+        QVERIFY(barRect.bottom() < size.height());
+        QVERIFY(qAbs(barRect.center().x() - size.width() / 2) <= 1);
+        // The picture fits the area above the strip.
+        const qreal expected = std::min({(content.width() - 24.0) / 1600, (content.height() - 24.0) / 800, 1 / ratio});
+        QVERIFY2(qFuzzyCompare(viewer.fitScale(), expected), qPrintable(QStringLiteral("%1 vs %2").arg(viewer.fitScale()).arg(expected)));
+        viewer.fit();
+        QVERIFY(qFuzzyCompare(viewer.scale(), expected));
+
+        // The window: the divider line right under the content, then the strip.
+        QImage image = viewer.grab().toImage();
+        QCOMPARE(pixelAt(image, QPoint(4, content.bottom() + 1)), divider);
+        QCOMPARE(pixelAt(image, QPoint(4, content.bottom() + 3)), strip);
+        QCOMPARE(pixelAt(image, QPoint(size.width() - 5, size.height() - 2)), strip);
+    }
+
+    // Zoomed in, the picture fills the content and stops at it, not at the window.
+    viewer.resize(700, 430);
+    const QRect content = viewer.contentRect();
+    viewer.actualSize(QPointF(content.center()));
+    QCOMPARE(viewer.scale(), 1 / ratio);
+    QImage image = viewer.grab().toImage();
+    QVERIFY(isRed(pixelAt(image, content.bottomRight())));
+    QCOMPARE(pixelAt(image, QPoint(content.right(), content.bottom() + 1)), divider);
+    // Dragged as far as it goes either way, no empty space shows beside it
+    // and its end is the content area's end.
+    const auto drag = [&](const QPoint &by) {
+        const QPoint from = content.center();
+        QTest::mousePress(&viewer, Qt::LeftButton, {}, from);
+        QTest::mouseMove(&viewer, from + by / 2);
+        QTest::mouseMove(&viewer, from + by);
+        QTest::mouseRelease(&viewer, Qt::LeftButton, {}, from + by);
+        return viewer.grab().toImage();
+    };
+    image = drag(QPoint(-3000, -3000));
+    QVERIFY(isRed(pixelAt(image, content.bottomRight())));
+    QCOMPARE(pixelAt(image, QPoint(content.right(), content.bottom() + 1)), divider);
+    image = drag(QPoint(3000, 3000));
+    QVERIFY(isRed(pixelAt(image, content.topLeft())));
+    QVERIFY(isRed(pixelAt(image, content.bottomRight())));
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        QImage striped(1600, 800, QImage::Format_RGB32);
+        striped.fill(QColor(201, 223, 245));
+        QPainter p(&striped);
+        p.setPen(QPen(QColor(184, 211, 240), 22));
+        for (int x = -800; x < 1600; x += 56)
+            p.drawLine(x, 800, x + 800, 0);
+        p.fillRect(QRect(300, 250, 1000, 300), Qt::white);
+        p.setPen(QColor(30, 30, 30));
+        QFont font = p.font();
+        font.setPixelSize(110);
+        font.setBold(true);
+        p.setFont(font);
+        p.drawText(QRect(300, 250, 1000, 300), Qt::AlignCenter, QStringLiteral("1600 × 800 picture"));
+        p.end();
+        ImageViewer shown(striped, QStringLiteral("Picture"));
+        shown.setAttribute(Qt::WA_DeleteOnClose, false);
+        shown.resize(760, 430);
+        shown.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&shown));
+        QVERIFY(shown.grab().save(dir + QStringLiteral("/picture-window.png")));
+    }
+}
+
+void TestVisualView::pictureViewerArrowsAndTouchUseTheContentArea()
+{
+    std::vector<ImageViewer::Entry> pictures;
+    for (const char *title : {"A", "B", "C"})
+        pictures.push_back({redPicture(QSize(1600, 1200)), QString::fromLatin1(title)});
+    ImageViewer viewer(pictures, 1);
+    viewer.setAttribute(Qt::WA_DeleteOnClose, false);
+    viewer.resize(480, 360);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const auto arrows = [&] {
+        auto *back = viewer.findChild<QWidget *>(QStringLiteral("ViewerBack"));
+        auto *forward = viewer.findChild<QWidget *>(QStringLiteral("ViewerForward"));
+        return std::make_pair(back, forward);
+    };
+    for (const QSize size : {QSize(480, 360), QSize(900, 640)}) {
+        viewer.resize(size);
+        const QRect content = viewer.contentRect();
+        const auto [back, forward] = arrows();
+        QVERIFY(back && forward);
+        // Level with the middle of the content area and inside it.
+        QVERIFY(content.contains(back->geometry()));
+        QVERIFY(content.contains(forward->geometry()));
+        QVERIFY(qAbs(back->geometry().center().y() - content.center().y()) <= 1);
+        QVERIFY(qAbs(forward->geometry().center().y() - content.center().y()) <= 1);
+        QCOMPARE(back->geometry().left(), columns::pageArrowInset);
+        QCOMPARE(content.width() - 1 - forward->geometry().right(), columns::pageArrowInset);
+    }
+
+    // A finger in the strip (not the picture) pans and zooms nothing.
+    viewer.resize(480, 360);
+    viewer.fit();
+    const qreal fitted = viewer.scale();
+    const QRect content = viewer.contentRect();
+    auto touch = QTest::touchEvent(&viewer, QTest::createTouchDevice(), false);
+    const QPoint inStrip(12, viewer.height() - 8);
+    QVERIFY(inStrip.y() > content.bottom());
+    const auto doubleTap = [&](const QPoint &at) {
+        for (int i = 0; i < 2; ++i) {
+            touch.press(0, at).commit();
+            touch.release(0, at).commit();
+        }
+    };
+    doubleTap(inStrip);
+    QCOMPARE(viewer.scale(), fitted);
+    // The same double tap on the picture still switches to actual size.
+    doubleTap(content.center());
+    QCOMPARE(viewer.scale(), 1 / viewer.devicePixelRatioF());
+}
+
+void TestVisualView::pictureViewerOpensWithRoomForTheBar()
+{
+    ImageViewer viewer(redPicture(QSize(500, 250)), QString());
+    viewer.setAttribute(Qt::WA_DeleteOnClose, false);
+    viewer.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&viewer));
+    const qreal ratio = viewer.devicePixelRatioF();
+    const QRect content = viewer.contentRect();
+    auto *bar = viewer.findChild<ZoomBar *>();
+    QVERIFY(bar);
+    // The picture at its real size with its margin all round in the content
+    // area, and the strip comes on top of that.
+    QCOMPARE(viewer.scale(), 1 / ratio);
+    QCOMPARE(content.height(), int(std::ceil(250 / ratio)) + 24);
+    QVERIFY(viewer.height() - content.height() >= bar->height());
+}
+
+void TestVisualView::blockViewerKeepsTheBarBelowTheBlock()
+{
+    const QString text = wideDocument();
+    const int table = lineHolding(text, QStringLiteral("| Run"));
+    startReading(text, 1000, 1000);
+    BlockViewer *viewer = openViewer(m_view, m_view->readOpenRect(table));
+    QVERIFY(viewer);
+    QVERIFY(QTest::qWaitForWindowExposed(viewer));
+    auto *bar = viewer->findChild<ZoomBar *>();
+    QVERIFY(bar);
+    QWidget *canvas = viewer->viewport()->parentWidget();
+    const QColor divider = theme::color(theme::Role::divider);
+    const QColor strip = theme::color(theme::Role::statusBar);
+    const QSize screen = viewer->screen()->availableGeometry().size();
+    for (const QSize size : {QSize(520, 480), QSize(900, 600), QSize(480, 300), screen}) {
+        viewer->resize(size); // (Maximising is a resize to the screen's size.)
+        QCOMPARE(viewer->size(), size);
+        const QRect area = rectIn(viewer, canvas);
+        const QRect barRect = rectIn(viewer, bar);
+        QVERIFY2(barRect.top() > area.bottom(), qPrintable(QStringLiteral("%1 vs %2").arg(barRect.top()).arg(area.bottom())));
+        QVERIFY(!barRect.intersects(area));
+        QVERIFY(barRect.bottom() < size.height());
+        QVERIFY(qAbs(barRect.center().x() - size.width() / 2) <= 1);
+        QCOMPARE(area.width(), size.width());
+        // Fitted to what is above the strip.
+        const QSizeF block = viewer->block().contentSize();
+        const QWidget *port = viewer->viewport();
+        const qreal expected = std::min({(port->width() - 24.0) / block.width(), (port->height() - 24.0) / block.height(), 1.0});
+        QVERIFY(qFuzzyCompare(viewer->fitScale(), expected));
+        viewer->fit();
+        QVERIFY(qFuzzyCompare(viewer->scale(), expected));
+        const QImage image = viewer->grab().toImage();
+        QCOMPARE(pixelAt(image, QPoint(4, area.bottom() + 1)), divider);
+        QCOMPARE(pixelAt(image, QPoint(4, area.bottom() + 3)), strip);
+    }
+    // Zoomed in to scroll, the block ends at the content area, not under the bar.
+    viewer->resize(520, 480);
+    viewer->actualSize(QPointF(0, 0));
+    const QRect area = rectIn(viewer, canvas);
+    QVERIFY(rectIn(viewer, bar).top() > area.bottom());
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        viewer->resize(900, 420);
+        viewer->fit();
+        QVERIFY(viewer->grab().save(dir + QStringLiteral("/table-window.png")));
+    }
+    closeViewers(m_view->window());
+}
+
 void TestVisualView::equationViewerIsDrawnAsShapes()
 {
     auto *view = static_cast<ProbeView *>(m_view);
@@ -7071,13 +7351,13 @@ void TestVisualView::equationViewerIsDrawnAsShapes()
         QCOMPARE(viewer->scale(), zoom);
         QCOMPARE(viewer->scaledSize().width(), zoom * viewer->block().contentSize().width());
         const QImage image = viewer->viewport()->grab().toImage();
-        const QImage upper = image.copy(0, 0, image.width(), image.height() - 80);
+        // (The zoom bar is in its strip under the viewport: nothing of it to leave out.)
         int ink = 0;
-        for (int y = 0; y < upper.height(); y += 2)
-            for (int x = 0; x < upper.width(); x += 2)
-                ink += QColor(upper.pixel(x, y)) != editor;
+        for (int y = 0; y < image.height(); y += 2)
+            for (int x = 0; x < image.width(); x += 2)
+                ink += QColor(image.pixel(x, y)) != editor;
         QVERIFY(ink > 100);
-        *share = gradualShare(upper);
+        *share = gradualShare(image);
     };
     // At 1, 4 and 16 times its size the shapes have the same sharp edges.
     qreal one = 0;

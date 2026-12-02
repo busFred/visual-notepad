@@ -1,18 +1,22 @@
 // A window of its own to look at one picture up close: wheel to zoom around
 // the pointer, drag to pan, double-click to switch between fitting the window
-// and actual size. It does not block the window it came from: it can be moved
-// aside, and several can be open.
+// and actual size. It is an ordinary window (Minimise, Maximise, Close) and
+// does not block the window it came from: it can be moved aside, and several
+// can be open. The zoom controls are in a strip under the picture; the
+// picture's area (contentRect) ends above it.
 #pragma once
 
 #include <QDialog>
 #include <QImage>
 #include <QPointF>
+#include <QRect>
 
 #include <vector>
 
 namespace vn {
 
 class ZoomBar;
+class ZoomStrip;
 namespace columns {
 class PageButton;
 }
@@ -42,6 +46,8 @@ public:
     void zoomAt(const QPointF &anchor, qreal factor);
     void fit();
     void actualSize(const QPointF &anchor);
+    // The part of the window the picture is shown in: all but the strip.
+    QRect contentRect() const;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -64,8 +70,10 @@ private:
     void clampOffset();
     void showIndex(int index);
     void placeSteps();
+    void placeStrip();
 
-    ZoomBar *m_bar;
+    ZoomStrip *m_strip = nullptr;
+    ZoomBar *m_bar = nullptr;
     QImage m_image;
     qreal m_scale = 1;
     QPointF m_offset; // Where the image's top-left is, in widget coordinates.
