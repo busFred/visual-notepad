@@ -1020,6 +1020,7 @@ dependencies = [
  "cxx",
  "flate2",
  "imagesize",
+ "kurbo",
  "mermaid-rs-renderer",
  "resvg",
  "svgtypes",

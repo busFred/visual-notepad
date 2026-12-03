@@ -156,14 +156,139 @@ const MARKUP_ERROR: &str = "diagram text contains SVG markup";
 /// Shapes usvg draws markers on: all its basic shapes, not only paths.
 const MARKED_SHAPES: &[&str] = &["path", "line", "polyline", "polygon", "rect", "circle", "ellipse"];
 
+/// Largest radius (user units) of an arc, circle, ellipse or rounded
+/// corner. kurbo draws an arc with more curves the larger its radius (at
+/// usvg's tolerance about 22 a turn at this radius, 3.9 million at 1e38),
+/// and svgtypes hands those of a path's arc over one at a time from the
+/// front of a list, which takes the square of their number. Mermaid's radii
+/// are under a thousand.
+const MAX_RADIUS: f64 = 1e7;
+/// Most outline points the shapes of a diagram's SVG may have, with the
+/// copies markers draw, counted before usvg builds them: as many as Qt may
+/// be handed (`MAX_POINT_FLOATS`). Text, outlined by usvg, is not counted.
+const MAX_SHAPE_POINTS: usize = MAX_POINT_FLOATS / 2;
+/// Points a copy of a marker adds besides its content (the rectangle it
+/// is clipped to).
+const MARKER_CLIP_POINTS: usize = 8;
+
+/// What drawing an element adds to usvg's tree: elements, bytes of
+/// picture data and outline points.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    elements: usize,
+    picture_data: usize,
+    points: usize,
+}
+
+impl Cost {
+    fn add(&mut self, other: Cost) {
+        self.elements += other.elements;
+        self.picture_data += other.picture_data;
+        self.points += other.points;
+    }
+}
+
+/// Points kurbo draws an arc of `radius` turning `sweep` radians with (as
+/// `kurbo::Arc::append_iter` at usvg's tolerance, 0.1), or `None` when its
+/// radius is too large.
+fn arc_points(radius: f64, sweep: f64) -> Option<usize> {
+    if !(radius <= MAX_RADIUS) || !sweep.is_finite() {
+        return None;
+    }
+    let curves = (1.1163 * radius / 0.1).powf(1.0 / 6.0).max(3.999_999);
+    Some(3 * (curves * sweep.abs() / std::f64::consts::TAU).ceil() as usize)
+}
+
+/// Points of path data `d` as usvg builds it (an upper bound), following
+/// the current point as svgtypes does, or `None` when an arc is too large.
+fn path_points(d: &str) -> Option<usize> {
+    use svgtypes::PathSegment as S;
+    let (mut x, mut y, mut start_x, mut start_y) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let mut points = 0usize;
+    // usvg stops at the first error, as here.
+    for segment in svgtypes::PathParser::from(d).map_while(Result::ok) {
+        let (abs, to_x, to_y, segment_points) = match segment {
+            S::MoveTo { abs, x, y } | S::LineTo { abs, x, y } => (abs, x, y, 1),
+            S::HorizontalLineTo { abs, x: to } => (abs, to, if abs { y } else { 0.0 }, 1),
+            S::VerticalLineTo { abs, y: to } => (abs, if abs { x } else { 0.0 }, to, 1),
+            S::CurveTo { abs, x, y, .. } | S::SmoothCurveTo { abs, x, y, .. } => (abs, x, y, 3),
+            S::Quadratic { abs, x, y, .. } | S::SmoothQuadratic { abs, x, y } => (abs, x, y, 2),
+            S::EllipticalArc { abs, rx, ry, x_axis_rotation, large_arc, sweep, x: to_x, y: to_y } => {
+                let to = if abs { (to_x, to_y) } else { (x + to_x, y + to_y) };
+                if ![rx, ry, x_axis_rotation, to.0, to.1].iter().all(|v| v.is_finite()) {
+                    return None;
+                }
+                let arc = kurbo::SvgArc {
+                    from: kurbo::Point::new(x, y),
+                    to: kurbo::Point::new(to.0, to.1),
+                    radii: kurbo::Vec2::new(rx, ry),
+                    x_rotation: x_axis_rotation.to_radians(),
+                    large_arc,
+                    sweep,
+                };
+                let arc_points = match kurbo::Arc::from_svg_arc(&arc) {
+                    Some(arc) => arc_points(arc.radii.x.max(arc.radii.y), arc.sweep_angle)?,
+                    None => 1,
+                };
+                (true, to.0, to.1, arc_points)
+            }
+            S::ClosePath { .. } => {
+                // (A segment after it starts again with a move.)
+                (true, start_x, start_y, 2)
+            }
+        };
+        (x, y) = if abs { (to_x, to_y) } else { (x + to_x, y + to_y) };
+        if matches!(segment, S::MoveTo { .. }) {
+            (start_x, start_y) = (x, y);
+        }
+        points += segment_points;
+    }
+    Some(points)
+}
+
+/// Outline points usvg builds for a shape (an upper bound), or an error
+/// for a radius too large or in units Mermaid does not write (they depend
+/// on fonts and the viewport).
+fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
+    let too_large = || String::from("diagram too large");
+    // By name in any namespace (usvg also reads `d` in SVG's).
+    let value = |name: &str| node.attributes().find(|a| a.name() == name).map_or("", |a| a.value());
+    // The largest of `names` given, as plain numbers or pixels; one that
+    // does not parse is left out by usvg too.
+    let radius = |names: &[&str]| -> Result<f64, String> {
+        let mut radius = 0.0f64;
+        for attribute in node.attributes().filter(|a| names.contains(&a.name())) {
+            let Ok(length) = attribute.value().parse::<svgtypes::Length>() else { continue };
+            if !matches!(length.unit, svgtypes::LengthUnit::None | svgtypes::LengthUnit::Px) {
+                return Err(String::from(MARKUP_ERROR));
+            }
+            radius = radius.max(length.number.abs());
+        }
+        Ok(radius)
+    };
+    // Four quarter turns, the lines between them, a move and a close.
+    let rounded = |radius: f64| arc_points(radius, std::f64::consts::FRAC_PI_2).map(|arc| 4 * arc + 6).ok_or_else(too_large);
+    match node.tag_name().name() {
+        "path" => path_points(value("d")).ok_or_else(too_large),
+        "circle" => rounded(radius(&["r"])?),
+        "ellipse" | "rect" => rounded(radius(&["rx", "ry"])?),
+        "line" => Ok(2),
+        "polyline" | "polygon" => Ok(svgtypes::PointsParser::from(value("points")).count() + 2),
+        _ => Ok(0),
+    }
+}
+
 /// Refuses an SVG that usvg would turn into a tree far larger than the SVG
-/// itself. A diagram's text reaches the SVG as written in places (a
-/// sequence diagram's box colour, a `style` line), so it can add markup
-/// that multiplies: references (`use`) and markers that draw content at
-/// each point of a path, nested; usvg's own limit is a million elements per
-/// SVG, which is gigabytes. Mermaid writes neither `use` nor markers within
-/// markers, nor markers in CSS, so those are refused, and what markers copy
-/// is counted.
+/// itself; else the outline points its shapes will have. A diagram's text
+/// reaches the SVG as written in places (a sequence diagram's box colour,
+/// a `style` line), so it can add markup that multiplies: references
+/// (`use`) and markers that draw content at each point of a path, nested;
+/// usvg's own limit is a million elements per SVG, which is gigabytes.
+/// Mermaid writes neither `use` nor markers within markers, nor markers in
+/// CSS, so those are refused, and what markers copy is counted, outlines
+/// included (each copy carries all of a marker's). A shape's outline is
+/// counted from its data before usvg builds it: an arc's grows with its
+/// radius.
 ///
 /// Markers are followed as usvg follows them, and anything this cannot
 /// follow the same way is refused rather than guessed at: a reference is
@@ -173,11 +298,12 @@ const MARKED_SHAPES: &[&str] = &["path", "line", "polyline", "polygon", "rect", 
 /// a name, which may be one it leaves out of its tree); and no element may
 /// give an attribute twice (usvg reads `marker-end` and `xml:marker-end`
 /// alike, and takes the first).
-fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
+fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     fn element_name<'a>(node: &usvg::roxmltree::Node<'a, '_>) -> &'a str {
         node.tag_name().name()
     }
     let refused = || String::from(MARKUP_ERROR);
+    let too_large = || String::from("diagram too large");
     // CSS could add markers (or anything) where Mermaid has none.
     let bad_css = |css: &str| css.contains('\\') || css.to_ascii_lowercase().contains("marker");
     // How many elements have each name; no attribute given twice.
@@ -195,19 +321,21 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
             *names.entry(attribute.value()).or_default() += 1;
         }
     }
-    // What each marker draws: its elements (and characters of text, each
-    // laid out again for each copy) and picture data.
-    let mut markers: HashMap<&str, (usize, usize)> = HashMap::new();
+    // What each marker draws: its elements, picture data and outlines,
+    // and the rectangle it is clipped to. (Text, laid out again for each
+    // copy, Mermaid does not put in markers.)
+    let mut markers: HashMap<&str, Cost> = HashMap::new();
     for marker in doc.descendants().filter(|n| n.is_element() && element_name(n) == "marker") {
-        let mut size = (0, 0);
+        let mut size = Cost { points: MARKER_CLIP_POINTS, ..Cost::default() };
         for node in marker.descendants() {
-            if node.is_text() {
-                size.0 += node.text().map_or(0, |text| text.chars().count());
+            if node.is_text() && node.text().is_some_and(|text| !text.trim().is_empty()) {
+                return Err(refused());
             } else if node.is_element() {
-                size.0 += 1;
+                size.elements += 1;
                 if element_name(&node) == "image" {
-                    size.1 += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
+                    size.picture_data += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
                 }
+                size.points += shape_points(&node)?;
             }
         }
         if let Some(id) = marker.attribute("id") {
@@ -219,7 +347,7 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
     }
     // What a `marker-start` or `marker-end` value draws: nothing for `none`
     // (as usvg compares it), else the marker it names.
-    let marker_of = |value: &str| -> Result<Option<(usize, usize)>, String> {
+    let marker_of = |value: &str| -> Result<Option<Cost>, String> {
         if value == "none" {
             return Ok(None);
         }
@@ -232,11 +360,11 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
     struct Inherited {
         depth: usize,
         in_marker: bool,
-        start: Option<(usize, usize)>,
-        end: Option<(usize, usize)>,
+        start: Option<Cost>,
+        end: Option<Cost>,
     }
     let mut state: HashMap<usize, Inherited> = HashMap::new();
-    let (mut elements, mut picture_data) = (0usize, 0usize);
+    let mut total = Cost::default();
     for node in doc.descendants().filter(|n| n.is_element()) {
         let name = element_name(&node);
         if !MERMAID_ELEMENTS.contains(&name) {
@@ -245,7 +373,7 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
         let mut here = node.parent_element().and_then(|p| state.get(&p.id().get_usize()).copied()).unwrap_or_default();
         here.depth += 1;
         if here.depth > MAX_SVG_DEPTH {
-            return Err(String::from("diagram too large"));
+            return Err(too_large());
         }
         if name == "marker" {
             // A marker inside one that draws markers would draw them too.
@@ -261,26 +389,26 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
                 "marker-start" => here.start = marker_of(attribute.value())?,
                 "marker-end" => here.end = marker_of(attribute.value())?,
                 "style" if bad_css(attribute.value()) => return Err(refused()),
-                "href" if name == "image" => picture_data += attribute.value().len(),
+                "href" if name == "image" => total.picture_data += attribute.value().len(),
                 _ => {}
             }
         }
         if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
             return Err(refused());
         }
-        elements += 1;
+        total.elements += 1;
         if MARKED_SHAPES.contains(&name) {
-            for (count, data) in [here.start, here.end].into_iter().flatten() {
-                elements += count;
-                picture_data += data;
+            total.points += shape_points(&node)?;
+            for marker in [here.start, here.end].into_iter().flatten() {
+                total.add(marker);
             }
         }
-        if elements > MAX_SVG_ELEMENTS || picture_data > MAX_PICTURE_DATA {
-            return Err(String::from("diagram too large"));
+        if total.elements > MAX_SVG_ELEMENTS || total.picture_data > MAX_PICTURE_DATA || total.points > MAX_SHAPE_POINTS {
+            return Err(too_large());
         }
         state.insert(node.id().get_usize(), here);
     }
-    Ok(())
+    Ok(total.points)
 }
 
 /// The kind of a picture from its first bytes, if it is one Qt draws:
@@ -1116,13 +1244,99 @@ mod tests {
             assert_eq!(read_svg(&svg, String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{first}, {second}");
         }
         // Any attribute: either copy might be the one drawn.
-        for markup in ["<circle r='1' xml:r='2'/>", "<path d='M0 0' xml:d='M0 0 L1 1'/>", "<rect width='1' xml:height='1' height='1'/>"] {
+        for markup in ["<circle r='1' xml:r='1e38'/>", "<path d='M0 0' xml:d='M0 0 L1 1'/>", "<rect width='1' xml:height='1' height='1'/>"] {
             let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{markup}</svg>");
             assert_eq!(read_svg(&svg, String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{markup}");
         }
         // Through a diagram's text.
         let markup = "<path d=\"M0 0 L1 1\" marker-end=\"none\" xml:marker-end=\"none\"/>";
         assert_eq!(drawing(&with_markup(markup), "default").err().as_deref(), Some(MARKUP_ERROR));
+    }
+
+    /// Outline points in usvg's tree for `svg`, and as `check_markup`
+    /// counted them beforehand.
+    fn built_and_counted(svg: &str) -> (usize, usize) {
+        fn points(group: &usvg::Group) -> usize {
+            group
+                .children()
+                .iter()
+                .map(|node| match node {
+                    usvg::Node::Group(group) => points(group),
+                    usvg::Node::Path(path) => path.data().points().len(),
+                    _ => 0,
+                })
+                .sum()
+        }
+        let xml = usvg::roxmltree::Document::parse(svg).expect("xml");
+        let counted = check_markup(&xml).expect("check");
+        let tree = read_svg(svg, String::from("sans-serif")).expect("read");
+        (points(tree.root()), counted)
+    }
+
+    /// What shapes' outlines will hold is counted before usvg builds them,
+    /// and too much is refused. An arc is drawn with more curves the larger
+    /// its radius: a 30-byte circle of radius 1e38 made 9.7 million points
+    /// (80 MB, 0.3 s), and svgtypes hands a path's arc over a curve at a
+    /// time from the front of a list, so an arc of radius 1e30 (224 000
+    /// points) took 5 s and one of 1e38 did not end. Each copy of a marker
+    /// carries all of its outline: a path of 20 000 segments in a marker,
+    /// drawn 600 times, made 12 million points.
+    #[test]
+    fn outlines_are_counted_before_they_are_built() {
+        let svg = |content: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{content}</svg>");
+        let too_large = Some("diagram too large");
+        for markup in [
+            String::from("<circle r='1e38' fill='#000'/>"),
+            String::from("<ellipse rx='1' ry='1e38' fill='#000'/>"),
+            String::from("<ellipse rx='1e38' fill='#000'/>"),
+            String::from("<rect width='3e38' height='3e38' rx='1e38' fill='#000'/>"),
+            String::from("<rect width='3e38' height='3e38' ry='1e38' fill='#000'/>"),
+            String::from("<path fill='#000' d='M-1e20 0A1e20 1e20 0 1 1 1e20 0'/>"),
+            String::from("<path fill='#000' d='m-1e20 0a1e20 1e20 0 1 1 2e20 0'/>"),
+            // Radii too small to reach the arc's end are scaled up to it.
+            String::from("<path fill='#000' d='M0 0A1e-4 1 0 1 1 20000 0'/>"),
+            String::from("<path fill='#000' d='M0 0h1e20 Z a1 1 0 1 1 1e20 0'/>"),
+            // Data usvg reads in SVG's namespace too.
+            String::from("<path xmlns:s='http://www.w3.org/2000/svg' fill='#000' s:d='M-1e20 0A1e20 1e20 0 1 1 1e20 0'/>"),
+            // Many copies of a marker's long path.
+            format!(
+                "<defs><marker id='m'><path d='M0 0{}' stroke='#000'/></marker></defs><g marker-start='url(#m)' marker-end='url(#m)'>{}</g>",
+                "h1".repeat(20_000),
+                "<circle r='1'/>".repeat(300)
+            ),
+            // Or one long path.
+            format!("<path stroke='#000' d='M0 0{}'/>", "h1".repeat(MAX_POINT_FLOATS / 2)),
+        ] {
+            let short: String = markup.chars().take(80).collect();
+            assert_eq!(read_svg(&svg(&markup), String::from("sans-serif")).err().as_deref(), too_large, "{short}");
+        }
+        // Radii in units that depend on fonts or the viewport are not what
+        // Mermaid writes.
+        for markup in ["<circle r='1e30em'/>", "<g font-size='1e30'><circle r='1em'/></g>", "<ellipse rx='50%' ry='1'/>", "<rect width='9' height='9' rx='1in'/>"] {
+            assert_eq!(read_svg(&svg(markup), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{markup}");
+        }
+        // Through a diagram's text.
+        assert_eq!(drawing(&with_markup("<circle r=\"1e38\" fill=\"#000\"/>"), "default").err().as_deref(), too_large);
+    }
+
+    /// The count is of all that usvg builds, and not much more.
+    #[test]
+    fn outlines_are_counted_in_full() {
+        let svg = |content: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{content}</svg>");
+        for markup in [
+            String::from("<circle r='40' fill='#000'/><ellipse rx='3' ry='900' fill='#000'/>"),
+            String::from("<rect width='90' height='40' rx='5' fill='#000'/><rect width='9' height='9' fill='#000'/>"),
+            String::from("<path fill='#000' d='M0 0A10 10 0 1 1 20 0a5 1 30 0 0 3 4 l1 1 h2v2c1 1 2 2 3 3s1 1 2 2q1 1 2 2t3 3zm5 5 L9 9 A1e-3 1 0 1 1 2 0'/>"),
+            String::from("<polyline points='0 0 1 1 2 0 3 1' stroke='#000'/><polygon points='0 0 1 1 2 0' fill='#000'/><line x2='5' y2='5' stroke='#000'/>"),
+            format!(
+                "<defs><marker id='m' markerWidth='4' markerHeight='4'><path d='M0 0 L3 1 L0 2 Z' fill='#000'/><circle r='1'/></marker></defs><path d='M0 0 L9 9' stroke='#000' marker-start='url(#m)' marker-end='url(#m)'/>{}",
+                "<line x2='5' y2='5' stroke='#000' marker-end='url(#m)'/>".repeat(3)
+            ),
+        ] {
+            let (built, counted) = built_and_counted(&svg(&markup));
+            eprintln!("{built} points built, {counted} counted");
+            assert!(built <= counted && counted <= 2 * built + 32, "{built} built, {counted} counted: {markup}");
+        }
     }
 
     /// The largest legitimate diagrams stay well within the limits on
