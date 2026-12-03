@@ -235,6 +235,7 @@ private slots:
     void printPictureAtTheBottom();
     void printFootnotesAtTheFoot();
     void printFootnoteCarriesOver();
+    void printFootnotesQueueInOrder();
     void pageForwardKeepsLines();
     void keptLinesSetting();
     void keptLinesSkipFiguresAndTallBlocks();
@@ -1542,6 +1543,36 @@ void TestReadFlow::printFootnotesAtTheFoot()
     QCOMPARE(first.end.note, 1);
     // Note 0 is placed: the second reference to it adds nothing.
     QCOMPARE(describe(flow.fill(first.end), source), QStringLiteral("1[20-50] 2 n1[0-30]"));
+}
+
+// A line that first refers to two notes, the first too long for the
+// column: both wait for the next columns' feet and are placed there in
+// order, the second after all of the first (none is left out).
+void TestReadFlow::printFootnotesQueueInOrder()
+{
+    PrintSource source;
+    source.para(1);  // 0: refers to notes 0 and 1
+    source.para(20); // 1
+    source.refs = {{0, 0, 0}, {0, 0, 1}};
+    source.notes = {120, 20};
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    QList<int> heights = {0, 0};
+    QList<int> order;
+    Position at{0, 0};
+    for (int screens = 0; screens < 20; ++screens) {
+        const Screen screen = flow.fill(at);
+        for (const Segment &s : screen.columns[0].footnotes) {
+            heights[s.row] += s.yTo - s.yFrom;
+            if (order.isEmpty() || order.constLast() != s.row)
+                order.append(s.row);
+        }
+        if (screen.atEnd)
+            break;
+        at = screen.end;
+    }
+    QCOMPARE(heights, QList<int>({120, 20}));
+    QCOMPARE(order, QList<int>({0, 1}));
 }
 
 // A footnote too long for the room left: cut after a line, the rest at the

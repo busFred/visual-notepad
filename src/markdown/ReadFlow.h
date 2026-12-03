@@ -56,9 +56,11 @@ struct Position
     int floatRow = -1;
     // Footnotes at the foot of columns (RowSource::footnotesIn): those
     // before `note` are placed; noteY >= 0: the rest of `note`, from noteY,
-    // goes at the foot of the next column first.
+    // goes at the foot of the next column first, then the notes after it up
+    // to noteEnd (not included), in order (0 with noteY -1).
     int note = 0;
     int noteY = -1;
+    int noteEnd = 0;
     friend auto operator<=>(const Position &, const Position &) = default;
 };
 

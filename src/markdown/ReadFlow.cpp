@@ -483,31 +483,47 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
     return r;
 }
 
-// The rest of a footnote carried over from the column before, at the top
-// of this one's foot: as much of it as half the column holds (at least a
-// line), the rest carried again.
+// The footnotes carried over from the column before, at the top of this
+// one's foot: the rest of one, then those waiting after it, in order, as
+// much of them as half the column holds (at least a line); the rest carried
+// again.
 void ReadFlow::placeCarriedNote(Position &position, Column &column) const
 {
     if (position.noteY < 0)
         return;
-    const int note = position.note;
-    const int h = m_source->footnoteHeight(note);
     const int limit = qMax(1, m_geometry.height);
     const int rule = column.footnotes.empty() ? m_source->footnoteRule() : 0;
-    const int reach = position.noteY + qMax(1, limit / 2 - rule);
-    int to = h;
-    if (reach < h) {
-        const QList<int> t = m_source->footnoteTops(note);
-        const auto it = std::upper_bound(t.begin(), t.end(), reach);
-        to = it != t.begin() && *(it - 1) > position.noteY ? *(it - 1) : qMin(h, reach);
-    }
-    column.footnotes.push_back({note, position.noteY, to, false, 0, Segment::Part::Footnote});
-    column.footnotesUsed += rule + to - position.noteY;
-    if (to >= h) {
+    int left = qMax(1, limit / 2 - rule);
+    column.footnotesUsed += rule;
+    for (bool first = true; position.noteY >= 0 && left > 0; first = false) {
+        const int note = position.note;
+        const int h = m_source->footnoteHeight(note);
+        const int reach = position.noteY + left;
+        int to = h;
+        if (reach < h) {
+            const QList<int> t = m_source->footnoteTops(note);
+            const auto it = std::upper_bound(t.begin(), t.end(), reach);
+            if (it != t.begin() && *(it - 1) > position.noteY)
+                to = *(it - 1);
+            else if (first)
+                to = qMin(h, reach);
+            else
+                break; // (Not a line of it: it goes first in the next column.)
+        }
+        column.footnotes.push_back({note, position.noteY, to, false, 0, Segment::Part::Footnote});
+        column.footnotesUsed += to - position.noteY;
+        left -= to - position.noteY;
+        if (to < h) {
+            position.noteY = to;
+            break;
+        }
         position.note = note + 1;
-        position.noteY = -1;
-    } else {
-        position.noteY = to;
+        if (position.note < position.noteEnd) {
+            position.noteY = 0;
+        } else {
+            position.noteY = -1;
+            position.noteEnd = 0;
+        }
     }
 }
 
@@ -698,13 +714,17 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
                     to = *(it - 1);
             }
             if (!fitNotes(row, y, to, to - y + header, room, column, notes, true)) {
-                // Its notes do not fit with it: the first goes at the next
-                // column's foot, any others are left out.
+                // Its notes do not fit with it: they wait, in order (after
+                // any still waiting), for the feet of the next columns.
                 QList<int> ids = m_source->footnotesIn(row, y, to);
                 ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) { return id < notes.note; }), ids.end());
-                if (!ids.isEmpty() && notes.noteY < 0) {
-                    notes.note = ids.constFirst();
-                    notes.noteY = 0;
+                if (!ids.isEmpty()) {
+                    const int last = *std::max_element(ids.cbegin(), ids.cend());
+                    if (notes.noteY < 0) {
+                        notes.note = *std::min_element(ids.cbegin(), ids.cend());
+                        notes.noteY = 0;
+                    }
+                    notes.noteEnd = qMax(notes.noteEnd, qMax(notes.note, last) + 1);
                 }
             }
             column.segments.push_back({row, y, to, header > 0});
