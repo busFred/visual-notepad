@@ -526,6 +526,7 @@ private Q_SLOTS:
     void settingsFilesStayTheDocuments();
     void settingsFilesAreReadSafely();
     void newerSettingsFilesAreKept();
+    void newerSettingsFileWrittenMeanwhileIsKept();
     void settingsTooLargeAreNotSaved();
     void settingsVersionsRunOut();
     void pdfNotWrittenThroughLink();
@@ -4049,6 +4050,51 @@ void TestPrinting::newerSettingsFilesAreKept()
     QCOMPARE(detail, QStringLiteral("As notes.md.v1.vnprint"));
     QCOMPARE(fileBytes(v0), before);
     QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    delete dialog;
+}
+
+// Nor one that became a newer version's while the questions were open
+// (another copy of the app saved it meanwhile): looked at again just
+// before writing, and the changes saved as the next version instead.
+void TestPrinting::newerSettingsFileWrittenMeanwhileIsKept()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const QString v0 = settingsFilePath(path, 0);
+    PrintSettings two;
+    two.columns = 2;
+    QVERIFY(writeSettingsFile(v0, two));
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    QCOMPARE(dialog->startedFrom(), v0);
+    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
+    QJsonObject newer = two.toJson();
+    newer.insert(QStringLiteral("version"), PrintSettings::version + 1);
+    newer.insert(QStringLiteral("somethingNew"), true);
+    const QByteArray newerBytes = QJsonDocument(newer).toJson();
+    QStringList asked;
+    answerBoxes(this, [&](QMessageBox *box) {
+        asked.append(box->text());
+        if (asked.size() == 1) {
+            // The newer version's file arrives while the question is open.
+            QFile file(v0);
+            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                file.write(newerBytes);
+            file.close();
+            buttonNamed(box, QStringLiteral("Save"))->click();
+            return true;
+        }
+        if (QAbstractButton *replace = buttonNamed(box, QStringLiteral("Replace")))
+            replace->click();
+        else
+            box->reject();
+        return false;
+    });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(fileBytes(v0), newerBytes);
+    const std::optional<PrintSettings> saved = readSettingsFile(settingsFilePath(path, 1));
+    QVERIFY(saved);
+    QVERIFY(saved->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
     delete dialog;
 }

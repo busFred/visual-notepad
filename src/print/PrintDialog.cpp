@@ -2469,6 +2469,16 @@ bool PrintDialog::saveSettingsIfChanged()
             return false;
         }
     }
+    // Looked at again just before writing (the questions may have been open
+    // a while): if a newer version of the app saved the file meanwhile, it
+    // is kept, and these are saved as the next version.
+    if (!fresh && newerSchema(target)) {
+        const int free = nextSettingsVersion(document);
+        if (free < 0)
+            return noVersionLeft();
+        target = settingsFilePath(document, free);
+        fresh = true;
+    }
     // A new version never replaces a file: one that came meanwhile moves it
     // on to the next free version.
     QString error;
