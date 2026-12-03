@@ -715,10 +715,10 @@ std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const
     r.from = altStart;
     r.to = altEnd;
     if (picture->html) {
-        // <img ... alt="description" ...>: the value with its quotes, or a
-        // new attribute after "<img".
-        const QString value = u'"' + description.toHtmlEscaped() + u'"';
-        r.text = altStart == altEnd ? QStringLiteral(" alt=") + value : value;
+        // <img ... alt="description" ...>: in place of its alt attribute
+        // (with a value or not), or a new one after "<img".
+        const QString attribute = QStringLiteral("alt=\"") + description.toHtmlEscaped() + u'"';
+        r.text = altStart == altEnd ? u' ' + attribute : attribute;
         return r;
     }
     // ![description](address), ![description][label], ![label][] or

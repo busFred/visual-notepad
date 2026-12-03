@@ -162,9 +162,9 @@ mod ffi {
         /// (`![...][label]`, `![label][]`, `![label]`) or an `<img ...>` tag.
         start: usize,
         end: usize,
-        /// Of its description: between `![` and `]`; of an `<img>` tag, the
-        /// alt attribute's value with its quotes (none: both just after
-        /// `<img`).
+        /// Of its description: between `![` and `]`; of an `<img>` tag, its
+        /// whole alt attribute (`alt="..."`, or `alt` with no value; none:
+        /// both just after `<img`).
         alt_start: usize,
         alt_end: usize,
         /// An `<img>` tag.

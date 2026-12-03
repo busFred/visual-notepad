@@ -794,6 +794,10 @@ void TestPrintItems::describePicture()
              QStringLiteral("<img title=\"a>b\" src=\"p.png\" alt=\"New\">"));
     QCOMPARE(apply(QStringLiteral("<img title=\"a>b\" src=\"p.png\">"), QStringLiteral("New")),
              QStringLiteral("<img alt=\"New\" title=\"a>b\" src=\"p.png\">"));
+    // An alt with no value is the description too: it gets the value.
+    QCOMPARE(apply(QStringLiteral("<img alt src=\"p.png\">"), QStringLiteral("New")),
+             QStringLiteral("<img alt=\"New\" src=\"p.png\">"));
+    QCOMPARE(apply(QStringLiteral("<img src=p.png ALT>"), QStringLiteral("New")), QStringLiteral("<img src=p.png alt=\"New\">"));
     // Only what the parser reads as a picture: not one in code.
     QCOMPARE(apply(QStringLiteral("`![old](p.png)`"), QStringLiteral("New")), QStringLiteral("<none>"));
     // Escaped: read back, the description is what was typed.
