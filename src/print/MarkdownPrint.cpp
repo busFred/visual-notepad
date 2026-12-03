@@ -2220,25 +2220,27 @@ void MarkdownSource::unlist(int key) const
 void MarkdownSource::letGo(int key) const
 {
     unlist(key);
-    const Kept &k = kept(key);
-    // Its pictures go with it.
-    if (k.holding) {
-        m_holding.erase(k.holdingAt);
-        k.holding = false;
-    }
-    m_heldBytes -= k.heldBytes;
-    k.heldBytes = 0;
     if (key < 0) {
         m_notes[size_t(-1 - key)].rendered.reset();
-        return;
+    } else {
+        const Row &row = m_rows[size_t(key)];
+        row.rendered.reset();
+        if (!row.captionHtml.isEmpty())
+            row.caption.reset();
+        if (row.besideIn) {
+            for (const Row::Beside &b : row.beside)
+                b.block.reset();
+        }
     }
-    const Row &row = m_rows[size_t(key)];
-    row.rendered.reset();
-    if (!row.captionHtml.isEmpty())
-        row.caption.reset();
-    if (row.besideIn) {
-        for (const Row::Beside &b : row.beside)
-            b.block.reset();
+    // Its pictures go with it. (What stays, text beside a figure that cannot
+    // be made again, still counts, where it was among those held.)
+    const Kept &k = kept(key);
+    const qsizetype still = heldBytesOf(key);
+    m_heldBytes -= k.heldBytes - still;
+    k.heldBytes = still;
+    if (still == 0 && k.holding) {
+        m_holding.erase(k.holdingAt);
+        k.holding = false;
     }
 }
 
