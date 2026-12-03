@@ -1,0 +1,1169 @@
+// Printing a Markdown file: figures and tables as items (ids, names,
+// numbers, captions, their own choices), where figures go (their width,
+// place, the text beside a narrow one, a little smaller to stay), how wide
+// tables fit (the margins, smaller text, sideways pages, columns split over
+// pages), the paragraph that says where an item went, footnotes at the foot
+// of the page, and single lines at a page's edge. Set VN_SCREENSHOT_DIR to
+// also save pages showing each.
+#include "Settings.h"
+#include "Theme.h"
+#include "markdown/BlockRenderer.h"
+#include "print/MarkdownPrint.h"
+#include "print/PrintDialog.h"
+#include "print/PrintLayout.h"
+#include "print/PrintSettings.h"
+
+#include <QComboBox>
+#include <QCryptographicHash>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace vn;
+using namespace vn::print;
+
+namespace {
+
+PageSetup letter()
+{
+    PageSetup setup;
+    setup.paper = QPageSize(QPageSize::Letter);
+    return setup;
+}
+
+const QSizeF content = letter().contentRect().size(); // 468 x 648
+
+// As the Print window lays a Letter page out: its paper and margins known.
+MarkdownSource::Options options(int columns = 1)
+{
+    MarkdownSource::Options o;
+    o.columns = columns;
+    o.paper = letter().paperSize();
+    o.margins = letter().margin();
+    return o;
+}
+
+QString paragraph(int n, int words = 60)
+{
+    QStringList list;
+    for (int i = 0; i < words; ++i)
+        list.append(i % 9 == 0 ? QStringLiteral("p%1w%2").arg(n).arg(i) : QStringLiteral("lorem"));
+    return list.join(u' ');
+}
+
+QString paragraphs(int count, int words = 60, int from = 0)
+{
+    QString text;
+    for (int i = 0; i < count; ++i)
+        text += paragraph(from + i, words) + QStringLiteral("\n\n");
+    return text;
+}
+
+// A picture file, `width` x `height` pixels, a gradient with a frame.
+void makePicture(const QString &dir, const QString &name, int width, int height)
+{
+    QImage image(width, height, QImage::Format_RGB32);
+    QPainter painter(&image);
+    QLinearGradient gradient(0, 0, width, height);
+    gradient.setColorAt(0, QColor(0x2f, 0x6f, 0xb8));
+    gradient.setColorAt(1, QColor(0xe8, 0xa0, 0x3c));
+    painter.fillRect(image.rect(), gradient);
+    painter.setPen(QPen(Qt::black, 4));
+    painter.drawRect(image.rect().adjusted(2, 2, -3, -3));
+    painter.end();
+    QVERIFY(image.save(QDir(dir).filePath(name)));
+}
+
+// A pipe table: `columns` columns of `cell` text, `rows` body rows.
+QString table(int columns, int rows, const QString &cell = QStringLiteral("value"), const QString &first = QStringLiteral("Run"))
+{
+    QString text = QStringLiteral("| ") + first + QStringLiteral(" |");
+    for (int c = 1; c < columns; ++c)
+        text += QStringLiteral(" Metric %1 |").arg(c);
+    text += QStringLiteral("\n|") + QStringLiteral("---|").repeated(columns) + u'\n';
+    for (int r = 0; r < rows; ++r) {
+        text += QStringLiteral("| Run %1 |").arg(r + 1);
+        for (int c = 1; c < columns; ++c)
+            text += QStringLiteral(" %1%2 |").arg(cell).arg(r * columns + c);
+        text += u'\n';
+    }
+    return text;
+}
+
+QList<MarkdownSource::Placed> placedOf(const MarkdownSource &source, int page, md::RowKind kind)
+{
+    QList<MarkdownSource::Placed> result;
+    for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+        if (p.kind == kind && !p.beside && !p.footnote)
+            result.append(p);
+    }
+    return result;
+}
+
+// The page of the first placed part showing source line `line`.
+int pageOfLine(const MarkdownSource &source, int line)
+{
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (!p.footnote && p.firstLine <= line && line <= p.lastLine)
+                return page;
+        }
+    }
+    return -1;
+}
+
+int lineOf(const QString &text, const QString &needle)
+{
+    const qsizetype at = text.indexOf(needle);
+    return at < 0 ? -1 : int(QStringView(text).left(at).count(u'\n'));
+}
+
+// Whether any pixel in `rect` of `image` is darker than light grey.
+bool hasInk(const QImage &image, const QRect &rect)
+{
+    const QRect r = rect.intersected(image.rect());
+    for (int y = r.top(); y <= r.bottom(); ++y) {
+        for (int x = r.left(); x <= r.right(); ++x) {
+            if (qGray(image.pixel(x, y)) < 200)
+                return true;
+        }
+    }
+    return false;
+}
+
+QString shaStart(const QString &source)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+}
+
+bool hasBeside(const MarkdownSource &source)
+{
+    const QList<MarkdownSource::Placed> placed = source.pageContents(0);
+    return std::any_of(placed.begin(), placed.end(), [](const MarkdownSource::Placed &p) { return p.beside; });
+}
+
+ItemChoices choice(const MarkdownSource &source, int item)
+{
+    ItemChoices c;
+    c.id = source.items().at(item).id;
+    return c;
+}
+
+// Lays out again with these choices for its items.
+void relayout(MarkdownSource &source, MarkdownSource::Options o, const QList<ItemChoices> &items)
+{
+    o.items = items;
+    source.setOptions(o);
+    source.paginate(content);
+}
+
+void saveScreenshot(const MarkdownSource &source, int page, const QString &name)
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    DocumentInfo info;
+    info.name = name + QStringLiteral(".md");
+    renderPage(letter(), info, source, page, 850).save(QDir(dir).filePath(QStringLiteral("%1-p%2.png").arg(name).arg(page + 1)));
+}
+
+} // namespace
+
+class TestPrintFigures : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase();
+
+    void itemsAndIds();
+    void itemsKeepTheirChoices();
+    void numbersAndCaptions();
+    void figureWidths();
+    void figureSizedInVisual();
+    void figureAtTopOrBottom();
+    void figureOnItsOwnPage();
+    void textBesideNarrowPicture();
+    void noWrapInTwoColumns();
+    void pictureShrinksToStay();
+    void unnumberedPictureKeepsItsPlace();
+    void mentionsOnlyMovedItems();
+    void tableFits();
+    void tableIntoMargins();
+    void tableSmallerNotWrapped();
+    void tableSideways();
+    void tableSplitByColumns();
+    void tableChoices();
+    void sidewaysPdf();
+    void sidewaysEquation();
+    void footnotesAtPageFoot();
+    void footnoteCarriesOver();
+    void linkAddressesAsFootnotes();
+    void singleLinesAtPageEdges();
+    void itemChoicesRoundTrip();
+    void windowPassesChoices();
+    void largeDocumentStaysFast();
+
+private:
+    QTemporaryDir m_dir;
+};
+
+void TestPrintFigures::initTestCase()
+{
+    QVERIFY(m_dir.isValid());
+    Settings::instance().useFile(m_dir.filePath(QStringLiteral("settings.ini")));
+    theme::apply(*qApp);
+    makePicture(m_dir.path(), QStringLiteral("wide.png"), 1600, 800);
+    makePicture(m_dir.path(), QStringLiteral("profile.png"), 240, 600);
+    makePicture(m_dir.path(), QStringLiteral("tall.png"), 800, 1000);
+    makePicture(m_dir.path(), QStringLiteral("small.png"), 200, 150);
+}
+
+// Figures (pictures on their own, diagrams) and tables in the document's
+// order: ids from their kind, place and source; names; pages; summaries.
+void TestPrintFigures::itemsAndIds()
+{
+    const QString picture = QStringLiteral("![Profile of the climb](small.png)");
+    const QString text = QStringLiteral("# Field notes\n\nSome text with ![an inline one](small.png) in it.\n\n") + picture
+                         + QStringLiteral("\n\n```mermaid\n---\ntitle: Route plan\n---\nflowchart LR\n  Hut --> Ridge\n```\n\n")
+                         + table(3, 2) + QStringLiteral("\n|  | x |\n|---|---|\n| 1 | 2 |\n");
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const QList<MarkdownSource::Item> items = source.items();
+    QCOMPARE(items.size(), 4); // (Not the picture in the text.)
+    QCOMPARE(items[0].kind, MarkdownSource::Item::Kind::Picture);
+    QCOMPARE(items[0].id, QStringLiteral("figure-1-") + shaStart(picture));
+    QCOMPARE(items[0].name, QStringLiteral("small.png"));
+    QCOMPARE(items[0].documentCaption, QStringLiteral("Profile of the climb"));
+    QCOMPARE(items[1].kind, MarkdownSource::Item::Kind::Diagram);
+    QVERIFY(items[1].id.startsWith(QLatin1String("figure-2-")));
+    QCOMPARE(items[1].name, QStringLiteral("Route plan"));
+    QCOMPARE(items[1].documentCaption, QStringLiteral("Route plan"));
+    QCOMPARE(items[2].kind, MarkdownSource::Item::Kind::Table);
+    QVERIFY(items[2].id.startsWith(QLatin1String("table-1-")));
+    QCOMPARE(items[2].name, QStringLiteral("Run"));
+    QCOMPARE(items[3].name, QStringLiteral("Table")); // (Its first header cell is empty.)
+    for (const MarkdownSource::Item &item : items) {
+        QCOMPARE(item.page, pageOfLine(source, item.firstLine));
+        QVERIFY(!item.summary.isEmpty());
+        QVERIFY(item.rect.isValid());
+        QCOMPARE(item.number, 0);
+    }
+    QCOMPARE(items[0].summary, QStringLiteral("left · %1%").arg(qRound(100 * items[0].rect.width() / source.columnWidth())));
+    QCOMPARE(items[2].summary, QStringLiteral("fits"));
+    // The same after laying out again, on other paper too, and in another
+    // source of the same text (another session).
+    source.paginate(QSizeF(400, 500));
+    source.paginate(content);
+    MarkdownSource again(text, o);
+    again.paginate(content);
+    for (int i = 0; i < items.size(); ++i) {
+        QCOMPARE(source.items()[i].id, items[i].id);
+        QCOMPARE(again.items()[i].id, items[i].id);
+        QCOMPARE(again.items()[i].summary, items[i].summary);
+        QCOMPARE(again.items()[i].page, items[i].page);
+    }
+}
+
+// Choices are found by id; when text before the item changed its place, by
+// its kind and source if that is the only such item.
+void TestPrintFigures::itemsKeepTheirChoices()
+{
+    const QString text = table(3, 2) + u'\n' + table(4, 2, QStringLiteral("other"));
+    MarkdownSource::Options o = options();
+    o.numberFigures = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    ItemChoices off = choice(source, 1);
+    off.number = false;
+    relayout(source, o, {off});
+    QCOMPARE(source.items()[0].number, 1);
+    QCOMPARE(source.items()[1].number, 0);
+    // A table added before both: the second is the third now, its choice kept.
+    const QString more = table(2, 1, QStringLiteral("new")) + u'\n' + text;
+    o.items = {off};
+    MarkdownSource moved(more, o);
+    moved.paginate(content);
+    QVERIFY(moved.items()[2].id != off.id);
+    QCOMPARE(moved.items()[2].number, 0);
+    QCOMPARE(moved.items()[1].number, 2);
+    // An unknown id is ignored.
+    ItemChoices unknown;
+    unknown.id = QStringLiteral("table-9-00000000");
+    unknown.number = false;
+    o.items = {unknown};
+    MarkdownSource plain(text, o);
+    plain.paginate(content);
+    QCOMPARE(plain.items()[1].number, 2);
+}
+
+// "Figure N." and "Table N." in bold, then the caption: a picture's
+// description (a diagram's title), else the item's own; under a figure,
+// over a table, in the caption size.
+void TestPrintFigures::numbersAndCaptions()
+{
+    const QString text = QStringLiteral("![First view](wide.png)\n\nText.\n\n![Second view](small.png)\n\n") + table(3, 2);
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.captions = false;
+    MarkdownSource plain(text, o);
+    plain.paginate(content);
+    o.numberFigures = true;
+    o.captions = true;
+    MarkdownSource numbered(text, o);
+    numbered.paginate(content);
+    const QList<MarkdownSource::Item> items = numbered.items();
+    QCOMPARE(items[0].number, 1);
+    QCOMPARE(items[1].number, 2);
+    QCOMPARE(items[2].number, 1);
+    QCOMPARE(items[0].caption, QStringLiteral("First view"));
+    QCOMPARE(items[2].caption, QString()); // (Markdown has no table captions.)
+    // Taller by the caption (about a line of 9.9 pt text), the picture as it was.
+    const auto heightOf = [](const MarkdownSource &s, int item) {
+        for (const MarkdownSource::Placed &p : s.pageContents(0)) {
+            if (p.item == item)
+                return p.height;
+        }
+        return 0.0;
+    };
+    for (int i = 0; i < 2; ++i) {
+        const qreal grown = heightOf(numbered, i) - heightOf(plain, i);
+        QVERIFY2(grown > 8 && grown < 30, qPrintable(QStringLiteral("%1: %2").arg(i).arg(grown)));
+    }
+    // (A table's takes the room over it, and a little more.)
+    QVERIFY(heightOf(numbered, 2) >= heightOf(plain, 2));
+    QCOMPARE(numbered.items()[0].rect.width(), plain.items()[0].rect.width());
+    // The caption is under the picture: ink right under it, from its left.
+    const QImage page = renderPage(letter(), DocumentInfo(), numbered, 0, 612);
+    const QRectF figure = items[0].rect.translated(72, 72);
+    QVERIFY(hasInk(page, QRectF(figure.left(), figure.bottom() + 2, 60, 12).toRect()));
+    const QImage before = renderPage(letter(), DocumentInfo(), plain, 0, 612);
+    QVERIFY(!hasInk(before, QRectF(figure.left(), figure.bottom() + 2, 60, 6).toRect()));
+    // The table's is over it.
+    const QRectF over = QRectF(numbered.items()[2].rect.left() + 72, numbered.items()[2].rect.top() + 72,
+                               numbered.items()[2].rect.width(), 12);
+    QVERIFY(hasInk(page, over.toRect()));
+    QVERIFY(!hasInk(before, QRectF(plain.items()[2].rect.translated(72, 72).topLeft(), QSizeF(over.width(), 5)).toRect()));
+    saveScreenshot(numbered, 0, QStringLiteral("captions"));
+
+    // Its own: not numbered (the next is Figure 1 then), another caption.
+    ItemChoices first = choice(numbered, 0);
+    first.number = false;
+    ItemChoices second = choice(numbered, 1);
+    second.caption = QStringLiteral("A caption of its own");
+    ItemChoices tableCaption = choice(numbered, 2);
+    tableCaption.caption = QStringLiteral("All metrics for each run.");
+    relayout(numbered, o, {first, second, tableCaption});
+    QCOMPARE(numbered.items()[0].number, 0);
+    QCOMPARE(numbered.items()[1].number, 1);
+    QCOMPARE(numbered.items()[1].caption, QStringLiteral("A caption of its own"));
+    QCOMPARE(numbered.items()[2].caption, QStringLiteral("All metrics for each run."));
+    // No captions from descriptions: the label alone.
+    o.captions = false;
+    o.items = {};
+    MarkdownSource none(text, o);
+    none.paginate(content);
+    QCOMPARE(none.items()[0].caption, QString());
+    QVERIFY(heightOf(none, 0) > heightOf(plain, 0) + 8);
+}
+
+// Width: as fitted (or as in the Visual view), a part of the line, the
+// whole line; alignment when not wrapped.
+void TestPrintFigures::figureWidths()
+{
+    const QString text = QStringLiteral("![Small](small.png)\n");
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const qreal column = source.columnWidth();
+    // Its own size: 200 pixels, 150 points.
+    QVERIFY(qAbs(source.items()[0].rect.width() - 150) < 4);
+    QCOMPARE(source.items()[0].rect.left(), 0.0);
+    ItemChoices c = choice(source, 0);
+    c.width = FigureWidth::Percent;
+    c.widthPercent = 60;
+    c.align = ItemAlign::Centre;
+    relayout(source, o, {c});
+    QVERIFY(qAbs(source.items()[0].rect.width() - column * 0.6) < 1.5);
+    QVERIFY(qAbs(source.items()[0].rect.center().x() - column / 2) < 1.5);
+    QCOMPARE(source.items()[0].summary, QStringLiteral("centred · 60%"));
+    c.width = FigureWidth::Full;
+    c.align = ItemAlign::Right;
+    relayout(source, o, {c});
+    QVERIFY(qAbs(source.items()[0].rect.width() - column) < 1.5);
+    QCOMPARE(source.items()[0].summary, QStringLiteral("right · full"));
+    c.width = FigureWidth::Automatic;
+    relayout(source, o, {c});
+    QVERIFY(qAbs(source.items()[0].rect.right() - column) < 1.5);
+}
+
+// A picture the user made smaller in the Visual view prints so.
+void TestPrintFigures::figureSizedInVisual()
+{
+    const QString picture = QStringLiteral("![Wide](wide.png)");
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(picture + u'\n', o);
+    source.paginate(content);
+    const qreal fitted = source.items()[0].rect.width();
+    QVERIFY(qAbs(fitted - source.columnWidth()) < 1.5);
+    o.figureScales.insert(RenderedBlock::figureId(picture), {0.5});
+    source.setOptions(o);
+    source.paginate(content);
+    QVERIFY(qAbs(source.items()[0].rect.width() - fitted / 2) < 1.5);
+}
+
+// Top of the page: at the top of the next one (the text after it filling
+// this one); bottom: at the foot of this one, the text after it above it.
+void TestPrintFigures::figureAtTopOrBottom()
+{
+    const QString text = paragraphs(2, 60) + QStringLiteral("![Wide](wide.png)\n\nRight after the picture.\n\n")
+                         + paragraphs(8, 60, 10);
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    ItemChoices top = choice(source, 0);
+    top.where = FigurePlace::Top;
+    relayout(source, o, {top});
+    const int after = lineOf(text, QStringLiteral("Right after"));
+    QCOMPARE(source.items()[0].page, 1);
+    QCOMPARE(source.items()[0].rect.top(), 0.0);
+    QVERIFY(source.items()[0].moved);
+    QCOMPARE(pageOfLine(source, after), 0);
+    QCOMPARE(source.items()[0].summary, QStringLiteral("top · full"));
+    saveScreenshot(source, 1, QStringLiteral("figure-top"));
+    // At the top already: it stays (and has not moved).
+    MarkdownSource first(QStringLiteral("![Wide](wide.png)\n\n") + paragraphs(3), o);
+    first.paginate(content);
+    ItemChoices top0 = choice(first, 0);
+    top0.where = FigurePlace::Top;
+    relayout(first, o, {top0});
+    QCOMPARE(first.items()[0].page, 0);
+    QVERIFY(!first.items()[0].moved);
+
+    ItemChoices bottom = top;
+    bottom.where = FigurePlace::Bottom;
+    relayout(source, o, {bottom});
+    QCOMPARE(source.items()[0].page, 0);
+    const QList<MarkdownSource::Placed> page = source.pageContents(0);
+    const auto it = std::find_if(page.begin(), page.end(), [](const auto &p) { return p.item == 0; });
+    QVERIFY(it != page.end());
+    QVERIFY(it->bottom);
+    QVERIFY(it->top + it->height > content.height() - 1);
+    QVERIFY(it->top + it->height <= content.height() + 0.01);
+    // The text after it is above it on the page.
+    QCOMPARE(pageOfLine(source, after), 0);
+    for (const MarkdownSource::Placed &p : page) {
+        if (!p.bottom)
+            QVERIFY(p.top + p.height <= it->top + 0.5);
+    }
+    saveScreenshot(source, 0, QStringLiteral("figure-bottom"));
+}
+
+// On its own page: after the page its place is on, the text going on.
+void TestPrintFigures::figureOnItsOwnPage()
+{
+    const QString text = paragraphs(2) + QStringLiteral("![Wide](wide.png)\n\nRight after the picture.\n\n") + paragraphs(10, 60, 10);
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    ItemChoices own = choice(source, 0);
+    own.where = FigurePlace::OwnPage;
+    relayout(source, o, {own});
+    QCOMPARE(source.items()[0].page, 1);
+    QCOMPARE(source.pageContents(1).size(), 1);
+    QCOMPARE(source.pageContents(1).first().item, 0);
+    QVERIFY(source.items()[0].moved);
+    QCOMPARE(source.items()[0].summary, QStringLiteral("own page · full"));
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("Right after"))), 0);
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("p19w0"))), 2);
+}
+
+// A narrow picture: on the right, the text beside it narrower down to its
+// bottom, a paragraph that goes on below it at the column's width.
+void TestPrintFigures::textBesideNarrowPicture()
+{
+    const QString text = QStringLiteral("# Field notes\n\nThe route, with the profile of the climb on the right.\n\n"
+                                        "![Elevation profile of the climb](profile.png)\n\n")
+                         + paragraphs(4, 45) + paragraph(50, 400) + QStringLiteral("\n\nAfter.\n");
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.numberFigures = true;
+    MarkdownSource off(text, o);
+    off.paginate(content);
+    QVERIFY(!hasBeside(off));
+    o.wrapNarrow = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const qreal column = source.columnWidth();
+    const MarkdownSource::Item figure = source.items()[0];
+    QVERIFY(figure.summary.startsWith(QStringLiteral("wrap · ")));
+    QCOMPARE(figure.page, 0);
+    QVERIFY(qAbs(figure.rect.right() - column) < 1); // On the right.
+    const QList<MarkdownSource::Placed> page = source.pageContents(0);
+    QList<MarkdownSource::Placed> beside;
+    for (const MarkdownSource::Placed &p : page) {
+        if (p.beside)
+            beside.append(p);
+    }
+    QVERIFY(beside.size() >= 4);
+    for (const MarkdownSource::Placed &p : beside) {
+        QCOMPARE(p.left, 0.0);
+        QVERIFY(p.width < column - figure.rect.width() - 8);
+        QVERIFY(p.top < figure.rect.bottom() + 20); // (Beside its caption too.)
+    }
+    // The long paragraph: begun beside it, its rest below at the full width.
+    const int longLine = lineOf(text, QStringLiteral("p50w0"));
+    QVERIFY(std::any_of(beside.begin(), beside.end(), [&](const auto &p) { return p.firstLine == longLine && !p.whole; }));
+    const auto rest = std::find_if(page.begin(), page.end(),
+                                   [&](const auto &p) { return !p.beside && p.firstLine == longLine; });
+    QVERIFY(rest != page.end());
+    QVERIFY(qAbs(rest->width - column) < 1);
+    QVERIFY(rest->top >= figure.rect.top() + 100);
+    // Nothing of the text under the picture.
+    const QImage image = renderPage(letter(), DocumentInfo(), source, 0, 612);
+    const QRectF gapBeside(72 + beside.first().width + 2, 72 + figure.rect.top() + 4,
+                           figure.rect.left() - beside.first().width - 4, figure.rect.height() - 8);
+    QVERIFY(!hasInk(image, gapBeside.toRect()));
+    saveScreenshot(source, 0, QStringLiteral("wrap"));
+
+    // On the left, if asked.
+    ItemChoices left = choice(source, 0);
+    left.around = TextAround::WrapLeft;
+    relayout(source, o, {left});
+    QCOMPARE(source.items()[0].rect.left(), 0.0);
+    for (const MarkdownSource::Placed &p : source.pageContents(0)) {
+        if (p.beside)
+            QVERIFY(p.left > source.items()[0].rect.right());
+    }
+    // Not wrapped, if asked: the text under it.
+    ItemChoices none = left;
+    none.around = TextAround::None;
+    relayout(source, o, {none});
+    QVERIFY(!hasBeside(source));
+}
+
+void TestPrintFigures::noWrapInTwoColumns()
+{
+    const QString text = QStringLiteral("![Thin](small.png)\n\n") + paragraphs(4, 40);
+    MarkdownSource::Options o = options(2);
+    o.baseDirectory = m_dir.path();
+    o.wrapNarrow = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QVERIFY(!hasBeside(source));
+    QVERIFY(!source.items()[0].summary.startsWith(QLatin1String("wrap")));
+}
+
+// A picture that does not fit the room left: up to 15% smaller to stay,
+// else on the next page.
+void TestPrintFigures::pictureShrinksToStay()
+{
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    bool shrunk = false;
+    bool movedOn = false;
+    for (int words = 10; words <= 600 && !(shrunk && movedOn); words += 15) {
+        const QString text = QStringLiteral("# Title\n\n") + paragraph(1, words) + QStringLiteral("\n\n![Tall](tall.png)\n");
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        const MarkdownSource::Item item = source.items()[0];
+        const QList<MarkdownSource::Placed> pictures = placedOf(source, item.page, md::RowKind::Picture);
+        QCOMPARE(pictures.size(), 1);
+        const MarkdownSource::Placed p = pictures.first();
+        QVERIFY(p.scale >= MarkdownSource::leastShrink - 0.01);
+        QVERIFY(p.top + p.height <= content.height() + 0.01);
+        if (item.page == 0 && p.scale < 0.99) {
+            if (!shrunk)
+                saveScreenshot(source, 0, QStringLiteral("shrink-to-stay"));
+            shrunk = true;
+        }
+        if (item.page == 1)
+            movedOn = true;
+    }
+    QVERIFY(shrunk);
+    QVERIFY(movedOn);
+}
+
+// Not numbered, a picture that does not fit waits for the next page with
+// the text after it (as before: nothing could say where it went).
+void TestPrintFigures::unnumberedPictureKeepsItsPlace()
+{
+    const QString text = paragraphs(5, 70) + QStringLiteral("![Wide](wide.png)\n\nAfter the picture.\n");
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QCOMPARE(source.items()[0].page, 1);
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("After the picture"))), 1);
+    // Numbered, the text after it fills the page.
+    o.numberFigures = true;
+    MarkdownSource numbered(text, o);
+    numbered.paginate(content);
+    QCOMPARE(numbered.items()[0].page, 1);
+    QCOMPARE(pageOfLine(numbered, lineOf(text, QStringLiteral("After the picture"))), 0);
+    QVERIFY(numbered.items()[0].moved);
+}
+
+// "(Figure N)" at the end of the paragraph before a numbered item that
+// went elsewhere; not for one in its place, nor a table that only goes on
+// on the next page.
+void TestPrintFigures::mentionsOnlyMovedItems()
+{
+    const QString text = QStringLiteral("# Summit day\n\n") + paragraphs(4, 70)
+                         + QStringLiteral("The last stretch follows the summit ridge to the valley.\n\n"
+                                          "![View from the summit, looking north.](wide.png)\n\n")
+                         + paragraphs(4, 70, 10) + QStringLiteral("Before the small one.\n\n![Small](small.png)\n\n")
+                         + QStringLiteral("Before the table.\n\n") + table(3, 60);
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.numberFigures = true;
+    o.mentionMoved = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const QList<MarkdownSource::Item> items = source.items();
+    QVERIFY(items[0].moved);
+    QVERIFY(!items[1].moved);
+    QVERIFY(!items[2].moved);
+    const QList<std::pair<int, QString>> mentions = source.mentions();
+    QCOMPARE(mentions.size(), 1);
+    QCOMPARE(mentions.first().first, lineOf(text, QStringLiteral("The last stretch")));
+    QCOMPARE(mentions.first().second, QStringLiteral(" (Figure 1)"));
+    QVERIFY(source.renderedTexts().join(u'\n').contains(QStringLiteral("to the valley. (Figure 1)")));
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("The last stretch"))), items[0].page - 1);
+    saveScreenshot(source, items[0].page - 1, QStringLiteral("mention"));
+    saveScreenshot(source, items[0].page, QStringLiteral("mention"));
+    // Off: none.
+    o.mentionMoved = false;
+    source.setOptions(o);
+    source.paginate(content);
+    QVERIFY(source.mentions().isEmpty());
+    QVERIFY(!source.renderedTexts().join(u'\n').contains(QStringLiteral("(Figure 1)")));
+    // A table on its own sideways page has moved.
+    o.mentionMoved = true;
+    MarkdownSource wide(QStringLiteral("Before the table.\n\n") + table(26, 3, QStringLiteral("valuable")) + QStringLiteral("\nAfter.\n"), o);
+    wide.paginate(content);
+    QVERIFY(wide.items()[0].sideways);
+    QCOMPARE(wide.mentions().size(), 1);
+    QCOMPARE(wide.mentions().first().second, QStringLiteral(" (Table 1)"));
+}
+
+// (a) A table that fits the line: as it is, at the left.
+void TestPrintFigures::tableFits()
+{
+    MarkdownSource source(QStringLiteral("Text.\n\n") + table(3, 3), options());
+    source.paginate(content);
+    const MarkdownSource::Item item = source.items()[0];
+    QCOMPARE(item.summary, QStringLiteral("fits"));
+    QCOMPARE(item.rect.left(), 0.0);
+    QVERIFY(item.rect.width() < content.width() / 2);
+    QCOMPARE(placedOf(source, 0, md::RowKind::Table).first().scale, 1.0);
+}
+
+// (b) Wider than the line: into the side margins, centred on the page, no
+// nearer the paper's edge than 1 cm (or what the printer needs).
+void TestPrintFigures::tableIntoMargins()
+{
+    MarkdownSource::Options o = options();
+    // The fewest columns wider than the line, each cell on one line.
+    const auto widthOf = [&](int columns) {
+        MarkdownSource probe(table(columns, 3, QStringLiteral("valuable")), o);
+        probe.paginate(content);
+        return probe.items()[0].rect.width();
+    };
+    int columns = 4;
+    while (widthOf(columns) <= content.width() + 5 && columns < 20)
+        ++columns;
+    const QString text = table(columns, 3, QStringLiteral("valuable"));
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const MarkdownSource::Item item = source.items()[0];
+    const qreal edge = 72 - 28.3465;
+    QVERIFY2(item.rect.width() > content.width() && item.rect.width() <= content.width() + 2 * edge + 0.5,
+             qPrintable(QString::number(item.rect.width())));
+    QCOMPARE(item.summary, QStringLiteral("margins"));
+    QVERIFY(item.rect.left() < 0);
+    QVERIFY(qAbs(item.rect.center().x() - content.width() / 2) < 1); // The page's middle.
+    QVERIFY(item.rect.left() >= -edge - 0.5);
+    QCOMPARE(placedOf(source, 0, md::RowKind::Table).first().scale, 1.0);
+    // Drawn there: ink left of the content area, none nearer the edge than 1 cm.
+    const QImage page = renderPage(letter(), DocumentInfo(), source, 0, 612);
+    const int y = qRound(72 + item.rect.top() + item.rect.height() / 2);
+    QVERIFY(hasInk(page, QRect(qRound(72 + item.rect.left()), y - 20, 20, 40)));
+    QVERIFY(!hasInk(page, QRect(0, 0, 27, 792)));
+    QVERIFY(!hasInk(page, QRect(612 - 27, 0, 27, 792)));
+    saveScreenshot(source, 0, QStringLiteral("table-margins"));
+    // A printer that cannot print that near the edge: less room.
+    o.printerMargins = QMarginsF(54, 54, 54, 54);
+    MarkdownSource printer(text, o);
+    printer.paginate(content);
+    QVERIFY(printer.items()[0].rect.left() >= -18 - 0.5);
+    QVERIFY(printer.items()[0].rect.width() <= content.width() + 36 + 0.5);
+    // Not into the margins: smaller in the line.
+    o.printerMargins = {};
+    MarkdownSource keep(text, o);
+    keep.paginate(content);
+    ItemChoices c = choice(keep, 0);
+    c.growIntoMargins = false;
+    relayout(keep, o, {c});
+    QVERIFY(keep.items()[0].rect.width() <= content.width() + 0.5);
+    QCOMPARE(keep.items()[0].rect.left(), 0.0);
+    QVERIFY(keep.items()[0].summary.endsWith(QLatin1String(" pt")));
+}
+
+// (c) Wider than that: smaller text, evenly, each cell still on one line,
+// down to the smallest table text (7 pt).
+void TestPrintFigures::tableSmallerNotWrapped()
+{
+    MarkdownSource::Options o = options();
+    const QString text = table(9, 4, QStringLiteral("long value"));
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const MarkdownSource::Item item = source.items()[0];
+    const QList<MarkdownSource::Placed> placed = placedOf(source, 0, md::RowKind::Table);
+    QCOMPARE(placed.size(), 1);
+    const qreal scale = placed.first().scale;
+    const TextSizes sizes = o.sizes.resolved();
+    QVERIFY2(scale < 1 && scale * sizes.table >= sizes.smallestTable - 0.01, qPrintable(QString::number(scale)));
+    QVERIFY(qAbs(item.rect.width() - (content.width() + 2 * (72 - 28.3465))) < 1); // The room it has.
+    QVERIFY(item.summary.endsWith(QStringLiteral(" pt · margins")));
+    // One line a cell: as high (at its scale) as the same table of short cells.
+    MarkdownSource shortCells(table(9, 4, QStringLiteral("v")), o);
+    shortCells.paginate(content);
+    const qreal one = placedOf(shortCells, 0, md::RowKind::Table).first().height;
+    QVERIFY2(qAbs(placed.first().height / scale - one) < 3, qPrintable(QStringLiteral("%1 %2").arg(placed.first().height / scale).arg(one)));
+    saveScreenshot(source, 0, QStringLiteral("table-smaller"));
+}
+
+// (d) Too wide even at the smallest text: a sideways page of its own,
+// centred, 1 cm side margins, its rows going on to more such pages.
+void TestPrintFigures::tableSideways()
+{
+    MarkdownSource::Options o = options();
+    // The fewest columns too wide for the margins at 7 pt.
+    const auto tableText = [](int columns) {
+        return QStringLiteral("Before.\n\n") + table(columns, 40, QStringLiteral("long value")) + QStringLiteral("\nAfter.\n");
+    };
+    int columns = 8;
+    for (; columns < 20; ++columns) {
+        MarkdownSource probe(tableText(columns), o);
+        probe.paginate(content);
+        if (probe.items()[0].sideways)
+            break;
+    }
+    const QString text = tableText(columns);
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const MarkdownSource::Item item = source.items()[0];
+    QVERIFY(item.sideways);
+    QVERIFY(item.summary.startsWith(QLatin1String("own sideways page")));
+    QCOMPARE(item.page, 1);
+    QVERIFY(source.isSideways(1));
+    QVERIFY(!source.isSideways(0));
+    QCOMPARE(source.sidewaysSize(), QSizeF(792 - 2 * 28.3465, 612 - 144));
+    QCOMPARE(*source.sidewaysMargins(1), QMarginsF(28.3465, 72, 28.3465, 72));
+    // The text after it goes on on the page before.
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("After."))), 0);
+    // In the middle, as wide as it is (smaller if it must).
+    QVERIFY(item.rect.width() <= source.sidewaysSize().width() + 0.5);
+    QVERIFY(qAbs(item.rect.center().x() - source.sidewaysSize().width() / 2) < 1);
+    // 40 rows: on to a second sideways page, under its header again.
+    QVERIFY(source.isSideways(2));
+    const QList<MarkdownSource::Placed> second = source.pageContents(2);
+    QCOMPARE(second.size(), 1);
+    QVERIFY(second.first().repeatHeader);
+    // The preview: a page lying on its side.
+    const QImage page = renderPage(letter(), DocumentInfo(), source, 1, 792);
+    QCOMPARE(page.size(), QSize(792, 612));
+    QVERIFY(hasInk(page, QRect(qRound(28.35 + item.rect.left()), 72 + 10, 20, 100)));
+    saveScreenshot(source, 1, QStringLiteral("table-sideways"));
+    // Chosen for a table that would fit.
+    MarkdownSource small(table(3, 3), o);
+    small.paginate(content);
+    ItemChoices c = choice(small, 0);
+    c.fit = TableFit::Sideways;
+    relayout(small, o, {c});
+    QVERIFY(small.items()[0].sideways);
+    QCOMPARE(small.pageCount(), 1); // (No page is left empty for its place.)
+    QVERIFY(small.isSideways(0));
+}
+
+// (e) Too wide even sideways: its columns over pages, the first column on each.
+void TestPrintFigures::tableSplitByColumns()
+{
+    MarkdownSource::Options o = options();
+    const QString text = table(40, 5, QStringLiteral("long value")) + QStringLiteral("\nAfter.\n");
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const MarkdownSource::Item item = source.items()[0];
+    QVERIFY(item.summary.startsWith(QLatin1String("split over ")));
+    QVERIFY(item.sideways);
+    int pages = 0;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        if (!source.isSideways(page))
+            continue;
+        ++pages;
+        const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+        QCOMPARE(placed.size(), 1);
+        QVERIFY(placed.first().width <= source.sidewaysSize().width() + 0.5);
+        // The first column ("Run 1") on each: ink at the left of the table.
+        const QImage image = renderPage(letter(), DocumentInfo(), source, page, 792);
+        QVERIFY(hasInk(image, QRectF(28.35 + placed.first().left + 2, 72 + placed.first().top + 20, 20, 30).toRect()));
+        if (pages == 2)
+            saveScreenshot(source, page, QStringLiteral("table-split"));
+    }
+    QVERIFY(pages >= 2);
+    QCOMPARE(item.summary.mid(11, QString::number(pages).size()), QString::number(pages));
+    // Split chosen: on pages as the others, at its size.
+    ItemChoices c = choice(source, 0);
+    c.fit = TableFit::Split;
+    relayout(source, o, {c});
+    QVERIFY(!source.items()[0].sideways);
+    for (int page = 0; page < source.pageCount(); ++page)
+        QVERIFY(!source.isSideways(page));
+    QVERIFY(source.pageCount() >= 4);
+}
+
+// Each table's own: alignment, equal columns, no header on the pages it
+// goes on to, smallest text.
+void TestPrintFigures::tableChoices()
+{
+    MarkdownSource::Options o = options();
+    const QString text = paragraphs(6, 50) + table(4, 30, QStringLiteral("v"), QStringLiteral("A rather long first heading"));
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QCOMPARE(source.items()[0].summary, QStringLiteral("fits"));
+    const QList<MarkdownSource::Placed> continued = placedOf(source, 1, md::RowKind::Table);
+    QCOMPARE(continued.size(), 1);
+    QVERIFY(continued.first().repeatHeader);
+    QVERIFY(!source.items()[0].moved); // (It only goes on.)
+    const qreal width = source.items()[0].rect.width();
+    ItemChoices c = choice(source, 0);
+    c.align = ItemAlign::Centre;
+    c.columnWidths = ColumnWidths::Equal;
+    c.repeatHeader = false;
+    relayout(source, o, {c});
+    QVERIFY(source.items()[0].rect.width() > width + 20); // Each as wide as the first.
+    QVERIFY(qAbs(source.items()[0].rect.center().x() - content.width() / 2) < 1);
+    QVERIFY(!placedOf(source, 1, md::RowKind::Table).first().repeatHeader);
+    // A smaller smallest text: smaller in the margins rather than sideways.
+    const QString wide = table(16, 3, QStringLiteral("long value"));
+    MarkdownSource sideways(wide, o);
+    sideways.paginate(content);
+    QVERIFY(sideways.items()[0].sideways);
+    ItemChoices tiny = choice(sideways, 0);
+    tiny.smallestText = 4;
+    relayout(sideways, o, {tiny});
+    QVERIFY(!sideways.items()[0].sideways);
+    QVERIFY(sideways.items()[0].summary.endsWith(QStringLiteral("pt · margins")));
+}
+
+// In a PDF a sideways page is a landscape page; the other pages as they were.
+void TestPrintFigures::sidewaysPdf()
+{
+    MarkdownSource source(QStringLiteral("Before.\n\n") + table(16, 3, QStringLiteral("long value")) + QStringLiteral("\nAfter.\n"),
+                          options());
+    source.paginate(content);
+    QCOMPARE(source.pageCount(), 2);
+    QVERIFY(source.isSideways(1));
+    const QString path = m_dir.filePath(QStringLiteral("sideways.pdf"));
+    {
+        QPdfWriter writer(path);
+        writer.setPageSize(QPageSize(QPageSize::Letter));
+        writer.setPageOrientation(QPageLayout::Portrait);
+        writer.setResolution(300);
+        QVERIFY(printPages(writer, letter(), DocumentInfo(), source, {0, 1, 0}));
+    }
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString pdf = QString::fromLatin1(file.readAll());
+    static const QRegularExpression box(QStringLiteral("/MediaBox \\[0 0 ([0-9.]+) ([0-9.]+)\\]"));
+    QStringList boxes;
+    for (auto it = box.globalMatch(pdf); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        boxes.append(QStringLiteral("%1x%2").arg(qRound(m.captured(1).toDouble())).arg(qRound(m.captured(2).toDouble())));
+    }
+    QCOMPARE(boxes, QStringList({QStringLiteral("612x792"), QStringLiteral("792x612"), QStringLiteral("612x792")}));
+}
+
+// "Own sideways page" for equations wider than the line.
+void TestPrintFigures::sidewaysEquation()
+{
+    QString tex = QStringLiteral("x = ");
+    for (int i = 0; i < 40; ++i)
+        tex += QStringLiteral("a_{%1} + ").arg(i);
+    tex += QStringLiteral("b");
+    const QString text = QStringLiteral("Before.\n\n$$\n") + tex + QStringLiteral("\n$$\n\nAfter.\n");
+    MarkdownSource::Options o = options();
+    MarkdownSource shrunk(text, o);
+    shrunk.paginate(content);
+    QCOMPARE(shrunk.pageCount(), 1);
+    o.sidewaysEquations = true;
+    MarkdownSource sideways(text, o);
+    sideways.paginate(content);
+    QCOMPARE(sideways.pageCount(), 2);
+    QVERIFY(sideways.isSideways(1));
+    QCOMPARE(pageOfLine(sideways, lineOf(text, QStringLiteral("After."))), 0);
+}
+
+// Footnotes at the foot of the page that first refers to each, under a
+// short rule, in the footnote size; not again at the end.
+void TestPrintFigures::footnotesAtPageFoot()
+{
+    const QString text = QStringLiteral("A claim.[^a]\n\n") + paragraphs(14, 70) + QStringLiteral("Another.[^b] And again.[^a]\n\n")
+                         + paragraphs(3, 70, 20) + QStringLiteral("[^a]: The first note.\n\n[^b]: The second note.\n");
+    MarkdownSource::Options o = options();
+    MarkdownSource end(text, o);
+    end.paginate(content);
+    o.footnotesAtPageBottom = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QList<std::pair<int, MarkdownSource::Placed>> notes;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (p.footnote)
+                notes.append({page, p});
+        }
+    }
+    QCOMPARE(notes.size(), 2);
+    QCOMPARE(notes[0].first, 0);
+    QCOMPARE(notes[0].second.firstLine, lineOf(text, QStringLiteral("[^a]:")));
+    QCOMPARE(notes[1].first, pageOfLine(source, lineOf(text, QStringLiteral("Another."))));
+    QVERIFY(notes[1].first > 0);
+    for (const auto &[page, p] : notes) {
+        QVERIFY(p.whole);
+        QVERIFY(p.top + p.height > content.height() - 2); // At the foot.
+    }
+    // Not where they are written.
+    const QString printed = source.renderedTexts().join(u'\n');
+    QVERIFY(!printed.contains(QStringLiteral("The first note.")));
+    QVERIFY(end.renderedTexts().join(u'\n').contains(QStringLiteral("The first note.")));
+    // The rule over them, short.
+    const QImage page = renderPage(letter(), DocumentInfo(), source, 0, 612);
+    const int ruleY = qRound(72 + notes[0].second.top) - 6;
+    QVERIFY(hasInk(page, QRect(80, ruleY, 40, 6)) || hasInk(page, QRect(80, ruleY - 4, 40, 10)));
+    QVERIFY(!hasInk(page, QRect(72 + 300, ruleY - 4, 100, 8)));
+    saveScreenshot(source, 0, QStringLiteral("footnotes"));
+}
+
+// A footnote too long for the room left under the line that refers to it:
+// its first lines there, the rest at the foot of the next page.
+void TestPrintFigures::footnoteCarriesOver()
+{
+    const QString text = paragraphs(8, 70) + QStringLiteral("Here.[^long]\n\n") + paragraphs(8, 70, 20)
+                         + QStringLiteral("[^long]: ") + paragraph(99, 1200) + u'\n';
+    MarkdownSource::Options o = options();
+    o.footnotesAtPageBottom = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    const int here = pageOfLine(source, lineOf(text, QStringLiteral("Here.")));
+    QList<MarkdownSource::Placed> first, next;
+    for (const MarkdownSource::Placed &p : source.pageContents(here)) {
+        if (p.footnote)
+            first.append(p);
+    }
+    for (const MarkdownSource::Placed &p : source.pageContents(here + 1)) {
+        if (p.footnote)
+            next.append(p);
+    }
+    QCOMPARE(first.size(), 1);
+    QCOMPARE(next.size(), 1);
+    QVERIFY(!first.first().whole);
+    QVERIFY(!next.first().whole);
+    saveScreenshot(source, here, QStringLiteral("footnote-carried"));
+    saveScreenshot(source, here + 1, QStringLiteral("footnote-carried"));
+}
+
+// Links' addresses as footnotes, numbered after the document's; the same
+// address the same number.
+void TestPrintFigures::linkAddressesAsFootnotes()
+{
+    const QString text = QStringLiteral("See [the notes](https://example.com/notes), [them again](https://example.com/notes) "
+                                        "and [another](https://example.org/x).[^a]\n\n[^a]: A note.\n");
+    MarkdownSource::Options o = options();
+    o.linkFootnotes = true;
+    MarkdownSource end(text, o);
+    end.paginate(content);
+    const QString printed = end.renderedTexts().join(u'\n');
+    QVERIFY2(printed.contains(QStringLiteral("the notes2, them again2 and another3.1")), qPrintable(printed));
+    QVERIFY(printed.contains(QStringLiteral("2 https://example.com/notes")));
+    QVERIFY(printed.contains(QStringLiteral("3 https://example.org/x")));
+    QCOMPARE(printed.count(QStringLiteral("https://example.com/notes")), 1);
+    o.footnotesAtPageBottom = true;
+    MarkdownSource bottom(text, o);
+    bottom.paginate(content);
+    int notes = 0;
+    for (const MarkdownSource::Placed &p : bottom.pageContents(0))
+        notes += p.footnote;
+    QCOMPARE(notes, 3);
+    saveScreenshot(bottom, 0, QStringLiteral("link-footnotes"));
+}
+
+// No paragraph leaves exactly one line at the foot or the top of a page.
+void TestPrintFigures::singleLinesAtPageEdges()
+{
+    const auto singles = [](const MarkdownSource &source, qreal line) {
+        int count = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+                if (!p.whole && p.kind == md::RowKind::Normal && !p.beside && p.height < 1.5 * line)
+                    ++count;
+            }
+        }
+        return count;
+    };
+    MarkdownSource one(QStringLiteral("One line.\n"), options());
+    one.paginate(content);
+    const qreal line = one.pageContents(0).first().height;
+    int on = 0;
+    int off = 0;
+    for (int words = 40; words < 400; words += 7) {
+        const QString text = paragraphs(3, words) + paragraphs(6, 90, 10);
+        MarkdownSource::Options o = options();
+        MarkdownSource avoid(text, o);
+        avoid.paginate(content);
+        on += singles(avoid, line);
+        o.avoidSingleLines = false;
+        MarkdownSource any(text, o);
+        any.paginate(content);
+        off += singles(any, line);
+    }
+    QCOMPARE(on, 0);
+    QVERIFY(off > 0);
+}
+
+// Each item's choices in a .vnprint file, by id, what is unknown kept.
+void TestPrintFigures::itemChoicesRoundTrip()
+{
+    ItemChoices figure;
+    figure.id = QStringLiteral("figure-1-1a2b3c4d");
+    figure.number = false;
+    figure.caption = QStringLiteral("Elevation profile");
+    figure.width = FigureWidth::Percent;
+    figure.widthPercent = 25;
+    figure.where = FigurePlace::Bottom;
+    figure.around = TextAround::WrapLeft;
+    figure.align = ItemAlign::Right;
+    figure.colours = DiagramColours::Visual;
+    ItemChoices table;
+    table.id = QStringLiteral("table-1-99887766");
+    table.caption = QString(); // None, rather than from the document.
+    table.fit = TableFit::Split;
+    table.growIntoMargins = false;
+    table.marginLimit = 15;
+    table.smallestText = 6;
+    table.columnWidths = ColumnWidths::Equal;
+    table.repeatHeader = false;
+    PrintSettings s;
+    s.items = QJsonArray{QJsonObject{{QStringLiteral("id"), figure.id}, {QStringLiteral("fromLater"), 3}}};
+    s.setItemChoices(figure);
+    s.setItemChoices(table);
+    QCOMPARE(s.items.size(), 2);
+    QCOMPARE(s.items.at(0).toObject().value(QStringLiteral("fromLater")).toInt(), 3);
+    QCOMPARE(s.itemChoices(), QList<ItemChoices>({figure, table}));
+    const QString path = m_dir.filePath(QStringLiteral("notes.md.v0.vnprint"));
+    QVERIFY(writeSettingsFile(path, s));
+    const std::optional<PrintSettings> read = readSettingsFile(path);
+    QVERIFY(read);
+    QCOMPARE(read->itemChoices(), QList<ItemChoices>({figure, table}));
+    QCOMPARE(read->items, s.items);
+    // Only what is set is written; at the defaults again, the item goes
+    // (unless it holds what this version does not know).
+    QCOMPARE(ItemChoices{table.id}.toJson(), QJsonObject({{QStringLiteral("id"), table.id}}));
+    s.setItemChoices(ItemChoices{table.id});
+    QCOMPARE(s.items.size(), 1);
+    s.setItemChoices(ItemChoices{figure.id});
+    QCOMPARE(s.items.size(), 1);
+    QCOMPARE(s.itemChoices().first(), ItemChoices{figure.id});
+    // Values not understood keep their defaults.
+    const ItemChoices odd = ItemChoices::fromJson(QJsonObject{{QStringLiteral("id"), QStringLiteral("x")},
+                                                              {QStringLiteral("where"), QStringLiteral("sky")},
+                                                              {QStringLiteral("widthPercent"), 900}});
+    QCOMPARE(odd.where, FigurePlace::InText);
+    QCOMPARE(odd.widthPercent, 100);
+}
+
+// The window: its choices reach the layout; an item's choices too, kept in
+// the settings it saves.
+void TestPrintFigures::windowPassesChoices()
+{
+    PrintDocument document;
+    document.markdown = true;
+    document.text = QStringLiteral("![Wide](wide.png)\n\n") + table(3, 2);
+    document.figureScales.insert(RenderedBlock::figureId(QStringLiteral("![Wide](wide.png)")), {0.5});
+    PrintDialog dialog(document);
+    auto *paper = dialog.findChild<QComboBox *>(QStringLiteral("paper"));
+    paper->setCurrentIndex(paper->findData(int(QPageSize::Letter)));
+    QTRY_VERIFY(dialog.source().isComplete());
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog.source());
+    QVERIFY(markdown);
+    QCOMPARE(markdown->options().paper, letter().paperSize());
+    QCOMPARE(markdown->options().margins, letter().margin());
+    QVERIFY(markdown->options().wrapNarrow); // (On by default.)
+    QCOMPARE(markdown->options().figureScales, document.figureScales);
+    QCOMPARE(dialog.items().size(), 2);
+    ItemChoices c = dialog.itemChoices(dialog.items()[1].id);
+    QCOMPARE(c.id, dialog.items()[1].id);
+    c.caption = QStringLiteral("Results");
+    c.number = true;
+    dialog.setItemChoices(c);
+    QTRY_VERIFY(dialog.source().isComplete());
+    QCOMPARE(dialog.items()[1].number, 1);
+    QCOMPARE(dialog.items()[1].caption, QStringLiteral("Results"));
+    QCOMPARE(dialog.settings().itemChoices(), QList<ItemChoices>({c}));
+    QCOMPARE(dialog.itemChoices(c.id), c);
+}
+
+// The 2,000-block document with all of it on: the first page as quickly as
+// before.
+void TestPrintFigures::largeDocumentStaysFast()
+{
+    QString text;
+    for (int i = 0; i < 400; ++i) {
+        text += QStringLiteral("## Part %1\n\n").arg(i);
+        text += paragraph(i, 40) + QStringLiteral(" with $x_%1^2 + y$ inline.[^n%1]\n\n").arg(i);
+        text += QStringLiteral("- one %1\n- two\n- three\n\n").arg(i);
+        if (i % 2)
+            text += QStringLiteral("```cpp\nint f%1(int x) {\n    return x * %1;\n}\n```\n\n").arg(i);
+        else
+            text += table(3, 4) + u'\n';
+        text += i % 5 == 0 ? QStringLiteral("$$\n\\sum_{k=1}^{%1} k = \\frac{n(n+1)}{2}\n$$\n\n").arg(i)
+                           : paragraph(i + 1000, 25) + QStringLiteral("\n\n");
+        text += QStringLiteral("[^n%1]: Note %1.\n\n").arg(i);
+    }
+    MarkdownSource::Options o = options();
+    o.numberFigures = true;
+    o.mentionMoved = true;
+    o.wrapNarrow = true;
+    o.footnotesAtPageBottom = true;
+    QElapsedTimer timer;
+    timer.start();
+    MarkdownSource source(text, o);
+    source.beginPaginate(content);
+    source.paginateMore(40);
+    const qint64 first = timer.restart();
+    QVERIFY(source.pageCount() >= 1);
+    source.paginateMore(-1);
+    const qint64 all = timer.elapsed();
+    qInfo("2,000 blocks, %d pages: first pages %lld ms, all %lld ms", source.pageCount(), first, all);
+    QVERIFY2(first < 1000, qPrintable(QString::number(first)));
+    QVERIFY(source.items().size() == 200);
+    QCOMPARE(source.items().constLast().number, 200);
+}
+
+QTEST_MAIN(TestPrintFigures)
+#include "test_print_figures.moc"
+
+

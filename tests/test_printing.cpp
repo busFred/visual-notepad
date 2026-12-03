@@ -3021,8 +3021,10 @@ void TestPrinting::textSizesInTheWindow()
     QVERIFY(!others->isVisible());
     dialog->findChild<QToolButton *>(QStringLiteral("otherSizesButton"))->click();
     QVERIFY(others->isVisible());
-    // The figure choices are kept but do nothing yet.
-    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("numberFigures"))->isEnabled());
+    // The figure choices: mentions only of numbered figures.
+    QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("numberFigures"))->isEnabled());
+    QCOMPARE(dialog->findChild<QWidget *>(QStringLiteral("mentionMoved"))->isEnabled(),
+             dialog->settings().numberFigures);
     // Source text: no text sizes, nor the other tabs.
     auto *mode = dialog->findChild<QComboBox *>(QStringLiteral("markdownMode"));
     mode->setCurrentIndex(mode->findData(QStringLiteral("source")));

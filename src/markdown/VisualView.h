@@ -62,6 +62,9 @@ public:
 
     void setBaseDirectory(const QString &directory);
     void setHighlightActiveBlock(bool on);
+    // What the user made of figures here (RenderContext::figureScales), for
+    // printing them so.
+    const QHash<QString, QList<qreal>> &figureScales() const { return m_figureScales; }
     // Blocks currently shown as source (opened, and the view has the focus).
     int expandedBlockCount() const { return int(m_expandedBlocks.size()); }
     // Whether the blocks holding the carets are open as source (they show

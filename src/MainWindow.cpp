@@ -3123,6 +3123,9 @@ void MainWindow::print(DocumentTab *tab)
     // As the Visual view shows them (VisualView::remoteImagesAllowed).
     document.remoteImages = document.markdown && Settings::instance().text(key::remoteImages) != QLatin1String("never")
                             && tab->file()->markdownModel()->remoteConsent() == MarkdownModel::RemoteConsent::Allow;
+    // Pictures as the user sized them in the Visual view.
+    if (document.markdown && tab->visualView())
+        document.figureScales = tab->visualView()->figureScales();
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();

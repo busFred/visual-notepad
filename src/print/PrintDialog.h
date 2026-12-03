@@ -13,9 +13,12 @@
 #include "print/PrintSettings.h"
 
 #include <QDialog>
+#include <QHash>
+#include <QJsonArray>
 #include <QUrl>
 
 #include <memory>
+#include <optional>
 
 class QComboBox;
 class QLabel;
@@ -51,6 +54,8 @@ struct PrintDocument
     bool markdown = false;
     // The user agreed to the file's remote pictures (see MarkdownSource::Options).
     bool remoteImages = false;
+    // Pictures as the user sized them in the Visual view (VisualView::figureScales).
+    QHash<QString, QList<qreal>> figureScales;
 };
 
 class PrintDialog : public QDialog
@@ -130,6 +135,14 @@ public:
     void zoomBy(int steps);
     // For tests: the preview's page widget.
     QWidget *previewWidget() const;
+
+    // The Figures and Tables tab: the document's figures and tables as the
+    // pages show them (MarkdownSource::items(); their pages once laid out,
+    // after previewChanged), and the choices of one, which lay the pages out
+    // again (and are kept with the settings: PrintSettings::items).
+    QList<MarkdownSource::Item> items() const;
+    ItemChoices itemChoices(const QString &id) const;
+    void setItemChoices(const ItemChoices &choices);
 
 Q_SIGNALS:
     // The preview was redrawn for new choices (for tests).
@@ -234,6 +247,12 @@ private:
     // last choices used (empty); and its choices as the window showed them.
     QString m_startedFrom;
     PrintSettings m_started;
+    // The items' choices shown (PrintSettings::items).
+    QJsonArray m_items;
+    // While printing on the system window's paper: its page and the least
+    // margins its printer can print in, for the layout (markdownOptions).
+    std::optional<PageSetup> m_printing;
+    QMarginsF m_printerMargins;
     int m_startIndex = -1; // In m_startFrom, to go back to
     bool m_fillingStartFrom = false;
     bool m_applying = false;

@@ -29,6 +29,7 @@
 #include <QPrintEngine>
 #include <QPrinter>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSaveFile>
 #include <QScreen>
@@ -632,8 +633,8 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
         return options;
     const PrintSettings s = settings();
     options.columns = s.columns;
-    // (Addresses as footnotes are not made yet: after the text meanwhile.)
-    options.linkAddresses = s.linkAddresses != LinkAddresses::None;
+    options.linkAddresses = s.linkAddresses == LinkAddresses::After;
+    options.linkFootnotes = s.linkAddresses == LinkAddresses::Footnotes;
     options.sizes = s.sizes;
     options.codeLines = s.codeLines;
     options.codeLineNumbers = s.codeLineNumbers;
@@ -644,7 +645,52 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.breakAtRules = s.breakAtRules;
     options.frontMatter = s.frontMatter;
     options.taskBoxes = s.taskBoxes;
+    options.numberFigures = s.numberFigures;
+    options.captions = s.captions == Captions::Description;
+    options.mentionMoved = s.mentionMoved && s.numberFigures;
+    options.wrapNarrow = s.wrapNarrow;
+    options.items = s.itemChoices();
+    options.figureScales = m_document.figureScales;
+    const PageSetup page = m_printing ? *m_printing : m_setup;
+    options.paper = page.paperSize();
+    options.margins = page.margin();
+    options.printerMargins = m_printing ? m_printerMargins : QMarginsF();
+    options.sidewaysEquations = s.wideEquations == WideEquations::Sideways;
+    options.footnotesAtPageBottom = s.footnotes == FootnotePlace::PageBottom;
+    options.avoidSingleLines = s.avoidSingleLines;
     return options;
+}
+
+QList<MarkdownSource::Item> PrintDialog::items() const
+{
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get());
+    return markdown ? markdown->items() : QList<MarkdownSource::Item>();
+}
+
+ItemChoices PrintDialog::itemChoices(const QString &id) const
+{
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get());
+    if (markdown) {
+        const QList<MarkdownSource::Item> &all = markdown->items();
+        for (int i = 0; i < all.size(); ++i) {
+            if (all.at(i).id == id)
+                return markdown->choicesFor(i);
+        }
+    }
+    ItemChoices none;
+    none.id = id;
+    return none;
+}
+
+void PrintDialog::setItemChoices(const ItemChoices &choices)
+{
+    PrintSettings s;
+    s.items = m_items;
+    s.setItemChoices(choices);
+    if (s.items == m_items)
+        return;
+    m_items = s.items;
+    choicesChanged();
 }
 
 void PrintDialog::beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const
@@ -905,27 +951,6 @@ pref::Switch *namedSwitch(const QString &name)
     return box;
 }
 
-// An item not made yet: there, but not to be chosen.
-void addComingItem(QComboBox *combo, const QString &text, const QVariant &data)
-{
-    combo->addItem(text, data);
-    const int index = combo->count() - 1;
-    setItemEnabled(combo, index, false);
-    combo->setItemData(index, QObject::tr("Coming soon"), Qt::ToolTipRole);
-}
-
-// A choice kept but not made yet: greyed (a switch has no look of its own
-// for that, so it is faded).
-void disableForNow(QWidget *widget)
-{
-    widget->setEnabled(false);
-    if (dynamic_cast<pref::Switch *>(widget)) {
-        auto *fade = new QGraphicsOpacityEffect(widget);
-        fade->setOpacity(0.45);
-        widget->setGraphicsEffect(fade);
-    }
-}
-
 // A section that can be hidden: its heading and rows in a box of their own.
 QVBoxLayout *section(QVBoxLayout *page, const QString &name, const QString &title)
 {
@@ -1054,11 +1079,11 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_linkAddresses->setToolTip(tr("Where the address of each link is printed"));
         m_linkAddresses->addItem(tr("Not shown"), linkAddressesId(LinkAddresses::None));
         m_linkAddresses->addItem(tr("After the link text"), linkAddressesId(LinkAddresses::After));
-        addComingItem(m_linkAddresses, tr("As footnotes"), linkAddressesId(LinkAddresses::Footnotes));
+        m_linkAddresses->addItem(tr("As footnotes"), linkAddressesId(LinkAddresses::Footnotes));
         rows->addWidget(pref::row(tr("Link addresses"), m_linkAddresses));
         markdown->addWidget(m_renderedRows);
 
-        // Figures and tables: kept now, printed by the coming per-figure layout.
+        // Figures and tables (each one's own choices: the Figures and Tables tab).
         QVBoxLayout *figures = section(page, QStringLiteral("figuresSection"), tr("Figures and tables"));
         m_figuresSection = figures->parentWidget();
         m_numberFigures = toggle(QStringLiteral("numberFigures"));
@@ -1066,19 +1091,17 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_captions = combo(QStringLiteral("captions"));
         m_captions->addItem(tr("From each picture's description"), QStringLiteral("description"));
         m_captions->addItem(tr("None"), QStringLiteral("none"));
-        // As wide as the other lists (the long item shows whole when open).
-        m_captions->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        m_captions->setMinimumContentsLength(12);
+        // Wide enough for its longest choice.
+        m_captions->setSizeAdjustPolicy(QComboBox::AdjustToContents);
         figures->addWidget(pref::row(tr("Captions"), m_captions));
         m_mentionMoved = toggle(QStringLiteral("mentionMoved"));
         figures->addWidget(pref::row(tr("Where a figure moved, mention it"), m_mentionMoved));
         m_wrapNarrow = toggle(QStringLiteral("wrapNarrow"));
         figures->addWidget(pref::row(tr("Wrap text around narrow pictures"), m_wrapNarrow));
-        for (QWidget *w : std::initializer_list<QWidget *>{m_numberFigures, m_captions, m_mentionMoved, m_wrapNarrow})
-            disableForNow(w);
-        auto *later = note(tr("Coming soon: these are kept with the settings and take effect in a coming version."));
-        later->setObjectName(QStringLiteral("figuresNote"));
-        figures->addWidget(later);
+        m_mentionMoved->setToolTip(tr("“(Figure 2)” after the paragraph before a numbered figure or table that is "
+                                      "printed elsewhere"));
+        // (Only numbered figures can be mentioned.)
+        connect(m_numberFigures, &pref::Switch::toggled, m_mentionMoved, &QWidget::setEnabled);
 
         // Text size.
         QVBoxLayout *sizes = section(page, QStringLiteral("sizesSection"), tr("Text size"));
@@ -1215,7 +1238,7 @@ void PrintDialog::buildCodeOptions(QVBoxLayout *page)
     page->addWidget(note(tr("(1), (2), … at the right of each one.")));
     m_wideEquations = combo(QStringLiteral("wideEquations"));
     m_wideEquations->addItem(tr("Shrink to fit"), QStringLiteral("shrink"));
-    addComingItem(m_wideEquations, tr("Own sideways page"), QStringLiteral("sideways"));
+    m_wideEquations->addItem(tr("Own sideways page"), QStringLiteral("sideways"));
     page->addWidget(pref::row(tr("Too wide for the line"), m_wideEquations));
 
     heading(tr("Page breaks"));
@@ -1226,13 +1249,13 @@ void PrintDialog::buildCodeOptions(QVBoxLayout *page)
     m_breakAtRules->setToolTip(tr("A line of --- starts a new page instead of being printed"));
     page->addWidget(pref::row(tr("New page at each --- line"), m_breakAtRules));
     m_avoidSingleLines = toggle(QStringLiteral("avoidSingleLines"));
-    disableForNow(m_avoidSingleLines);
     page->addWidget(pref::row(tr("Avoid single lines at a page edge"), m_avoidSingleLines));
-    page->addWidget(note(tr("Coming soon. A heading always stays with what follows it.")));
+    page->addWidget(note(tr("No paragraph leaves one line alone at the foot or top of a page. A heading always "
+                            "stays with what follows it.")));
 
     heading(tr("Footnotes"));
     m_footnotes = combo(QStringLiteral("footnotes"));
-    addComingItem(m_footnotes, tr("Bottom of their page"), QStringLiteral("pageBottom"));
+    m_footnotes->addItem(tr("Bottom of their page"), QStringLiteral("pageBottom"));
     m_footnotes->addItem(tr("End of the document"), QStringLiteral("end"));
     page->addWidget(pref::row(tr("Place"), m_footnotes));
 
@@ -1266,7 +1289,7 @@ PrintSettings PrintDialog::settings() const
     s.lineNumbers = m_lineNumbers->isChecked();
     s.wrap = m_wrap->isChecked();
     s.fontSize = m_fontSize->currentData().toInt();
-    s.items = m_started.items;
+    s.items = m_items;
     if (!m_markdownMode)
         return s;
     s.sourceText = m_markdownMode->currentData().toString() == QLatin1String("source");
@@ -1311,6 +1334,7 @@ PrintSettings PrintDialog::settings() const
 
 void PrintDialog::applySettings(const PrintSettings &s)
 {
+    m_items = s.items;
     {
         // One refresh for all of it, after.
         const QScopedValueRollback<bool> applying(m_applying, true);
@@ -1357,6 +1381,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
             selectData(m_columns, qBound(1, s.columns, 2));
             selectData(m_linkAddresses, linkAddressesId(s.linkAddresses));
             m_numberFigures->setChecked(s.numberFigures);
+            m_mentionMoved->setEnabled(s.numberFigures);
             selectData(m_captions, s.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"));
             m_mentionMoved->setChecked(s.mentionMoved);
             m_wrapNarrow->setChecked(s.wrapNarrow);
@@ -1703,7 +1728,7 @@ void PrintDialog::updatePreview(bool redraw)
     else
         m_pageLabel->setText(tr("Page %1 of %2 · %3 to print")
                                  .arg(QString::number(m_previewPage + 1), count, QString::number(m_pages.size())));
-    m_preview->setPaper(m_setup.paperSize());
+    m_preview->setPaper(pagePaper(m_setup, source(), m_previewPage));
     if (redraw) {
         m_preview->invalidate();
         Q_EMIT previewChanged();
@@ -1845,6 +1870,19 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
     if (layout.pageSize().isValid())
         setup.paper = layout.pageSize();
     setup.orientation = layout.orientation();
+    // Laid out for this paper, and for what this printer can print (tables
+    // grow into the margins no nearer the edge).
+    m_printing = setup;
+    m_printerMargins = layout.minimumMargins();
+    if (layout.units() != QPageLayout::Point) {
+        QPageLayout points = layout;
+        points.setUnits(QPageLayout::Point);
+        m_printerMargins = points.minimumMargins();
+    }
+    const auto unset = qScopeGuard([this] {
+        m_printing.reset();
+        m_printerMargins = {};
+    });
 
     // The selection's pages: chosen there (Linux, Windows: All there is the
     // whole document), or on macOS chosen here, where the system window
