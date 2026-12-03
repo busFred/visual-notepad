@@ -2093,10 +2093,13 @@ void MarkdownSource::setPageBudget(int pages)
 }
 
 // A backstop (should a layout go on making pages, moving on by a little
-// each time): each page of text places some of a row or of a footnote, at
-// least a line of it, or pictures that moved on, so that the pages are never
-// more than four for each row and note up to where the text is, and four
-// for each column's height of them.
+// each time): each page of text places some of a row, at least a line of
+// it, or pictures that moved on, or goes on with a footnote carried over,
+// by at least half the column less the rule over it (md::ReadFlow; a unit
+// if the rule takes that half). So the pages are never more than four for
+// each row and note up to where the text is, four for each column's height
+// of them, and four for each such least part of the notes: real progress
+// always fits it, however short the column.
 int MarkdownSource::pageBudget()
 {
     if (pageBudgetCount >= 0)
@@ -2109,7 +2112,9 @@ int MarkdownSource::pageBudget()
     for (const Note &note : m_notes)
         notes += note.height;
     const qint64 units = m_budgetUnits + notes;
-    const qint64 pages = 4 * (qint64(m_budgetRow) + qint64(m_notes.size())) + 4 * units / qMax(1, m_columnHeight) + 64;
+    const qint64 carried = qMax(1, m_columnHeight / 2 - noteRule());
+    const qint64 pages = 4 * (qint64(m_budgetRow) + qint64(m_notes.size())) + 4 * units / qMax(1, m_columnHeight)
+                         + 4 * notes / carried + 64;
     return int(qMin<qint64>(pages, std::numeric_limits<int>::max()));
 }
 
@@ -2412,6 +2417,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     m_flowPages = 0;
     m_budgetRow = 0;
     m_budgetUnits = 0;
+    m_cutShort = false;
     m_complete = false;
 }
 
@@ -2518,8 +2524,12 @@ bool MarkdownSource::paginateMore(int milliseconds)
             m_stalled.push_back(m_next);
         }
         m_next = screen.end;
-        if (++m_flowPages >= pageBudget())
+        if (++m_flowPages >= pageBudget()) {
+            // (Never so for real text: see pageBudget. Said, not hidden.)
+            m_cutShort = true;
+            qWarning("Print layout stopped after %d pages, before the end of the text", m_flowPages);
             break;
+        }
         if (milliseconds >= 0 && timer.elapsed() >= milliseconds)
             return false;
     }
@@ -3163,6 +3173,9 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
         placed.footnote = true;
         placed.firstLine = placed.lastLine = note.row >= 0 ? m_rows[size_t(note.row)].firstLine : -1;
         placed.whole = s.yFrom == 0 && s.yTo >= note.height;
+        placed.note = s.row;
+        placed.noteFrom = s.yFrom / m_scale;
+        placed.noteEnds = s.yTo >= note.height;
         placed.top = noteY / m_scale;
         placed.height = (s.yTo - s.yFrom) / m_scale;
         placed.width = m_columnWidth;
@@ -3221,6 +3234,9 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
             const Note &note = m_notes[size_t(s.row)];
             placed.firstLine = placed.lastLine = note.row >= 0 ? m_rows[size_t(note.row)].firstLine : -1;
             placed.whole = s.yFrom == 0 && s.yTo >= note.height;
+            placed.note = s.row;
+            placed.noteFrom = s.yFrom / m_scale;
+            placed.noteEnds = s.yTo >= note.height;
             placed.top = y / m_scale;
             placed.height = (s.yTo - s.yFrom) / m_scale;
             placed.width = m_columnWidth;

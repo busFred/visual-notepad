@@ -304,6 +304,12 @@ public:
         qreal width = 0;
         bool bottom = false;   // At the foot of the column (Place::Bottom)
         bool footnote = false; // A footnote at the foot (firstLine: its definition's)
+        // A footnote: its number (from 0, in the order of first references),
+        // where this part of it starts in it (in points), and whether it
+        // reaches its end.
+        int note = -1;
+        qreal noteFrom = 0;
+        bool noteEnds = false;
         bool beside = false;   // Text beside a figure (the figure is the Placed before)
         qreal scale = 1;       // Drawn this much smaller (or larger) than rendered
         int item = -1;         // Its index in items()
@@ -339,6 +345,9 @@ public:
     // For tests: the most pages of text the layout makes before it stops,
     // complete (-1: as many as the document can fill; see paginateMore).
     static void setPageBudget(int pages);
+    // The layout stopped at that budget, before the end of the text (the
+    // pages after it are missing). Never so but for a fault in the layout.
+    bool isCutShort() const { return m_cutShort; }
     // For tests: rendered blocks held now (captions, notes and text beside
     // figures too), and blocks made again since they were let go.
     int blocksKept() const;
@@ -485,6 +494,7 @@ private:
     int m_budgetRow = 0;
     qint64 m_budgetUnits = 0;
     int pageBudget();
+    bool m_cutShort = false;
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;

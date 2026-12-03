@@ -109,6 +109,43 @@ QString table(int columns, int rows, const QString &cell = QStringLiteral("value
     return text;
 }
 
+// Every footnote is on the pages once, in order: notes 0 to count - 1, the
+// parts of each page after page (and column after column), each going on
+// where the one before ended, the last ending it. Empty, or what is wrong.
+QString notesOnce(const MarkdownSource &source, int count)
+{
+    struct State
+    {
+        qreal end = 0;
+        bool started = false, ended = false;
+    };
+    std::vector<State> notes(size_t(qMax(0, count)));
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (!p.footnote)
+                continue;
+            if (p.note < 0 || p.note >= count)
+                return QStringLiteral("page %1: note %2 of %3").arg(page).arg(p.note).arg(count);
+            State &n = notes[size_t(p.note)];
+            if (n.ended)
+                return QStringLiteral("page %1: note %2 again, after its end").arg(page).arg(p.note);
+            if (qAbs(p.noteFrom - n.end) > 1e-6)
+                return QStringLiteral("page %1: note %2 from %3, not %4").arg(page).arg(p.note).arg(p.noteFrom).arg(n.end);
+            if (p.height <= 0)
+                return QStringLiteral("page %1: an empty part of note %2").arg(page).arg(p.note);
+            n.end = p.noteFrom + p.height;
+            n.started = true;
+            n.ended = p.noteEnds;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        if (!notes[size_t(i)].ended)
+            return QStringLiteral("note %1 %2").arg(i).arg(notes[size_t(i)].started ? QStringLiteral("cut short at %1").arg(notes[size_t(i)].end)
+                                                                                     : QStringLiteral("missing"));
+    }
+    return {};
+}
+
 QList<MarkdownSource::Placed> placedOf(const MarkdownSource &source, int page, md::RowKind kind)
 {
     QList<MarkdownSource::Placed> result;
@@ -283,6 +320,7 @@ private Q_SLOTS:
     void longNoteOnSidewaysTableCarriesOver();
     void noteOnTinySidewaysPageEnds();
     void layoutHasPageBudget();
+    void longNoteOnShortPagesEnds();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
     void downloadedPicturesHeldAreBounded();
@@ -1721,6 +1759,26 @@ void TestPrintFigures::layoutHasPageBudget()
     QVERIFY(stopped.paginateMore(-1));
     QVERIFY(stopped.isComplete());
     QCOMPARE(stopped.pageCount(), 5);
+    QVERIFY(stopped.isCutShort());
+    QVERIFY(!source.isCutShort());
+}
+
+// A long footnote on pages so short that the rule over it takes half the
+// room: it goes on a little on each page, to its end (the page budget
+// stopped it a fifth of the way, as if the layout were complete).
+void TestPrintFigures::longNoteOnShortPagesEnds()
+{
+    const QString text = QStringLiteral("Start[^t].\n\nAfter.\n\n[^t]: ")
+                         + QStringLiteral("This is a long ordinary footnote. ").repeated(40) + u'\n';
+    MarkdownSource::Options o = options();
+    o.footnotesAtPageBottom = true;
+    MarkdownSource source(text, o);
+    source.paginate(QSizeF(150, 24));
+    QVERIFY(source.isComplete());
+    QVERIFY(!source.isCutShort());
+    const QString wrong = notesOnce(source, 1);
+    QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
+    QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
 }
 
 // Pictures in footnotes at the foot of the page, and in text beside a
