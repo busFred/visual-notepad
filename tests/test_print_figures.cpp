@@ -338,6 +338,7 @@ private Q_SLOTS:
     void layoutHasPageBudget();
     void longNoteOnShortPagesEnds();
     void movedFigureNoteAfterCarriedNoteOnce();
+    void movedFigureNoteOnItsPage();
     void notesOnceChecksOrder();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
@@ -1853,6 +1854,66 @@ void TestPrintFigures::movedFigureNoteAfterCarriedNoteOnce()
         const QString wrong = notesOnce(source, 3);
         QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("%1 high: %2").arg(height).arg(wrong)));
     }
+}
+
+// A linked picture placed at the bottom after a long footnote that goes on
+// over the pages after it: its link note is printed once, on the picture's
+// page (the notes waiting after the long one took it in and printed it on a
+// page before the picture, which then left it out).
+void TestPrintFigures::movedFigureNoteOnItsPage()
+{
+    const Watchdog watchdog(120, "Moved pictures' notes over many page heights");
+    QStringList failures;
+    int cases = 0;
+    MarkdownSource::Options o = options();
+    o.footnotesAtPageBottom = true;
+    o.linkFootnotes = true;
+    o.captions = false;
+    o.baseDirectory = m_dir.path();
+    for (const int pictureHeight : {20, 40, 55, 70, 85, 100, 120}) {
+        const QString name = QStringLiteral("moved%1.png").arg(pictureHeight);
+        makePicture(m_dir.path(), name, 20, pictureHeight);
+        for (const int repeat : {8, 30}) {
+            const QString text = QStringLiteral("Start[^long].\n\n[![Photo](%1)](https://example.com/p)\n\nAfter[^short].\n\n[^long]: ").arg(name)
+                                 + QStringLiteral("This is a long ordinary footnote. ").repeated(repeat)
+                                 + QStringLiteral("\n\n[^short]: A short note.\n");
+            for (int height = 100; height <= 200; height += 5) {
+                ++cases;
+                const QString where = QStringLiteral("picture %1 px, note x%2, %3 pt high: ").arg(pictureHeight).arg(repeat).arg(height);
+                const QSizeF size(180, height);
+                o.items.clear();
+                MarkdownSource source(text, o);
+                source.paginate(size);
+                QCOMPARE(source.items().size(), 1);
+                ItemChoices c = choice(source, 0);
+                c.where = FigurePlace::Bottom;
+                o.items = {c};
+                source.setOptions(o);
+                source.paginate(size);
+                QVERIFY2(source.isComplete(), qPrintable(where));
+                const int figurePage = source.items()[0].page;
+                QVERIFY2(figurePage >= 0, qPrintable(where));
+                // (A moved picture's note comes after those of the text
+                // that follows it: not in note order.)
+                if (const QString wrong = notesOnce(source, 3, false); !wrong.isEmpty())
+                    failures.append(where + wrong);
+                QList<int> linkPages;
+                for (int page = 0; page < source.pageCount(); ++page) {
+                    for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+                        if (p.footnote && p.firstLine == -1)
+                            linkPages.append(page);
+                    }
+                }
+                if (linkPages != QList<int>{figurePage}) {
+                    QStringList l;
+                    for (const int n : std::as_const(linkPages))
+                        l.append(QString::number(n));
+                    failures.append(where + QStringLiteral("picture on page %1, its note on %2").arg(figurePage).arg(l.join(u',')));
+                }
+            }
+        }
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(QStringLiteral("%1 of %2 wrong:\n").arg(failures.size()).arg(cases) + failures.join(u'\n')));
 }
 
 // The check above on listings made up for it: two whole notes printed in

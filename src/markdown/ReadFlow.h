@@ -346,10 +346,11 @@ private:
     // *pageBreak: the column ended at a forced break (RowSource::breaksPageBefore);
     // `onScreen`: something is on the screen in the columns before.
     Position fillColumn(Position position, Column &column, int &pending, bool onScreen, bool *pageBreak) const;
-    // Footnotes: the carried part of one at the top of a column's foot, and
+    // Footnotes: the carried part of one at the top of a column's foot (but
+    // those of the pictures waiting from `pending`, -1 if none), and
     // whether a part of a row fits `room` with the notes it first refers to
     // (placing them if `place`; the last may be cut, the rest of it carried).
-    void placeCarriedNote(Position &position, Column &column, const Screen &screen) const;
+    void placeCarriedNote(Position &position, Column &column, const Screen &screen, int pending) const;
     bool fitNotes(int row, int yFrom, int yTo, int part, int room, Column &column, Position &notes, bool place) const;
     // `notes`: the footnotes' state, which a moved picture's notes (placed
     // with it, whole) move on.

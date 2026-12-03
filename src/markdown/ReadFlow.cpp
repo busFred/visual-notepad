@@ -360,7 +360,7 @@ Screen ReadFlow::fill(Position start) const
     for (int c = 0; c < int(screen.columns.size()); ++c) {
         Column &column = screen.columns[c];
         const bool last = c + 1 == int(screen.columns.size());
-        placeCarriedNote(position, column, screen);
+        placeCarriedNote(position, column, screen, pending);
         if (pending >= 0) {
             const size_t placed = column.segments.size() + column.bottom.size();
             pending = placePictures(pending, column, c == 0, last, position, screen);
@@ -563,9 +563,20 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
 // The footnotes carried over from the column before, at the top of this
 // one's foot: the rest of one, then those waiting after it, in order, as
 // much of them as half the column holds (at least a line); the rest carried
-// again. Those placed already (with a picture that moved) are passed over.
-void ReadFlow::placeCarriedNote(Position &position, Column &column, const Screen &screen) const
+// again. Those placed already (with a picture that moved) are passed over,
+// and so are those of the pictures that moved on and wait from `pending`:
+// they are placed with them, on their page, not before them (and the
+// pictures then left them out, placed).
+void ReadFlow::placeCarriedNote(Position &position, Column &column, const Screen &screen, int pending) const
 {
+    QList<int> waiting;
+    if (pending >= 0) {
+        const int last = pictureGroup(pending).second;
+        for (int r = pending; r <= last; ++r) {
+            if (m_source->kind(r) == RowKind::Picture)
+                waiting += pictureNotes(r, nullptr);
+        }
+    }
     const auto next = [&position] {
         position.note += 1;
         if (position.note < position.noteEnd) {
@@ -576,7 +587,7 @@ void ReadFlow::placeCarriedNote(Position &position, Column &column, const Screen
         }
     };
     const auto passPlaced = [&] {
-        while (position.noteY == 0 && notePlaced(position.note, screen))
+        while (position.noteY == 0 && (notePlaced(position.note, screen) || waiting.contains(position.note)))
             next();
     };
     passPlaced();
