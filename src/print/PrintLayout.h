@@ -50,7 +50,8 @@ struct PageSetup
     // The paper as it lies (landscape is wider), in points.
     QSizeF paperSize() const;
     // Normal: 1 in all round; Narrow: 0.5 in; Wide: 1 in top and bottom, 2 in
-    // left and right. The same whatever the orientation.
+    // left and right. The same whatever the orientation. Narrowed on paper
+    // too small for them: together at most 3/4 of it across and down.
     QMarginsF margin() const;
     // Where the document goes: the paper less the margins. The header and
     // footer sit in the top and bottom margins.

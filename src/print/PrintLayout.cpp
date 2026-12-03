@@ -153,12 +153,29 @@ QSizeF PageSetup::paperSize() const
 
 QMarginsF PageSetup::margin() const
 {
+    QMarginsF chosen(72, 72, 72, 72);
     switch (margins) {
-    case Margins::Narrow: return {36, 36, 36, 36};
-    case Margins::Wide: return {144, 72, 144, 72};
+    case Margins::Narrow: chosen = {36, 36, 36, 36}; break;
+    case Margins::Wide: chosen = {144, 72, 144, 72}; break;
     case Margins::Normal: break;
     }
-    return {72, 72, 72, 72};
+    // On paper too small for them (A7 and smaller with wide margins; a
+    // settings file or a printer may name any paper), the margins across
+    // and down take at most 3/4 of it, in the same proportion: the text
+    // keeps a quarter of the paper, never nothing or less.
+    const QSizeF paper = paperSize();
+    constexpr qreal most = 0.75;
+    if (const qreal across = chosen.left() + chosen.right(); across > paper.width() * most) {
+        const qreal scale = paper.width() * most / across;
+        chosen.setLeft(chosen.left() * scale);
+        chosen.setRight(chosen.right() * scale);
+    }
+    if (const qreal down = chosen.top() + chosen.bottom(); down > paper.height() * most) {
+        const qreal scale = paper.height() * most / down;
+        chosen.setTop(chosen.top() * scale);
+        chosen.setBottom(chosen.bottom() * scale);
+    }
+    return chosen;
 }
 
 QRectF PageSetup::contentRect() const

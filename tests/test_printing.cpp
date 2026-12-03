@@ -434,6 +434,7 @@ private Q_SLOTS:
     void cleanup();
 
     void pageCountAndLines();
+    void marginsNeverExceedThePaper();
     void longLinesWrap();
     void veryLongLinesWrap();
     void wordsWrapAtSpaces();
@@ -577,6 +578,64 @@ PrintDialog *TestPrinting::openDialog(const PrintDocument &document)
     auto *paper = dialog->findChild<QComboBox *>(QStringLiteral("paper"));
     paper->setCurrentIndex(paper->findData(int(QPageSize::Letter)));
     return dialog;
+}
+
+// Margins larger than the paper (a settings file naming tiny paper with
+// wide margins, or a printer's tiny paper) are narrowed: the text keeps
+// room on the page, and prints.
+void TestPrinting::marginsNeverExceedThePaper()
+{
+    const auto setupOf = [](QPageSize::PageSizeId id, Margins margins, QPageLayout::Orientation orientation) {
+        PageSetup setup;
+        setup.paper = QPageSize(id);
+        setup.margins = margins;
+        setup.orientation = orientation;
+        return setup;
+    };
+    const QList<Margins> allMargins = {Margins::Narrow, Margins::Normal, Margins::Wide};
+    const QList<QPageLayout::Orientation> orientations = {QPageLayout::Portrait, QPageLayout::Landscape};
+    // Usual papers: the margins as chosen.
+    for (const QPageSize::PageSizeId id : {QPageSize::A4, QPageSize::Letter, QPageSize::Legal, QPageSize::A5}) {
+        for (const QPageLayout::Orientation orientation : orientations) {
+            QCOMPARE(setupOf(id, Margins::Narrow, orientation).margin(), QMarginsF(36, 36, 36, 36));
+            QCOMPARE(setupOf(id, Margins::Normal, orientation).margin(), QMarginsF(72, 72, 72, 72));
+            QCOMPARE(setupOf(id, Margins::Wide, orientation).margin(), QMarginsF(144, 72, 144, 72));
+        }
+    }
+    // Any paper: room for the text, inside the paper.
+    for (int id = 0; id <= int(QPageSize::LastPageSize); ++id) {
+        if (QPageSize::PageSizeId(id) == QPageSize::Custom)
+            continue;
+        for (const Margins margins : allMargins) {
+            for (const QPageLayout::Orientation orientation : orientations) {
+                const PageSetup setup = setupOf(QPageSize::PageSizeId(id), margins, orientation);
+                const QRectF content = setup.contentRect();
+                const QString what = QPageSize::key(QPageSize::PageSizeId(id)) + u' ' + marginsId(margins);
+                QVERIFY2(content.width() > 0 && content.height() > 0, qPrintable(what));
+                QVERIFY2(QRectF(QPointF(0, 0), setup.paperSize()).contains(content), qPrintable(what));
+            }
+        }
+    }
+    // A10 with wide margins, from a settings file: the text prints.
+    PrintDocument document;
+    document.text = QStringLiteral("Hi\nthere\n");
+    document.info.name = QStringLiteral("tiny.txt");
+    PrintDialog *dialog = openDialog(document);
+    PrintSettings tiny = dialog->settings();
+    tiny.paper = QStringLiteral("A10");
+    tiny.margins = QStringLiteral("wide");
+    dialog->applySettings(tiny);
+    QCOMPARE(dialog->pageSetup().paper.id(), QPageSize::A10);
+    QCOMPARE(dialog->pageSetup().margins, Margins::Wide);
+    QTRY_VERIFY(dialog->source().isComplete());
+    QVERIFY(dialog->source().pageCount() > 0);
+    const PageSetup setup = dialog->pageSetup();
+    const QImage page = renderPage(setup, document.info, dialog->source(), 0, 400);
+    const qreal scale = 400 / setup.paperSize().width();
+    const QRectF content = setup.contentRect();
+    QVERIFY(hasInk(page, QRect(int(content.left() * scale), int(content.top() * scale),
+                               qMax(1, int(content.width() * scale)), qMax(1, int(content.height() * scale)))));
+    delete dialog;
 }
 
 void TestPrinting::pageCountAndLines()
