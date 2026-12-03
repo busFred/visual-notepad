@@ -208,6 +208,7 @@ private Q_SLOTS:
     void sidewaysEquation();
     void footnotesAtPageFoot();
     void footnoteCarriesOver();
+    void footnotesOfTablesOnOwnPages();
     void linkAddressesAsFootnotes();
     void singleLinesAtPageEdges();
     void itemChoicesRoundTrip();
@@ -1041,6 +1042,53 @@ void TestPrintFigures::footnotesAtPageFoot()
 
 // A footnote too long for the room left under the line that refers to it:
 // its first lines there, the rest at the foot of the next page.
+// A table on a page of its own (sideways, or its columns split over pages)
+// that first refers to a footnote: the note at the foot of that page (only
+// the reference to it printed).
+void TestPrintFigures::footnotesOfTablesOnOwnPages()
+{
+    const QString text = QStringLiteral("Before.[^a]\n\n") + table(9, 30, QStringLiteral("a long value"), QStringLiteral("Run[^t]"))
+                         + QStringLiteral("\nAfter.\n\n[^a]: The note before.\n\n[^t]: The table's own note.\n");
+    for (const TableFit fit : {TableFit::Sideways, TableFit::Split}) {
+        MarkdownSource::Options o = options();
+        o.footnotesAtPageBottom = true;
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        ItemChoices c = choice(source, 0);
+        c.fit = fit;
+        relayout(source, o, {c});
+        const MarkdownSource::Item item = source.items()[0];
+        QVERIFY(item.page > 0);
+        QCOMPARE(source.isSideways(item.page), fit == TableFit::Sideways);
+        const qreal foot = fit == TableFit::Sideways ? source.sidewaysSize().height() : content.height();
+        QList<std::pair<int, MarkdownSource::Placed>> notes;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+                if (p.footnote)
+                    notes.append({page, p});
+            }
+        }
+        QCOMPARE(notes.size(), 2);
+        QCOMPARE(notes[1].second.firstLine, lineOf(text, QStringLiteral("[^t]:")));
+        QCOMPARE(notes[1].first, item.page);
+        const MarkdownSource::Placed note = notes[1].second;
+        QVERIFY(note.whole);
+        QVERIFY(note.top + note.height > foot - 2); // At the foot,
+        // under the table's part on that page.
+        for (const MarkdownSource::Placed &p : source.pageContents(item.page)) {
+            if (!p.footnote)
+                QVERIFY(p.top + p.height <= note.top);
+        }
+        // Printed there.
+        const bool sideways = fit == TableFit::Sideways;
+        const QImage page = renderPage(letter(), DocumentInfo(), source, item.page, sideways ? 792 : 612);
+        const qreal left = sideways ? source.sidewaysMargins(item.page)->left() : 72;
+        QVERIFY(hasInk(page, QRectF(left + note.left, 72 + note.top, 200, note.height).toRect()));
+        saveScreenshot(source, item.page, fit == TableFit::Sideways ? QStringLiteral("table-note-sideways")
+                                                                    : QStringLiteral("table-note-split"));
+    }
+}
+
 void TestPrintFigures::footnoteCarriesOver()
 {
     const QString text = paragraphs(8, 70) + QStringLiteral("Here.[^long]\n\n") + paragraphs(8, 70, 20)
