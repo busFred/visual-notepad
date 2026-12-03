@@ -439,6 +439,7 @@ private Q_SLOTS:
     void inverseMapping();
     void picturesInTextMapToTheirSource();
     void hiddenMarkupIsNotTakenForAPicture();
+    void tagAttributesAreNotTakenForText();
     void unclosedMarkupDoesNotSlowTheMapping();
     void longBackslashRunsDoNotSlowTheMapping();
     void pointingPastInlineMath_data();
@@ -1586,6 +1587,58 @@ void TestVisualView::hiddenMarkupIsNotTakenForAPicture()
     QCOMPARE(renderedOffsetFor(typed, typed, int(typed.size())), int(typed.size()));
 }
 
+// Raw HTML tags and comments never show: nothing in them (a $...$ or a
+// letter in a quoted attribute) is taken for the text or picture rendered
+// after them. A caret after the formula in `<span title="$draft$">$x$`
+// went inside the opening tag.
+void TestVisualView::tagAttributesAreNotTakenForText()
+{
+    const QChar object = QChar::ObjectReplacementCharacter;
+    struct Case
+    {
+        QString source;
+        QString rendered;
+        QString shown; // The source of the rendered character checked (its last occurrence).
+    };
+    const Case cases[] = {
+        {QStringLiteral("Click <span title=\"$draft$\">$x$</span> end"), QStringLiteral("Click ") + object + QStringLiteral(" end"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("A <span title='$d$'>$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"), QStringLiteral("$x$")},
+        {QStringLiteral("A <span title=\"\\(y\\) $d$\">$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("A <span title=\"`$d$`\">$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$x$")},
+        // A > in a quoted value does not end the tag.
+        {QStringLiteral("A <span title=\"a>$d$\" data-x='>$e$'>$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("A <span title=\"![i](p.png)\">$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("A <span\ntitle=\"$d$\"\n>$x$</span> b"), QStringLiteral("A ") + object + QStringLiteral(" b"),
+         QStringLiteral("$x$")},
+        {QStringLiteral("A <!-- $d$ --> $x$ b"), QStringLiteral("A  ") + object + QStringLiteral(" b"), QStringLiteral("$x$")},
+        // Plain text too: the x shown is not the one in the attribute, nor
+        // the tag's name the b of "bold".
+        {QStringLiteral("A <span title=\"x\">x</span> b"), QStringLiteral("A x b"), QStringLiteral("x")},
+        {QStringLiteral("A <b>bold</b> c"), QStringLiteral("A bold c"), QStringLiteral("bold")},
+        // What is not a tag still shows: an escaped one, an autolink, a <.
+        {QStringLiteral("\\<b title=\"$d$\"> c"), QStringLiteral("<b title=\"") + object + QStringLiteral("\"> c"), QStringLiteral("$d$")},
+        {QStringLiteral("<http://a.b/$d$> $x$ c"), QStringLiteral("http://a.b/$d$ ") + object + QStringLiteral(" c"), QStringLiteral("$x$")},
+        {QStringLiteral("a < b $x$ c"), QStringLiteral("a < b ") + object + QStringLiteral(" c"), QStringLiteral("$x$")},
+    };
+    for (const Case &c : cases) {
+        const int at = int(c.source.lastIndexOf(c.shown));
+        QVERIFY2(at >= 0, qPrintable(c.source));
+        const bool picture = c.rendered.contains(object);
+        const int k = picture ? int(c.rendered.indexOf(object)) : int(c.rendered.lastIndexOf(c.shown.right(1)));
+        const int after = int(at + c.shown.size());
+        QCOMPARE(caretSourceOffset(c.rendered, c.source, k + 1), after);
+        QCOMPARE(sourceOffsetFor(c.rendered.left(k + 1), c.source), after);
+        QCOMPARE(renderedOffsetFor(c.rendered, c.source, after), k + 1);
+        for (int i = 0; i <= c.rendered.size(); ++i)
+            QCOMPARE(renderedOffsetFor(c.rendered, c.source, sourceOffsetFor(c.rendered.left(i), c.source)), i);
+    }
+}
+
 // Hidden text full of openers that never close (each one a scan to the end
 // of the paragraph) keeps the mapping fast: the scans share a budget.
 void TestVisualView::unclosedMarkupDoesNotSlowTheMapping()
@@ -1601,6 +1654,17 @@ void TestVisualView::unclosedMarkupDoesNotSlowTheMapping()
     for (int k = 0; k <= rendered.size(); ++k)
         caretSourceOffset(rendered, source, k);
     QVERIFY2(timer.elapsed() < 200, qPrintable(QString::number(timer.elapsed())));
+    // Tags that never close (each one read to the end of the paragraph to
+    // be skipped) share the budget too: 4000 of them, each scanned to the
+    // end, would be a hundred million steps a walk.
+    QString tags;
+    for (int i = 0; i < 4000; ++i)
+        tags += QStringLiteral("<a x=\"");
+    const QString tagSource = QStringLiteral("a ") + tags + QStringLiteral(" $x$ end");
+    ThreadCpuTimer tagTimer;
+    for (int k = 0; k <= rendered.size(); ++k)
+        caretSourceOffset(rendered, tagSource, k);
+    QVERIFY2(tagTimer.elapsed() < 1000, qPrintable(QString::number(tagTimer.elapsed())));
     // Ordinary text is not affected by the budget: a long one still maps.
     QString words;
     for (int i = 0; i < 2000; ++i)

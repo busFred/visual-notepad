@@ -248,6 +248,34 @@ int tagEnd(const QString &source, int at)
     return -1;
 }
 
+// After the raw HTML tag or comment that opens at source[at] ('<'), or -1
+// when none opens there (an autolink, a lone <). It never shows: nothing in
+// its attributes is text or a picture. A tag is CommonMark's: a name of
+// ASCII letters, digits and hyphens after < or </, then a space, / or >.
+int hiddenHtmlEnd(const QString &source, int at)
+{
+    if (QStringView(source).mid(at, 4) == QLatin1String("<!--")) {
+        const int close = int(source.indexOf(QLatin1String("-->"), at + 4));
+        scanBudget -= (close < 0 ? source.size() : close) - at;
+        return close < 0 || scanBudget < 0 ? -1 : close + 3;
+    }
+    const auto letter = [](QChar c) { return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'); };
+    int i = at + 1;
+    const bool closing = i < source.size() && source.at(i) == u'/';
+    if (closing)
+        ++i;
+    if (i >= source.size() || !letter(source.at(i)))
+        return -1;
+    while (i < source.size() && (letter(source.at(i)) || source.at(i).isDigit() || source.at(i) == u'-')) {
+        if (!scanStep())
+            return -1;
+        ++i;
+    }
+    if (i >= source.size() || !(asciiSpace(source.at(i)) || source.at(i) == u'>' || (!closing && source.at(i) == u'/')))
+        return -1;
+    return tagEnd(source, at);
+}
+
 // A picture in a line of text (inline math, an image, a raw <img>) renders
 // as one object replacement character: where the source of one that starts
 // at source[at] ends, or -1 when none starts there.
@@ -306,14 +334,20 @@ int matchEnd(QChar c, const QString &source, int at)
 }
 
 // Where the walk goes on after source[at], which rendered character c did
-// not match: while a picture waits, past a link's destination and title or
-// its reference label, which never show, so nothing in them is taken for
-// the picture.
+// not match: past what never shows, so nothing in it is taken for c. That
+// is a raw HTML tag or comment (a $...$ in an attribute is not math), and
+// while a picture waits, a link's destination and title or its reference
+// label.
 int skipHidden(QChar c, const QString &source, int at)
 {
     if (c == QChar::ObjectReplacementCharacter && source.at(at) == u']' && at + 1 < source.size()
         && (source.at(at + 1) == u'(' || source.at(at + 1) == u'[') && !escapedAt(source, at)) {
         const int end = closingAfter(source, at + 1);
+        if (end > 0)
+            return end - 1;
+    }
+    if (source.at(at) == u'<' && !escapedAt(source, at)) {
+        const int end = hiddenHtmlEnd(source, at);
         if (end > 0)
             return end - 1;
     }
