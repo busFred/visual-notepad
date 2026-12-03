@@ -99,6 +99,11 @@ struct RenderContext
     // contentWidth); with equal columns, each as wide as the widest.
     bool tableOneLine = false;
     bool tableEqualColumns = false;
+    // With tableOneLine: the most the first column and each other column
+    // may take (pixels, its padding included; 0: no limit). A wider one is
+    // that wide, its text wrapped (a word longer than the line broken).
+    qreal tableFirstColumnMost = 0;
+    qreal tableColumnMost = 0;
     // Pictures and diagrams fill the box (figureWidth, else the width),
     // enlarged if they are smaller.
     bool figureFill = false;

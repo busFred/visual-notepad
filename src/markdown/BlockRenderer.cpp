@@ -2098,7 +2098,9 @@ QTextTable *onlyTable(const QTextDocument &doc)
 struct OneLine
 {
     bool equal = false;
-    qreal width = 0; // Set: the table's width so
+    qreal firstMost = 0; // RenderContext::tableFirstColumnMost
+    qreal most = 0;      // RenderContext::tableColumnMost
+    qreal width = 0;     // Set: the table's width so
 };
 
 qreal fitTable(QTextDocument &doc, QTextTable &table, qreal width, OneLine *oneLine = nullptr)
@@ -2121,9 +2123,11 @@ qreal fitTable(QTextDocument &doc, QTextTable &table, qreal width, OneLine *oneL
     const qreal widest = std::ceil(ideal);
     if (oneLine) {
         // Every cell's text on one line: its widest layout, or with equal
-        // columns each as wide as the widest of them.
+        // columns each as wide as the widest of them; a column wider than
+        // its limit that wide, its text wrapped.
         qreal shown = widest;
-        if (oneLine->equal && table.columns() > 0) {
+        const bool limited = oneLine->firstMost > 0 || oneLine->most > 0;
+        if ((oneLine->equal || limited) && table.columns() > 0) {
             const int columns = table.columns();
             QList<qreal> textWidths;
             for (int col = 0; col < columns; ++col)
@@ -2136,12 +2140,28 @@ qreal fitTable(QTextDocument &doc, QTextTable &table, qreal width, OneLine *oneL
             }
             const qreal around = ideal - sum; // Paddings, borders.
             QList<QTextLength> lengths;
-            for (int col = 0; col < columns; ++col)
-                lengths.push_back(QTextLength(QTextLength::FixedLength, most + around / columns));
-            QTextTableFormat format = table.format();
-            format.setColumnWidthConstraints(lengths);
-            table.setFormat(format);
-            shown = std::ceil(columns * most + around);
+            qreal total = 0;
+            bool cut = false;
+            for (int col = 0; col < columns; ++col) {
+                qreal length = (oneLine->equal ? most : textWidths.at(col)) + around / columns;
+                const qreal limit = col == 0 ? oneLine->firstMost : oneLine->most;
+                if (limit > 0 && length > limit) {
+                    length = limit;
+                    cut = true;
+                }
+                lengths.push_back(QTextLength(QTextLength::FixedLength, length));
+                total += length;
+            }
+            if (oneLine->equal || cut) {
+                QTextTableFormat format = table.format();
+                format.setColumnWidthConstraints(lengths);
+                table.setFormat(format);
+                shown = std::ceil(total);
+            }
+            if (cut) {
+                option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+                doc.setDefaultTextOption(option);
+            }
         }
         doc.setTextWidth(shown);
         oneLine->width = shown;
@@ -3322,7 +3342,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             // and keeps the width its cells ask for, scrolled sideways, only
             // when even its narrowest layout is wider than the column.
             if (context.tableOneLine) {
-                OneLine oneLine{context.tableEqualColumns};
+                OneLine oneLine{context.tableEqualColumns, context.tableFirstColumnMost, context.tableColumnMost};
                 fitTable(*doc, *only, context.width, &oneLine);
                 r.m_contentWidth = oneLine.width;
             } else if (const qreal wide = fitTable(*doc, *only, context.width); wide > 0) {

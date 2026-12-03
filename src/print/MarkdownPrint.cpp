@@ -1253,9 +1253,8 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
     t.tableEqualColumns = c.columnWidths == ColumnWidths::Equal;
     row.rendered = RenderedBlock::create(block, sourceOf(row), t);
     ++m_renderCount;
-    const RenderedBlock &b = *row.rendered;
-    row.pending = b.isPending();
-    const qreal natural = qMax<qreal>(1, b.contentWidth());
+    const RenderedBlock *b = row.rendered.get();
+    qreal natural = qMax<qreal>(1, b->contentWidth());
     const TextSizes sizes = m_options.sizes.resolved();
     const qreal points = sizes.table > 0 ? sizes.table : sizes.body;
     const qreal smallest = c.smallestText > 0 ? c.smallestText : sizes.smallestTable;
@@ -1314,8 +1313,36 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
     // Its columns over pages, the first on each: as many as fit after it.
     const qreal sliceWidth = c.fit == TableFit::Split ? column : sideWidth;
     if (mode == Mode::Split) {
-        const RenderedBlock::TableGrid *grid = b.tableGrid();
+        const RenderedBlock::TableGrid *grid = b->tableGrid();
+        // The first column and the widest other one, which a page must hold.
+        const auto needs = [](const RenderedBlock::TableGrid &g) {
+            const auto &xs = g.xs;
+            qreal widest = 0;
+            for (size_t col = 1; col + 1 < xs.size(); ++col)
+                widest = qMax(widest, xs[col + 1] - xs[col]);
+            return std::pair<qreal, qreal>(xs[1] - xs[0], widest);
+        };
         if (grid && grid->cols() > 1) {
+            // Too wide for that: narrower columns, their text wrapped (the
+            // first at most two fifths of the page if it is the wider).
+            const qreal room = std::floor(sliceWidth / scale) - 1;
+            if (const auto [firstWidth, widest] = needs(*grid); firstWidth + widest > room) {
+                RenderContext narrower = t;
+                narrower.tableFirstColumnMost = firstWidth > room * 0.4 ? std::floor(room * 0.4) : 0;
+                narrower.tableColumnMost = room - qMin(firstWidth, narrower.tableFirstColumnMost > 0
+                                                                       ? narrower.tableFirstColumnMost
+                                                                       : firstWidth);
+                row.rendered = RenderedBlock::create(block, sourceOf(row), narrower);
+                ++m_renderCount;
+                b = row.rendered.get();
+                natural = qMax<qreal>(1, b->contentWidth());
+                grid = b->tableGrid();
+            }
+        }
+        if (grid && grid->cols() > 1) {
+            // What still does not fit (a picture, a formula): smaller.
+            if (const auto [firstWidth, widest] = needs(*grid); (firstWidth + widest) * scale > sliceWidth)
+                scale = sliceWidth / (firstWidth + widest);
             const auto &xs = grid->xs;
             const qreal first = (xs[1] - xs[0]) * scale;
             int a = 1;
@@ -1334,6 +1361,7 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
     const bool centred = align == ItemAlign::Centre
                          || (align == ItemAlign::Automatic && (mode == Mode::Margins || mode == Mode::Shrunk));
     item.align = centred ? ItemAlign::Centre : ItemAlign::Left;
+    row.pending = b->isPending();
     const qreal drawn = natural * scale;
     if (mode == Mode::Sideways || mode == Mode::Split) {
         row.detached = true;
@@ -1363,12 +1391,12 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
         row.captionX = row.detached ? 0 : row.x + (drawn - captionWidth) / 2;
         row.captionTop = 0;
         // In the room over the table the block keeps (for read mode's strip).
-        row.blockTop = qMax(0, qCeil(row.caption->height() - b.stripHeight() * scale));
+        row.blockTop = qMax(0, qCeil(row.caption->height() - b->stripHeight() * scale));
     }
-    row.height = row.blockTop + qCeil(b.height() * scale);
+    row.height = row.blockTop + qCeil(b->height() * scale);
     row.fullHeight = row.height;
-    takeBreaks(row.tops, row.cuts, b, scale, row.blockTop);
-    const RenderedBlock::Breaks &breaks = b.breaks();
+    takeBreaks(row.tops, row.cuts, *b, scale, row.blockTop);
+    const RenderedBlock::Breaks &breaks = b->breaks();
     row.headerTop = row.blockTop + qRound(breaks.headerTop * scale);
     row.headerHeight = breaks.table && c.repeatHeader ? qCeil(breaks.headerHeight * scale) : 0;
     row.kind = breaks.table ? md::RowKind::Table : md::RowKind::Unbreakable;

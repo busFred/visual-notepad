@@ -200,6 +200,7 @@ private Q_SLOTS:
     void tableSmallerNotWrapped();
     void tableSideways();
     void tableSplitByColumns();
+    void tableSplitWrapsLongCells();
     void tableChoices();
     void sidewaysPdf();
     void sidewaysEquation();
@@ -836,6 +837,48 @@ void TestPrintFigures::tableSplitByColumns()
     for (int page = 0; page < source.pageCount(); ++page)
         QVERIFY(!source.isSideways(page));
     QVERIFY(source.pageCount() >= 4);
+}
+
+// A column too wide for a page even beside the first alone (long values
+// with no spaces): narrower, its text wrapped (long words broken), so that
+// every slice fits its page; the whole value is still printed.
+void TestPrintFigures::tableSplitWrapsLongCells()
+{
+    MarkdownSource::Options o = options();
+    const QString value = QStringLiteral("abcdefghij").repeated(300);
+    const QString text = QStringLiteral("| Key | Value |\n|---|---|\n| k1 | ") + value + QStringLiteral(" |\n| k2 | ") + value
+                         + QStringLiteral(" |\n\nAfter.\n");
+    for (const bool chosen : {false, true}) {
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        if (chosen) {
+            ItemChoices c = choice(source, 0);
+            c.fit = TableFit::Split;
+            relayout(source, o, {c});
+        }
+        const MarkdownSource::Item item = source.items()[0];
+        QVERIFY2(item.summary.startsWith(QLatin1String("split over ")), qPrintable(item.summary));
+        int pieces = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            const qreal width = source.isSideways(page) ? source.sidewaysSize().width() : source.columnWidth();
+            for (const MarkdownSource::Placed &placed : source.pageContents(page)) {
+                if (placed.item != 0)
+                    continue;
+                ++pieces;
+                QVERIFY2(placed.left >= -0.5 && placed.left + placed.width <= width + 0.5,
+                         qPrintable(QStringLiteral("page %1: %2 + %3 on %4").arg(page).arg(placed.left).arg(placed.width).arg(width)));
+            }
+        }
+        QVERIFY(pieces >= 1);
+        // All of it, wrapped: many lines (two values of 3,000 letters, some
+        // 15 lines each at 7 pt; on one line each it would be 3 lines).
+        qreal height = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &placed : source.pageContents(page))
+                height += placed.item == 0 ? placed.height : 0;
+        }
+        QVERIFY2(height > 200, qPrintable(QString::number(height)));
+    }
 }
 
 // Each table's own: alignment, equal columns, no header on the pages it
