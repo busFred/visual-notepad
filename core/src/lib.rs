@@ -9,6 +9,7 @@ mod html_table;
 mod links;
 mod md;
 mod mermaid;
+mod pictures;
 mod render;
 mod table;
 
@@ -154,6 +155,22 @@ mod ffi {
         dest: String,
     }
 
+    /// A picture in the source text, as the parser reads it (not in code,
+    /// in an HTML comment or in another tag's attribute).
+    struct PictureSpan {
+        /// UTF-16 offsets of the whole picture: `![...](...)`, a reference
+        /// (`![...][label]`, `![label][]`, `![label]`) or an `<img ...>` tag.
+        start: usize,
+        end: usize,
+        /// Of its description: between `![` and `]`; of an `<img>` tag, the
+        /// alt attribute's value with its quotes (none: both just after
+        /// `<img`).
+        alt_start: usize,
+        alt_end: usize,
+        /// An `<img>` tag.
+        html: bool,
+    }
+
     /// What can be done to a table (see `table_edit`).
     #[derive(Debug, PartialEq)]
     enum TableOp {
@@ -282,6 +299,8 @@ mod ffi {
         fn rebase_links(text: &str, from_dir: &str, to_dir: &str) -> String;
         /// Destinations of inline links, images and definitions, in order.
         fn link_targets(markdown: &str) -> Vec<LinkTarget>;
+        /// The pictures of a document, in order.
+        fn picture_spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan>;
         /// Contents of gzip data (all members), or nothing if it is not valid
         /// gzip or longer than `limit` bytes.
         fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8>;
@@ -359,6 +378,10 @@ fn rebase_links(text: &str, from_dir: &str, to_dir: &str) -> String {
 
 fn link_targets(markdown: &str) -> Vec<ffi::LinkTarget> {
     guarded(|| links::targets(markdown), Vec::new)
+}
+
+fn picture_spans(markdown: &str, options: &ffi::RenderOptions) -> Vec<ffi::PictureSpan> {
+    guarded(|| pictures::spans(markdown, options), Vec::new)
 }
 
 fn table_info(text: &str, line: usize, column: usize) -> ffi::TableInfo {

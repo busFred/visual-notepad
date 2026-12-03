@@ -1977,9 +1977,13 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
         return false;
     const qsizetype next = lineStart(item.lastLine + 1);
     const QString block = printed.mid(from, (next < 0 ? printed.size() : next - 1) - from);
-    const std::optional<MarkdownSource::Replacement> replacement = MarkdownSource::describePicture(block, caption);
-    if (block.isEmpty() || !replacement)
+    // (Read in the whole document: a reference's definition may be anywhere.)
+    std::optional<MarkdownSource::Replacement> replacement
+        = MarkdownSource::describePicture(printed, caption, int(from), int(from + block.size()));
+    if (block.isEmpty() || !replacement || replacement->to > from + block.size())
         return false;
+    replacement->from -= int(from);
+    replacement->to -= int(from);
     QString now = document->toRawText();
     now.replace(QChar::ParagraphSeparator, u'\n');
     int at = -1;

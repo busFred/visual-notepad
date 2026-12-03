@@ -769,15 +769,28 @@ void TestPrintItems::describePicture()
     QCOMPARE(apply(QStringLiteral("\\![not](x) ![old](p.png)"), QStringLiteral("New")),
              QStringLiteral("\\![not](x) ![New](p.png)"));
     // References: the label stays.
-    QCOMPARE(apply(QStringLiteral("![old][pic]"), QStringLiteral("New")), QStringLiteral("![New][pic]"));
-    QCOMPARE(apply(QStringLiteral("![pic][]"), QStringLiteral("New")), QStringLiteral("![New][pic]"));
-    QCOMPARE(apply(QStringLiteral("![pic]"), QStringLiteral("New")), QStringLiteral("![New][pic]"));
+    const QString definition = QStringLiteral("\n\n[pic]: p.png");
+    QCOMPARE(apply(QStringLiteral("![old][pic]") + definition, QStringLiteral("New")), QStringLiteral("![New][pic]") + definition);
+    QCOMPARE(apply(QStringLiteral("![pic][]") + definition, QStringLiteral("New")), QStringLiteral("![New][pic]") + definition);
+    QCOMPARE(apply(QStringLiteral("![pic]") + definition, QStringLiteral("New")), QStringLiteral("![New][pic]") + definition);
     // HTML.
     QCOMPARE(apply(QStringLiteral("<img src=\"p.png\" alt=\"old\" width=\"40\">"), QStringLiteral("A & \"B\"")),
              QStringLiteral("<img src=\"p.png\" alt=\"A &amp; &quot;B&quot;\" width=\"40\">"));
     QCOMPARE(apply(QStringLiteral("<img src=\"p.png\">"), QStringLiteral("New")),
              QStringLiteral("<img alt=\"New\" src=\"p.png\">"));
     QCOMPARE(apply(QStringLiteral("No picture here."), QStringLiteral("New")), QStringLiteral("<none>"));
+    // An HTML picture is read as HTML: Markdown in an attribute is not a
+    // picture, and a quoted value may hold ">".
+    QCOMPARE(apply(QStringLiteral("<img title=\"![sample](x)\" src=\"p.png\" alt=\"old\">"), QStringLiteral("New")),
+             QStringLiteral("<img title=\"![sample](x)\" src=\"p.png\" alt=\"New\">"));
+    QCOMPARE(apply(QStringLiteral("<img src=\"p.png\" alt=\"a>b\" width=\"40\">"), QStringLiteral("New")),
+             QStringLiteral("<img src=\"p.png\" alt=\"New\" width=\"40\">"));
+    QCOMPARE(apply(QStringLiteral("<img title=\"a>b\" src=\"p.png\" alt='old'>"), QStringLiteral("New")),
+             QStringLiteral("<img title=\"a>b\" src=\"p.png\" alt=\"New\">"));
+    QCOMPARE(apply(QStringLiteral("<img title=\"a>b\" src=\"p.png\">"), QStringLiteral("New")),
+             QStringLiteral("<img alt=\"New\" title=\"a>b\" src=\"p.png\">"));
+    // Only what the parser reads as a picture: not one in code.
+    QCOMPARE(apply(QStringLiteral("`![old](p.png)`"), QStringLiteral("New")), QStringLiteral("<none>"));
     // Escaped: read back, the description is what was typed.
     QCOMPARE(apply(QStringLiteral("![old](p.png)"), QStringLiteral("A [b] \\ *c* _d_")),
              QStringLiteral("![A \\[b\\] \\\\ \\*c\\* \\_d\\_](p.png)"));

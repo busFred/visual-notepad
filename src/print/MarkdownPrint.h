@@ -226,19 +226,22 @@ public:
     // An item's id for the same kind and place with `source` as its block's
     // source (Item::id).
     static QString idWithSource(const QString &id, const QString &source);
-    // A picture's description (alt text) in the Markdown source of its
-    // block: where it is (characters from..to in `block`) and what it
-    // becomes for `description`, so that the picture is described as that
-    // (escaped as Markdown, or as HTML for an <img> tag; a reference to a
-    // link definition by its description keeps its reference). The rest of
-    // the block is kept as it is. Nullopt if the block has no picture.
+    // A picture's description (alt text) in Markdown `text`: of the first
+    // picture starting in characters from..to (to -1: the end) as the parser
+    // reads the whole text (not one in code, in an HTML comment or in an
+    // attribute), where it is and what it becomes for `description`, so that
+    // the picture is described as that (escaped as Markdown, or as HTML for
+    // an <img> tag; a reference to a link definition by its description
+    // keeps its reference). The rest of the text is kept as it is. Nullopt
+    // if no picture starts there.
     struct Replacement
     {
         int from = 0;
         int to = 0;
         QString text;
     };
-    static std::optional<Replacement> describePicture(const QString &block, const QString &description);
+    static std::optional<Replacement> describePicture(const QString &text, const QString &description, int from = 0,
+                                                      int to = -1);
     // The choices applying to an item (its own, else the defaults).
     ItemChoices choicesFor(int item) const;
     // A page of its own turned sideways (a wide table or equation): its
