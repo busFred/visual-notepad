@@ -2292,12 +2292,15 @@ void MarkdownSource::addDetachedPages(int until)
                 if (!ids.empty()) {
                     // Room for them under it (the part keeps at least half
                     // the page): it may end higher, with fewer notes.
-                    const int less = qMax(room / 2, room - notesHeight(ids));
+                    // (At least a unit of it: else a page of nothing, for ever.)
+                    const int less = qMax(1, qMax(room / 2, room - notesHeight(ids)));
                     if (to - y > less) {
                         to = end(less);
                         ids = notesIn(y, to);
                     }
                 }
+                Q_ASSERT(to > y);
+                to = qMax(to, y + 1);
                 for (const int n : ids)
                     placedNotes.insert(n);
                 parts.push_back({y, to, header, std::move(ids)});

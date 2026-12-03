@@ -26,6 +26,13 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+
 using namespace vn;
 using namespace vn::print;
 
@@ -175,6 +182,54 @@ void saveScreenshot(const MarkdownSource &source, int page, const QString &name)
     renderPage(letter(), info, source, page, 850).save(QDir(dir).filePath(QStringLiteral("%1-p%2.png").arg(name).arg(page + 1)));
 }
 
+// A table whose header row is `headerLines` lines high (line breaks in its
+// first cell), `rows` body rows, the body row `noteRow` referring to
+// footnote [^a] (-1: none).
+QString tallHeaderTable(int headerLines, int rows, int noteRow = -1)
+{
+    QString text = QStringLiteral("| ");
+    for (int i = 0; i < headerLines; ++i)
+        text += QStringLiteral("h%1<br>").arg(i);
+    text += QStringLiteral(" | Value |\n|---|---|\n");
+    for (int r = 0; r < rows; ++r)
+        text += QStringLiteral("| Row %1%2 | cell |\n").arg(r).arg(r == noteRow ? QStringLiteral("[^a]") : QString());
+    return text;
+}
+
+// Ends the test program, failing, if the scope is not left within `seconds`:
+// a layout that never ends fails the run instead of hanging it (and growing
+// without bound).
+class Watchdog
+{
+public:
+    Watchdog(int seconds, const char *what)
+        : m_thread([this, seconds, what] {
+            std::unique_lock lock(m_mutex);
+            if (!m_left.wait_for(lock, std::chrono::seconds(seconds), [this] { return m_finished; })) {
+                std::fprintf(stderr, "FAIL!  : %s did not finish within %d s\n", what, seconds);
+                std::fflush(stderr);
+                std::_Exit(1);
+            }
+        })
+    {
+    }
+    ~Watchdog()
+    {
+        {
+            std::lock_guard lock(m_mutex);
+            m_finished = true;
+        }
+        m_left.notify_all();
+        m_thread.join();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_left;
+    bool m_finished = false;
+    std::thread m_thread; // (Last: it starts once the others are made.)
+};
+
 } // namespace
 
 class TestPrintFigures : public QObject
@@ -209,6 +264,7 @@ private Q_SLOTS:
     void footnotesAtPageFoot();
     void footnoteCarriesOver();
     void footnotesOfTablesOnOwnPages();
+    void tallHeaderTableWithNoteOnOwnPagesEnds();
     void linkAddressesAsFootnotes();
     void singleLinesAtPageEdges();
     void itemChoicesRoundTrip();
@@ -1113,6 +1169,35 @@ void TestPrintFigures::footnoteCarriesOver()
     QVERIFY(!next.first().whole);
     saveScreenshot(source, here, QStringLiteral("footnote-carried"));
     saveScreenshot(source, here + 1, QStringLiteral("footnote-carried"));
+}
+
+// A table on pages of its own whose header row is taller than a page, a
+// footnote referred to further down, footnotes at the foot of the page: the
+// layout ends (it went on for ever, the part under the repeated header 0
+// high to leave room for the note), the note printed.
+void TestPrintFigures::tallHeaderTableWithNoteOnOwnPagesEnds()
+{
+    const QString text = tallHeaderTable(80, 60, 40) + QStringLiteral("\n[^a]: The note.\n");
+    for (const TableFit fit : {TableFit::Sideways, TableFit::Split}) {
+        MarkdownSource::Options o = options();
+        o.footnotesAtPageBottom = true;
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        ItemChoices c = choice(source, 0);
+        c.fit = fit;
+        {
+            const Watchdog watchdog(10, "The layout of a table with a header taller than a page");
+            relayout(source, o, {c});
+        }
+        QVERIFY(source.isComplete());
+        QVERIFY(source.items()[0].page >= 0);
+        int notes = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &p : source.pageContents(page))
+                notes += p.footnote;
+        }
+        QCOMPARE(notes, 1);
+    }
 }
 
 // Links' addresses as footnotes, numbered after the document's; the same
