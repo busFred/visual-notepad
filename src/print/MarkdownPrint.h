@@ -324,8 +324,9 @@ public:
     // The most rendered blocks of text, code and tables kept (each holds a
     // laid-out text document, some 40 KiB): those used longest ago are let
     // go once laid out, and made again when painted (setBlockLimit is for
-    // tests; -1: the default).
-    static constexpr int blockLimit = 400;
+    // tests; -1: the default). Some 80 MiB: a document of up to that many
+    // blocks prints without making any again.
+    static constexpr int blockLimit = 2000;
     static void setBlockLimit(int blocks);
     // For tests: rendered blocks held now (captions, notes and text beside
     // figures too), and blocks made again since they were let go.
