@@ -2053,6 +2053,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     geometry.gap = qRound(columnGap * scale);
     m_flow->setGeometry(geometry);
     m_next = md::Position();
+    m_stalled.clear();
     m_complete = false;
 }
 
@@ -2144,8 +2145,20 @@ bool MarkdownSource::paginateMore(int milliseconds)
         // In document order (pictures that moved come after what follows
         // them): this page's, then merged with the pages before.
         orderSpots(before);
-        if (screen.atEnd || !(m_next < screen.end))
+        if (screen.atEnd || screen.end == m_next)
             break;
+        // A page may end where it began in the text, having placed what
+        // moved on from the page before (a figure that leaves too little
+        // room for two lines under it) or a footnote carried over: it goes
+        // on from there. Should it come back to a place it was at since the
+        // text last moved on, it would go round for ever: it stops.
+        if (std::pair(screen.end.row, screen.end.y) > std::pair(m_next.row, m_next.y)) {
+            m_stalled.clear();
+        } else {
+            if (std::find(m_stalled.begin(), m_stalled.end(), screen.end) != m_stalled.end())
+                break;
+            m_stalled.push_back(m_next);
+        }
         m_next = screen.end;
         if (milliseconds >= 0 && timer.elapsed() >= milliseconds)
             return false;

@@ -422,6 +422,9 @@ private:
     // The layout in progress: where the next page starts.
     std::unique_ptr<md::ReadFlow> m_flow;
     md::Position m_next;
+    // The places pages started at since the text last moved on (a page
+    // that only places a figure that moved on, or a footnote carried over).
+    std::vector<md::Position> m_stalled;
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;

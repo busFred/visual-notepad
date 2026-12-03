@@ -251,6 +251,7 @@ private Q_SLOTS:
     void noWrapInTwoColumns();
     void pictureShrinksToStay();
     void unnumberedPictureKeepsItsPlace();
+    void movedFigureKeepsTheRest();
     void mentionsOnlyMovedItems();
     void tableFits();
     void tableIntoMargins();
@@ -717,6 +718,36 @@ void TestPrintFigures::unnumberedPictureKeepsItsPlace()
 // "(Figure N)" at the end of the paragraph before a numbered item that
 // went elsewhere; not for one in its place, nor a table that only goes on
 // on the next page.
+// A numbered figure that moves on to the next page and leaves less than two
+// lines of room there: the page ends at the same place in the text, the
+// figure placed, and the layout goes on (it stopped there, the rest of the
+// document left out).
+void TestPrintFigures::movedFigureKeepsTheRest()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    int lost = 0;
+    QStringList cases;
+    for (int height = 700; height <= 1200; height += 20) {
+        const QString name = QStringLiteral("p%1.png").arg(height);
+        makePicture(dir.path(), name, 400, height);
+        for (const bool caption : {false, true}) {
+            const QString text = paragraphs(3, 160) + QStringLiteral("![%1](%2)\n\n").arg(caption ? QStringLiteral("A view") : QString(), name)
+                                 + paragraphs(6, 160, 10) + QStringLiteral("The last line.\n");
+            MarkdownSource::Options o = options();
+            o.baseDirectory = dir.path();
+            o.numberFigures = true;
+            MarkdownSource source(text, o);
+            source.paginate(content);
+            if (pageOfLine(source, lineOf(text, QStringLiteral("The last line."))) < 0) {
+                ++lost;
+                cases.append(QStringLiteral("%1 px%2").arg(height).arg(caption ? QStringLiteral(" captioned") : QString()));
+            }
+        }
+    }
+    QVERIFY2(lost == 0, qPrintable(cases.join(QStringLiteral(", "))));
+}
+
 void TestPrintFigures::mentionsOnlyMovedItems()
 {
     const QString text = QStringLiteral("# Summit day\n\n") + paragraphs(4, 70)
