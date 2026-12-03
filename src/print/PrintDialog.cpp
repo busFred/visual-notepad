@@ -951,6 +951,20 @@ pref::Switch *namedSwitch(const QString &name)
     return box;
 }
 
+// A switch that can be off limits: greyed (a switch has no look of its own
+// for that, so it is faded).
+void setSwitchEnabled(pref::Switch *widget, bool enabled)
+{
+    widget->setEnabled(enabled);
+    if (enabled) {
+        widget->setGraphicsEffect(nullptr);
+    } else if (!widget->graphicsEffect()) {
+        auto *fade = new QGraphicsOpacityEffect(widget);
+        fade->setOpacity(0.45);
+        widget->setGraphicsEffect(fade);
+    }
+}
+
 // A section that can be hidden: its heading and rows in a box of their own.
 QVBoxLayout *section(QVBoxLayout *page, const QString &name, const QString &title)
 {
@@ -1101,7 +1115,8 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_mentionMoved->setToolTip(tr("“(Figure 2)” after the paragraph before a numbered figure or table that is "
                                       "printed elsewhere"));
         // (Only numbered figures can be mentioned.)
-        connect(m_numberFigures, &pref::Switch::toggled, m_mentionMoved, &QWidget::setEnabled);
+        connect(m_numberFigures, &pref::Switch::toggled, m_mentionMoved,
+                [this](bool on) { setSwitchEnabled(m_mentionMoved, on); });
 
         // Text size.
         QVBoxLayout *sizes = section(page, QStringLiteral("sizesSection"), tr("Text size"));
@@ -1381,7 +1396,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
             selectData(m_columns, qBound(1, s.columns, 2));
             selectData(m_linkAddresses, linkAddressesId(s.linkAddresses));
             m_numberFigures->setChecked(s.numberFigures);
-            m_mentionMoved->setEnabled(s.numberFigures);
+            setSwitchEnabled(m_mentionMoved, s.numberFigures);
             selectData(m_captions, s.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"));
             m_mentionMoved->setChecked(s.mentionMoved);
             m_wrapNarrow->setChecked(s.wrapNarrow);
