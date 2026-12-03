@@ -512,6 +512,7 @@ private Q_SLOTS:
     void askToSaveSettings();
     void settingsFilesStayTheDocuments();
     void settingsFilesAreReadSafely();
+    void newerSettingsFilesAreKept();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -3603,6 +3604,42 @@ void TestPrinting::settingsFilesAreReadSafely()
     QCOMPARE(dialog->startedFrom(), QString());
     delete dialog;
 #endif
+}
+
+// A file a newer version of the app wrote is read, but never replaced: what
+// this version does not know of it would be lost. Changes are saved as the
+// document's next version.
+void TestPrinting::newerSettingsFilesAreKept()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const QString v0 = settingsFilePath(path, 0);
+    PrintSettings two;
+    two.columns = 2;
+    QJsonObject newer = two.toJson();
+    newer.insert(QStringLiteral("version"), PrintSettings::version + 6);
+    newer.insert(QStringLiteral("somethingNew"), true);
+    {
+        QFile file(v0);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(newer).toJson());
+    }
+    const QByteArray before = fileBytes(v0);
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    QCOMPARE(dialog->startedFrom(), v0);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
+    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
+    QString detail;
+    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, &detail);
+    QString replace; // (Not asked: it is not replaced.)
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(replace, QString());
+    QCOMPARE(detail, QStringLiteral("As notes.md.v1.vnprint"));
+    QCOMPARE(fileBytes(v0), before);
+    QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    delete dialog;
 }
 
 // The window's parent deletes it while printing waits for a diagram (the

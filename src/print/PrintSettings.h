@@ -217,8 +217,9 @@ bool writeSettingsFile(const QString &path, const PrintSettings &settings, QStri
 // is a file at `path` already, which is left as it is.
 bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
 // Only a file (never a FIFO or a device, which could block) of at most
-// mostSettingsFileBytes.
-std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error = nullptr);
+// mostSettingsFileBytes. `schemaVersion`: the file's "version".
+std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error = nullptr,
+                                              int *schemaVersion = nullptr);
 inline constexpr qint64 mostSettingsFileBytes = 4 * 1024 * 1024;
 inline constexpr char settingsSuffix[] = ".vnprint";
 

@@ -544,7 +544,7 @@ bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QS
     return true;
 }
 
-std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error)
+std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error, int *schemaVersion)
 {
     const auto notSettings = [error] {
         if (error)
@@ -589,6 +589,8 @@ std::optional<PrintSettings> readSettingsFile(const QString &path, QString *erro
     const QJsonDocument json = QJsonDocument::fromJson(data, &parse);
     if (parse.error != QJsonParseError::NoError || !json.isObject())
         return notSettings();
+    if (schemaVersion)
+        *schemaVersion = json.object().value(QStringLiteral("version")).toInt(0);
     return PrintSettings::fromJson(json.object(), error);
 }
 
