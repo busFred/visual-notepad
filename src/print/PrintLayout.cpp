@@ -64,6 +64,12 @@ QString expandTabs(const QString &line, int tabSize)
     return result;
 }
 
+// Most characters measured or laid out at once. Qt keeps widths in 26.6
+// fixed point, which a line of some 150 000 characters overflows (it was
+// then taken to fit), and lays a long line without spaces out in time
+// that grows faster than its length.
+constexpr qsizetype layoutPart = 4096;
+
 bool isPlainAscii(const QString &s)
 {
     for (const QChar c : s) {
@@ -266,34 +272,73 @@ void PlainTextSource::paginate(const QSizeF &size)
     }
 
     ++m_layoutCount;
+    m_measured = 0;
+    m_longestMeasured = 0;
+    const auto measuring = [this](qsizetype length) {
+        m_measured += length;
+        m_longestMeasured = qMax(m_longestMeasured, length);
+    };
     m_visual.clear();
     m_visual.reserve(m_lines.size());
     m_firstVisual.resize(m_lines.size());
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    const qreal limit = m_textWidthTw + 0.01;
+    // Characters from `from` on, at most a part's worth, not splitting a
+    // surrogate pair.
+    const auto part = [](const QString &line, qsizetype from) {
+        qsizetype n = qMin(layoutPart, line.size() - from);
+        if (from + n < line.size() && n > 1 && line.at(from + n - 1).isHighSurrogate())
+            --n;
+        return n;
+    };
     for (int i = 0; i < m_lines.size(); ++i) {
         const QString &line = m_lines.at(i);
         m_firstVisual[i] = int(m_visual.size());
         const auto fits = [&] {
             if (m_charAdvance > 0 && isPlainAscii(line))
-                return line.size() * m_charAdvance <= m_textWidthTw + 0.01;
-            return metrics.horizontalAdvance(line) <= m_textWidthTw + 0.01;
+                return line.size() * m_charAdvance <= limit;
+            // A part at a time, only as far as it takes to know.
+            qreal width = 0;
+            for (qsizetype from = 0; from < line.size() && width <= limit;) {
+                const qsizetype n = part(line, from);
+                measuring(n);
+                width += metrics.horizontalAdvance(line.mid(from, n));
+                from += n;
+            }
+            return width <= limit;
         };
         if (!m_options.wrap || line.isEmpty() || fits()) {
             m_visual.append({i, 0, int(line.size()), true});
             continue;
         }
-        QTextLayout layout(line, font);
-        layout.setTextOption(option);
-        layout.setCacheEnabled(false);
-        layout.beginLayout();
+        // Laid out a part at a time: all its lines but the last, which may
+        // go on in the next part, laid out again from its start with it.
         bool first = true;
-        for (QTextLine textLine = layout.createLine(); textLine.isValid(); textLine = layout.createLine()) {
-            textLine.setLineWidth(m_textWidthTw);
-            m_visual.append({i, textLine.textStart(), textLine.textLength(), first});
-            first = false;
+        for (qsizetype from = 0; from < line.size();) {
+            const qsizetype n = part(line, from);
+            const bool more = from + n < line.size();
+            measuring(n);
+            QTextLayout layout(line.mid(from, n), font);
+            layout.setTextOption(option);
+            layout.setCacheEnabled(false);
+            layout.beginLayout();
+            QList<std::pair<int, int>> lines; // Start and length in the part
+            for (QTextLine textLine = layout.createLine(); textLine.isValid(); textLine = layout.createLine()) {
+                textLine.setLineWidth(m_textWidthTw);
+                lines.append({textLine.textStart(), textLine.textLength()});
+            }
+            layout.endLayout();
+            if (lines.isEmpty())
+                break;
+            const qsizetype kept = more && lines.size() > 1 ? lines.size() - 1 : lines.size();
+            for (qsizetype k = 0; k < kept; ++k) {
+                m_visual.append({i, int(from) + lines.at(k).first, lines.at(k).second, first});
+                first = false;
+            }
+            const qsizetype step = kept < lines.size() ? lines.at(kept).first : n;
+            from += step > 0 ? step : n;
         }
-        layout.endLayout();
         if (first)
             m_visual.append({i, 0, int(line.size()), true});
     }

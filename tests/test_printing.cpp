@@ -40,6 +40,7 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextLayout>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
 #include <QThread>
@@ -433,6 +434,7 @@ private Q_SLOTS:
 
     void pageCountAndLines();
     void longLinesWrap();
+    void veryLongLinesWrap();
     void wordsWrapAtSpaces();
     void lineNumbersOnFirstVisualLine();
     void wrapOffClipsAtMargin();
@@ -621,6 +623,96 @@ void TestPrinting::longLinesWrap()
     source.paginate(setup.contentRect().size());
     QCOMPARE(source.pageText(0).size(), 6);
     QCOMPARE(source.pageText(0).join(QString()), line);
+}
+
+// A line of a megabyte (a minified file, a log) wraps in time in
+// proportion to its length (one of a million characters took 8.8 s on
+// open and at every change), and a long line of other than ASCII is not
+// taken to fit (Qt's widths overflowed past some 150 000 characters: the
+// line printed as one, cut off at the margin, or over pages of nothing).
+void TestPrinting::veryLongLinesWrap()
+{
+    const QSizeF content = letter().contentRect().size();
+    // Never more than this many characters measured at once.
+    constexpr qsizetype most = 16384;
+    const auto words = [](qsizetype size, const QString &word) {
+        QString line;
+        line.reserve(size + word.size());
+        while (line.size() < size)
+            line += word;
+        line.truncate(size);
+        return line;
+    };
+    // All the printed lines, joined: the line, nothing lost or repeated.
+    const auto printed = [](const PlainTextSource &source) {
+        QString all;
+        for (int page = 0; page < source.pageCount(); ++page)
+            all += source.pageText(page).join(QString());
+        return all;
+    };
+    struct Case
+    {
+        const char *name;
+        QString line;
+    };
+    const Case cases[] = {
+        {"ASCII words", words(1000000, QStringLiteral("lorem ipsum dolor sit amet "))},
+        {"ASCII, no spaces", QString(300000, u'x')},
+        {"accented words", words(200000, QStringLiteral("éléphant à côté "))},
+        {"CJK", QString(200000, QChar(0x6F22))},
+    };
+    QStringList failures;
+    const auto check = [&](bool ok, const char *name, const char *what) {
+        if (!ok)
+            failures.append(QStringLiteral("%1: %2").arg(QLatin1String(name), QLatin1String(what)));
+    };
+    for (const Case &c : cases) {
+        QElapsedTimer timer;
+        timer.start();
+        PlainTextSource source(c.line, textOptions());
+        source.paginate(content);
+        const qint64 took = timer.elapsed();
+        const QFontMetricsF metrics(source.layoutFont());
+        const qreal width = source.textWidth() * 20;
+        qreal widest = 0;
+        int lines = 0;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const QString &shown : source.pageText(page)) {
+                ++lines;
+                widest = qMax(widest, metrics.horizontalAdvance(shown.trimmed()));
+            }
+        }
+        qInfo("%s: %lld characters, %d lines on %d pages, %lld ms; measured %lld characters, at most %lld at once",
+              c.name, qint64(c.line.size()), lines, source.pageCount(), took, source.measuredChars(),
+              qint64(source.longestMeasured()));
+        check(source.longestMeasured() <= most, c.name, "measured too much at once");
+        check(source.measuredChars() <= 3 * c.line.size(), c.name, "measured too much");
+        check(widest <= width + 0.5, c.name, "a line wider than the page");
+        check(lines > 1, c.name, "one line");
+        check(printed(source) == c.line, c.name, "not the line");
+    }
+    QVERIFY2(failures.isEmpty(), qPrintable(failures.join(QStringLiteral("; "))));
+
+    // Wrapped where laying the whole line out at once wraps it.
+    const QString line = words(30000, QStringLiteral("a quick brown fox jumps; über ein Faß 漢字 "));
+    PlainTextSource source(line, textOptions());
+    source.paginate(content);
+    QStringList expected;
+    QTextLayout layout(line, source.layoutFont());
+    QTextOption option;
+    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(option);
+    layout.beginLayout();
+    for (QTextLine textLine = layout.createLine(); textLine.isValid(); textLine = layout.createLine()) {
+        textLine.setLineWidth(source.textWidth() * 20);
+        expected.append(line.mid(textLine.textStart(), textLine.textLength()));
+    }
+    layout.endLayout();
+    QStringList got;
+    for (int page = 0; page < source.pageCount(); ++page)
+        got += source.pageText(page);
+    QCOMPARE(got.size(), expected.size());
+    QCOMPARE(got, expected);
 }
 
 void TestPrinting::wordsWrapAtSpaces()

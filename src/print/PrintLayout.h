@@ -164,6 +164,10 @@ public:
     int linesPerPage() const { return m_linesPerPage; }
     // For tests: how many times the lines were laid out (wrapped) again.
     int layoutCount() const { return m_layoutCount; }
+    // For tests: the characters the last layout measured or laid out, in
+    // all and at most at once.
+    qint64 measuredChars() const { return m_measured; }
+    qsizetype longestMeasured() const { return m_longestMeasured; }
     // Where the text starts (after the gutter) and its width, in points.
     qreal textLeft() const;
     qreal textWidth() const;
@@ -196,6 +200,8 @@ private:
     qreal m_textWidthTw = 0;
     qreal m_charAdvance = 0; // If every ASCII character has this advance, else 0
     int m_layoutCount = 0;
+    qint64 m_measured = 0;
+    qsizetype m_longestMeasured = 0;
 };
 
 // Paints a whole page: the source's page in the content area, the header
