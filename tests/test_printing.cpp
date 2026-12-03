@@ -2286,21 +2286,32 @@ void TestPrinting::markdownWindowLaysOutInSteps()
         MarkdownSource warm(text.left(4000), markdownOptions());
         warm.paginate(letter().contentRect().size());
     }
+    // All of it laid out at once, on this machine, for comparison.
+    QElapsedTimer timer;
+    timer.start();
+    MarkdownSource all(text, markdownOptions());
+    all.paginate(letter().contentRect().size());
+    const qint64 allTime = timer.elapsed();
     PrintDocument document;
     document.text = text;
     document.info.name = QStringLiteral("long.md");
     document.markdown = true;
-    QElapsedTimer timer;
-    timer.start();
+    timer.restart();
     PrintDialog *dialog = openDialog(document);
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown);
     const QImage first = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 400);
     const qint64 opened = timer.elapsed();
-    qInfo("window with its first page: %lld ms", opened);
-    QVERIFY2(opened < 300, qPrintable(QString::number(opened)));
+    qInfo("window with its first page: %lld ms, %d blocks made (all at once: %lld ms, %d blocks)", opened,
+          markdown->renderCount(), allTime, all.renderCount());
+    // Only a small part of it was laid out (not all, then shown) ...
     QVERIFY(!markdown->isComplete());
+    QVERIFY2(markdown->renderCount() * 5 < all.renderCount(), qPrintable(QString::number(markdown->renderCount())));
+    // ... in a small part of the time all of it takes, however fast the
+    // machine (a slow one took 332 ms); and not long at all.
+    QVERIFY2(opened * 3 < allTime, qPrintable(QStringLiteral("%1 of %2").arg(opened).arg(allTime)));
+    QVERIFY2(opened < 2000, qPrintable(QString::number(opened)));
     QVERIFY(!markdown->pageContents(0).isEmpty());
     QVERIFY(hasInk(first, QRect(40, 60, 300, 200)));
     auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
