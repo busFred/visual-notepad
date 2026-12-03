@@ -206,7 +206,16 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
                int index);
 // The paper of page `index` as it lies (turned for a sideways page), in points.
 QSizeF pagePaper(const PageSetup &setup, const PageSource &source, int index);
-// The page on white paper, `width` pixels wide.
+// How renderPage draws a page of `paper` (points) asked for `width` pixels
+// wide: the size of the image it gives, and how many times as large each
+// way it draws it first, to average it down.
+struct PageRaster
+{
+    QSize size;
+    int over = 1;
+};
+PageRaster pageRaster(const QSizeF &paper, int width);
+// The page on white paper, `width` pixels wide (see pageRaster).
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index,
                   int width);
 // Prints the pages (indices from 0, in the order given, repeats allowed)

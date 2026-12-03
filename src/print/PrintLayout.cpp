@@ -457,15 +457,33 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     painter.restore();
 }
 
+// Most pixels a page is drawn in (64 MiB): what is larger, at a high zoom
+// on a dense screen or on large paper, is drawn once, not twice as large;
+// and beyond it smaller (the preview shows it scaled up).
+constexpr qint64 maxRasterPixels = 16 * 1024 * 1024;
+
+PageRaster pageRaster(const QSizeF &paper, int width)
+{
+    const qreal aspect = paper.height() / paper.width();
+    const auto height = [&](qint64 w) { return qMax<qint64>(1, qRound64(aspect * w)); };
+    qint64 w = qMax(1, width);
+    if (w * height(w) > maxRasterPixels) {
+        w = qMax<qint64>(1, qint64(std::sqrt(maxRasterPixels / aspect)));
+        while (w > 1 && w * height(w) > maxRasterPixels)
+            --w;
+    }
+    const QSize size(int(w), int(height(w)));
+    return {size, qint64(size.width()) * size.height() * 4 <= maxRasterPixels ? 2 : 1};
+}
+
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index, int width)
 {
     const QSizeF paper = pagePaper(setup, source, index);
-    const QSize size(qMax(1, width), qMax(1, qRound(paper.height() * width / paper.width())));
-    // Drawn twice as large, then averaged down: a picture made for print (or
-    // a photo) shown several times smaller keeps its fine lines as an even
-    // grey instead of losing some (smooth drawing alone samples only a few
-    // pixels of what it shrinks by more than half).
-    constexpr int over = 2;
+    const auto [size, over] = pageRaster(paper, width);
+    // Drawn twice as large, then averaged down (but see pageRaster): a
+    // picture made for print (or a photo) shown several times smaller keeps
+    // its fine lines as an even grey instead of losing some (smooth drawing
+    // alone samples only a few pixels of what it shrinks by more than half).
     QImage image(size * over, QImage::Format_RGB32);
     image.fill(Qt::white);
     {
@@ -474,7 +492,7 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
         painter.scale(qreal(image.width()) / paper.width(), qreal(image.width()) / paper.width());
         paintPage(painter, setup, info, source, index);
     }
-    return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    return over == 1 ? image : image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
 namespace {

@@ -137,12 +137,14 @@ protected:
             return;
         const qreal ratio = devicePixelRatioF();
         const int width = qRound(page.width() * ratio);
-        if (m_image.isNull() || m_image.width() != width) {
+        if (m_image.isNull() || m_imageWidth != width) {
             m_image = render(width);
-            m_image.setDevicePixelRatio(ratio);
+            m_imageWidth = width;
         }
         QPainter painter(this);
-        painter.drawImage(page.topLeft(), m_image);
+        // Scaled up where a very large page was drawn smaller (renderPage).
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRectF(page), m_image);
         painter.setPen(theme::color(theme::Role::divider));
         painter.drawRect(page.adjusted(-1, -1, 0, 0));
     }
@@ -180,6 +182,7 @@ private:
     QSizeF m_paper;
     qreal m_zoom = 0;
     QImage m_image;
+    int m_imageWidth = 0; // As asked for
     int m_wheel = 0;
 };
 
@@ -483,8 +486,8 @@ QWidget *PrintDialog::buildPreviewPane()
         QImage image = renderPage(m_setup, m_document.info, source(), m_previewPage, width);
         // The item chosen in the Figures and Tables tab, outlined.
         if (const std::optional<QRectF> outline = itemOutline()) {
-            const qreal scale = width / pagePaper(m_setup, source(), m_previewPage).width();
-            const qreal ratio = m_preview->devicePixelRatioF();
+            const qreal scale = image.width() / pagePaper(m_setup, source(), m_previewPage).width();
+            const qreal ratio = m_preview->devicePixelRatioF() * image.width() / width;
             QPainter painter(&image);
             painter.setRenderHint(QPainter::Antialiasing);
             QPen pen(theme::color(theme::Role::switchOn), 2.5 * ratio);

@@ -508,6 +508,7 @@ private Q_SLOTS:
     void optionsScrollWhenShort();
     void plainTextKeepsOnePage();
     void previewZooms();
+    void previewMemoryIsBounded();
     void codeLineNumbers();
     void codeLongLines();
     void codeColoursAndShading();
@@ -3123,6 +3124,52 @@ void TestPrinting::plainTextKeepsOnePage()
     // Nothing is asked before printing.
     QVERIFY(dialog->saveSettingsIfChanged());
     delete dialog;
+}
+
+// The preview draws a page twice as large and averages it down, but not
+// where that takes too much memory: at 200% on a screen of 2 pixels a
+// point, an A4 page was drawn in 228 MiB, an A0 one (a saved print setup
+// may name any paper) in 914 MiB, at every change.
+void TestPrinting::previewMemoryIsBounded()
+{
+    constexpr qint64 budget = 16 * 1024 * 1024; // Pixels drawn at most (64 MiB)
+    const auto zoomed = [](const QSizeF &paper, qreal zoom, qreal ratio) {
+        return qRound(paper.width() * zoom * 96 / 72 * ratio);
+    };
+    const QSizeF a4 = QPageSize(QPageSize::A4).size(QPageSize::Point);
+    const QSizeF a0 = QPageSize(QPageSize::A0).size(QPageSize::Point);
+    const QSizeF huge(14400, 14400); // (The largest PDF page.)
+    struct Case
+    {
+        const char *name;
+        QSizeF paper;
+        int width;
+        bool full; // Drawn as wide as asked
+    };
+    const Case cases[] = {
+        {"A4 fitted", a4, 1200, true},
+        {"A4 at 100%, 2 pixels a point", a4, zoomed(a4, 1, 2), true},
+        {"A4 at 200%, 2 pixels a point", a4, zoomed(a4, 2, 2), true},
+        {"A0 at 200%, 2 pixels a point", a0, zoomed(a0, 2, 2), false},
+        {"huge at 200%, 2 pixels a point", huge, zoomed(huge, 2, 2), false},
+    };
+    for (const Case &c : cases) {
+        const PageRaster raster = pageRaster(c.paper, c.width);
+        const qint64 drawn = qint64(raster.size.width()) * raster.size.height() * raster.over * raster.over;
+        QVERIFY2(drawn <= budget, qPrintable(QStringLiteral("%1: %2 pixels").arg(QLatin1String(c.name)).arg(drawn)));
+        QVERIFY2((raster.size.width() == c.width) == c.full, c.name);
+        // The page's shape kept.
+        QVERIFY2(qAbs(raster.size.height() - c.paper.height() * raster.size.width() / c.paper.width()) <= 1, c.name);
+    }
+    // Small pages still twice as large, for their fine lines.
+    QCOMPARE(pageRaster(a4, 1200).over, 2);
+    // And what is drawn is what was planned.
+    PageSetup setup;
+    setup.paper = QPageSize(QPageSize::A0);
+    PlainTextSource source(numberedLines(20), textOptions());
+    source.paginate(setup.contentRect().size());
+    const int width = zoomed(a0, 2, 2);
+    QCOMPARE(renderPage(setup, DocumentInfo(), source, 0, width).size(), pageRaster(a0, width).size);
 }
 
 void TestPrinting::previewZooms()
