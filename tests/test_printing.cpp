@@ -494,6 +494,7 @@ private Q_SLOTS:
     void webPicturesWaitAsks();
     void waitingLaysOutOnlyOnArrival();
     void selectionKeepsDefinitions();
+    void selectionOfManyNotesAndItemsIsQuick();
     void diagramsPrintAsShapes();
     void diagramPicturesDecodedOnce();
     void diagramPreviewKeepsThinLines();
@@ -2538,6 +2539,45 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
     QVERIFY(atAsk >= 0);
     QCOMPARE(atAsk - before, 0);
     delete dialog;
+}
+
+// A selection that uses thousands of footnotes, of a document with
+// thousands of tables: what it needs from the document is found by name and
+// place, not by going over all of them for each (it took 2 s for 8,000 notes
+// on a fast machine, 8 s for 16,000, and grew with the square).
+void TestPrinting::selectionOfManyNotesAndItemsIsQuick()
+{
+    const int n = 16000;
+    QString text;
+    for (int i = 0; i < n; ++i)
+        text += QStringLiteral("w%1[^%1] ").arg(i);
+    text += QStringLiteral("\n\n");
+    for (int i = 0; i < n; ++i)
+        text += QStringLiteral("[^%1]: Note %1.\n\n").arg(i);
+    int added = 0;
+    QElapsedTimer timer;
+    timer.start();
+    const QString selection = MarkdownSource::selectionText(text, 0, int(text.indexOf(QStringLiteral("\n\n"))), &added);
+    const qint64 notes = timer.elapsed();
+    QCOMPARE(added, 1);
+    QVERIFY(selection.endsWith(QStringLiteral("[^%1]: Note %1.\n").arg(n - 1)));
+    QCOMPARE(selection.count(QStringLiteral("]: Note ")), n);
+
+    QString tables = QStringLiteral("Intro.\n\n");
+    for (int i = 0; i < n; ++i)
+        tables += QStringLiteral("| A%1 | B |\n|---|---|\n| 1 | 2 |\n\n").arg(i);
+    MarkdownSource::Options o;
+    o.documentItems = MarkdownSource::documentItems(tables, o);
+    o.documentLine = 2;
+    timer.restart();
+    MarkdownSource part(tables.mid(8), o);
+    part.beginPaginate(QSizeF(468, 648));
+    const qint64 items = timer.elapsed();
+    QCOMPARE(part.items().size(), n);
+    QCOMPARE(part.items().constLast().id, o.documentItems->constLast().id);
+    qInfo("%d notes: %lld ms; %d tables: %lld ms", n, notes, n, items);
+    // (Generous, for slow machines: 0.4 s here, from 7.4 s.)
+    QVERIFY2(notes < 3000, qPrintable(QString::number(notes)));
 }
 
 void TestPrinting::selectionKeepsDefinitions()

@@ -561,6 +561,13 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
     // Which footnotes are used: rendered with all of them after it, the
     // selection's references, in order, and theirs.
     QStringList used;
+    QSet<QString> isUsed; // (Looked up by name: thousands of notes.)
+    const auto use = [&](const QString &name) {
+        if (!isUsed.contains(name)) {
+            isUsed.insert(name);
+            used.append(name);
+        }
+    };
     if (!notes.isEmpty()) {
         QStringList all;
         for (const auto &[name, definition] : std::as_const(notes))
@@ -573,26 +580,24 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
         for (const core::Block &block : blocks) {
             const QString html = htmlOf(block);
             if (int(block.first_line) < added) {
-                for (const QString &name : footnotesUsed(html)) {
-                    if (!used.contains(name))
-                        used.append(name);
-                }
+                for (const QString &name : footnotesUsed(html))
+                    use(name);
             } else if (const QString name = footnoteName(html); !name.isEmpty()) {
                 uses.insert(name, footnotesUsed(html));
             }
         }
         for (qsizetype i = 0; i < used.size(); ++i) {
-            for (const QString &name : uses.value(used.at(i))) {
-                if (!used.contains(name))
-                    used.append(name);
-            }
+            for (const QString &name : uses.value(used.at(i)))
+                use(name);
         }
     }
+    QHash<QString, QString> definitions; // The first of each name
+    for (const auto &[name, definition] : std::as_const(notes))
+        definitions.tryEmplace(name, definition);
     QStringList parts;
     for (const QString &name : std::as_const(used)) {
-        const auto it = std::find_if(notes.cbegin(), notes.cend(), [&](const auto &note) { return note.first == name; });
-        if (it != notes.cend())
-            parts.append(it->second);
+        if (const auto it = definitions.constFind(name); it != definitions.cend())
+            parts.append(*it);
     }
     if (!links.isEmpty())
         parts.append(links);
@@ -1766,18 +1771,25 @@ void MarkdownSource::parse()
     if (m_options.documentItems) {
         // A selection: its items as the document's, where they are those.
         const QList<DocumentItem> &document = *m_options.documentItems;
+        // By place, source and kind (the first with them): looked up, not
+        // searched for, with thousands of items.
+        const auto keyOf = [](int firstLine, int lastLine, const QString &hash, QStringView kind) {
+            return QStringLiteral("%1:%2:%3:").arg(firstLine).arg(lastLine).arg(hash) + kind;
+        };
+        QHash<QString, qsizetype> byPlace;
+        for (qsizetype k = 0; k < document.size(); ++k) {
+            const DocumentItem &d = document.at(k);
+            byPlace.tryEmplace(keyOf(d.firstLine, d.lastLine, d.sourceHash, QStringView(d.id).left(d.id.indexOf(u'-'))), k);
+        }
         for (int i = 0; i < m_items.size(); ++i) {
             Item &item = m_items[i];
             const QString kind = item.id.section(u'-', 0, 0);
             const QString hash = sourceHash(sourceOf(m_rows[size_t(m_itemRows[size_t(i)])]));
-            const auto it = std::find_if(document.cbegin(), document.cend(), [&](const DocumentItem &d) {
-                return d.firstLine == item.firstLine + m_options.documentLine
-                       && d.lastLine == item.lastLine + m_options.documentLine && d.sourceHash == hash
-                       && d.id.section(u'-', 0, 0) == kind;
-            });
-            if (it != document.cend()) {
-                item.id = it->id;
-                m_earlierIds[i] = it->earlierId;
+            const auto it = byPlace.constFind(keyOf(item.firstLine + m_options.documentLine,
+                                                    item.lastLine + m_options.documentLine, hash, kind));
+            if (it != byPlace.cend()) {
+                item.id = document.at(*it).id;
+                m_earlierIds[i] = document.at(*it).earlierId;
             } else {
                 // (Not a place the document's ids have.)
                 item.id = kind + QStringLiteral("-s") + item.id.section(u'-', 1);
