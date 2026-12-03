@@ -8,11 +8,13 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
 
+#include <QBuffer>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
@@ -23,8 +25,11 @@
 #include <QPdfWriter>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <chrono>
 #include <condition_variable>
@@ -279,6 +284,7 @@ private Q_SLOTS:
     void layoutHasPageBudget();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
+    void downloadedPicturesHeldAreBounded();
 
 private:
     QTemporaryDir m_dir;
@@ -1797,6 +1803,102 @@ void TestPrintFigures::figureBlocksKeptAreBounded()
     QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
     for (int i = 0; i < source.items().size(); ++i)
         QCOMPARE(source.items()[i].rect, whole.items()[i].rect);
+}
+
+namespace {
+
+// Pictures on 127.0.0.1: /N.png is a 900 x 700 PNG of a colour of its own.
+class PictureServer : public QObject
+{
+public:
+    PictureServer()
+    {
+        QVERIFY(m_server.listen(QHostAddress::LocalHost, 0));
+        connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *socket = m_server.nextPendingConnection()) {
+                socket->setParent(&m_server);
+                auto buffer = std::make_shared<QByteArray>();
+                connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer] {
+                    buffer->append(socket->readAll());
+                    if (!buffer->contains("\r\n\r\n"))
+                        return;
+                    const QByteArray path = buffer->left(buffer->indexOf("\r\n")).split(' ').value(1);
+                    buffer->clear();
+                    ++requests;
+                    const int n = path.mid(1, path.indexOf('.') - 1).toInt();
+                    QImage image(900, 700, QImage::Format_RGB32);
+                    image.fill(QColor::fromHsv((n * 37) % 360, 200, 120 + n % 100));
+                    QByteArray png;
+                    QBuffer out(&png);
+                    out.open(QIODevice::WriteOnly);
+                    image.save(&out, "PNG");
+                    socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: "
+                                  + QByteArray::number(png.size()) + "\r\n\r\n" + png);
+                    socket->disconnectFromHost();
+                });
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            }
+        });
+    }
+    QString url(int n) const { return QStringLiteral("http://127.0.0.1:%1/%2.png").arg(m_server.serverPort()).arg(n); }
+    int requests = 0;
+
+private:
+    QTcpServer m_server;
+};
+
+} // namespace
+
+// Downloaded pictures: within the bytes of decoded pictures the pages keep
+// like files (they could not be let go: they counted as held, past the
+// limit), decoded again when painted from what was downloaded, even once
+// the downloads' cache has lost them; the pages the same.
+void TestPrintFigures::downloadedPicturesHeldAreBounded()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto cleanup = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+        MarkdownSource::setPictureLimitKiB(-1);
+    });
+    PictureServer server;
+    const int count = 16;
+    QString text;
+    for (int i = 0; i < count; ++i)
+        text += QStringLiteral("![Photo %1](%2)\n\n").arg(i).arg(server.url(i)) + paragraph(i, 30) + QStringLiteral("\n\n");
+    MarkdownSource::Options o = options();
+    o.remoteImages = true;
+    const auto settle = [&](MarkdownSource &source) {
+        source.paginate(content);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                     source.picturesArrived();
+                                     source.paginate(content);
+                                     return !source.isPending();
+                                 }()),
+                                 20000);
+    };
+    MarkdownSource whole(text, o);
+    settle(whole);
+    QCOMPARE(server.requests, count);
+    // (Each is some 9.6 MiB decoded as printed: 150 MiB in all.)
+    const int limitKiB = 40 * 1024;
+    QVERIFY(whole.pictureBytes() > qsizetype(limitKiB) * 1024);
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    MarkdownSource source(text, o);
+    settle(source);
+    DocumentInfo info;
+    for (int page = 0; page < source.pageCount(); ++page)
+        renderPage(letter(), info, source, page, 300);
+    qInfo("pictures held: %lld KiB (limit %d KiB)", qlonglong(source.pictureBytes() / 1024), limitKiB);
+    QVERIFY2(source.pictureBytes() <= qsizetype(limitKiB) * 1024, qPrintable(QString::number(source.pictureBytes() / 1024)));
+    QCOMPARE(source.pageCount(), whole.pageCount());
+    // The downloads forgotten: the pages as they were, nothing downloaded again.
+    RemoteImages::instance().clear();
+    for (int page = 0; page < source.pageCount(); ++page)
+        QCOMPARE(renderPage(letter(), info, source, page, 300), renderPage(letter(), info, whole, page, 300));
+    QVERIFY(source.pictureBytes() <= qsizetype(limitKiB) * 1024);
+    QCOMPARE(server.requests, count);
 }
 
 QTEST_MAIN(TestPrintFigures)

@@ -106,6 +106,9 @@ public:
     // (when it arrives, on a worker thread), then kept in a bounded cache of
     // decoded pictures.
     QImage fullImage(const QUrl &url) const;
+    // A downloaded picture as downloaded (its encoded bytes); null unless
+    // Loaded. (Shared, not copied: kept, it outlives its eviction.)
+    QByteArray encoded(const QUrl &url) const;
     // Failed addresses may be tried again (the user asked to load).
     void clearFailures();
     // Aborts downloads and forgets everything, including the generation.

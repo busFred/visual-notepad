@@ -1279,11 +1279,14 @@ public:
             QSizeF own;
             QString path;
             QImage decoded; // If reading it was needed to know its size.
+            KeptDownloads *kept = nullptr; // A download read from there.
             if (RemoteImages::isWebUrl(url)) {
                 RemoteImages &remote = RemoteImages::instance();
-                if (!m_context.allowRemoteImages || remote.state(url) != RemoteImages::State::Loaded)
+                if (m_context.allowRemoteImages && m_context.keptDownloads && m_context.keptDownloads->keep(url))
+                    kept = m_context.keptDownloads.get();
+                else if (!m_context.allowRemoteImages || remote.state(url) != RemoteImages::State::Loaded)
                     continue;
-                own = remote.fullImage(url).size();
+                own = kept ? QSizeF(kept->size(url)) : remote.fullImage(url).size();
                 if (const QString address = url.toString();
                     !m_remote.contains(address) && RemoteImages::redirectAllowed(QUrl(), url))
                     m_remote.append(address);
@@ -1306,9 +1309,10 @@ public:
             const FigureFit fit = fitFigure(own, m_context, int(index) < factors.size() ? factors[int(index)] : 1);
             const qreal width = qMax<qreal>(1, fit.size.width());
             bool waiting = false;
-            const QImage image = path.isEmpty() ? cachedRemoteImage(url, width, dpr)
-                                                : cachedLocalImage(path, width, dpr, decoded, m_context.picturesLater,
-                                                                   natural, &waiting);
+            const QImage image = !path.isEmpty() ? cachedLocalImage(path, width, dpr, decoded, m_context.picturesLater,
+                                                                    natural, &waiting)
+                                 : kept         ? kept->fitted(url, width, dpr)
+                                                : cachedRemoteImage(url, width, dpr);
             m_pending = m_pending || waiting;
             if (image.isNull())
                 continue;
@@ -1325,6 +1329,8 @@ public:
             // one waiting for its file to be read.
             if (!path.isEmpty() && !waiting)
                 m_figureFiles.insert(fresh, {path, width, natural});
+            else if (kept)
+                m_figureDownloads.insert(fresh, {url, width});
             addResource(QTextDocument::ImageResource, QUrl(fresh), image);
             format.setName(fresh);
             format.setWidth(shown.width());
@@ -1592,7 +1598,9 @@ public:
         qsizetype freed = 0;
         for (auto it = m_held.begin(); it != m_held.end();) {
             const QString name = it.key().toString();
-            if (name.startsWith(QLatin1String("vn-figure:")) ? !m_figureFiles.contains(name) : !m_rereadable.contains(it.key())) {
+            if (name.startsWith(QLatin1String("vn-figure:"))
+                    ? !m_figureFiles.contains(name) && !m_figureDownloads.contains(name)
+                    : !m_rereadable.contains(it.key())) {
                 ++it;
                 continue;
             }
@@ -1671,6 +1679,12 @@ protected:
         if (const auto figure = m_figureFiles.constFind(url.toString()); figure != m_figureFiles.cend()) {
             const QImage image = cachedLocalImage(figure->path, figure->width, m_context.devicePixelRatio, {}, false,
                                                   figure->natural);
+            return keep(type, url, image.isNull() ? brokenPicture() : image);
+        }
+        // Or a download's, from what was kept of it.
+        if (const auto figure = m_figureDownloads.constFind(url.toString());
+            figure != m_figureDownloads.cend() && m_context.keptDownloads) {
+            const QImage image = m_context.keptDownloads->fitted(figure->url, figure->width, m_context.devicePixelRatio);
             return keep(type, url, image.isNull() ? brokenPicture() : image);
         }
         // Formulas are MathObjects (placeMath) by the time anything is
@@ -1766,6 +1780,11 @@ private:
         // kept, so a later render asks again.
         if (!m_context.allowRemoteImages)
             return brokenPicture();
+        // Kept: read from there, again once let go (releasePictures).
+        if (m_context.keptDownloads && m_context.keptDownloads->keep(url)) {
+            const QImage image = m_context.keptDownloads->fitted(url, m_context.width, m_context.devicePixelRatio);
+            return image.isNull() ? QVariant(brokenPicture()) : keep(type, url, image, true);
+        }
         RemoteImages &remote = RemoteImages::instance();
         const RemoteImages::State state = m_context.requestRemoteImages ? remote.request(url) : remote.state(url);
         switch (state) {
@@ -1810,6 +1829,13 @@ private:
         QSize natural;
     };
     QHash<QString, FigureFile> m_figureFiles;
+    // And of downloads kept (RenderContext::keptDownloads).
+    struct FigureDownload
+    {
+        QUrl url;
+        qreal width = 0;
+    };
+    QHash<QString, FigureDownload> m_figureDownloads;
     QStringList m_remote;
     bool m_pending = false;
     QStringList m_dataNames; // The addresses of "vn-data:N", by N.
@@ -4340,6 +4366,57 @@ QString RenderedBlock::renderedText() const
     if (m_renderedText.isNull() && m_doc)
         m_renderedText = m_doc->toPlainText();
     return m_renderedText;
+}
+
+KeptDownloads::KeptDownloads(qsizetype limit)
+    : m_limit(limit)
+{
+    static int ids = 0;
+    m_id = ++ids;
+}
+
+bool KeptDownloads::keep(const QUrl &url)
+{
+    const QString address = url.toString();
+    if (m_pictures.contains(address))
+        return true;
+    RemoteImages &remote = RemoteImages::instance();
+    if (remote.state(url) != RemoteImages::State::Loaded)
+        return false;
+    const QByteArray data = remote.encoded(url);
+    if (data.isEmpty() || m_bytes + data.size() > m_limit)
+        return false;
+    const QSize size = remote.fullImage(url).size(); // (Decoded from these bytes.)
+    if (size.isEmpty())
+        return false;
+    m_pictures.insert(address, {data, size});
+    m_bytes += data.size();
+    return true;
+}
+
+QSize KeptDownloads::size(const QUrl &url) const
+{
+    return m_pictures.value(url.toString()).size;
+}
+
+QImage KeptDownloads::fitted(const QUrl &url, qreal width, qreal dpr) const
+{
+    const auto it = m_pictures.constFind(url.toString());
+    if (it == m_pictures.cend())
+        return {};
+    // RemoteImages has the same bytes still (not downloaded again since):
+    // its picture, decoded once.
+    RemoteImages &remote = RemoteImages::instance();
+    if (remote.encoded(url).constData() == it->data.constData())
+        return cachedRemoteImage(url, width, dpr);
+    QCache<QString, QImage> &cache = scaledRemoteImages();
+    const QString key = QStringLiteral("kept%1|%2|%3|").arg(m_id).arg(width).arg(dpr) + url.toString(QUrl::FullyEncoded);
+    if (const QImage *hit = cache.object(key))
+        return *hit;
+    const QImage image = fitToColumn(decodePicture(it->data), width, dpr);
+    if (!image.isNull())
+        cache.insert(key, new QImage(image), imageCost(image));
+    return image;
 }
 
 qsizetype RenderedBlock::heldPictureBytes() const

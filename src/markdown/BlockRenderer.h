@@ -4,6 +4,7 @@
 
 #include "vn_core_bridge/lib.h"
 
+#include <QByteArray>
 #include <QColor>
 #include <QFont>
 #include <QHash>
@@ -17,6 +18,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTextDocument>
+#include <QUrl>
 #include <QVariant>
 
 #include <memory>
@@ -35,6 +37,39 @@ struct Formula;
 namespace vn {
 
 class DiagramDrawing;
+
+// Downloaded pictures as downloaded (their encoded bytes), kept for blocks
+// that let their decoded pictures go and read them again later, or are made
+// again (printing): such a block reads a picture it was made with from here,
+// not from RemoteImages, whose cache may have lost it since (and would not
+// download it again: see RemoteImages::maxAttempts). At most `limit` bytes:
+// a picture that does not fit is not kept. GUI thread only.
+class KeptDownloads
+{
+public:
+    explicit KeptDownloads(qsizetype limit);
+    // Keeps the picture at `url` if RemoteImages has it downloaded and it
+    // fits; true if it is kept (now or before).
+    bool keep(const QUrl &url);
+    bool contains(const QString &address) const { return m_pictures.contains(address); }
+    // The picture at full size, decoded from the kept bytes (as RemoteImages
+    // decodes them); and fitted to a column (see cachedRemoteImage). Null if
+    // not kept.
+    QSize size(const QUrl &url) const;
+    QImage fitted(const QUrl &url, qreal width, qreal dpr) const;
+    qsizetype bytes() const { return m_bytes; }
+
+private:
+    struct Picture
+    {
+        QByteArray data;
+        QSize size;
+    };
+    QHash<QString, Picture> m_pictures; // By address
+    qsizetype m_limit = 0;
+    qsizetype m_bytes = 0;
+    int m_id = 0; // For the fitted pictures' cache
+};
 
 // Heading sizes, times the body text's, for levels 1, 2, 3 and 4 to 6: the
 // style sheet's, which headings are given (over Qt's own larger steps).
@@ -81,6 +116,8 @@ struct RenderContext
     // thread, rather than on a worker (the block is never pending for it):
     // for making a block again as it was made (printing lets blocks go).
     bool drawDiagramsNow = false;
+    // Downloads kept for making the block again (printing); null: none.
+    std::shared_ptr<KeptDownloads> keptDownloads;
 
     // Printing's choices (the views keep these defaults). Code boxes: long
     // lines wrap; or keep their lines whole, the box as wide as the longest

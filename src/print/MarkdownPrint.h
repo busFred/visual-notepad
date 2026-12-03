@@ -38,6 +38,7 @@
 #include <vector>
 
 namespace vn {
+class KeptDownloads;
 class RenderedBlock;
 struct RenderContext;
 namespace core {
@@ -321,6 +322,11 @@ public:
     // paints (for tests; -1: the default, pictureLimit).
     static constexpr qsizetype pictureLimit = qsizetype(128) * 1024 * 1024;
     static void setPictureLimitKiB(int kib);
+    // The most bytes of downloaded pictures, as downloaded, kept for reading
+    // them again (RenderContext::keptDownloads): those let go are decoded
+    // again from these, as files are read again, even once the downloads'
+    // cache has lost them. Pictures past this are kept decoded (and counted).
+    static constexpr qsizetype downloadLimit = qsizetype(64) * 1024 * 1024;
     // The most rendered blocks kept (each holds a laid-out text document,
     // some 40 KiB; figures, captions, notes and text beside figures count
     // too): those used longest ago are let go once laid out, and made again
@@ -461,6 +467,7 @@ private:
     qreal m_scale = 1;
     QSizeF m_size;
     qreal m_columnWidth = 0;
+    std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for

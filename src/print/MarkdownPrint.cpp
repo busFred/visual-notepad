@@ -293,6 +293,7 @@ MarkdownSource::MarkdownSource(const QString &text, const Options &options, int 
     , m_options(options)
     , m_addedLine(addedLine)
     , m_source(std::make_unique<Rows>(this))
+    , m_downloads(std::make_shared<KeptDownloads>(downloadLimit))
     , m_context(std::make_unique<RenderContext>())
 {
     m_lineStarts.push_back(0);
@@ -896,8 +897,11 @@ bool MarkdownSource::remakeable(const RenderedBlock &block) const
     // files are read again.
     if (block.isPending())
         return false;
-    // A web picture shows as it was only while it is downloaded.
-    return !m_laidOut.remoteImages || block.remoteUrls().isEmpty();
+    // A web picture shows as it was only if what was downloaded is kept.
+    if (!m_laidOut.remoteImages)
+        return true;
+    const QStringList urls = block.remoteUrls();
+    return std::all_of(urls.begin(), urls.end(), [this](const QString &url) { return m_downloads->contains(url); });
 }
 
 RenderContext MarkdownSource::remaking(const RenderContext &context)
@@ -2279,6 +2283,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     RenderContext ctx = context(m_options, 0, 0, &scale);
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
+    ctx.keptDownloads = m_downloads;
 
     // What has to be rendered again. (Front matter and footnotes are parsed
     // differently; page breaks before headings change only the layout.)

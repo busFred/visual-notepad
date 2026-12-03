@@ -305,6 +305,12 @@ QImage RemoteImages::fullImage(const QUrl &url) const
     return image;
 }
 
+QByteArray RemoteImages::encoded(const QUrl &url) const
+{
+    const QByteArray *data = m_cache.object(cacheKey(url));
+    return data ? *data : QByteArray();
+}
+
 void RemoteImages::clearFailures()
 {
     m_failed.clear();
