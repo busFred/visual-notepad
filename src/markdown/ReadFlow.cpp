@@ -360,10 +360,10 @@ Screen ReadFlow::fill(Position start) const
     for (int c = 0; c < int(screen.columns.size()); ++c) {
         Column &column = screen.columns[c];
         const bool last = c + 1 == int(screen.columns.size());
-        placeCarriedNote(position, column);
+        placeCarriedNote(position, column, screen);
         if (pending >= 0) {
             const size_t placed = column.segments.size() + column.bottom.size();
-            pending = placePictures(pending, column, c == 0, last, position);
+            pending = placePictures(pending, column, c == 0, last, position, screen);
             if (pending >= 0 && column.segments.size() + column.bottom.size() > placed)
                 continue; // (The column is theirs.)
             // (None fitted over the rest of a footnote: the text fills the
@@ -427,9 +427,26 @@ bool ReadFlow::canMove(int row) const
     return true;
 }
 
-int ReadFlow::pictureNotesHeight(int row, const Column &column) const
+bool ReadFlow::notePlaced(int note, const Screen &screen) const
 {
-    const QList<int> ids = m_source->footnotesIn(row, 0, m_source->height(row));
+    if (m_source->footnotePlaced(note))
+        return true;
+    return std::any_of(screen.columns.begin(), screen.columns.end(), [note](const Column &c) {
+        return std::any_of(c.footnotes.begin(), c.footnotes.end(), [note](const Segment &s) { return s.row == note; });
+    });
+}
+
+QList<int> ReadFlow::pictureNotes(int row, const Screen *screen) const
+{
+    QList<int> ids = m_source->footnotesIn(row, 0, m_source->height(row));
+    if (screen)
+        ids.removeIf([&](int id) { return notePlaced(id, *screen); });
+    return ids;
+}
+
+int ReadFlow::pictureNotesHeight(int row, const Column &column, const Screen *screen) const
+{
+    const QList<int> ids = pictureNotes(row, screen);
     if (ids.isEmpty())
         return 0;
     int h = column.footnotes.empty() ? m_source->footnoteRule() : 0;
@@ -441,10 +458,12 @@ int ReadFlow::pictureNotesHeight(int row, const Column &column) const
 // A picture placed away from its place in the text (moved on, or at the
 // foot of a column): its footnotes whole at the foot of the column it is
 // in. (They are first referred to by it alone, so they were not placed with
-// the text before or after it, whatever the note state says.)
-void ReadFlow::placePictureNotes(int row, Column &column, Position &notes) const
+// the text before or after it, whatever the note state says; but the notes
+// carried over after a long one may have taken them in with those around
+// them: then they are not placed again, nor by those notes after this.)
+void ReadFlow::placePictureNotes(int row, Column &column, Position &notes, const Screen &screen) const
 {
-    const QList<int> ids = m_source->footnotesIn(row, 0, m_source->height(row));
+    const QList<int> ids = pictureNotes(row, &screen);
     if (ids.isEmpty())
         return;
     if (column.footnotes.empty())
@@ -462,7 +481,8 @@ void ReadFlow::placePictureNotes(int row, Column &column, Position &notes) const
 // note (from the page before if page, else from the column before). Those
 // that do not fit wait for the next column, with a note saying so: the row
 // returned, or -1 if all are placed.
-int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes) const
+int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes,
+                            const Screen &screen) const
 {
     const int limit = qMax(1, m_geometry.height);
     const int note = m_source->noteHeight();
@@ -475,16 +495,16 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
     if (last == row && m_source->place(row) == Place::Bottom) {
         // At the foot of this column, the text above it (its notes under it).
         const int h = m_source->height(row);
-        if (waits(h + pictureNotesHeight(row, column)))
+        if (waits(h + pictureNotesHeight(row, column, &screen)))
             return row;
         column.bottom.push_back({row, 0, h});
         column.bottomUsed += h;
-        placePictureNotes(row, column, notes);
+        placePictureNotes(row, column, notes, screen);
         return -1;
     }
     for (int r = row; r <= last; ++r) {
         if (m_source->kind(r) == RowKind::Picture) {
-            if (waits(note + m_source->height(r) + (r < last ? note : 0) + pictureNotesHeight(r, column)))
+            if (waits(note + m_source->height(r) + (r < last ? note : 0) + pictureNotesHeight(r, column, &screen)))
                 return row;
             break;
         }
@@ -507,7 +527,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
             gaps = 0; // (Not at the top of the column.)
         const int h = m_source->height(next);
         const bool more = next < last;
-        const int need = gaps + h + (more ? note : 0) + pictureNotesHeight(next, column);
+        const int need = gaps + h + (more ? note : 0) + pictureNotesHeight(next, column, &screen);
         if (any && column.used + column.reserved() + need > limit)
             break;
         if (any) {
@@ -518,7 +538,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
         }
         column.segments.push_back({next, 0, h});
         column.used += h;
-        placePictureNotes(next, column, notes);
+        placePictureNotes(next, column, notes, screen);
         any = true;
         r = next + 1;
     }
@@ -543,9 +563,23 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
 // The footnotes carried over from the column before, at the top of this
 // one's foot: the rest of one, then those waiting after it, in order, as
 // much of them as half the column holds (at least a line); the rest carried
-// again.
-void ReadFlow::placeCarriedNote(Position &position, Column &column) const
+// again. Those placed already (with a picture that moved) are passed over.
+void ReadFlow::placeCarriedNote(Position &position, Column &column, const Screen &screen) const
 {
+    const auto next = [&position] {
+        position.note += 1;
+        if (position.note < position.noteEnd) {
+            position.noteY = 0;
+        } else {
+            position.noteY = -1;
+            position.noteEnd = 0;
+        }
+    };
+    const auto passPlaced = [&] {
+        while (position.noteY == 0 && notePlaced(position.note, screen))
+            next();
+    };
+    passPlaced();
     if (position.noteY < 0)
         return;
     const int limit = qMax(1, m_geometry.height);
@@ -574,13 +608,8 @@ void ReadFlow::placeCarriedNote(Position &position, Column &column) const
             position.noteY = to;
             break;
         }
-        position.note = note + 1;
-        if (position.note < position.noteEnd) {
-            position.noteY = 0;
-        } else {
-            position.noteY = -1;
-            position.noteEnd = 0;
-        }
+        next();
+        passPlaced();
     }
 }
 

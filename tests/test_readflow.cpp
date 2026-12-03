@@ -198,6 +198,9 @@ public:
     int footnoteHeight(int note) override { return notes.value(note); }
     QList<int> footnoteTops(int note) override { return topsOf(notes.value(note) / lineHeight); }
     int footnoteRule() override { return rule; }
+    // On the screens before (as printing fills pages one after another).
+    QSet<int> placedNotes;
+    bool footnotePlaced(int note) override { return placedNotes.contains(note); }
 };
 
 } // namespace
@@ -238,6 +241,7 @@ private slots:
     void printFootnoteCarriesOver();
     void printMovedPictureMakesRoomForNotes();
     void printFootnotesQueueInOrder();
+    void printMovedPictureNoteOnceAfterCarriedNote();
     void pageForwardKeepsLines();
     void keptLinesSetting();
     void keptLinesSkipFiguresAndTallBlocks();
@@ -1601,6 +1605,45 @@ void TestReadFlow::printFootnotesQueueInOrder()
     }
     QCOMPARE(heights, QList<int>({120, 20}));
     QCOMPARE(order, QList<int>({0, 1}));
+}
+
+// A picture at the bottom referring to a note while a long note goes on
+// over the next columns, and text after it referring to another: each note
+// is placed once, in full (the picture's was placed with it, and again
+// among the notes waiting after the long one).
+void TestReadFlow::printMovedPictureNoteOnceAfterCarriedNote()
+{
+    PrintSource source;
+    source.para(1);     // 0: refers to note 0 (long)
+    source.picture(20); // 1: at the bottom, refers to note 1
+    source.para(20);    // 2: refers to note 2
+    source.refs = {{0, 0, 0}, {1, 0, 1}, {2, 0, 2}};
+    source.notes = {300, 10, 10};
+    source.places[1] = Place::Bottom;
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    QList<int> heights = {0, 0, 0};
+    QList<int> order;
+    bool picture = false;
+    Position at{0, 0};
+    for (int screens = 0; screens < 40; ++screens) {
+        const Screen screen = flow.fill(at);
+        for (const Segment &s : screen.columns[0].footnotes) {
+            heights[s.row] += s.yTo - s.yFrom;
+            if (order.isEmpty() || order.constLast() != s.row)
+                order.append(s.row);
+            source.placedNotes.insert(s.row);
+        }
+        for (const Segment &s : screen.columns[0].bottom)
+            picture = picture || s.row == 1;
+        if (screen.atEnd)
+            break;
+        at = screen.end;
+    }
+    QVERIFY(picture);
+    QCOMPARE(heights, QList<int>({300, 10, 10}));
+    QCOMPARE(order.count(1), 1);
+    QCOMPARE(order.count(2), 1);
 }
 
 // A picture moved on to a column whose foot holds the rest of a footnote:

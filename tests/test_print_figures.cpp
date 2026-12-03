@@ -321,6 +321,7 @@ private Q_SLOTS:
     void noteOnTinySidewaysPageEnds();
     void layoutHasPageBudget();
     void longNoteOnShortPagesEnds();
+    void movedFigureNoteAfterCarriedNoteOnce();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
     void downloadedPicturesHeldAreBounded();
@@ -1159,6 +1160,8 @@ void TestPrintFigures::footnotesAtPageFoot()
         }
     }
     QCOMPARE(notes.size(), 2);
+    const QString once = notesOnce(source, 2);
+    QVERIFY2(once.isEmpty(), qPrintable(once));
     QCOMPARE(notes[0].first, 0);
     QCOMPARE(notes[0].second.firstLine, lineOf(text, QStringLiteral("[^a]:")));
     QCOMPARE(notes[1].first, pageOfLine(source, lineOf(text, QStringLiteral("Another."))));
@@ -1208,6 +1211,8 @@ void TestPrintFigures::footnotesOfTablesOnOwnPages()
             }
         }
         QCOMPARE(notes.size(), 2);
+        const QString once = notesOnce(source, 2);
+        QVERIFY2(once.isEmpty(), qPrintable(once));
         QCOMPARE(notes[1].second.firstLine, lineOf(text, QStringLiteral("[^t]:")));
         QCOMPARE(notes[1].first, item.page);
         const MarkdownSource::Placed note = notes[1].second;
@@ -1250,6 +1255,8 @@ void TestPrintFigures::footnoteCarriesOver()
     QCOMPARE(next.size(), 1);
     QVERIFY(!first.first().whole);
     QVERIFY(!next.first().whole);
+    const QString once = notesOnce(source, 1);
+    QVERIFY2(once.isEmpty(), qPrintable(once));
     saveScreenshot(source, here, QStringLiteral("footnote-carried"));
     saveScreenshot(source, here + 1, QStringLiteral("footnote-carried"));
 }
@@ -1280,6 +1287,8 @@ void TestPrintFigures::tallHeaderTableWithNoteOnOwnPagesEnds()
                 notes += p.footnote;
         }
         QCOMPARE(notes, 1);
+        const QString once = notesOnce(source, 1);
+        QVERIFY2(once.isEmpty(), qPrintable(once));
     }
 }
 
@@ -1635,6 +1644,8 @@ void TestPrintFigures::figureKeepsLinkNotesWherePlaced()
         const int page = source.items()[0].page;
         QVERIFY(page >= 0);
         QCOMPARE(notePages(source), QList<int>{page});
+        const QString once = notesOnce(source, 1);
+        QVERIFY2(once.isEmpty(), qPrintable(once));
     }
     // Too tall for the room left at the bottom of the first page: at the
     // bottom of the next, its note there too.
@@ -1688,6 +1699,8 @@ void TestPrintFigures::longNoteOnSidewaysTableCarriesOver()
         }
     }
     QVERIFY2(parts.size() >= 2, qPrintable(QString::number(parts.size())));
+    const QString once = notesOnce(source, 1);
+    QVERIFY2(once.isEmpty(), qPrintable(once));
     QCOMPARE(parts.first().first, first);
     QVERIFY(!parts.first().second.whole);
     qreal shown = 0;
@@ -1791,6 +1804,38 @@ void TestPrintFigures::longNoteOnShortPagesEnds()
     const QString wrong = notesOnce(source, 1);
     QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
     QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
+}
+
+// A linked picture placed at the bottom, after a long footnote that goes on
+// over the pages after it, and before another note: each note is printed
+// once (the picture's was printed with it and again after the long one).
+void TestPrintFigures::movedFigureNoteAfterCarriedNoteOnce()
+{
+    makePicture(m_dir.path(), QStringLiteral("small.png"), 20, 20);
+    const QString text = QStringLiteral("Start[^long].\n\n[![Photo](small.png)](https://example.com/p)\n\nAfter[^short].\n\n[^long]: ")
+                         + QStringLiteral("This is a long ordinary footnote. ").repeated(30)
+                         + QStringLiteral("\n\n[^short]: A short note.\n");
+    MarkdownSource::Options o = options();
+    o.footnotesAtPageBottom = true;
+    o.linkFootnotes = true;
+    o.captions = false;
+    o.baseDirectory = m_dir.path();
+    for (const int height : {95, 120, 150, 175, 200}) {
+        const QSizeF size(180, height);
+        o.items.clear();
+        MarkdownSource source(text, o);
+        source.paginate(size);
+        QCOMPARE(source.items().size(), 1);
+        ItemChoices c = choice(source, 0);
+        c.where = FigurePlace::Bottom;
+        o.items = {c};
+        source.setOptions(o);
+        source.paginate(size);
+        QVERIFY(source.isComplete());
+        QVERIFY(source.items()[0].page >= 0);
+        const QString wrong = notesOnce(source, 3);
+        QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("%1 high: %2").arg(height).arg(wrong)));
+    }
 }
 
 // Pictures in footnotes at the foot of the page, and in text beside a

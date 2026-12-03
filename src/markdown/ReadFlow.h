@@ -135,6 +135,10 @@ public:
     virtual int footnoteHeight(int note) { Q_UNUSED(note); return 0; }
     virtual QList<int> footnoteTops(int note) { Q_UNUSED(note); return {0}; }
     virtual int footnoteRule() { return 0; }
+    // A note some of which is on the pages before (a source that fills
+    // pages one after another): placed out of order, with a picture that
+    // moved, or by the notes carried over, it is not placed again.
+    virtual bool footnotePlaced(int note) { Q_UNUSED(note); return false; }
 
     // The source line shown at a place in a row, and the place that shows a
     // source line. The defaults spread the row's source lines evenly over its
@@ -345,16 +349,20 @@ private:
     // Footnotes: the carried part of one at the top of a column's foot, and
     // whether a part of a row fits `room` with the notes it first refers to
     // (placing them if `place`; the last may be cut, the rest of it carried).
-    void placeCarriedNote(Position &position, Column &column) const;
+    void placeCarriedNote(Position &position, Column &column, const Screen &screen) const;
     bool fitNotes(int row, int yFrom, int yTo, int part, int room, Column &column, Position &notes, bool place) const;
     // `notes`: the footnotes' state, which a moved picture's notes (placed
     // with it, whole) move on.
-    int placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes) const;
+    int placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes, const Screen &screen) const;
     bool canMove(int row) const;
-    // A picture's footnotes (all it first refers to), whole: their height
-    // with the rule if `column` has none yet; and placing them.
-    int pictureNotesHeight(int row, const Column &column) const;
-    void placePictureNotes(int row, Column &column, Position &notes) const;
+    // A picture's footnotes (all it first refers to, but those placed
+    // already: footnotePlaced, or on `screen`), whole: their height with the
+    // rule if `column` has none yet; and placing them.
+    QList<int> pictureNotes(int row, const Screen *screen) const;
+    int pictureNotesHeight(int row, const Column &column, const Screen *screen = nullptr) const;
+    void placePictureNotes(int row, Column &column, Position &notes, const Screen &screen) const;
+    // Whether some of a note is on the pages before or on `screen`.
+    bool notePlaced(int note, const Screen &screen) const;
     void trimColumn(Column &column, int &row, int &y) const;
     Position startingBefore(Position end, std::optional<Position> limit) const;
     Position backwardStart(Position end) const;

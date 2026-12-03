@@ -495,6 +495,11 @@ private:
     qint64 m_budgetUnits = 0;
     int pageBudget();
     bool m_cutShort = false;
+    // The footnotes some of which is on the pages so far (md::RowSource::
+    // footnotePlaced): each is placed once, whatever order the layout takes.
+    std::vector<bool> m_notesPlaced;
+    void markNotePlaced(int note);
+    void markNotesPlaced(const std::vector<md::Segment> &notes);
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;

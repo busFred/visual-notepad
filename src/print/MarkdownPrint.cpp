@@ -261,6 +261,11 @@ public:
     int footnoteHeight(int note) override { return m_source->note(note).height; }
     QList<int> footnoteTops(int note) override { return m_source->note(note).tops; }
     int footnoteRule() override { return m_source->noteRule(); }
+    bool footnotePlaced(int note) override
+    {
+        const auto &placed = m_source->m_notesPlaced;
+        return note >= 0 && size_t(note) < placed.size() && placed[size_t(note)];
+    }
 
     // The top of the visual line that has the start of a source line, by the
     // block's line anchors.
@@ -2421,6 +2426,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     m_budgetRow = 0;
     m_budgetUnits = 0;
     m_cutShort = false;
+    m_notesPlaced.clear();
     m_complete = false;
 }
 
@@ -2507,6 +2513,8 @@ bool MarkdownSource::paginateMore(int milliseconds)
                 m_spots.push_back({s.row, 0, page});
         }
         m_pages.push_back({std::move(screen.columns), false, {}});
+        for (const md::Column &column : m_pages.back().columns)
+            markNotesPlaced(column.footnotes);
         placeItems(page);
         addDetachedPages(screen.atEnd ? rows : screen.end.row);
         // In document order (pictures that moved come after what follows
@@ -2618,7 +2626,8 @@ void MarkdownSource::addDetachedPages(int until)
         const auto notesIn = [&](int from, int to) {
             std::vector<int> ids;
             for (const auto &[y, n] : std::as_const(row.refs)) {
-                if (y >= from && y < to && !placedNotes.contains(n) && std::find(ids.begin(), ids.end(), n) == ids.end())
+                if (y >= from && y < to && !placedNotes.contains(n) && !m_source->footnotePlaced(n)
+                    && std::find(ids.begin(), ids.end(), n) == ids.end())
                     ids.push_back(n);
             }
             std::sort(ids.begin(), ids.end());
@@ -2635,8 +2644,10 @@ void MarkdownSource::addDetachedPages(int until)
         // does (the last cut after a line) from partBottom on, the rest at
         // the top of pages of their own after it. (They ran off the page.)
         const auto addPage = [&](Page page, const std::vector<int> &ids, int partBottom) {
-            for (const int n : ids)
+            for (const int n : ids) {
                 placedNotes.insert(n);
+                markNotePlaced(n);
+            }
             if (const int h = notesHeight(ids); h <= pageHeight - partBottom) {
                 page.notesTop = pageHeight - h;
                 page.noteRule = noteRule();
@@ -2785,6 +2796,21 @@ void MarkdownSource::addDetachedPages(int until)
         }
     }
     m_detachedFrom = qMax(m_detachedFrom, until);
+}
+
+void MarkdownSource::markNotePlaced(int note)
+{
+    if (note < 0)
+        return;
+    if (size_t(note) >= m_notesPlaced.size())
+        m_notesPlaced.resize(size_t(note) + 1, false);
+    m_notesPlaced[size_t(note)] = true;
+}
+
+void MarkdownSource::markNotesPlaced(const std::vector<md::Segment> &notes)
+{
+    for (const md::Segment &s : notes)
+        markNotePlaced(s.row);
 }
 
 void MarkdownSource::finish()
