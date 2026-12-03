@@ -2561,6 +2561,27 @@ bool PrintDialog::laidOut() const
     return source().isComplete();
 }
 
+bool PrintDialog::finishLayout()
+{
+    // The whole document too for a selection: the system window counts its
+    // pages there (Linux, Windows: prepareSystemPrint).
+    const auto done = [this] { return laidOut() && m_source->isComplete(); };
+    if (done())
+        return true;
+    QPointer<PrintDialog> self(this);
+    {
+        // (Busy: "Laying out pages…" shows, and no choice changes meanwhile.)
+        const Busy busy(this);
+        while (!layOutSome(layoutStep) || !m_source->isComplete()) {
+            QCoreApplication::processEvents();
+            if (!self)
+                return false;
+        }
+    }
+    updatePages(true);
+    return true;
+}
+
 bool PrintDialog::layOutSome(int milliseconds)
 {
     QElapsedTimer timer;
@@ -2976,6 +2997,13 @@ void PrintDialog::next()
     QPointer<PrintDialog> self(this);
     if (!saveSettingsIfChanged() || !self)
         return;
+    // The system window's page count and range come from the pages chosen
+    // here (prepareSystemPrint): all laid out first, or it would get the
+    // count so far, and no pages while a range is past it.
+    if (!finishLayout())
+        return; // The window is gone.
+    if (m_pages.isEmpty())
+        return; // (A wrong custom range: said under it.)
     QPrinter printer(QPrinter::HighResolution);
     {
         // On the heap: were this window deleted while the system one is open

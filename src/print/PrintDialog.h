@@ -214,6 +214,10 @@ private:
     void refresh();
     // Lays out more of the pages, for about `milliseconds`; true when all are.
     bool layOutSome(int milliseconds);
+    // Lays out the rest of the pages now (the selection's and the whole
+    // document's), between the window's events (busy meanwhile), and
+    // updates the pages to print. False if the window was deleted meanwhile.
+    bool finishLayout();
     void layOutStep();
     // All the pages the choices need are laid out.
     bool laidOut() const;

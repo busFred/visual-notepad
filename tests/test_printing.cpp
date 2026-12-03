@@ -481,6 +481,7 @@ private Q_SLOTS:
     void failedPdfKeepsOldFile();
     void systemPrintKeepsGappedRange();
     void systemPrintCurrentPageAfterRelayout();
+    void systemPrintWaitsForLayout();
     void systemPrintSelectionIsTheJob();
     void systemPrintOrderAndCopies();
     void cupsPageChoices();
@@ -2073,6 +2074,75 @@ void TestPrinting::systemPrintCurrentPageAfterRelayout()
     QCOMPARE(printedPages(dialog, printer, m_dir.filePath(QStringLiteral("current.pdf"))),
              QList<int>({landscapePage}));
     delete dialog;
+}
+
+// Next while the pages are still being laid out: they are all laid out
+// first, so the system window gets the whole count and the pages chosen
+// (it got the count so far, and no pages, so printed page 1).
+void TestPrinting::systemPrintWaitsForLayout()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("Opens the system print window (only Qt's own, on Linux, works offscreen).");
+#else
+    const QString text = largeMarkdown();
+    PrintDocument document;
+    document.text = text;
+    document.info.name = QStringLiteral("long.md");
+    document.markdown = true;
+    document.caretPosition = int(text.size()) - 10; // On the last page
+    for (const PrintDialog::Range chosen :
+         {PrintDialog::Range::CurrentPage, PrintDialog::Range::Custom, PrintDialog::Range::Selection}) {
+        // A selection's job: the system window counts the whole document's pages.
+        if (chosen == PrintDialog::Range::Selection) {
+            document.selectionStart = int(text.size()) / 2;
+            document.selectionEnd = int(text.size()) - 5;
+        }
+        PrintDialog *dialog = openDialog(document);
+        dialog->setSystemWindowGivesSelection(true);
+        dialog->show();
+        // The whole document laid out at once, for comparison.
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+        QVERIFY(markdown);
+        MarkdownSource whole(text, markdown->options());
+        whole.paginate(dialog->pageSetup().contentRect().size());
+        QVERIFY(whole.pageCount() > 3);
+        auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+        range->setCurrentIndex(range->findData(int(chosen)));
+        if (chosen == PrintDialog::Range::Custom)
+            dialog->findChild<QLineEdit *>(QStringLiteral("customPages"))->setText(QStringLiteral("3"));
+        // (Whether it still is depends on the machine; the result must not.)
+        qInfo("laid out when Next is pressed: %s", markdown->isComplete() ? "all" : "not all");
+        int maxPage = -1;
+        QPrinter::PrintRange printRange = QPrinter::AllPages;
+        QString ranges = QStringLiteral("(not shown)");
+        QTimer watch;
+        watch.setInterval(20);
+        connect(&watch, &QTimer::timeout, &watch, [&] {
+            auto *system = qobject_cast<QPrintDialog *>(QApplication::activeModalWidget());
+            if (!system)
+                return;
+            maxPage = system->maxPage();
+            printRange = system->printer()->printRange();
+            ranges = system->printer()->pageRanges().toString();
+            system->reject();
+        });
+        watch.start();
+        auto *next = dialog->findChild<QAbstractButton *>(QStringLiteral("next"));
+        QVERIFY(next);
+        QTRY_VERIFY(next->isEnabled());
+        next->click();
+        watch.stop();
+        QCOMPARE(maxPage, whole.pageCount());
+        if (chosen == PrintDialog::Range::Selection) {
+            QCOMPARE(printRange, QPrinter::Selection);
+        } else {
+            QCOMPARE(printRange, QPrinter::PageRange);
+            const int page = chosen == PrintDialog::Range::CurrentPage ? whole.pageAt(document.caretPosition) + 1 : 3;
+            QCOMPARE(ranges, QString::number(page));
+        }
+        delete dialog;
+    }
+#endif
 }
 
 void TestPrinting::systemPrintSelectionIsTheJob()
