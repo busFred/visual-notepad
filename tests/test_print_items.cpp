@@ -1035,6 +1035,7 @@ void TestPrintItems::settingsChangedDetection()
     MarkdownSource probe(text, MarkdownSource::Options());
     probe.paginate(QSizeF(468, 648));
     PrintSettings v0;
+    v0.paper = QPageSize::key(QPageSize::Letter); // As open() sets it (else the locale's)
     ItemChoices c;
     c.id = probe.items().constFirst().id;
     c.width = FigureWidth::Percent;
