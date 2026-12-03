@@ -57,9 +57,23 @@ QFont pixelFont(QFont font, qreal pixels)
 
 } // namespace
 
+// What a row or a note keeps of its rendered blocks: its place among the
+// blocks that may be let go (list(), with how many it holds then), and the
+// bytes of their decoded pictures as when last used and its place among
+// those holding some (touchPictures()).
+struct MarkdownSource::Kept
+{
+    mutable bool listed = false;
+    mutable std::list<int>::iterator listedAt;
+    mutable int weight = 0;
+    mutable qsizetype heldBytes = 0;
+    mutable bool holding = false;
+    mutable std::list<int>::iterator holdingAt;
+};
+
 // A row: a block, or a blank line between blocks (block.kind Hidden and
 // gap set), at the width of a column.
-struct MarkdownSource::Row
+struct MarkdownSource::Row : Kept
 {
     int firstLine = 0;
     int lastLine = 0;
@@ -68,12 +82,13 @@ struct MarkdownSource::Row
     // Its block as rendered (block() makes it again if it was let go).
     mutable std::shared_ptr<RenderedBlock> rendered;
     bool made = false; // Rendered (its block may have been let go since)
-    // The context it was rendered in, to make it again the same; null: it
-    // is never let go (a figure, a block waiting for a picture or diagram,
-    // text beside a figure). And its place among the blocks kept (blocks()).
+    // The context it was rendered in, to make it again the same (a figure:
+    // its own; the rest of a paragraph begun beside a figure: from
+    // tailFrom, see RenderedBlock::createFrom); null: it is never let go
+    // (a block that could come out otherwise if made again: see
+    // remakeable()). Its caption and the text beside it go with it.
     std::shared_ptr<const RenderContext> madeIn;
-    mutable bool listed = false;
-    mutable std::list<int>::iterator listedAt;
+    int tailFrom = 0;
     md::RowKind kind = md::RowKind::Normal;
     qreal scale = 1; // A table wider than the column is drawn smaller.
     int height = 0;
@@ -120,11 +135,14 @@ struct MarkdownSource::Row
     struct Beside
     {
         int row = 0;
-        std::shared_ptr<RenderedBlock> block;
+        mutable std::shared_ptr<RenderedBlock> block; // Null for a blank line
         int top = 0;
         int height = 0;
     };
     std::vector<Beside> beside;
+    // The context the text beside it was rendered in; null: it is never
+    // let go.
+    std::shared_ptr<const RenderContext> besideIn;
     qreal besideX = 0;
     int wrapOwner = -1;
     bool tail = false;       // The rest of a paragraph begun beside a figure
@@ -138,14 +156,9 @@ struct MarkdownSource::Row
     // "(Figure 2)" after its text: the item moved away (mentions).
     QStringList mention;
     bool mentionable = false;    // A paragraph, list or quote
-    // Its block's decoded pictures, as when last used, and its place among
-    // the rows holding some (touchPictures).
-    mutable qsizetype heldBytes = 0;
-    mutable bool holding = false;
-    mutable std::list<int>::iterator holdingAt;
 };
 
-struct MarkdownSource::Note
+struct MarkdownSource::Note : Kept
 {
     QString name;
     int row = -1; // Its definition (-1: a link's address, in html)
@@ -153,8 +166,6 @@ struct MarkdownSource::Note
     QString html;
     mutable std::shared_ptr<RenderedBlock> rendered; // (As a row's: noteBlock().)
     std::shared_ptr<const RenderContext> madeIn;
-    mutable bool listed = false;
-    mutable std::list<int>::iterator listedAt;
     bool stale = true;
     int height = 0;
     QList<int> tops;
@@ -792,46 +803,108 @@ void MarkdownSource::setPictureLimitKiB(int kib)
     pictureLimitBytes = kib < 0 ? pictureLimit : qsizetype(kib) * 1024;
 }
 
+const MarkdownSource::Kept &MarkdownSource::kept(int key) const
+{
+    if (key >= 0)
+        return m_rows[size_t(key)];
+    return m_notes[size_t(-1 - key)];
+}
+
+template<typename F>
+void MarkdownSource::forEachBlock(int key, F &&f) const
+{
+    const auto each = [&](const std::shared_ptr<RenderedBlock> &b) {
+        if (b)
+            f(*b);
+    };
+    if (key < 0) {
+        each(m_notes[size_t(-1 - key)].rendered);
+        return;
+    }
+    const Row &row = m_rows[size_t(key)];
+    each(row.rendered);
+    each(row.caption);
+    for (const Row::Beside &b : row.beside)
+        each(b.block);
+}
+
+qsizetype MarkdownSource::heldBytesOf(int key) const
+{
+    qsizetype bytes = 0;
+    forEachBlock(key, [&](const RenderedBlock &b) { bytes += b.heldPictureBytes(); });
+    return bytes;
+}
+
+void MarkdownSource::touchPictures(int key) const
+{
+    const Kept &k = kept(key);
+    if (k.holding) {
+        m_holding.erase(k.holdingAt);
+        k.holding = false;
+    }
+    m_heldBytes -= k.heldBytes;
+    k.heldBytes = heldBytesOf(key);
+    if (k.heldBytes <= 0)
+        return;
+    k.holdingAt = m_holding.insert(m_holding.end(), key);
+    k.holding = true;
+    m_heldBytes += k.heldBytes;
+}
+
 void MarkdownSource::touchPictures(const Row &row) const
 {
-    if (row.holding) {
-        m_holding.erase(row.holdingAt);
-        row.holding = false;
-    }
-    m_heldBytes -= row.heldBytes;
-    row.heldBytes = row.rendered ? row.rendered->heldPictureBytes() : 0;
-    if (row.heldBytes <= 0)
-        return;
-    row.holdingAt = m_holding.insert(m_holding.end(), int(&row - m_rows.data()));
-    row.holding = true;
-    m_heldBytes += row.heldBytes;
+    touchPictures(int(&row - m_rows.data()));
 }
 
 void MarkdownSource::trimPictures() const
 {
     while (m_heldBytes > pictureLimitBytes && !m_holding.empty()) {
-        const Row &row = m_rows[size_t(m_holding.front())];
+        const int key = m_holding.front();
+        const Kept &k = kept(key);
         m_holding.pop_front();
-        row.holding = false;
-        // (Rendered for printing only: no one else holds the block.)
-        if (row.rendered)
-            row.rendered->releasePictures();
-        // What it cannot let go (downloads, which their cache may have lost
-        // since) is still held: it counts until the row is used again.
-        const qsizetype kept = row.rendered ? row.rendered->heldPictureBytes() : 0;
-        m_heldBytes -= row.heldBytes - kept;
-        row.heldBytes = kept;
+        k.holding = false;
+        // (Rendered for printing only: no one else holds the blocks.)
+        forEachBlock(key, [](RenderedBlock &b) { b.releasePictures(); });
+        // What cannot be read again (a diagram's drawing, a download not
+        // kept): the blocks go, made again when next used, if they can be
+        // (not the last used: it would be made again at once); else it is
+        // still held, and counts until it is used again.
+        const qsizetype still = heldBytesOf(key);
+        if (still > 0 && canLetGo(key) && !m_holding.empty()) {
+            letGo(key);
+            continue;
+        }
+        m_heldBytes -= k.heldBytes - still;
+        k.heldBytes = still;
     }
 }
 
 qsizetype MarkdownSource::pictureBytes() const
 {
     qsizetype bytes = 0;
-    for (const Row &row : m_rows) {
-        if (row.rendered)
-            bytes += row.rendered->heldPictureBytes();
-    }
+    for (int r = 0; r < int(m_rows.size()); ++r)
+        bytes += heldBytesOf(r);
+    for (int n = 0; n < int(m_notes.size()); ++n)
+        bytes += heldBytesOf(-1 - n);
     return bytes;
+}
+
+bool MarkdownSource::remakeable(const RenderedBlock &block) const
+{
+    // Waiting for a picture or diagram: made again when it comes. Diagrams
+    // are drawn again if the diagrams' cache has lost them (drawDiagramsNow);
+    // files are read again.
+    if (block.isPending())
+        return false;
+    // A web picture shows as it was only while it is downloaded.
+    return !m_laidOut.remoteImages || block.remoteUrls().isEmpty();
+}
+
+RenderContext MarkdownSource::remaking(const RenderContext &context)
+{
+    RenderContext c = context;
+    c.drawDiagramsNow = true;
+    return c;
 }
 
 
@@ -1002,13 +1075,14 @@ MarkdownSource::Note &MarkdownSource::note(int index)
         unlist(-1 - index);
         n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(), *m_context);
         ++m_renderCount;
-        // (A note with a picture is kept: see Row::madeIn.)
-        n.madeIn = n.row >= 0 && m_rows[size_t(n.row)].figures ? nullptr : m_madeContext;
+        n.madeIn = remakeable(*n.rendered) ? m_madeContext : nullptr;
         n.height = qCeil(n.rendered->height());
         n.tops = n.rendered->breaks().lineTops;
         if (n.tops.isEmpty())
             n.tops = {0};
         n.tops.front() = 0;
+        touchPictures(-1 - index);
+        trimPictures();
         if (n.madeIn) {
             list(-1 - index);
             trimBlocks();
@@ -1091,6 +1165,7 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
             r.stale = true;
     }
     row.beside.clear();
+    row.besideIn.reset();
     row.wrapOwner = -1;
     row.tail = false;
     row.x = 0;
@@ -1146,7 +1221,7 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         if (b->contentWidth() > context.width + 0.5) {
             ++m_renderCount;
             row.rendered = std::move(b);
-            if (!row.figures)
+            if (remakeable(*row.rendered))
                 row.madeIn = std::make_shared<const RenderContext>(wide);
             row.detached = row.sideways = true;
             row.detachedScale = qMin<qreal>(1, m_sidewaysSize.width() * m_scale / row.rendered->contentWidth());
@@ -1163,7 +1238,7 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
     ++m_renderCount;
     const RenderedBlock &b = *row.rendered;
     row.pending = b.isPending();
-    if (!row.figures && !row.pending) {
+    if (remakeable(b)) {
         // (Most rows: the context the others are rendered in, shared.)
         const bool own = (row.equation > 0 && m_options.numberEquations) || ctx.overflow;
         row.madeIn = own ? std::make_shared<const RenderContext>(ctx) : m_madeContext;
@@ -1231,6 +1306,8 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
     ++m_renderCount;
     const RenderedBlock &b = *row.rendered;
     row.pending = b.isPending();
+    if (remakeable(b))
+        row.madeIn = std::make_shared<const RenderContext>(fig);
     row.paintWidth = fig.width;
     row.scale = 1;
     QRectF box;
@@ -1261,7 +1338,13 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
             wrap = m_options.wrapNarrow && !row.pending && fw < column * narrowShare;
     }
     const qreal captionWidth = qMin(column, wrap ? qMax(fw, column * 0.2) : qMax(fw, column * 0.25));
-    std::shared_ptr<RenderedBlock> caption = html.isEmpty() ? nullptr : renderCaption(QStringLiteral("<p>%1</p>").arg(html), ctx, captionWidth);
+    std::shared_ptr<RenderedBlock> caption;
+    if (!html.isEmpty()) {
+        row.captionHtml = QStringLiteral("<p>%1</p>").arg(html);
+        row.captionWidth = captionWidth;
+        row.captionIn = m_madeContext; // (ctx: the rows' context.)
+        caption = renderCaption(row.captionHtml, ctx, captionWidth);
+    }
     const qreal boxWidth = caption ? qMax(fw, captionWidth) : fw;
     ItemAlign align = c.align;
     if (align == ItemAlign::Automatic)
@@ -1368,6 +1451,7 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
     RenderContext narrow = ctx;
     narrow.width = qMax<qreal>(1, std::floor(textWidth));
     owner.besideX = x;
+    bool remake = true; // All the text beside it can be made again
     int y = 0;
     const int n = int(m_rows.size());
     for (int j = index + 1; j < n && y < boxHeight; ++j) {
@@ -1393,11 +1477,13 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
             break;
         r.wrapOwner = index;
         r.stale = false;
-        // (Beside it, its text is the figure's: never let go.)
+        remake = remake && remakeable(*beside);
+        // (Beside it, its text is the figure's, let go and made again with it.)
         unlist(j);
         r.madeIn.reset();
         r.rendered.reset();
         r.made = false;
+        touchPictures(j);
         const int h = qCeil(beside->height());
         // One paragraph (no list, quote or table in it) can go on below.
         const bool paragraph = html.starts_with("<p") && std::string_view(html).find("<p", 2) == std::string_view::npos;
@@ -1412,8 +1498,11 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
                 y += head;
                 ++m_renderCount;
                 r.tail = true;
+                r.tailFrom = *at;
                 r.rendered = std::move(tail);
                 r.made = true;
+                if (remakeable(*r.rendered))
+                    r.madeIn = m_madeContext; // (ctx: the rows' context.)
                 r.scale = 1;
                 r.height = qCeil(r.rendered->height());
                 takeBreaks(r.tops, r.cuts, *r.rendered, 1, 0);
@@ -1422,6 +1511,9 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
                 r.kind = md::RowKind::Normal;
                 r.headerTop = r.headerHeight = 0;
                 findRefs(r);
+                touchPictures(j);
+                if (r.madeIn)
+                    list(j);
                 break;
             }
         }
@@ -1433,6 +1525,8 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
         r.cuts.clear();
         r.refs.clear();
     }
+    if (remake)
+        owner.besideIn = std::make_shared<const RenderContext>(narrow);
     // Blank lines after the text beside it are the figure's room.
     while (!owner.beside.empty() && !owner.beside.back().block) {
         Row &r = m_rows[size_t(owner.beside.back().row)];
@@ -1571,7 +1665,7 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
                          || (align == ItemAlign::Automatic && (mode == Mode::Margins || mode == Mode::Shrunk));
     item.align = centred ? ItemAlign::Centre : ItemAlign::Left;
     row.pending = b->isPending();
-    if (!row.figures && !row.pending)
+    if (remakeable(*b))
         row.madeIn = std::make_shared<const RenderContext>(made);
     const qreal drawn = natural * scale;
     if (mode == Mode::Sideways || mode == Mode::Split) {
@@ -1702,6 +1796,7 @@ void MarkdownSource::parse()
     m_holding.clear();
     m_heldBytes = 0;
     m_blocks.clear();
+    m_blockCount = 0;
     m_items.clear();
     m_itemRows.clear();
     m_earlierIds.clear();
@@ -1973,7 +2068,7 @@ MarkdownSource::Row &MarkdownSource::rendered(int index)
         render(row, *m_context);
         row.stale = false;
         row.made = bool(row.rendered);
-        touchPictures(row);
+        touchPictures(index);
         trimPictures();
         if (row.made && row.madeIn) {
             list(index);
@@ -2024,14 +2119,32 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
     if (!row.made)
         return nullptr;
     const int index = int(&row - m_rows.data());
+    // What was let go, made again as it was (the same pages).
+    bool remade = false;
     if (!row.rendered) {
-        // Let go: made again as it was (the same pages).
         Q_ASSERT(row.madeIn);
-        row.rendered = RenderedBlock::create(preparedBlock(row, nullptr), sourceOf(row), *row.madeIn);
-        if (!row.captionHtml.isEmpty() && row.captionIn)
-            row.caption = renderCaption(row.captionHtml, *row.captionIn, row.captionWidth);
+        const RenderContext context = remaking(*row.madeIn);
+        const core::Block b = preparedBlock(row, nullptr);
+        row.rendered = row.tail ? RenderedBlock::createFrom(b, sourceOf(row), context, row.tailFrom)
+                                : RenderedBlock::create(b, sourceOf(row), context);
+        remade = true;
+    }
+    if (!row.caption && !row.captionHtml.isEmpty() && row.captionIn) {
+        row.caption = renderCaption(row.captionHtml, *row.captionIn, row.captionWidth);
+        remade = true;
+    }
+    if (row.besideIn) {
+        for (const Row::Beside &b : row.beside) {
+            const Row &text = m_rows[size_t(b.row)];
+            if (b.block || text.gap)
+                continue;
+            b.block = RenderedBlock::create(preparedBlock(text, nullptr), sourceOf(text), remaking(*row.besideIn));
+            remade = true;
+        }
+    }
+    if (remade) {
         ++m_remadeCount;
-        touchPictures(row);
+        touchPictures(index);
     }
     if (row.madeIn) {
         list(index);
@@ -2048,8 +2161,10 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::noteBlock(int index) const
     if (!n.rendered) {
         Q_ASSERT(n.madeIn);
         const core::Block block = n.row >= 0 ? m_rows[size_t(n.row)].block : htmlBlock(n.html);
-        n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(), *n.madeIn);
+        n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(),
+                                           remaking(*n.madeIn));
         ++m_remadeCount;
+        touchPictures(-1 - index);
     }
     if (n.madeIn) {
         list(-1 - index);
@@ -2058,47 +2173,76 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::noteBlock(int index) const
     return n.rendered;
 }
 
+bool MarkdownSource::canLetGo(int key) const
+{
+    return key >= 0 ? bool(m_rows[size_t(key)].madeIn) : bool(m_notes[size_t(-1 - key)].madeIn);
+}
+
+int MarkdownSource::blocksOf(int key) const
+{
+    if (key < 0)
+        return bool(m_notes[size_t(-1 - key)].rendered);
+    const Row &row = m_rows[size_t(key)];
+    int count = bool(row.rendered) + bool(row.caption && !row.captionHtml.isEmpty());
+    if (row.besideIn)
+        count += int(std::count_if(row.beside.begin(), row.beside.end(), [](const Row::Beside &b) { return bool(b.block); }));
+    return count;
+}
+
 // Rows by index, notes by -1 - index.
 void MarkdownSource::list(int key) const
 {
-    bool &listed = key >= 0 ? m_rows[size_t(key)].listed : m_notes[size_t(-1 - key)].listed;
-    std::list<int>::iterator &at = key >= 0 ? m_rows[size_t(key)].listedAt : m_notes[size_t(-1 - key)].listedAt;
-    if (listed)
-        m_blocks.erase(at);
-    at = m_blocks.insert(m_blocks.end(), key);
-    listed = true;
+    const Kept &k = kept(key);
+    if (k.listed) {
+        m_blocks.erase(k.listedAt);
+        m_blockCount -= k.weight;
+    }
+    k.listedAt = m_blocks.insert(m_blocks.end(), key);
+    k.listed = true;
+    k.weight = blocksOf(key);
+    m_blockCount += k.weight;
 }
 
 void MarkdownSource::unlist(int key) const
 {
-    bool &listed = key >= 0 ? m_rows[size_t(key)].listed : m_notes[size_t(-1 - key)].listed;
-    if (listed) {
-        m_blocks.erase(key >= 0 ? m_rows[size_t(key)].listedAt : m_notes[size_t(-1 - key)].listedAt);
-        listed = false;
+    const Kept &k = kept(key);
+    if (k.listed) {
+        m_blocks.erase(k.listedAt);
+        m_blockCount -= k.weight;
+        k.listed = false;
+    }
+}
+
+void MarkdownSource::letGo(int key) const
+{
+    unlist(key);
+    const Kept &k = kept(key);
+    // Its pictures go with it.
+    if (k.holding) {
+        m_holding.erase(k.holdingAt);
+        k.holding = false;
+    }
+    m_heldBytes -= k.heldBytes;
+    k.heldBytes = 0;
+    if (key < 0) {
+        m_notes[size_t(-1 - key)].rendered.reset();
+        return;
+    }
+    const Row &row = m_rows[size_t(key)];
+    row.rendered.reset();
+    if (!row.captionHtml.isEmpty())
+        row.caption.reset();
+    if (row.besideIn) {
+        for (const Row::Beside &b : row.beside)
+            b.block.reset();
     }
 }
 
 void MarkdownSource::trimBlocks() const
 {
-    while (qsizetype(m_blocks.size()) > blockLimitCount) {
-        const int key = m_blocks.front();
-        unlist(key);
-        if (key < 0) {
-            m_notes[size_t(-1 - key)].rendered.reset();
-            continue;
-        }
-        const Row &row = m_rows[size_t(key)];
-        // Its pictures (math) go with it.
-        if (row.holding) {
-            m_holding.erase(row.holdingAt);
-            row.holding = false;
-        }
-        m_heldBytes -= row.heldBytes;
-        row.heldBytes = 0;
-        row.rendered.reset();
-        if (!row.captionHtml.isEmpty())
-            row.caption.reset();
-    }
+    // (Not the last used: it is in use.)
+    while (m_blockCount > blockLimitCount && m_blocks.size() > 1)
+        letGo(m_blocks.front());
 }
 
 int MarkdownSource::blocksKept() const
@@ -2785,6 +2929,7 @@ void MarkdownSource::paintColumn(QPainter &painter, const md::Column &column, qr
             painter.setClipRect(QRectF(-2, y, width + 4, s.yTo - s.yFrom), Qt::IntersectClip);
             b.paint(painter, QPointF(0, y - s.yFrom), width);
             painter.restore();
+            touchPictures(-1 - s.row); // (Its pictures read when drawn.)
             y += s.yTo - s.yFrom;
         }
     }
@@ -2873,6 +3018,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
                 painter.setClipRect(QRectF(-2, y, width + 4, s.yTo - s.yFrom), Qt::IntersectClip);
                 noteHeld->paint(painter, QPointF(0, y - s.yFrom), width);
                 painter.restore();
+                touchPictures(-1 - s.row); // (Its pictures read when drawn.)
                 y += s.yTo - s.yFrom;
             }
         }

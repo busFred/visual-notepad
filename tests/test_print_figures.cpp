@@ -277,6 +277,8 @@ private Q_SLOTS:
     void figureKeepsLinkNotesWherePlaced();
     void longNoteOnSidewaysTableCarriesOver();
     void layoutHasPageBudget();
+    void notePicturesHeldAreBounded();
+    void figureBlocksKeptAreBounded();
 
 private:
     QTemporaryDir m_dir;
@@ -1684,6 +1686,117 @@ void TestPrintFigures::layoutHasPageBudget()
     QVERIFY(stopped.paginateMore(-1));
     QVERIFY(stopped.isComplete());
     QCOMPARE(stopped.pageCount(), 5);
+}
+
+// Pictures in footnotes at the foot of the page, and in text beside a
+// figure: within the bytes of decoded pictures the pages keep (they were
+// kept for good, uncounted), read again when painted; the pages the same.
+void TestPrintFigures::notePicturesHeldAreBounded()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int count = 24;
+    makePicture(dir.path(), QStringLiteral("narrow.png"), 240, 600);
+    QString text;
+    QString notes;
+    for (int i = 0; i < count; ++i) {
+        makePicture(dir.path(), QStringLiteral("note%1.png").arg(i), 800 + i, 600);
+        makePicture(dir.path(), QStringLiteral("beside%1.png").arg(i), 400 + i, 300);
+        text += QStringLiteral("Claim %1.[^n%1]\n\n").arg(i) + paragraph(i, 40) + QStringLiteral("\n\n");
+        text += QStringLiteral("![Narrow %1](narrow.png)\n\nBeside ![b](beside%1.png) it.\n\n").arg(i);
+        notes += QStringLiteral("[^n%1]: ![Note photo %1](note%1.png)\n\n").arg(i);
+    }
+    text += notes;
+    // (Each is drawn the column's width: some 12 MiB decoded, 590 MiB in all.)
+    const int limitKiB = 32 * 1024;
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    const auto reset = qScopeGuard([] { MarkdownSource::setPictureLimitKiB(-1); });
+    MarkdownSource::Options o = options();
+    o.baseDirectory = dir.path();
+    o.footnotesAtPageBottom = true;
+    o.wrapNarrow = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    DocumentInfo info;
+    for (int page = 0; page < source.pageCount(); ++page)
+        renderPage(letter(), info, source, page, 300);
+    qInfo("pictures held: %lld KiB (limit %d KiB)", qlonglong(source.pictureBytes() / 1024), limitKiB);
+    QVERIFY2(source.pictureBytes() <= qsizetype(limitKiB) * 1024, qPrintable(QString::number(source.pictureBytes() / 1024)));
+    QVERIFY(source.pictureBytes() > 0);
+    MarkdownSource::setPictureLimitKiB(-1);
+    MarkdownSource whole(text, o);
+    whole.paginate(content);
+    QVERIFY(whole.pictureBytes() > qsizetype(limitKiB) * 1024); // (The test has pictures enough.)
+    QCOMPARE(whole.pageCount(), source.pageCount());
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    for (int page = 0; page < source.pageCount(); ++page)
+        QCOMPARE(renderPage(letter(), info, source, page, 300), renderPage(letter(), info, whole, page, 300));
+    QVERIFY(source.pictureBytes() <= qsizetype(limitKiB) * 1024);
+}
+
+// Figures, their captions, text beside them, notes and tables with
+// pictures: rendered blocks kept within the limit like the others (they
+// were kept for good), made again when painted; the pages the same.
+// Diagrams too, drawn again if the diagrams' cache has lost them.
+void TestPrintFigures::figureBlocksKeptAreBounded()
+{
+    QString text;
+    QString notes;
+    for (int i = 0; i < 60; ++i) {
+        text += QStringLiteral("![Photo %1](small.png)\n\n").arg(i);
+        text += QStringLiteral("![Narrow %1](profile.png)\n\nBeside it %1.\n\n").arg(i);
+        text += QStringLiteral("| ![p](small.png) | cell %1 |\n|---|---|\n| a | b |\n\n").arg(i);
+        text += QStringLiteral("Said %1.[^n%1]\n\n").arg(i);
+        notes += QStringLiteral("[^n%1]: ![n](small.png) note %1\n\n").arg(i);
+        if (i % 20 == 0)
+            text += QStringLiteral("```mermaid\nflowchart LR\n  A%1 --> B%1\n```\n\n").arg(i);
+    }
+    text += notes;
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.numberFigures = true;
+    o.wrapNarrow = true;
+    o.footnotesAtPageBottom = true;
+    const auto settle = [&](MarkdownSource &source) {
+        source.paginate(content);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                     source.picturesArrived();
+                                     source.paginate(content);
+                                     return !source.isPending();
+                                 }()),
+                                 20000);
+    };
+    const int limit = 30;
+    MarkdownSource::setBlockLimit(limit);
+    const auto reset = qScopeGuard([] {
+        MarkdownSource::setBlockLimit(-1);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    });
+    MarkdownSource source(text, o);
+    settle(source);
+    qInfo("blocks kept: %d (limit %d)", source.blocksKept(), limit);
+    QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
+    MarkdownSource::setBlockLimit(1 << 30);
+    MarkdownSource whole(text, o);
+    settle(whole);
+    QVERIFY(whole.blocksKept() > 300);
+    MarkdownSource::setBlockLimit(limit);
+    // The diagrams' cache emptied: drawn again when made again.
+    DiagramNotifier::setCacheLimitKiB(0);
+    DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    const int drawn = DiagramNotifier::renderCount();
+    QCOMPARE(source.pageCount(), whole.pageCount());
+    DocumentInfo info;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QImage a = renderPage(letter(), info, source, page, 300);
+        const QImage b = renderPage(letter(), info, whole, page, 300);
+        QVERIFY2(a == b, qPrintable(QString::number(page)));
+    }
+    QVERIFY(source.remadeCount() > 0);
+    QVERIFY(DiagramNotifier::renderCount() > drawn);
+    QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
+    for (int i = 0; i < source.items().size(); ++i)
+        QCOMPARE(source.items()[i].rect, whole.items()[i].rect);
 }
 
 QTEST_MAIN(TestPrintFigures)

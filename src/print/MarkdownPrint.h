@@ -321,11 +321,13 @@ public:
     // paints (for tests; -1: the default, pictureLimit).
     static constexpr qsizetype pictureLimit = qsizetype(128) * 1024 * 1024;
     static void setPictureLimitKiB(int kib);
-    // The most rendered blocks of text, code and tables kept (each holds a
-    // laid-out text document, some 40 KiB): those used longest ago are let
-    // go once laid out, and made again when painted (setBlockLimit is for
-    // tests; -1: the default). Some 80 MiB: a document of up to that many
-    // blocks prints without making any again.
+    // The most rendered blocks kept (each holds a laid-out text document,
+    // some 40 KiB; figures, captions, notes and text beside figures count
+    // too): those used longest ago are let go once laid out, and made again
+    // when painted (setBlockLimit is for tests; -1: the default). Some 80
+    // MiB: a document of up to that many blocks prints without making any
+    // again. (Blocks waiting for a picture or diagram, or showing a
+    // download, are kept: made again, they could come out otherwise.)
     static constexpr int blockLimit = 2000;
     static void setBlockLimit(int blocks);
     // For tests: the most pages of text the layout makes before it stops,
@@ -339,6 +341,7 @@ public:
     QStringList renderedTexts() const;
 
 private:
+    struct Kept;
     struct Row;
     class Rows;
     struct Page;
@@ -362,13 +365,26 @@ private:
     // Its HTML as printed (the addresses added after links to *added).
     core::Block preparedBlock(const Row &row, QStringList *added) const;
     // A row's (a note's) block, made again in the context it was rendered in
-    // if it was let go; null if it has none. The rows' blocks used longest
-    // ago are let go to keep at most blockLimit (list, unlist and trimBlocks:
-    // rows by index, notes by -1 - index).
+    // if it was let go (with a figure's caption and the text beside it);
+    // null if it has none. The blocks used longest ago are let go to keep at
+    // most blockLimit (list, unlist, letGo and trimBlocks; keys: rows by
+    // index, notes by -1 - index). Not those that could come out otherwise
+    // if made again (remakeable()): waiting for a picture or diagram, or
+    // showing a download.
     std::shared_ptr<const RenderedBlock> block(const Row &row) const;
     std::shared_ptr<const RenderedBlock> noteBlock(int note) const;
+    bool remakeable(const RenderedBlock &block) const;
+    // The context a block is made again in: its own, its diagram drawn now
+    // if the diagrams' cache has lost it.
+    static RenderContext remaking(const RenderContext &context);
+    const Kept &kept(int key) const;
+    template<typename F>
+    void forEachBlock(int key, F &&f) const;
+    bool canLetGo(int key) const;
+    int blocksOf(int key) const;
     void list(int key) const;
     void unlist(int key) const;
+    void letGo(int key) const;
     void trimBlocks() const;
     void findRefs(Row &row);
     Note &note(int index);
@@ -382,11 +398,15 @@ private:
     // place is on.
     void addDetachedPages(int until);
     void paintRow(QPainter &painter, const Row &row, qreal top, qreal width, int scaledTo = 0) const;
-    // The decoded pictures of the rows' blocks: a row just rendered or
-    // painted is the last to let its pictures go; trimPictures() lets those
-    // of the rows used longest ago go (read again when painted) until no more
-    // than the limit is held. Downloaded pictures are not let go: they count
-    // as held all the same.
+    // The decoded pictures of the rows' and notes' blocks (captions and text
+    // beside figures too; diagrams' drawings): one just rendered or painted
+    // is the last to let its pictures go; trimPictures() lets those of the
+    // ones used longest ago go (read again when painted) until no more than
+    // the limit is held. What cannot be read again (a diagram's drawing, a
+    // download) goes with its blocks, which are made again when painted;
+    // where they cannot be, it counts as held all the same.
+    qsizetype heldBytesOf(int key) const;
+    void touchPictures(int key) const;
     void touchPictures(const Row &row) const;
     void trimPictures() const;
     void paintColumn(QPainter &painter, const md::Column &column, qreal width) const;
@@ -461,7 +481,8 @@ private:
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;
-    mutable std::list<int> m_blocks; // Blocks that may be let go, used longest ago first
+    mutable std::list<int> m_blocks; // Rows and notes whose blocks may be let go, used longest ago first
+    mutable int m_blockCount = 0;    // The blocks they hold
     mutable int m_remadeCount = 0;
     mutable std::list<int> m_holding; // Rows whose blocks hold pictures, used longest ago first
     mutable qsizetype m_heldBytes = 0; // As each was when last used

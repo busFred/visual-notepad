@@ -77,6 +77,10 @@ struct RenderContext
     // (RenderedBlock::isPending), and DiagramNotifier::ready says when it is
     // in. Otherwise they are read when the block is made.
     bool picturesLater = false;
+    // A Mermaid diagram not in the diagrams' cache is drawn now, on this
+    // thread, rather than on a worker (the block is never pending for it):
+    // for making a block again as it was made (printing lets blocks go).
+    bool drawDiagramsNow = false;
 
     // Printing's choices (the views keep these defaults). Code boxes: long
     // lines wrap; or keep their lines whole, the box as wide as the longest
@@ -395,7 +399,9 @@ public:
 
     // Memory use in KiB (about, but not under), for caches.
     int cost() const;
-    // Bytes of decoded pictures in the rich text the block holds now.
+    // Bytes of decoded pictures in the rich text the block holds now, and
+    // of its diagram's drawing (shared with the diagrams' cache, which may
+    // have let it go).
     qsizetype heldPictureBytes() const;
     // Lets the pictures in the rich text go that can be read again as they
     // were (files and pictures carried in the document, not downloads):

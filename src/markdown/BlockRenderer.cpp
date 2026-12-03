@@ -973,14 +973,54 @@ QCache<QString, Diagram> &diagramCache()
 // Renders started, for tests.
 std::atomic<int> diagramRenders{0};
 
+// A diagram drawn (any thread).
+Diagram drawDiagram(const QByteArray &utf8, const QByteArray &themeName)
+{
+    // mermaid_drawing is plain Rust (no Qt); its shapes become Qt's off
+    // the GUI thread too.
+    Diagram diagram;
+    ++diagramRenders;
+    try {
+        const core::DiagramDrawing drawing = core::mermaid_drawing(
+            rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()));
+        diagram.drawing = DiagramDrawing::make(drawing);
+        if (!diagram.drawing)
+            diagram.error = QObject::tr("diagram too large");
+    } catch (const std::exception &e) { // rust::Error
+        diagram.error = QString::fromUtf8(e.what());
+    }
+    return diagram;
+}
+
+// Keeps a diagram drawn in the cache (GUI thread). Every finished render
+// must be found again, or the view would start it over and over: what the
+// cache cannot hold becomes an error.
+Diagram cacheDiagram(const QString &key, Diagram diagram)
+{
+    qsizetype cost = diagram.drawing ? diagram.drawing->bytes() / 1024 + 1 : 1;
+    if (cost > diagramCache().maxCost()) {
+        diagram.drawing.reset();
+        diagram.error = QObject::tr("diagram too large");
+        cost = 1;
+    }
+    diagramCache().insert(key, new Diagram(diagram), cost);
+    return diagram;
+}
+
 // True with the diagram if it is rendered; otherwise starts rendering it
-// (once) on the thread pool and returns false.
+// (once) on the thread pool and returns false (RenderContext::drawDiagramsNow:
+// renders it now).
 bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *result)
 {
     static QSet<QString> pending;
     const QString key = context.mermaidTheme + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
+        return true;
+    }
+    if (context.drawDiagramsNow) {
+        // (One being drawn on a worker meanwhile replaces this one, the same.)
+        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), context.mermaidTheme.toUtf8()));
         return true;
     }
     if (pending.contains(key))
@@ -990,29 +1030,9 @@ bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *
     DiagramNotifier *notifier = &DiagramNotifier::instance();
     QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(),
                                           themeName = context.mermaidTheme.toUtf8()] {
-        // mermaid_drawing is plain Rust (no Qt); its shapes become Qt's off
-        // the GUI thread too.
-        Diagram diagram;
-        ++diagramRenders;
-        try {
-            const core::DiagramDrawing drawing = core::mermaid_drawing(
-                rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()));
-            diagram.drawing = DiagramDrawing::make(drawing);
-            if (!diagram.drawing)
-                diagram.error = QObject::tr("diagram too large");
-        } catch (const std::exception &e) { // rust::Error
-            diagram.error = QString::fromUtf8(e.what());
-        }
+        const Diagram diagram = drawDiagram(utf8, themeName);
         QMetaObject::invokeMethod(notifier, [key, diagram]() mutable {
-            // Every finished render must be found again, or the view would start
-            // it over and over: what the cache cannot hold becomes an error.
-            qsizetype cost = diagram.drawing ? diagram.drawing->bytes() / 1024 + 1 : 1;
-            if (cost > diagramCache().maxCost()) {
-                diagram.drawing.reset();
-                diagram.error = QObject::tr("diagram too large");
-                cost = 1;
-            }
-            diagramCache().insert(key, new Diagram(diagram), cost);
+            cacheDiagram(key, diagram);
             pending.remove(key);
             Q_EMIT DiagramNotifier::instance().ready();
         }, Qt::QueuedConnection);
@@ -4325,7 +4345,7 @@ QString RenderedBlock::renderedText() const
 qsizetype RenderedBlock::heldPictureBytes() const
 {
     const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
-    return doc ? doc->heldPictureBytes() : 0;
+    return (doc ? doc->heldPictureBytes() : 0) + (m_diagram ? m_diagram->bytes() : 0);
 }
 
 qsizetype RenderedBlock::releasePictures()
