@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace vn::print {
 
@@ -832,6 +833,7 @@ qsizetype MarkdownSource::pictureBytes() const
     }
     return bytes;
 }
+
 
 QImage MarkdownSource::itemPicture(int index) const
 {
@@ -1983,6 +1985,33 @@ MarkdownSource::Row &MarkdownSource::rendered(int index)
 
 namespace {
 int blockLimitCount = MarkdownSource::blockLimit;
+int pageBudgetCount = -1;
+}
+
+void MarkdownSource::setPageBudget(int pages)
+{
+    pageBudgetCount = pages;
+}
+
+// A backstop (should a layout go on making pages, moving on by a little
+// each time): each page of text places some of a row or of a footnote, at
+// least a line of it, or pictures that moved on, so that the pages are never
+// more than four for each row and note up to where the text is, and four
+// for each column's height of them.
+int MarkdownSource::pageBudget()
+{
+    if (pageBudgetCount >= 0)
+        return pageBudgetCount;
+    for (const int until = qMin(m_next.row + 1, int(m_rows.size())); m_budgetRow < until; ++m_budgetRow) {
+        const Row &row = m_rows[size_t(m_budgetRow)];
+        m_budgetUnits += qMax(row.height, row.fullHeight);
+    }
+    qint64 notes = 0;
+    for (const Note &note : m_notes)
+        notes += note.height;
+    const qint64 units = m_budgetUnits + notes;
+    const qint64 pages = 4 * (qint64(m_budgetRow) + qint64(m_notes.size())) + 4 * units / qMax(1, m_columnHeight) + 64;
+    return int(qMin<qint64>(pages, std::numeric_limits<int>::max()));
 }
 
 void MarkdownSource::setBlockLimit(int blocks)
@@ -2229,6 +2258,9 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     m_flow->setGeometry(geometry);
     m_next = md::Position();
     m_stalled.clear();
+    m_flowPages = 0;
+    m_budgetRow = 0;
+    m_budgetUnits = 0;
     m_complete = false;
 }
 
@@ -2335,6 +2367,8 @@ bool MarkdownSource::paginateMore(int milliseconds)
             m_stalled.push_back(m_next);
         }
         m_next = screen.end;
+        if (++m_flowPages >= pageBudget())
+            break;
         if (milliseconds >= 0 && timer.elapsed() >= milliseconds)
             return false;
     }

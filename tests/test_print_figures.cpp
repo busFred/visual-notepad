@@ -276,6 +276,7 @@ private Q_SLOTS:
     void blocksKeptAreBounded();
     void figureKeepsLinkNotesWherePlaced();
     void longNoteOnSidewaysTableCarriesOver();
+    void layoutHasPageBudget();
 
 private:
     QTemporaryDir m_dir;
@@ -1660,6 +1661,29 @@ void TestPrintFigures::longNoteOnSidewaysTableCarriesOver()
     QVERIFY(hasInk(page, page.rect()));
     // "After." follows them.
     QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
+}
+
+// The layout ends within a budget of pages, whatever it does (a backstop
+// for a layout that would go on making pages): stopped there, it is
+// complete. A document with far more pages than rows is within it.
+void TestPrintFigures::layoutHasPageBudget()
+{
+    QString text = QStringLiteral("# Log\n\n```text\n");
+    for (int i = 0; i < 6000; ++i)
+        text += QStringLiteral("line %1 of the log\n").arg(i);
+    text += QStringLiteral("```\n\nThe end.\n");
+    MarkdownSource source(text, options());
+    source.paginate(content);
+    QVERIFY(source.isComplete());
+    QVERIFY2(source.pageCount() > 100, qPrintable(QString::number(source.pageCount())));
+    QCOMPARE(pageOfLine(source, lineOf(text, QStringLiteral("The end."))), source.pageCount() - 1);
+    MarkdownSource::setPageBudget(5);
+    const auto reset = qScopeGuard([] { MarkdownSource::setPageBudget(-1); });
+    MarkdownSource stopped(text, options());
+    stopped.beginPaginate(content);
+    QVERIFY(stopped.paginateMore(-1));
+    QVERIFY(stopped.isComplete());
+    QCOMPARE(stopped.pageCount(), 5);
 }
 
 QTEST_MAIN(TestPrintFigures)

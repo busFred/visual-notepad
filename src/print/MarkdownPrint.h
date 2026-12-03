@@ -328,6 +328,9 @@ public:
     // blocks prints without making any again.
     static constexpr int blockLimit = 2000;
     static void setBlockLimit(int blocks);
+    // For tests: the most pages of text the layout makes before it stops,
+    // complete (-1: as many as the document can fill; see paginateMore).
+    static void setPageBudget(int pages);
     // For tests: rendered blocks held now (captions, notes and text beside
     // figures too), and blocks made again since they were let go.
     int blocksKept() const;
@@ -449,6 +452,12 @@ private:
     // The places pages started at since the text last moved on (a page
     // that only places a figure that moved on, or a footnote carried over).
     std::vector<md::Position> m_stalled;
+    // The pages of text so far, and what they can hold at most: the rows up
+    // to m_budgetRow (not included) and their height in units.
+    int m_flowPages = 0;
+    int m_budgetRow = 0;
+    qint64 m_budgetUnits = 0;
+    int pageBudget();
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;
