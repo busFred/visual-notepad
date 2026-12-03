@@ -62,8 +62,10 @@ struct PrintDocument
     // Pictures as the user sized them in the Visual view (VisualView::figureScales).
     QHash<QString, QList<qreal>> figureScales;
     // The open document `text` is of, for writing a picture's caption back
-    // to it from the Figures and Tables tab (null: it is not offered).
+    // to it from the Figures and Tables tab (null, or read-only, as a View
+    // Only tab is: it is not offered, and a caption is for printing only).
     QPointer<QTextDocument> textDocument;
+    bool readOnly = false;
 };
 
 class PrintDialog : public QDialog

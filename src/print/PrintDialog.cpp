@@ -1891,7 +1891,8 @@ void PrintDialog::captionEdited()
         return;
     }
     // A picture's: its description in the document too, if the user wants.
-    if (item.kind == MarkdownSource::Item::Kind::Picture && text != item.documentCaption && m_document.textDocument) {
+    if (item.kind == MarkdownSource::Item::Kind::Picture && text != item.documentCaption && m_document.textDocument
+        && !m_document.readOnly) {
         QPointer<PrintDialog> self(this);
         const CaptionAnswer answer = askAboutCaption();
         if (!self || answer == CaptionAnswer::Ask)
@@ -1956,7 +1957,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
 {
     QTextDocument *document = m_document.textDocument;
     const QList<MarkdownSource::Item> all = items();
-    if (!document || index < 0 || index >= all.size())
+    if (!document || m_document.readOnly || index < 0 || index >= all.size())
         return false;
     const MarkdownSource::Item item = all.at(index);
     // The picture's block as the window printed it, found in the document

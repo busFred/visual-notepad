@@ -207,7 +207,7 @@ private Q_SLOTS:
 private:
     // A folder of its own with the pictures, and the dialog for `text` as
     // notes.md there (Letter paper, the Figures and Tables tab shown).
-    PrintDialog *open(const QString &text, QTextDocument *document = nullptr, bool show = true);
+    PrintDialog *open(const QString &text, QTextDocument *document = nullptr, bool show = true, bool readOnly = false);
     QString folder();
     // Waits until the pages are laid out and the diagrams drawn.
     bool settle(PrintDialog *dialog);
@@ -244,7 +244,7 @@ QString TestPrintItems::folder()
     return m_folder;
 }
 
-PrintDialog *TestPrintItems::open(const QString &text, QTextDocument *document, bool show)
+PrintDialog *TestPrintItems::open(const QString &text, QTextDocument *document, bool show, bool readOnly)
 {
     if (m_folder.isEmpty())
         folder();
@@ -254,6 +254,7 @@ PrintDialog *TestPrintItems::open(const QString &text, QTextDocument *document, 
     d.info.name = QStringLiteral("notes.md");
     d.info.path = QDir(m_folder).filePath(QStringLiteral("notes.md"));
     d.textDocument = document;
+    d.readOnly = readOnly;
     auto *dialog = new PrintDialog(d);
     auto *paper = dialog->findChild<QComboBox *>(QStringLiteral("paper"));
     paper->setCurrentIndex(paper->findData(int(QPageSize::Letter)));
@@ -934,6 +935,27 @@ void TestPrintItems::captionOnlyForPrinting()
     }
     QCOMPARE(asked, 1);
     QCOMPARE(document.toPlainText(), other);
+    // A read-only document (a View Only tab): not asked, for printing only.
+    delete dialog;
+    setText(document, text);
+    dialog = open(text, &document, true, true);
+    QVERIFY(settle(dialog));
+    answerBoxes(dialog, [&](QMessageBox *box) {
+        ++asked;
+        if (QAbstractButton *toFile = buttonNamed(box, QStringLiteral("Save to File")))
+            toFile->click();
+        else
+            box->accept();
+        return true;
+    });
+    caption = child<QLineEdit>(dialog, "itemCaption");
+    caption->setText(QStringLiteral("Printed only"));
+    Q_EMIT caption->editingFinished();
+    QTest::qWait(100);
+    QCOMPARE(asked, 1);
+    QCOMPARE(document.toPlainText(), text);
+    QVERIFY(!document.isModified());
+    QCOMPARE(dialog->itemChoices(dialog->items()[0].id).caption, std::optional<QString>(QStringLiteral("Printed only")));
 }
 
 // Don't ask again: later captions follow the first answer while the window is open.

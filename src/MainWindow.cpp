@@ -3127,6 +3127,7 @@ void MainWindow::print(DocumentTab *tab)
     if (document.markdown && tab->visualView())
         document.figureScales = tab->visualView()->figureScales();
     document.textDocument = tab->document();
+    document.readOnly = tab->isReadOnly(); // View Only: a caption is for printing only
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();
