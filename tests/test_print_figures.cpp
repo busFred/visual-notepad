@@ -109,10 +109,12 @@ QString table(int columns, int rows, const QString &cell = QStringLiteral("value
     return text;
 }
 
-// Every footnote is on the pages once, in order: notes 0 to count - 1, the
-// parts of each page after page (and column after column), each going on
-// where the one before ended, the last ending it. Empty, or what is wrong.
-QString notesOnce(const MarkdownSource &source, int count)
+// Every footnote is on the pages (each a pageContents listing) once: notes
+// 0 to count - 1, the parts of each page after page (and column after
+// column), each going on where the one before ended, the last ending it;
+// with inOrder, each first printed after the one before it. Empty, or what
+// is wrong.
+QString notesOnceIn(const QList<QList<MarkdownSource::Placed>> &pages, int count, bool inOrder = true)
 {
     struct State
     {
@@ -120,13 +122,19 @@ QString notesOnce(const MarkdownSource &source, int count)
         bool started = false, ended = false;
     };
     std::vector<State> notes(size_t(qMax(0, count)));
-    for (int page = 0; page < source.pageCount(); ++page) {
-        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+    int started = 0; // (Notes first printed so far.)
+    for (int page = 0; page < pages.size(); ++page) {
+        for (const MarkdownSource::Placed &p : pages[page]) {
             if (!p.footnote)
                 continue;
             if (p.note < 0 || p.note >= count)
                 return QStringLiteral("page %1: note %2 of %3").arg(page).arg(p.note).arg(count);
             State &n = notes[size_t(p.note)];
+            if (!n.started) {
+                if (inOrder && p.note != started)
+                    return QStringLiteral("page %1: note %2 first printed before note %3").arg(page).arg(p.note).arg(started);
+                ++started;
+            }
             if (n.ended)
                 return QStringLiteral("page %1: note %2 again, after its end").arg(page).arg(p.note);
             if (qAbs(p.noteFrom - n.end) > 1e-6)
@@ -144,6 +152,14 @@ QString notesOnce(const MarkdownSource &source, int count)
                                                                                      : QStringLiteral("missing"));
     }
     return {};
+}
+
+QString notesOnce(const MarkdownSource &source, int count, bool inOrder = true)
+{
+    QList<QList<MarkdownSource::Placed>> pages;
+    for (int page = 0; page < source.pageCount(); ++page)
+        pages.append(source.pageContents(page));
+    return notesOnceIn(pages, count, inOrder);
 }
 
 QList<MarkdownSource::Placed> placedOf(const MarkdownSource &source, int page, md::RowKind kind)
@@ -322,6 +338,7 @@ private Q_SLOTS:
     void layoutHasPageBudget();
     void longNoteOnShortPagesEnds();
     void movedFigureNoteAfterCarriedNoteOnce();
+    void notesOnceChecksOrder();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
     void downloadedPicturesHeldAreBounded();
@@ -1836,6 +1853,37 @@ void TestPrintFigures::movedFigureNoteAfterCarriedNoteOnce()
         const QString wrong = notesOnce(source, 3);
         QVERIFY2(wrong.isEmpty(), qPrintable(QStringLiteral("%1 high: %2").arg(height).arg(wrong)));
     }
+}
+
+// The check above on listings made up for it: two whole notes printed in
+// reverse order are caught (each was checked alone, so they passed), unless
+// the document does not need them in order; a part that does not go on
+// where the one before ended, or a note cut short, is caught too.
+void TestPrintFigures::notesOnceChecksOrder()
+{
+    const auto part = [](int note, qreal from, qreal height, bool ends) {
+        MarkdownSource::Placed p;
+        p.footnote = true;
+        p.note = note;
+        p.noteFrom = from;
+        p.height = height;
+        p.noteEnds = ends;
+        return p;
+    };
+    const QList<QList<MarkdownSource::Placed>> inOrder{{part(0, 0, 10, true)}, {part(1, 0, 8, true)}};
+    QCOMPARE(notesOnceIn(inOrder, 2), QString());
+    const QList<QList<MarkdownSource::Placed>> reversed{{part(1, 0, 8, true)}, {part(0, 0, 10, true)}};
+    QVERIFY(!notesOnceIn(reversed, 2).isEmpty());
+    QCOMPARE(notesOnceIn(reversed, 2, false), QString());
+    const QList<QList<MarkdownSource::Placed>> samePage{{part(1, 0, 8, true), part(0, 0, 10, true)}};
+    QVERIFY(!notesOnceIn(samePage, 2).isEmpty());
+    // A note going on over pages, the next after it: in order.
+    const QList<QList<MarkdownSource::Placed>> carried{{part(0, 0, 6, false)}, {part(0, 6, 4, true), part(1, 0, 8, true)}};
+    QCOMPARE(notesOnceIn(carried, 2), QString());
+    const QList<QList<MarkdownSource::Placed>> gap{{part(0, 0, 6, false)}, {part(0, 7, 3, true), part(1, 0, 8, true)}};
+    QVERIFY(!notesOnceIn(gap, 2).isEmpty());
+    const QList<QList<MarkdownSource::Placed>> cutShort{{part(0, 0, 6, false)}, {part(1, 0, 8, true)}};
+    QVERIFY(!notesOnceIn(cutShort, 2, false).isEmpty());
 }
 
 // Pictures in footnotes at the foot of the page, and in text beside a
