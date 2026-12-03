@@ -281,6 +281,7 @@ private Q_SLOTS:
     void blocksKeptAreBounded();
     void figureKeepsLinkNotesWherePlaced();
     void longNoteOnSidewaysTableCarriesOver();
+    void noteOnTinySidewaysPageEnds();
     void layoutHasPageBudget();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
@@ -1668,6 +1669,34 @@ void TestPrintFigures::longNoteOnSidewaysTableCarriesOver()
     const QImage page = renderPage(letter(), DocumentInfo(), source, last, source.isSideways(last) ? 792 : 612);
     QVERIFY(hasInk(page, page.rect()));
     // "After." follows them.
+    QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
+}
+
+// A sideways page shorter than the rule over its footnotes (A10 paper, say):
+// the notes still end, a part on each page (it went on making empty pages
+// once a note was placed, as no room was ever left under the rule).
+void TestPrintFigures::noteOnTinySidewaysPageEnds()
+{
+    const QString text = table(4, 3, QStringLiteral("value"), QStringLiteral("Run[^t]"))
+                         + QStringLiteral("\nAfter.\n\n[^t]: A short note.\n");
+    // A10 paper (74 x 105 pt) with wide margins top and bottom: sideways, 10
+    // down.
+    MarkdownSource::Options o = options();
+    o.paper = QSizeF(74, 105);
+    o.margins = QMarginsF(8, 32, 8, 32);
+    const QSizeF tiny(58, 41);
+    o.footnotesAtPageBottom = true;
+    const Watchdog watchdog(10, "The layout of a footnote on a tiny sideways page");
+    MarkdownSource source(text, o);
+    source.paginate(tiny);
+    ItemChoices c = choice(source, 0);
+    c.fit = TableFit::Sideways;
+    o.items = {c};
+    source.setOptions(o);
+    source.paginate(tiny);
+    QVERIFY(source.isComplete());
+    QVERIFY(source.isSideways(source.items()[0].page));
+    QVERIFY2(source.pageCount() < 200, qPrintable(QString::number(source.pageCount())));
     QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
 }
 

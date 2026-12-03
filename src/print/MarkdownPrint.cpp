@@ -2642,7 +2642,9 @@ void MarkdownSource::addDetachedPages(int until)
                 while (i < ids.size()) {
                     const Note &n = note(ids[i]);
                     const int left = pageHeight - y;
-                    if (n.height - from <= left) {
+                    // (All of it placed counts as fitting: on a page shorter
+                    // than the rule no room is ever left.)
+                    if (n.height - from <= qMax(0, left)) {
                         page.notes.push_back({ids[i], from, n.height, false, 0, md::Segment::Part::Footnote});
                         y += n.height - from;
                         from = 0;
@@ -2658,7 +2660,7 @@ void MarkdownSource::addDetachedPages(int until)
                             cut = t;
                     }
                     if (cut <= from && !any && page.pieces.empty())
-                        cut = qMin(n.height, from + qMax(1, left));
+                        cut = qMin(n.height, from + (left > 0 ? left : qMax(1, pageHeight)));
                     if (cut > from) {
                         page.notes.push_back({ids[i], from, cut, false, 0, md::Segment::Part::Footnote});
                         from = cut;
