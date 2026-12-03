@@ -471,7 +471,8 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
                                   + u'$');
     const QDir dir = document.dir();
     // (The name as a pattern would read "[...]" in it as one: only the suffix is.)
-    const QStringList entries = dir.entryList({u'*' + QLatin1String(settingsSuffix)}, QDir::Files);
+    // (Hidden ones too: a hidden document's files are hidden.)
+    const QStringList entries = dir.entryList({u'*' + QLatin1String(settingsSuffix)}, QDir::Files | QDir::Hidden);
     for (const QString &entry : entries) {
         const QRegularExpressionMatch match = name.match(entry);
         if (match.hasMatch())

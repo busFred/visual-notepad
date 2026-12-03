@@ -3401,6 +3401,12 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QCOMPARE(readSettingsFile(settingsFilePath(draft, 0))->columns, 2);
     QVERIFY(writeNewSettingsFile(settingsFilePath(draft, 1), PrintSettings()));
     QCOMPARE(readSettingsFile(settingsFilePath(draft, 1))->columns, 1);
+    // A hidden document's files are hidden too: found all the same.
+    const QString hidden = QDir(dir.path()).filePath(QStringLiteral(".notes.md"));
+    QVERIFY(writeSettingsFile(settingsFilePath(hidden, 0), two));
+    QVERIFY(writeSettingsFile(settingsFilePath(hidden, 1), two));
+    QCOMPARE(settingsFiles(hidden).size(), 2);
+    QCOMPARE(nextSettingsVersion(hidden), 2);
 
     // Started from another document's file: saved as this one's next version.
     const QString a = QDir(dir.path()).filePath(QStringLiteral("a.md"));
