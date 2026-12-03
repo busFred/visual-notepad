@@ -314,14 +314,17 @@ const RAW_TEXT: [&[u8]; 9] = [
     b"script", b"style", b"textarea", b"title", b"xmp", b"iframe", b"noembed", b"noframes", b"noscript",
 ];
 
-/// Where `</name` starts in `src[from..to]`, case-insensitively.
+/// Where `</name` starts in `src[from..to]`, case-insensitively, followed
+/// by a space, `/` or `>` (as HTML ends a script: `</scriptx>` does not).
 fn closing_tag(src: &[u8], from: usize, to: usize, name: &[u8]) -> Option<usize> {
+    let to = to.min(src.len());
     (from..to).find(|&i| {
+        let after = i + 2 + name.len();
         src[i] == b'<'
-            && src.get(i + 1) == Some(&b'/')
-            && src.len() >= i + 2 + name.len()
-            && i + 2 + name.len() <= to
-            && src[i + 2..i + 2 + name.len()].eq_ignore_ascii_case(name)
+            && after < to
+            && src[i + 1] == b'/'
+            && src[i + 2..after].eq_ignore_ascii_case(name)
+            && (is_space(src[after]) || src[after] == b'/' || src[after] == b'>')
     })
 }
 
@@ -560,6 +563,14 @@ mod tests {
         assert!(found("Text <script>var s = '<img src=\"p.png\">';</script> after.").is_empty());
         assert_eq!(found("Text <script>s</script> and <img src=\"p.png\"> after.").len(), 1);
         assert!(found("<script> ![a](p.png) </script>").is_empty());
+        // Only `</script` and a space, `/` or `>` closes it (as in HTML):
+        // `</scriptx>` is text inside it.
+        assert!(found("<script> </scriptx> <img src=\"evil.png\"> </script>").is_empty());
+        assert!(found("<div>\n<style> </styles> <img src=\"p.png\"> </style>\n</div>\n").is_empty());
+        assert_eq!(found("<script> </scriptx> </script\t> <img src=\"p.png\">").len(), 1);
+        assert_eq!(found("<script> x </SCRIPT/> <img src=\"p.png\">").len(), 1);
+        // Never closed in its piece: the rest is hidden.
+        assert!(found("<script> </script").is_empty());
         // (Not past its block.)
         assert_eq!(found("<span><script>\n\n![a](p.png)").len(), 1);
         // A picture's text inside an <img> attribute is part of the tag.
@@ -619,6 +630,7 @@ mod tests {
             ("names", "<a<"),
             ("attributes", "<a b"),
             ("closed far away", "<a x=\"<"),
+            ("near closes", "<script></scriptx>"),
         ] {
             let tail = if name == "closed far away" { "\" y" } else { "" };
             let doc = format!("<div>\n{}{tail}", unit.repeat(240_000 / unit.len()));
