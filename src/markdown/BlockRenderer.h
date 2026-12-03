@@ -395,6 +395,13 @@ public:
 
     // Memory use in KiB (about, but not under), for caches.
     int cost() const;
+    // Bytes of decoded pictures in the rich text the block holds now.
+    qsizetype heldPictureBytes() const;
+    // Lets the pictures in the rich text go that can be read again as they
+    // were (files and pictures carried in the document, not downloads):
+    // each is read again, from the picture caches or its file, when it is
+    // next drawn. The layout stays as it is. Returns the bytes let go.
+    qsizetype releasePictures();
 
     // The block for a column of another width (RenderContext::width) or font
     // size (RenderContext::font and codeFont, the same but for the size; the

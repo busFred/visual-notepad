@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTextDocumentFragment>
 #include <QUrl>
@@ -125,6 +126,11 @@ struct MarkdownSource::Row
     // "(Figure 2)" after its text: the item moved away (mentions).
     QStringList mention;
     bool mentionable = false;    // A paragraph, list or quote
+    // Its block's decoded pictures, as when last used, and its place among
+    // the rows holding some (touchPictures).
+    mutable qsizetype heldBytes = 0;
+    mutable bool holding = false;
+    mutable std::list<int>::iterator holdingAt;
 };
 
 struct MarkdownSource::Note
@@ -682,6 +688,54 @@ QList<MarkdownSource::DocumentItem> MarkdownSource::documentItems(const QString 
     return result;
 }
 
+namespace {
+qsizetype pictureLimitBytes = MarkdownSource::pictureLimit;
+}
+
+void MarkdownSource::setPictureLimitKiB(int kib)
+{
+    pictureLimitBytes = kib < 0 ? pictureLimit : qsizetype(kib) * 1024;
+}
+
+void MarkdownSource::touchPictures(const Row &row) const
+{
+    if (row.holding) {
+        m_holding.erase(row.holdingAt);
+        m_heldBytes -= row.heldBytes;
+        row.holding = false;
+    }
+    row.heldBytes = row.rendered ? row.rendered->heldPictureBytes() : 0;
+    if (row.heldBytes <= 0)
+        return;
+    row.holdingAt = m_holding.insert(m_holding.end(), int(&row - m_rows.data()));
+    row.holding = true;
+    m_heldBytes += row.heldBytes;
+}
+
+void MarkdownSource::trimPictures() const
+{
+    while (m_heldBytes > pictureLimitBytes && !m_holding.empty()) {
+        const Row &row = m_rows[size_t(m_holding.front())];
+        m_holding.pop_front();
+        m_heldBytes -= row.heldBytes;
+        row.holding = false;
+        row.heldBytes = 0;
+        // (Rendered for printing only: no one else holds the block.)
+        if (row.rendered)
+            row.rendered->releasePictures();
+    }
+}
+
+qsizetype MarkdownSource::pictureBytes() const
+{
+    qsizetype bytes = 0;
+    for (const Row &row : m_rows) {
+        if (row.rendered)
+            bytes += row.rendered->heldPictureBytes();
+    }
+    return bytes;
+}
+
 QImage MarkdownSource::itemPicture(int index) const
 {
     if (index < 0 || index >= m_items.size() || size_t(index) >= m_itemRows.size())
@@ -690,6 +744,8 @@ QImage MarkdownSource::itemPicture(int index) const
     if (!row.rendered || m_items.at(index).kind == Item::Kind::Table)
         return {};
     const QList<QImage> pictures = row.rendered->picturePreviews();
+    touchPictures(row);
+    trimPictures();
     return pictures.isEmpty() ? QImage() : pictures.constFirst();
 }
 
@@ -1510,6 +1566,8 @@ void MarkdownSource::parse()
 {
     m_parsed = true;
     m_rows.clear();
+    m_holding.clear();
+    m_heldBytes = 0;
     m_items.clear();
     m_itemRows.clear();
     m_earlierIds.clear();
@@ -1771,6 +1829,8 @@ MarkdownSource::Row &MarkdownSource::rendered(int index)
     if (row.stale) {
         render(row, *m_context);
         row.stale = false;
+        touchPictures(row);
+        trimPictures();
     }
     return row;
 }
@@ -2179,6 +2239,8 @@ void MarkdownSource::paintRow(QPainter &painter, const Row &row, qreal top, qrea
 {
     if (!row.rendered)
         return;
+    // (After it is drawn: its pictures read again if they were let go.)
+    const auto touch = qScopeGuard([&] { touchPictures(row); });
     const RenderedBlock &b = *row.rendered;
     const qreal room = m_options.numberEquations ? equationRoom() : 0;
     if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table) {
@@ -2321,6 +2383,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
             const Row &row = m_rows[size_t(piece.row)];
             if (!row.rendered)
                 continue;
+            const auto touch = qScopeGuard([&] { touchPictures(row); });
             qreal y = piece.y;
             const qreal pageWidth = page.sideways ? m_sidewaysSize.width() * m_scale : width;
             const auto paintPart = [&](qreal top, int from, int to) {
@@ -2374,6 +2437,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
             paintPart(y, piece.yFrom, piece.yTo);
         }
         painter.restore();
+        trimPictures();
         return;
     }
     for (int c = 0; c < int(page.columns.size()); ++c) {
@@ -2383,6 +2447,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
         paintColumn(painter, page.columns[size_t(c)], width);
         painter.restore();
     }
+    trimPictures();
 }
 
 int MarkdownSource::pageAt(int position) const

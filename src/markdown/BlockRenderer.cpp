@@ -1300,6 +1300,11 @@ public:
             const QString fresh = QStringLiteral("vn-figure:%1").arg(m_figureNames.size());
             m_figureNames.insert(fresh, name);
             m_pictureBytes += image.sizeInBytes();
+            m_held.insert(QUrl(fresh), image.sizeInBytes());
+            // A file's can be read again (releasePictures); not a blank
+            // one waiting for its file to be read.
+            if (!path.isEmpty() && !waiting)
+                m_figureFiles.insert(fresh, {path, width, natural});
             addResource(QTextDocument::ImageResource, QUrl(fresh), image);
             format.setName(fresh);
             format.setWidth(shown.width());
@@ -1558,6 +1563,35 @@ public:
 
     // Bytes of the pictures (math, files) the document has resolved so far.
     qsizetype pictureBytes() const { return m_pictureBytes; }
+    // Lets the pictures go that can be read again as they were (files,
+    // pictures carried in the document; not downloads, which may be gone):
+    // loadResource() reads each again when it is next drawn. The layout,
+    // which has their sizes, stays. Returns the bytes let go.
+    qsizetype releasePictures()
+    {
+        qsizetype freed = 0;
+        for (auto it = m_held.begin(); it != m_held.end();) {
+            const QString name = it.key().toString();
+            if (name.startsWith(QLatin1String("vn-figure:")) ? !m_figureFiles.contains(name) : !m_rereadable.contains(it.key())) {
+                ++it;
+                continue;
+            }
+            // (An invalid resource is none: QTextDocument::resource() asks
+            // loadResource() for it.)
+            addResource(QTextDocument::ImageResource, it.key(), QVariant());
+            freed += it.value();
+            it = m_held.erase(it);
+        }
+        return freed;
+    }
+
+    qsizetype heldPictureBytes() const
+    {
+        qsizetype bytes = 0;
+        for (const qsizetype b : m_held)
+            bytes += b;
+        return bytes;
+    }
 
     // Some picture is still downloading.
     bool hasPendingDownload() const { return m_pending; }
@@ -1613,6 +1647,12 @@ protected:
             return remoteImage(type, url);
         if (m_listing)
             return standIn(type, url);
+        // A figure's picture let go (releasePictures): read again as sizeFigures() read it.
+        if (const auto figure = m_figureFiles.constFind(url.toString()); figure != m_figureFiles.cend()) {
+            const QImage image = cachedLocalImage(figure->path, figure->width, m_context.devicePixelRatio, {}, false,
+                                                  figure->natural);
+            return keep(type, url, image.isNull() ? brokenPicture() : image);
+        }
         // Formulas are MathObjects (placeMath) by the time anything is
         // drawn: a name left over is blank.
         if (url.toString().startsWith(QLatin1String("vn-math")))
@@ -1620,19 +1660,19 @@ protected:
         // A picture carried in the document, by the short name
         // nameDataPictures() gave it.
         if (const QString name = url.toString(); name.startsWith(QLatin1String("vn-data:")))
-            return keep(type, url, dataPicture(m_dataNames.value(name.mid(8).toInt())));
+            return keep(type, url, dataPicture(m_dataNames.value(name.mid(8).toInt())), true);
         // From here on no picture is ever declined: declined, Qt's image
         // handler opens the name itself, relative to the working folder and
         // past the SVG check (a name that differs once decoded, a picture
         // missing beside the document but present where the app started).
         // What cannot be shown is shown broken, as Qt would show it.
         if (url.scheme() == QLatin1String("data"))
-            return keep(type, url, dataPicture(url.toString(QUrl::FullyEncoded)));
+            return keep(type, url, dataPicture(url.toString(QUrl::FullyEncoded)), true);
         const QString path = localPath(url);
         if (path.isEmpty())
             return keep(type, url, brokenPicture());
         const QImage image = cachedLocalImage(path, m_context.width, m_context.devicePixelRatio);
-        return keep(type, url, image.isNull() ? brokenPicture() : image);
+        return keep(type, url, image.isNull() ? brokenPicture() : image, !image.isNull());
     }
 
     // Whether Qt may be given a picture name: those made here (math, the
@@ -1659,9 +1699,14 @@ protected:
 private:
     // QTextDocument::resource() only remembers what the base loadResource
     // loads; without this every paint would load the picture again.
-    QVariant keep(int type, const QUrl &url, const QImage &image)
+    // `rereadable`: loadResource() makes the same picture of it again (see
+    // releasePictures).
+    QVariant keep(int type, const QUrl &url, const QImage &image, bool rereadable = false)
     {
         m_pictureBytes += image.sizeInBytes();
+        m_held.insert(url, image.sizeInBytes());
+        if (rereadable)
+            m_rereadable.insert(url);
         addResource(type, url, image);
         return image;
     }
@@ -1735,6 +1780,16 @@ private:
     QStringList m_math;
     MathObject *m_mathObject = nullptr; // Owned by the document; with formulas only.
     qsizetype m_pictureBytes = 0;
+    QHash<QUrl, qsizetype> m_held; // The pictures kept as resources, by name: their bytes
+    QSet<QUrl> m_rereadable;       // Of those loadResource() kept, the ones it can make again
+    // The figures sizeFigures() made of files, by their names: how to read them again.
+    struct FigureFile
+    {
+        QString path;
+        qreal width = 0;
+        QSize natural;
+    };
+    QHash<QString, FigureFile> m_figureFiles;
     QStringList m_remote;
     bool m_pending = false;
     QStringList m_dataNames; // The addresses of "vn-data:N", by N.
@@ -4265,6 +4320,18 @@ QString RenderedBlock::renderedText() const
     if (m_renderedText.isNull() && m_doc)
         m_renderedText = m_doc->toPlainText();
     return m_renderedText;
+}
+
+qsizetype RenderedBlock::heldPictureBytes() const
+{
+    const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
+    return doc ? doc->heldPictureBytes() : 0;
+}
+
+qsizetype RenderedBlock::releasePictures()
+{
+    auto *doc = dynamic_cast<ResourceDocument *>(m_doc.get());
+    return doc ? doc->releasePictures() : 0;
 }
 
 int RenderedBlock::cost() const

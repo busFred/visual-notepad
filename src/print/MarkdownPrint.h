@@ -32,6 +32,7 @@
 #include <QString>
 #include <QUrl>
 
+#include <list>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -310,6 +311,12 @@ public:
     qreal columnWidth() const { return m_columnWidth; }
     // For tests: blocks rendered so far.
     int renderCount() const { return m_renderCount; }
+    // For tests: bytes of decoded pictures the rendered blocks hold now.
+    qsizetype pictureBytes() const;
+    // The most bytes of decoded pictures the rendered blocks keep between
+    // paints (for tests; -1: the default, pictureLimit).
+    static constexpr qsizetype pictureLimit = qsizetype(128) * 1024 * 1024;
+    static void setPictureLimitKiB(int kib);
     // For tests: the text of each block on the pages, in order.
     QStringList renderedTexts() const;
 
@@ -347,6 +354,12 @@ private:
     // place is on.
     void addDetachedPages(int until);
     void paintRow(QPainter &painter, const Row &row, qreal top, qreal width, int scaledTo = 0) const;
+    // The decoded pictures of the rows' blocks: a row just rendered or
+    // painted is the last to let its pictures go; trimPictures() lets those
+    // of the rows used longest ago go (read again when painted) until no more
+    // than the limit is held.
+    void touchPictures(const Row &row) const;
+    void trimPictures() const;
     void paintColumn(QPainter &painter, const md::Column &column, qreal width) const;
     // After a page is filled: the items that moved away from it, and the
     // paragraphs before them, which say so; true if one was changed.
@@ -406,6 +419,8 @@ private:
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;
+    mutable std::list<int> m_holding; // Rows whose blocks hold pictures, used longest ago first
+    mutable qsizetype m_heldBytes = 0; // As each was when last used
 };
 
 } // namespace vn::print

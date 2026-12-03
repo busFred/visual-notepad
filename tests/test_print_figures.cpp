@@ -22,6 +22,7 @@
 #include <QPainter>
 #include <QPdfWriter>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -212,6 +213,7 @@ private Q_SLOTS:
     void itemChoicesRoundTrip();
     void windowPassesChoices();
     void largeDocumentStaysFast();
+    void picturesHeldAreBounded();
 
 private:
     QTemporaryDir m_dir;
@@ -1240,6 +1242,49 @@ void TestPrintFigures::largeDocumentStaysFast()
     QVERIFY2(first < 1000, qPrintable(QString::number(first)));
     QVERIFY(source.items().size() == 200);
     QCOMPARE(source.items().constLast().number, 200);
+}
+
+// A report of many distinct photos: the pages keep at most so many bytes of
+// decoded pictures (each was kept for good, some GiB for hundreds of
+// photos), reading them again for a page painted later; the pages look the
+// same.
+void TestPrintFigures::picturesHeldAreBounded()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const int count = 16;
+    QString text;
+    for (int i = 0; i < count; ++i) {
+        makePicture(dir.path(), QStringLiteral("photo%1.png").arg(i), 1200 + i, 900);
+        text += QStringLiteral("![Photo %1](photo%1.png)\n\n").arg(i) + paragraph(i, 30) + QStringLiteral("\n\n");
+    }
+    // (Each is some 17 MiB as printed: 384 pixels an inch across the column.)
+    const int limitKiB = 40 * 1024;
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    const auto reset = qScopeGuard([] { MarkdownSource::setPictureLimitKiB(-1); });
+    MarkdownSource::Options o = options();
+    o.baseDirectory = dir.path();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QVERIFY(source.pageCount() >= count / 2);
+    DocumentInfo info;
+    const QImage first = renderPage(letter(), info, source, 0, 600);
+    QVERIFY(hasInk(first, first.rect()));
+    for (int page = 0; page < source.pageCount(); ++page)
+        renderPage(letter(), info, source, page, 600);
+    qInfo("pictures held: %lld KiB of %d photos", qlonglong(source.pictureBytes() / 1024), count);
+    QVERIFY2(source.pictureBytes() <= qsizetype(limitKiB) * 1024,
+             qPrintable(QString::number(source.pictureBytes() / 1024)));
+    QVERIFY(source.pictureBytes() > 0); // The last pages' are kept.
+    // Read again: the same page.
+    QCOMPARE(renderPage(letter(), info, source, 0, 600), first);
+    // And as laid out with no limit.
+    MarkdownSource::setPictureLimitKiB(-1);
+    MarkdownSource whole(text, o);
+    whole.paginate(content);
+    QCOMPARE(whole.pageCount(), source.pageCount());
+    for (int page = 0; page < source.pageCount(); ++page)
+        QCOMPARE(renderPage(letter(), info, source, page, 600), renderPage(letter(), info, whole, page, 600));
 }
 
 QTEST_MAIN(TestPrintFigures)
