@@ -259,6 +259,7 @@ MarkdownSource::MarkdownSource(const QString &text, const Options &options, int 
     for (qsizetype i = text.indexOf(u'\n'); i >= 0; i = text.indexOf(u'\n', i + 1))
         m_lineStarts.push_back(int(i + 1));
     m_title = titleOf(text);
+    indexChoices();
 }
 
 QString MarkdownSource::titleOf(const QString &markdown)
@@ -275,6 +276,7 @@ MarkdownSource::~MarkdownSource() = default;
 void MarkdownSource::setOptions(const Options &options)
 {
     m_options = options;
+    indexChoices();
 }
 
 bool MarkdownSource::isPending() const
@@ -763,6 +765,23 @@ static QString itemKey(const QString &id)
     return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
 }
 
+// Looking each item's choices up among all of them is quadratic with
+// thousands of both: they are indexed once, as they are set.
+void MarkdownSource::indexChoices()
+{
+    m_choicesById.clear();
+    m_choicesByKey.clear();
+    for (qsizetype i = 0; i < m_options.items.size(); ++i) {
+        const QString &id = m_options.items.at(i).id;
+        m_choicesById.tryEmplace(id, i);
+        if (const QString key = itemKey(id); !key.isEmpty()) {
+            auto &[first, count] = m_choicesByKey[key];
+            if (count++ == 0)
+                first = i;
+        }
+    }
+}
+
 ItemChoices MarkdownSource::choicesFor(int index, QString *foundId) const
 {
     if (foundId)
@@ -780,33 +799,21 @@ ItemChoices MarkdownSource::choicesFor(int index, QString *foundId) const
         c.id = id;
         return c;
     };
-    for (const ItemChoices &c : m_options.items) {
-        if (c.id == id)
-            return found(c);
-    }
+    if (const auto it = m_choicesById.constFind(id); it != m_choicesById.cend())
+        return found(m_options.items.at(*it));
     // A picture's id as it was made before.
     const QString earlier = m_earlierIds.value(index);
     if (!earlier.isEmpty()) {
-        for (const ItemChoices &c : m_options.items) {
-            if (c.id == earlier)
-                return found(c);
-        }
+        if (const auto it = m_choicesById.constFind(earlier); it != m_choicesById.cend())
+            return found(m_options.items.at(*it));
     }
     // The document changed before it: the same kind and hash, if only one
     // item and one set of choices have them.
     for (const QString &mine : {itemKey(id), itemKey(earlier)}) {
         if (mine.isEmpty() || m_itemKeys.value(mine) != 1)
             continue;
-        const ItemChoices *match = nullptr;
-        int count = 0;
-        for (const ItemChoices &c : m_options.items) {
-            if (itemKey(c.id) == mine) {
-                match = &c;
-                ++count;
-            }
-        }
-        if (count == 1)
-            return found(*match);
+        if (const auto it = m_choicesByKey.constFind(mine); it != m_choicesByKey.cend() && it->second == 1)
+            return found(m_options.items.at(it->first));
     }
     return none;
 }

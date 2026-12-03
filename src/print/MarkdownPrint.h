@@ -377,6 +377,11 @@ private:
     // How many items have each kind and hash (of the whole document's, when
     // printing a selection), earlier ids' too.
     QHash<QString, int> m_itemKeys;
+    // Options::items by id (the first with it), and by kind and hash (the
+    // first with them, and how many have them): see indexChoices.
+    QHash<QString, qsizetype> m_choicesById;
+    QHash<QString, std::pair<qsizetype, int>> m_choicesByKey;
+    void indexChoices();
     std::vector<Note> m_notes;   // Footnotes at the foot of columns, by first reference
     QHash<QString, int> m_noteIndex; // By name (fn-NAME)
     QHash<QString, int> m_linkNumbers; // Address -> footnote number (Options::linkFootnotes)

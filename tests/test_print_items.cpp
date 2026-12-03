@@ -206,6 +206,7 @@ private Q_SLOTS:
     void settingsChangedDetection();
     void captionKeepsSavedChoices();
     void selectionUsesItsOwnChoices();
+    void manyItemChoicesAreFast();
     void screenshots();
 
 private:
@@ -1329,6 +1330,48 @@ void TestPrintItems::selectionUsesItsOwnChoices()
     QVERIFY(settle(dialog));
     QCOMPARE(selection->items()[0].caption, QStringLiteral("Same"));
     delete dialog;
+}
+
+// Choices are found by id (and by kind and hash) in an index, not by going
+// through all of them for each figure and table: thousands of both stay
+// quick to lay out.
+void TestPrintItems::manyItemChoicesAreFast()
+{
+    QString text;
+    for (int i = 0; i < 1000; ++i)
+        text += QStringLiteral("| T%1 |\n|---|\n| %1 |\n\n").arg(i);
+    MarkdownSource::Options options;
+    // Others' choices (items gone, or of another document), and one of
+    // this document's own.
+    for (int i = 0; i < 5000; ++i) {
+        ItemChoices c;
+        c.id = QStringLiteral("table-%1-%2").arg(i).arg(i, 8, 16, u'0');
+        c.fit = TableFit::Shrink;
+        options.items.append(c);
+    }
+    MarkdownSource probe(text, MarkdownSource::Options());
+    probe.paginate(QSizeF(468, 648));
+    QCOMPARE(probe.items().size(), 1000);
+    ItemChoices own;
+    own.id = probe.items().at(500).id;
+    own.fit = TableFit::Sideways;
+    options.items.append(own);
+
+    MarkdownSource source(text, options);
+    source.paginate(QSizeF(468, 648));
+    QElapsedTimer timer;
+    timer.start();
+    int found = 0;
+    for (int i = 0; i < source.items().size(); ++i) {
+        QString foundId;
+        if (source.choicesFor(i, &foundId).fit == TableFit::Sideways && foundId == own.id)
+            ++found;
+    }
+    const qint64 took = timer.elapsed();
+    QCOMPARE(found, 1);
+    QCOMPARE(source.choicesFor(500).fit, TableFit::Sideways);
+    QCOMPARE(source.choicesFor(499).fit, TableFit::Automatic);
+    QVERIFY2(took < 100, qPrintable(QStringLiteral("%1 ms").arg(took)));
 }
 
 void TestPrintItems::screenshots()
