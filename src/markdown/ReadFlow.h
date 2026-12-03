@@ -267,6 +267,13 @@ public:
     // made from its end (to the end, a page back) is then filled back from
     // its end, so what was at the bottom stays there.
     const Screen &reflow(bool settled = false);
+    // Forgets what it keeps of rows (their line tops and cuts): some were
+    // made again (printing), without a fill.
+    void forgetRows()
+    {
+        m_rowCache.clear();
+        m_evenRows.clear();
+    }
     // Geometry stayed the same, but lazy measurement moved places within rows.
     void adjustPositions(const std::function<void(Position &)> &adjust);
     // The moves. Each returns the screen it shows; one that cannot move (page

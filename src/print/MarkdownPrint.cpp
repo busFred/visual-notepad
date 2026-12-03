@@ -8,11 +8,14 @@
 #include "markdown/RemoteImages.h"
 #include "markdown/VisualView.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QPainter>
 #include <QHash>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QSet>
 #include <QTextDocumentFragment>
@@ -77,11 +80,82 @@ struct MarkdownSource::Row
     bool topHeading = false; // A heading of level 1
     bool rule = false;       // A thematic break
     int equation = 0;        // A display equation: its number (from 1)
+
+    // Figures and tables.
+    int item = -1;           // Index in m_items
+    ItemAlign align = ItemAlign::Left;
+    int fullHeight = 0;      // As laid out (a row on pages of its own is 0 high in the text)
+    QList<int> pieceCuts;    // Its cuts there
+    qreal x = 0;             // Where the block's left edge is in the column (units; < 0: in the margin)
+    qreal paintWidth = 0;    // The width it is painted for (0: the column's)
+    std::shared_ptr<RenderedBlock> caption; // Under a figure, over a table
+    qreal captionX = 0;
+    int captionTop = 0;      // In the row
+    int blockTop = 0;        // Where the block starts in the row (under a table's caption)
+    int figureBottom = 0;    // A figure's bottom in the row (the caption under it)
+    qreal figureLeft = 0;    // Its left in the column, and width (units)
+    qreal figureWidth = 0;
+    md::Place place = md::Place::InText;
+    bool floats = false;     // Moves on, the text after it filling the room
+    bool shrinks = false;    // May be drawn smaller to stay
+    bool detached = false;   // On pages of its own (ItemChoices: own page, sideways)
+    bool sideways = false;
+    qreal detachedScale = 1;
+    std::vector<std::pair<int, int>> slices; // A split table's columns on each page: [from, to) after the first
+    // Text beside a wrapped figure: rows of it (or the start of one), their
+    // tops in this row; and of a row of that text, the figure's row.
+    struct Beside
+    {
+        int row = 0;
+        std::shared_ptr<RenderedBlock> block;
+        int top = 0;
+        int height = 0;
+    };
+    std::vector<Beside> beside;
+    qreal besideX = 0;
+    int wrapOwner = -1;
+    bool tail = false;       // The rest of a paragraph begun beside a figure
+    // Footnotes.
+    bool noteDefinition = false; // At the foot of columns instead
+    QStringList refNames;        // The notes it refers to, in order
+    QList<std::pair<int, int>> refs; // (y, note) of the notes first referred to here
+    // Link addresses as footnotes: the names of its links' notes.
+    QStringList linkNotes;
+    bool synthetic = false;      // A link's footnote added at the end
+    // "(Figure 2)" after its text: the item moved away (mentions).
+    QStringList mention;
+    bool mentionable = false;    // A paragraph, list or quote
+};
+
+struct MarkdownSource::Note
+{
+    QString name;
+    int row = -1; // Its definition (-1: a link's address, in html)
+    int firstRow = -1; // The first row that refers to it
+    QString html;
+    std::shared_ptr<RenderedBlock> rendered;
+    bool stale = true;
+    int height = 0;
+    QList<int> tops;
+};
+
+// A part of a row on a page of its own.
+struct MarkdownSource::Piece
+{
+    int row = 0;
+    int yFrom = 0;
+    int yTo = 0;
+    bool header = false; // The table's header row over it again
+    int slice = -1;      // Of a split table: its columns (Row::slices)
+    qreal x = 0;         // Where in the content area (units)
+    qreal y = 0;
 };
 
 struct MarkdownSource::Page
 {
     std::vector<md::Column> columns;
+    bool sideways = false;
+    std::vector<Piece> pieces; // A page of its own
 };
 
 // The rows as md::ReadFlow reads them (see VisualView's ReadRows: the same
@@ -107,13 +181,44 @@ public:
     QList<int> cuts(int row) override { return rendered(row).cuts; }
     QList<int> lineTops(int row) override { return rendered(row).tops; }
     int headerHeight(int row) override { return rendered(row).headerHeight; }
-    int minPieceLines(int row) override { return rendered(row).kind == md::RowKind::Table ? 1 : 2; }
+    int minPieceLines(int row) override
+    {
+        const Row &r = rendered(row);
+        return r.kind == md::RowKind::Table || !m_source->m_options.avoidSingleLines ? 1 : 2;
+    }
     bool breaksPageBefore(int row) override
     {
         const Row &r = at(row);
         const Options &options = m_source->m_options;
         return (options.breakBeforeTopHeading && r.topHeading) || (options.breakAtRules && r.rule);
     }
+    bool movesPictures(int row) override { return rendered(row).floats; }
+    bool groupsPictures() override { return false; }
+    md::Place place(int row) override { return rendered(row).place; }
+    int shrunkHeight(int row, int room) override
+    {
+        const Row &r = rendered(row);
+        if (!r.shrinks || r.figureBottom <= 0)
+            return 0;
+        // The figure smaller, its caption as it is.
+        const int caption = r.height - r.figureBottom;
+        return room >= caption + qCeil(r.figureBottom * leastShrink) ? qMin(room, r.height) : 0;
+    }
+    QList<int> footnotesIn(int row, int yFrom, int yTo) override
+    {
+        QList<int> notes;
+        if (!m_source->m_options.footnotesAtPageBottom)
+            return notes;
+        for (const auto &[y, note] : rendered(row).refs) {
+            if (y >= yFrom && y < yTo)
+                notes.append(note);
+        }
+        std::sort(notes.begin(), notes.end());
+        return notes;
+    }
+    int footnoteHeight(int note) override { return m_source->note(note).height; }
+    QList<int> footnoteTops(int note) override { return m_source->note(note).tops; }
+    int footnoteRule() override { return m_source->noteRule(); }
 
     // The top of the visual line that has the start of a source line, by the
     // block's line anchors.
@@ -126,7 +231,7 @@ public:
         for (const auto &[offset, top] : r.rendered->lineAnchors()) {
             if (offset > line - r.firstLine)
                 break;
-            y = top * r.scale;
+            y = top * r.scale + r.blockTop;
         }
         int result = 0;
         for (const int t : r.tops) {
@@ -205,7 +310,12 @@ QList<QUrl> MarkdownSource::downloading() const
     return result;
 }
 
-QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *added)
+namespace {
+
+// Each link of `html` that gets its address printed (withLinkAddresses):
+// `replace` is told its address as shown and gives what goes after the link.
+template<typename Replace>
+QString afterLinks(const QString &html, Replace &&replace)
 {
     if (!html.contains(QLatin1String("<a ")))
         return html;
@@ -230,12 +340,27 @@ QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *adde
         bare.remove(scheme);
         if (!text.isEmpty() && (text == href || text == shown || text == bare))
             continue;
-        out += QStringLiteral(" (") + shown.toHtmlEscaped() + u')';
-        if (added)
-            added->append(QStringLiteral(" (") + shown + u')');
+        out += replace(shown);
     }
     out += QStringView(html).mid(at);
     return out;
+}
+
+// The name of the footnote a link's address is made (Options::linkFootnotes).
+QString linkNoteName(int number)
+{
+    return QStringLiteral("vnlink-%1").arg(number);
+}
+
+} // namespace
+
+QString MarkdownSource::withLinkAddresses(const QString &html, QStringList *added)
+{
+    return afterLinks(html, [&](const QString &shown) {
+        if (added)
+            added->append(QStringLiteral(" (") + shown + u')');
+        return QStringLiteral(" (") + shown.toHtmlEscaped() + u')';
+    });
 }
 
 namespace {
@@ -440,26 +565,253 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     return ctx;
 }
 
-void MarkdownSource::render(Row &row, const RenderContext &context)
+namespace {
+
+QString tr(const char *text, const char *disambiguation = nullptr, int n = -1)
 {
-    if (row.gap)
-        return;
-    RenderContext ctx = context;
-    core::Block block = row.block;
+    return QCoreApplication::translate("vn::print::MarkdownSource", text, disambiguation, n);
+}
+
+QString plainOf(const QString &html)
+{
+    return QTextDocumentFragment::fromHtml(html).toPlainText().simplified();
+}
+
+// The title in a Mermaid diagram's front matter ("---\ntitle: X\n---").
+QString diagramTitle(const QString &code)
+{
+    const QStringList lines = code.split(u'\n');
+    int i = 0;
+    while (i < lines.size() && lines.at(i).trimmed().isEmpty())
+        ++i;
+    if (i >= lines.size() || lines.at(i).trimmed() != QLatin1String("---"))
+        return {};
+    for (++i; i < lines.size() && lines.at(i).trimmed() != QLatin1String("---"); ++i) {
+        const QString line = lines.at(i).trimmed();
+        if (!line.startsWith(QLatin1String("title:")))
+            continue;
+        QString title = line.mid(6).trimmed();
+        if (title.size() >= 2 && (title.startsWith(u'"') || title.startsWith(u'\'')) && title.endsWith(title.front()))
+            title = title.mid(1, title.size() - 2);
+        return title;
+    }
+    return {};
+}
+
+// `html` with `text` after its last paragraph's or item's text.
+QString withMention(const QString &html, const QString &text)
+{
+    qsizetype at = -1;
+    for (const char *end : {"</p>", "</li>", "</blockquote>"})
+        at = qMax(at, html.lastIndexOf(QLatin1String(end)));
+    if (at < 0)
+        return html;
+    return QString(html).insert(at, text.toHtmlEscaped());
+}
+
+core::Block htmlBlock(const QString &html)
+{
+    core::Block block;
+    block.kind = core::BlockKind::Html;
+    const QByteArray utf8 = html.toUtf8();
+    block.html = rust::String(utf8.constData(), size_t(utf8.size()));
+    return block;
+}
+
+// A rule over the footnotes at a column's foot: a short line.
+const QColor footnoteRuleColor(0xa0, 0xa0, 0xa0);
+
+} // namespace
+
+QList<std::pair<int, QString>> MarkdownSource::mentions() const
+{
+    QList<std::pair<int, QString>> result;
+    for (const Row &row : m_rows) {
+        if (!row.mention.isEmpty())
+            result.append({row.firstLine, QStringLiteral(" (") + row.mention.join(QStringLiteral(", ")) + u')'});
+    }
+    return result;
+}
+
+ItemChoices MarkdownSource::choicesFor(int index) const
+{
+    ItemChoices none;
+    if (index < 0 || index >= m_items.size())
+        return none;
+    const QString &id = m_items.at(index).id;
+    none.id = id;
+    for (const ItemChoices &c : m_options.items) {
+        if (c.id == id)
+            return c;
+    }
+    // The document changed before it: the same kind and source, if only one
+    // item and one set of choices have them.
+    const auto key = [](const QString &value) {
+        const QStringList parts = value.split(u'-');
+        return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
+    };
+    const QString mine = key(id);
+    if (mine.isEmpty())
+        return none;
+    const auto sameItems = std::count_if(m_items.begin(), m_items.end(), [&](const Item &i) { return key(i.id) == mine; });
+    const ItemChoices *found = nullptr;
+    int count = 0;
+    for (const ItemChoices &c : m_options.items) {
+        if (key(c.id) == mine) {
+            found = &c;
+            ++count;
+        }
+    }
+    if (sameItems == 1 && count == 1) {
+        ItemChoices c = *found;
+        c.id = id;
+        return c;
+    }
+    return none;
+}
+
+bool MarkdownSource::isSideways(int index) const
+{
+    return index >= 0 && index < int(m_pages.size()) && m_pages[size_t(index)].sideways;
+}
+
+std::optional<QMarginsF> MarkdownSource::sidewaysMargins(int index) const
+{
+    if (!isSideways(index))
+        return std::nullopt;
+    return m_sidewaysMargins;
+}
+
+int MarkdownSource::noteRule() const
+{
+    return qCeil(proportionBase(m_context->font) * m_context->lineHeight * 0.8);
+}
+
+MarkdownSource::Note &MarkdownSource::note(int index)
+{
+    static Note none;
+    if (index < 0 || index >= int(m_notes.size()))
+        return none;
+    Note &n = m_notes[size_t(index)];
+    if (n.stale) {
+        n.stale = false;
+        const core::Block block = n.row >= 0 ? m_rows[size_t(n.row)].block : htmlBlock(n.html);
+        n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(), *m_context);
+        ++m_renderCount;
+        n.height = qCeil(n.rendered->height());
+        n.tops = n.rendered->breaks().lineTops;
+        if (n.tops.isEmpty())
+            n.tops = {0};
+        n.tops.front() = 0;
+    }
+    return n;
+}
+
+core::Block MarkdownSource::preparedBlock(Row &row)
+{
+    core::Block block = row.synthetic ? htmlBlock(QString::fromUtf8(row.block.html.data(), qsizetype(row.block.html.size())))
+                                      : row.block;
     row.added.clear();
-    if (m_options.linkAddresses && row.addresses) {
-        const QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
-        const QString linked = withLinkAddresses(html, &row.added);
-        const QByteArray utf8 = linked.toUtf8();
-        block.html = rust::String(utf8.constData(), size_t(utf8.size()));
+    QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
+    const QString before = html;
+    if (row.addresses && m_options.linkFootnotes) {
+        // Each address a footnote, the same number for the same address.
+        html = afterLinks(html, [&](const QString &shown) {
+            const int number = m_linkNumbers.value(shown);
+            return QStringLiteral("<sup><a href=\"#fn-%1\">%2</a></sup>").arg(linkNoteName(number)).arg(number);
+        });
+    } else if (row.addresses && m_options.linkAddresses) {
+        html = withLinkAddresses(html, &row.added);
     }
     if (!m_options.taskBoxes && row.tasks) {
         // The boxes (and the space after them) left out: the items' text only.
         static const QRegularExpression box(QStringLiteral("<a class=\"task\" href=\"vn-task:[0-9]*\">[^<]*</a> ?"));
-        QString html = QString::fromUtf8(block.html.data(), qsizetype(block.html.size()));
         html.remove(box);
+    }
+    if (!row.mention.isEmpty())
+        html = withMention(html, QStringLiteral(" (") + row.mention.join(QStringLiteral(", ")) + u')');
+    if (html != before) {
         const QByteArray utf8 = html.toUtf8();
         block.html = rust::String(utf8.constData(), size_t(utf8.size()));
+    }
+    return block;
+}
+
+std::shared_ptr<RenderedBlock> MarkdownSource::renderCaption(const QString &html, const RenderContext &ctx,
+                                                             qreal width) const
+{
+    RenderContext c = ctx;
+    c.width = qMax<qreal>(1, width);
+    // In the size of footnotes and captions.
+    c.font = pixelFont(theme::textFont(), m_options.sizes.resolved().footnote * m_scale);
+    c.heading1Pixels = c.heading2Pixels = c.heading3Pixels = c.heading4Pixels = 0;
+    return RenderedBlock::create(htmlBlock(html), QString(), c);
+}
+
+// The rows' line tops and cuts from what was rendered, in the row (scaled,
+// under a caption).
+static void takeBreaks(QList<int> &tops, QList<int> &cuts, const RenderedBlock &b, qreal scale, int offset)
+{
+    const RenderedBlock::Breaks &breaks = b.breaks();
+    tops = {0};
+    for (qsizetype i = 1; i < breaks.lineTops.size(); ++i)
+        tops.append(offset + qRound(breaks.lineTops.at(i) * scale));
+    cuts.clear();
+    for (const int c : breaks.cuts)
+        cuts.append(offset + qRound(c * scale));
+}
+
+void MarkdownSource::render(Row &row, const RenderContext &context)
+{
+    if (row.gap)
+        return;
+    const int index = int(&row - m_rows.data());
+    // Text that was beside a figure is its own again, until the figure takes it.
+    for (const Row::Beside &b : row.beside) {
+        Row &r = m_rows[size_t(b.row)];
+        r.wrapOwner = -1;
+        r.tail = false;
+        if (r.gap)
+            r.height = m_gapHeight;
+        else
+            r.stale = true;
+    }
+    row.beside.clear();
+    row.wrapOwner = -1;
+    row.tail = false;
+    row.x = 0;
+    row.paintWidth = 0;
+    row.caption.reset();
+    row.captionTop = row.blockTop = row.figureBottom = 0;
+    row.place = md::Place::InText;
+    row.floats = row.shrinks = row.detached = row.sideways = false;
+    row.detachedScale = 1;
+    row.slices.clear();
+    row.refs.clear();
+    if (row.noteDefinition) {
+        // At the foot of a column instead.
+        row.kind = md::RowKind::Gap;
+        row.height = 0;
+        row.tops = {0};
+        row.cuts.clear();
+        return;
+    }
+    RenderContext ctx = context;
+    const core::Block block = preparedBlock(row);
+    if (row.item >= 0) {
+        if (m_items.at(row.item).kind == Item::Kind::Table)
+            renderTable(row, ctx, block);
+        else
+            renderFigure(row, ctx, block);
+        findRefs(row);
+        if (row.detached) {
+            row.pieceCuts = row.cuts;
+            row.kind = md::RowKind::Gap;
+            row.height = 0;
+            row.tops = {0};
+            row.cuts.clear();
+        }
+        return;
     }
     // A numbered equation leaves room for its number at the right (and as
     // much at the left, so that it stays in the middle).
@@ -470,23 +822,33 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
     // that still cannot is drawn smaller, never cut off.
     const std::string_view html(block.html.data(), block.html.size());
     ctx.overflow = block.kind == core::BlockKind::Html && html.starts_with("<table");
+    if (row.equation > 0 && m_options.sidewaysEquations) {
+        // Wider than the line: on a sideways page of its own, at its size if it fits.
+        RenderContext wide = context;
+        wide.overflow = true;
+        auto b = RenderedBlock::create(block, source, wide);
+        if (b->contentWidth() > context.width + 0.5) {
+            ++m_renderCount;
+            row.rendered = std::move(b);
+            row.detached = row.sideways = true;
+            row.detachedScale = qMin<qreal>(1, m_sidewaysSize.width() * m_scale / row.rendered->contentWidth());
+            row.fullHeight = qCeil(row.rendered->height() * row.detachedScale);
+            row.pieceCuts.clear();
+            row.height = 0;
+            row.kind = md::RowKind::Gap;
+            row.tops = {0};
+            row.cuts.clear();
+            return;
+        }
+    }
     row.rendered = RenderedBlock::create(block, source, ctx);
     ++m_renderCount;
     const RenderedBlock &b = *row.rendered;
     row.pending = b.isPending();
     row.scale = b.contentWidth() > ctx.width + 0.5 ? ctx.width / b.contentWidth() : 1;
     row.height = qCeil(b.height() * row.scale);
+    takeBreaks(row.tops, row.cuts, b, row.scale, 0);
     const RenderedBlock::Breaks &breaks = b.breaks();
-    const auto scaled = [&](const QList<int> &list) {
-        QList<int> result;
-        result.reserve(list.size());
-        for (const int y : list)
-            result.append(qRound(y * row.scale));
-        return result;
-    };
-    row.tops = breaks.lineTops.isEmpty() ? QList<int>{0} : scaled(breaks.lineTops);
-    row.tops.front() = 0;
-    row.cuts = scaled(breaks.cuts);
     row.headerTop = qRound(breaks.headerTop * row.scale);
     row.headerHeight = breaks.table ? qCeil(breaks.headerHeight * row.scale) : 0;
 
@@ -513,6 +875,427 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         row.kind = md::RowKind::Unbreakable;
     else
         row.kind = md::RowKind::Normal;
+    // Any line may end a column (not only after two of a paragraph).
+    if (!m_options.avoidSingleLines && row.kind == md::RowKind::Normal && b.kind() == RenderedBlock::Kind::Rich)
+        row.cuts = row.tops.mid(1);
+    findRefs(row);
+    Q_UNUSED(index);
+}
+
+void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block &block)
+{
+    const int index = int(&row - m_rows.data());
+    Item &item = m_items[row.item];
+    const ItemChoices c = choicesFor(row.item);
+    const qreal column = ctx.width;
+    RenderContext fig = ctx;
+    switch (c.width) {
+    case FigureWidth::Automatic:
+        // As the user sized it in the Visual view, else fitted to the line.
+        fig.figureScales = m_options.figureScales;
+        break;
+    case FigureWidth::Percent:
+        fig.width = qMax<qreal>(1, std::floor(column * c.widthPercent / 100));
+        fig.figureFill = true;
+        break;
+    case FigureWidth::Full:
+        fig.figureFill = true;
+        break;
+    }
+    if (c.colours == DiagramColours::Visual)
+        fig.mermaidTheme = Settings::instance().text(key::mermaidTheme);
+    row.rendered = RenderedBlock::create(block, sourceOf(row), fig);
+    ++m_renderCount;
+    const RenderedBlock &b = *row.rendered;
+    row.pending = b.isPending();
+    row.paintWidth = fig.width;
+    row.scale = 1;
+    QRectF box;
+    for (const RenderedBlock::Figure &f : b.figures())
+        box = box.isNull() ? f.rect : box.united(f.rect);
+    if (box.isEmpty()) // (Missing, or a diagram still being drawn: the block.)
+        box = QRectF(0, 0, fig.width, b.height());
+    const qreal fw = box.width();
+
+    // The caption: its label in bold, then its text, in the caption size.
+    const QString text = c.caption ? c.caption->trimmed() : m_options.captions ? item.documentCaption : QString();
+    item.caption = text;
+    QString html;
+    if (item.number > 0)
+        html = QStringLiteral("<b>%1</b>").arg(tr("Figure %1.").arg(item.number).toHtmlEscaped());
+    if (!text.isEmpty())
+        html += (html.isEmpty() ? QString() : QStringLiteral(" ")) + text.toHtmlEscaped();
+
+    // Text beside it: on the right if narrow (and asked), in one column only.
+    bool wrap = false;
+    bool left = false;
+    if (m_options.columns == 1 && c.where == FigurePlace::InText) {
+        if (c.around == TextAround::WrapRight)
+            wrap = true;
+        else if (c.around == TextAround::WrapLeft)
+            wrap = left = true;
+        else if (c.around == TextAround::Automatic)
+            wrap = m_options.wrapNarrow && !row.pending && fw < column * narrowShare;
+    }
+    const qreal captionWidth = qMin(column, wrap ? qMax(fw, column * 0.2) : qMax(fw, column * 0.25));
+    std::shared_ptr<RenderedBlock> caption = html.isEmpty() ? nullptr : renderCaption(QStringLiteral("<p>%1</p>").arg(html), ctx, captionWidth);
+    const qreal boxWidth = caption ? qMax(fw, captionWidth) : fw;
+    ItemAlign align = c.align;
+    if (align == ItemAlign::Automatic)
+        align = item.kind == Item::Kind::Diagram ? ItemAlign::Centre : ItemAlign::Left;
+    if (wrap)
+        align = left ? ItemAlign::Left : ItemAlign::Right;
+    qreal figLeft = 0;
+    qreal captionX = 0;
+    switch (align) {
+    case ItemAlign::Automatic:
+    case ItemAlign::Left:
+        figLeft = 0;
+        captionX = 0;
+        break;
+    case ItemAlign::Centre:
+        figLeft = (column - fw) / 2;
+        captionX = (column - captionWidth) / 2;
+        break;
+    case ItemAlign::Right:
+        figLeft = column - fw;
+        captionX = column - (wrap ? boxWidth : captionWidth);
+        break;
+    }
+    row.align = align;
+    row.figureLeft = figLeft;
+    row.figureWidth = fw;
+    row.x = figLeft - box.left();
+    const int blockHeight = qCeil(b.height());
+    if (caption) {
+        const int gap = qRound(proportionBase(ctx.font) * ctx.lineHeight * 0.3);
+        row.figureBottom = qCeil(box.bottom());
+        row.captionTop = row.figureBottom + gap;
+        row.caption = caption;
+        row.captionX = qBound<qreal>(0, captionX, qMax<qreal>(0, column - captionWidth));
+        // (As much room under it as under the picture before.)
+        row.height = row.captionTop + qCeil(caption->height()) + qMax(0, (blockHeight - row.figureBottom) / 2);
+    } else {
+        row.height = blockHeight;
+        row.figureBottom = blockHeight;
+    }
+    row.fullHeight = row.height;
+    row.tops = {0};
+    row.cuts.clear();
+    row.headerTop = row.headerHeight = 0;
+    // (A picture missing, or a diagram not drawn yet, is not one.)
+    row.kind = b.firstPicture() ? md::RowKind::Picture : md::RowKind::Unbreakable;
+    switch (c.where) {
+    case FigurePlace::InText:
+        row.place = md::Place::InText;
+        break;
+    case FigurePlace::Top:
+        row.place = md::Place::Top;
+        break;
+    case FigurePlace::Bottom:
+        row.place = md::Place::Bottom;
+        break;
+    case FigurePlace::OwnPage:
+        row.detached = true;
+        break;
+    }
+    // A numbered figure may move away (the paragraph before it says where
+    // it went); one placed at the top or bottom moves to get there.
+    row.floats = !wrap && (row.place != md::Place::InText || item.number > 0);
+    row.shrinks = !wrap && row.place == md::Place::InText;
+
+    const QString size = fw >= column - 0.5 ? tr("full") : QStringLiteral("%1%").arg(qRound(100 * fw / column));
+    QString where;
+    if (wrap)
+        where = left ? tr("wrap left") : tr("wrap");
+    else if (c.where == FigurePlace::OwnPage)
+        where = tr("own page");
+    else if (c.where == FigurePlace::Top)
+        where = tr("top");
+    else if (c.where == FigurePlace::Bottom)
+        where = tr("bottom");
+    else
+        where = align == ItemAlign::Centre ? tr("centred") : align == ItemAlign::Right ? tr("right") : tr("left");
+    item.summary = where + QStringLiteral(" · ") + size;
+    if (wrap) {
+        const qreal gap = wrapGap * m_scale;
+        const qreal textWidth = column - boxWidth - gap;
+        if (textWidth > column * 0.25) {
+            wrapText(index, ctx, textWidth, left ? boxWidth + gap : 0, row.height);
+        } else {
+            item.summary = where + QStringLiteral(" · ") + size;
+        }
+    }
+}
+
+// The rows after a wrapped figure, beside it at `textWidth` (from x in the
+// column) while they start above its bottom: whole, or a paragraph that
+// goes on below it begun beside it and ended at the column's width.
+void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWidth, qreal x, int boxHeight)
+{
+    Row &owner = m_rows[size_t(index)];
+    RenderContext narrow = ctx;
+    narrow.width = qMax<qreal>(1, std::floor(textWidth));
+    owner.besideX = x;
+    int y = 0;
+    const int n = int(m_rows.size());
+    for (int j = index + 1; j < n && y < boxHeight; ++j) {
+        Row &r = m_rows[size_t(j)];
+        if (r.gap) {
+            // (The blank between it and the text: the text starts at its top.)
+            const int h = owner.beside.empty() ? 0 : r.height;
+            owner.beside.push_back({j, nullptr, y, h});
+            y += h;
+            r.wrapOwner = index;
+            r.height = 0;
+            continue;
+        }
+        const std::string_view html(r.block.html.data(), r.block.html.size());
+        const bool text = r.block.kind == core::BlockKind::Html && r.item < 0 && !r.noteDefinition && !r.topHeading
+                          && !r.rule && r.equation == 0 && !html.starts_with("<table") && !r.synthetic;
+        if (!text)
+            break;
+        const core::Block block = preparedBlock(r);
+        std::shared_ptr<RenderedBlock> beside = RenderedBlock::create(block, sourceOf(r), narrow);
+        ++m_renderCount;
+        if (beside->kind() != RenderedBlock::Kind::Rich)
+            break;
+        r.wrapOwner = index;
+        r.stale = false;
+        r.rendered.reset();
+        const int h = qCeil(beside->height());
+        // One paragraph (no list, quote or table in it) can go on below.
+        const bool paragraph = html.starts_with("<p") && std::string_view(html).find("<p", 2) == std::string_view::npos;
+        if (y + h > boxHeight && paragraph) {
+            const std::optional<int> at = beside->lineStartBelow(boxHeight - y);
+            const std::optional<QRectF> line = at ? beside->caretRect(*at) : std::nullopt;
+            std::unique_ptr<RenderedBlock> tail =
+                at && *at > 0 && line ? RenderedBlock::createFrom(block, sourceOf(r), ctx, *at) : nullptr;
+            if (tail) {
+                const int head = qFloor(line->top());
+                owner.beside.push_back({j, beside, y, head});
+                y += head;
+                ++m_renderCount;
+                r.tail = true;
+                r.rendered = std::move(tail);
+                r.scale = 1;
+                r.height = qCeil(r.rendered->height());
+                takeBreaks(r.tops, r.cuts, *r.rendered, 1, 0);
+                if (!m_options.avoidSingleLines)
+                    r.cuts = r.tops.mid(1);
+                r.kind = md::RowKind::Normal;
+                r.headerTop = r.headerHeight = 0;
+                findRefs(r);
+                break;
+            }
+        }
+        owner.beside.push_back({j, beside, y, h});
+        y += h;
+        r.kind = md::RowKind::Gap;
+        r.height = 0;
+        r.tops = {0};
+        r.cuts.clear();
+        r.refs.clear();
+    }
+    // Blank lines after the text beside it are the figure's room.
+    while (!owner.beside.empty() && !owner.beside.back().block) {
+        Row &r = m_rows[size_t(owner.beside.back().row)];
+        y -= owner.beside.back().height;
+        r.wrapOwner = -1;
+        r.height = m_gapHeight;
+        owner.beside.pop_back();
+    }
+    if (!owner.beside.empty()) {
+        // In one piece with its text: it does not move away from it.
+        owner.height = qMax(owner.height, y);
+        owner.kind = md::RowKind::Unbreakable;
+        owner.floats = owner.shrinks = false;
+    }
+}
+
+void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block &block)
+{
+    Item &item = m_items[row.item];
+    const ItemChoices c = choicesFor(row.item);
+    const qreal column = ctx.width;
+    RenderContext t = ctx;
+    t.overflow = true;
+    t.tableOneLine = true;
+    t.tableEqualColumns = c.columnWidths == ColumnWidths::Equal;
+    row.rendered = RenderedBlock::create(block, sourceOf(row), t);
+    ++m_renderCount;
+    const RenderedBlock &b = *row.rendered;
+    row.pending = b.isPending();
+    const qreal natural = qMax<qreal>(1, b.contentWidth());
+    const TextSizes sizes = m_options.sizes.resolved();
+    const qreal points = sizes.table > 0 ? sizes.table : sizes.body;
+    const qreal smallest = c.smallestText > 0 ? c.smallestText : sizes.smallestTable;
+    const qreal least = qMin<qreal>(1, smallest / points);
+    // Room in the side margins: down to the limit from the paper's edge,
+    // never inside what the printer can print.
+    qreal leftRoom = 0;
+    qreal rightRoom = 0;
+    if (m_options.columns == 1 && c.growIntoMargins && !m_options.paper.isEmpty()) {
+        const qreal limit = c.marginLimit * 72 / 25.4;
+        leftRoom = qMax<qreal>(0, m_options.margins.left() - qMax(limit, m_options.printerMargins.left())) * m_scale;
+        rightRoom = qMax<qreal>(0, m_options.margins.right() - qMax(limit, m_options.printerMargins.right())) * m_scale;
+    }
+    ItemAlign align = c.align;
+    if (align == ItemAlign::Left)
+        leftRoom = 0; // (It grows to the right only.)
+    const qreal wide = column + leftRoom + rightRoom;
+    const qreal sideWidth = m_sidewaysSize.width() * m_scale;
+    enum class Mode { Fits, Margins, Shrunk, Sideways, Split } mode = Mode::Fits;
+    qreal scale = 1;
+    switch (c.fit) {
+    case TableFit::Automatic:
+        if (natural <= column + 0.5) {
+            mode = Mode::Fits;
+        } else if (natural <= wide + 0.5) {
+            mode = Mode::Margins;
+        } else if (natural * least <= wide + 0.5) {
+            mode = Mode::Shrunk;
+            scale = wide / natural;
+        } else if (natural * least <= sideWidth + 0.5) {
+            mode = Mode::Sideways;
+            scale = qMin<qreal>(1, sideWidth / natural);
+        } else {
+            mode = Mode::Split;
+            scale = least;
+        }
+        break;
+    case TableFit::Shrink:
+        scale = qMin<qreal>(1, wide / natural);
+        mode = natural <= column + 0.5 ? Mode::Fits : scale < 1 ? Mode::Shrunk : Mode::Margins;
+        break;
+    case TableFit::Sideways:
+        mode = Mode::Sideways;
+        scale = qMin<qreal>(1, sideWidth / natural);
+        break;
+    case TableFit::Split:
+        mode = natural <= column + 0.5 ? Mode::Fits : Mode::Split;
+        break;
+    }
+    // Its columns over pages, the first on each: as many as fit after it.
+    const qreal sliceWidth = c.fit == TableFit::Split ? column : sideWidth;
+    if (mode == Mode::Split) {
+        const RenderedBlock::TableGrid *grid = b.tableGrid();
+        if (grid && grid->cols() > 1) {
+            const auto &xs = grid->xs;
+            const qreal first = (xs[1] - xs[0]) * scale;
+            int a = 1;
+            while (a < grid->cols()) {
+                int e = a + 1;
+                while (e < grid->cols() && first + (xs[size_t(e) + 1] - xs[size_t(a)]) * scale <= sliceWidth)
+                    ++e;
+                row.slices.push_back({a, e});
+                a = e;
+            }
+        } else {
+            mode = Mode::Sideways;
+            scale = qMin<qreal>(1, sideWidth / natural);
+        }
+    }
+    const bool centred = align == ItemAlign::Centre
+                         || (align == ItemAlign::Automatic && (mode == Mode::Margins || mode == Mode::Shrunk));
+    const qreal drawn = natural * scale;
+    if (mode == Mode::Sideways || mode == Mode::Split) {
+        row.detached = true;
+        row.sideways = mode == Mode::Sideways || c.fit != TableFit::Split;
+        row.detachedScale = scale;
+        row.x = 0;
+    } else if (centred) {
+        row.x = mode == Mode::Fits ? (column - drawn) / 2 : -leftRoom + (wide - drawn) / 2;
+    } else {
+        row.x = 0;
+    }
+    row.scale = scale;
+    row.figureLeft = row.x;
+    row.figureWidth = drawn;
+
+    // The caption over it, in the middle.
+    const QString text = c.caption ? c.caption->trimmed() : QString();
+    item.caption = text;
+    QString html;
+    if (item.number > 0)
+        html = QStringLiteral("<b>%1</b>").arg(tr("Table %1.").arg(item.number).toHtmlEscaped());
+    if (!text.isEmpty())
+        html += (html.isEmpty() ? QString() : QStringLiteral(" ")) + text.toHtmlEscaped();
+    const qreal captionWidth = row.detached ? qMin(drawn, row.sideways ? sideWidth : column) : qMax(qMin(drawn, wide), column * 0.5);
+    if (!html.isEmpty()) {
+        row.caption = renderCaption(QStringLiteral("<p align=\"center\">%1</p>").arg(html), ctx, captionWidth);
+        row.captionX = row.detached ? 0 : row.x + (drawn - captionWidth) / 2;
+        row.captionTop = 0;
+        // In the room over the table the block keeps (for read mode's strip).
+        row.blockTop = qMax(0, qCeil(row.caption->height() - b.stripHeight() * scale));
+    }
+    row.height = row.blockTop + qCeil(b.height() * scale);
+    row.fullHeight = row.height;
+    takeBreaks(row.tops, row.cuts, b, scale, row.blockTop);
+    const RenderedBlock::Breaks &breaks = b.breaks();
+    row.headerTop = row.blockTop + qRound(breaks.headerTop * scale);
+    row.headerHeight = breaks.table && c.repeatHeader ? qCeil(breaks.headerHeight * scale) : 0;
+    row.kind = breaks.table ? md::RowKind::Table : md::RowKind::Unbreakable;
+
+    const QString size = QStringLiteral("%1 pt").arg(QLocale().toString(points * scale, 'f', 1));
+    switch (mode) {
+    case Mode::Fits:
+        item.summary = tr("fits");
+        break;
+    case Mode::Margins:
+        item.summary = tr("margins");
+        break;
+    case Mode::Shrunk:
+        item.summary = leftRoom + rightRoom > 0 ? size + QStringLiteral(" · ") + tr("margins") : size;
+        break;
+    case Mode::Sideways:
+        item.summary = scale < 1 ? tr("own sideways page") + QStringLiteral(" · ") + size : tr("own sideways page");
+        break;
+    case Mode::Split:
+        item.summary = tr("split over %n pages", nullptr, int(row.slices.size())) + (scale < 1 ? QStringLiteral(" · ") + size : QString());
+        break;
+    }
+}
+
+// Where the notes first referred to from the row are, in it: the links to
+// them in its text (and the text beside it).
+void MarkdownSource::findRefs(Row &row)
+{
+    row.refs.clear();
+    if (!m_options.footnotesAtPageBottom || m_notes.empty())
+        return;
+    const int index = int(&row - m_rows.data());
+    // The links to the notes first referred to from `firstRow` in block b
+    // (above `below`, from its top), drawn `scale` times as large from `top`;
+    // with `rest`, those not found in it at the top.
+    const auto add = [&](const RenderedBlock *b, int firstRow, qreal scale, int top, qreal below, bool rest) {
+        QSet<int> found;
+        if (b) {
+            for (const auto &[href, y] : b->anchorTops(QStringLiteral("#fn-"))) {
+                const int note = m_noteIndex.value(href.mid(4), -1);
+                if (note < 0 || m_notes[size_t(note)].firstRow != firstRow || found.contains(note))
+                    continue;
+                found.insert(note);
+                if (y * scale < below)
+                    row.refs.append({top + qFloor(y * scale), note});
+            }
+        }
+        if (!rest)
+            return;
+        for (const QString &name : m_rows[size_t(firstRow)].refNames) {
+            const int note = m_noteIndex.value(name, -1);
+            if (note >= 0 && m_notes[size_t(note)].firstRow == firstRow && !found.contains(note)) {
+                found.insert(note);
+                row.refs.append({top, note});
+            }
+        }
+    };
+    if (!row.detached && row.kind != md::RowKind::Gap && row.rendered)
+        add(row.rendered.get(), index, row.scale, row.blockTop, 1e9, true);
+    for (const Row::Beside &b : row.beside) {
+        if (b.block)
+            add(b.block.get(), b.row, 1, b.top, b.height, !m_rows[size_t(b.row)].tail);
+    }
 }
 
 qreal MarkdownSource::equationRoom() const
@@ -536,6 +1319,11 @@ void MarkdownSource::parse()
 {
     m_parsed = true;
     m_rows.clear();
+    m_items.clear();
+    m_itemRows.clear();
+    m_notes.clear();
+    m_noteIndex.clear();
+    m_linkNumbers.clear();
     m_lineToRow.assign(m_lineStarts.size(), 0);
     const QByteArray utf8 = m_text.toUtf8();
     core::RenderOptions parsing = MarkdownModel::options();
@@ -559,6 +1347,8 @@ void MarkdownSource::parse()
         m_rows.push_back(std::move(row));
     };
     int line = 0;
+    int figures = 0;
+    int tables = 0;
     m_rows.reserve(blocks.size() * 2);
     for (const core::Block &block : blocks) {
         const int first = qBound(0, int(block.first_line), lines - 1);
@@ -576,8 +1366,9 @@ void MarkdownSource::parse()
         row.block = block;
         if (block.kind != core::BlockKind::Hidden) {
             row.figures = RenderedBlock::mayHaveFigure(sourceOf(row));
+            const folding::FoldKind fold = folding::classify(block).kind;
+            const std::string_view html(block.html.data(), block.html.size());
             if (block.kind == core::BlockKind::Html) {
-                const std::string_view html(block.html.data(), block.html.size());
                 if (html.find("<a ") != std::string_view::npos) {
                     const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));
                     row.addresses = withLinkAddresses(text) != text;
@@ -585,8 +1376,51 @@ void MarkdownSource::parse()
                 row.tasks = html.find("<a class=\"task\"") != std::string_view::npos;
                 row.topHeading = html.starts_with("<h1>") || html.starts_with("<h1 ");
                 row.rule = html.starts_with("<hr");
+                row.mentionable = fold != folding::FoldKind::Figure
+                                  && (html.starts_with("<p") || html.starts_with("<ul") || html.starts_with("<ol")
+                                      || html.starts_with("<blockquote"));
             } else if (block.kind == core::BlockKind::Math) {
                 row.equation = ++equations;
+            }
+            // Figures and tables.
+            const bool table = fold == folding::FoldKind::Table && block.kind == core::BlockKind::Html
+                               && html.starts_with("<table");
+            if (fold == folding::FoldKind::Figure || table) {
+                Item item;
+                const QString source = sourceOf(row);
+                const QString hash = QString::fromLatin1(
+                    QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+                item.firstLine = first;
+                item.lastLine = last;
+                const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));
+                if (table) {
+                    item.kind = Item::Kind::Table;
+                    item.id = QStringLiteral("table-%1-%2").arg(++tables).arg(hash);
+                    static const QRegularExpression header(QStringLiteral("<th[^>]*>(.*?)</th>"),
+                                                           QRegularExpression::DotMatchesEverythingOption);
+                    const QString cell = plainOf(header.match(text).captured(1));
+                    item.name = cell.isEmpty() ? tr("Table") : cell;
+                } else if (block.kind == core::BlockKind::Code) {
+                    item.kind = Item::Kind::Diagram;
+                    item.id = QStringLiteral("figure-%1-%2").arg(++figures).arg(hash);
+                    item.documentCaption = diagramTitle(QString::fromUtf8(block.text.data(), qsizetype(block.text.size())));
+                    item.name = item.documentCaption.isEmpty() ? tr("Diagram") : item.documentCaption;
+                } else {
+                    item.kind = Item::Kind::Picture;
+                    item.id = QStringLiteral("figure-%1-%2").arg(++figures).arg(hash);
+                    static const QRegularExpression img(QStringLiteral("<img\\s[^>]*>"));
+                    static const QRegularExpression src(QStringLiteral("\\ssrc=\"([^\"]*)\""));
+                    static const QRegularExpression alt(QStringLiteral("\\salt=\"([^\"]*)\""));
+                    const QString tag = img.match(text).captured(0);
+                    const QString address = plainOf(src.match(tag).captured(1));
+                    item.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
+                    item.documentCaption = plainOf(alt.match(tag).captured(1));
+                    if (item.name.isEmpty())
+                        item.name = tr("Picture");
+                }
+                row.item = int(m_items.size());
+                m_items.append(item);
+                m_itemRows.push_back(int(m_rows.size()));
             }
         }
         for (int l = first; l <= last; ++l)
@@ -597,6 +1431,100 @@ void MarkdownSource::parse()
     // (Blank lines at the end show nothing: no gap rows for them.)
     for (; line < lines; ++line)
         m_lineToRow[size_t(line)] = qMax(0, int(m_rows.size()) - 1);
+
+    // Footnotes: the document's (their numbers as written), then links'
+    // addresses (numbered after them, the same for the same address).
+    static const QRegularExpression definition(QStringLiteral("^<div class=\"footnote\"><a name=\"fn-([^\"]*)\"></a><sup>(\\d+)</sup>"));
+    QHash<QString, int> definitions; // Name -> row
+    int lastNumber = 0;
+    for (int r = 0; r < int(m_rows.size()); ++r) {
+        const Row &row = m_rows[size_t(r)];
+        if (row.gap || row.block.kind != core::BlockKind::Html)
+            continue;
+        const QString html = QString::fromUtf8(row.block.html.data(), qsizetype(row.block.html.size()));
+        if (const QRegularExpressionMatch m = definition.match(html); m.hasMatch()) {
+            definitions.insert(m.captured(1), r);
+            lastNumber = qMax(lastNumber, m.captured(2).toInt());
+        }
+    }
+    QList<std::pair<int, QString>> linkNotes; // (number, address)
+    for (Row &row : m_rows) {
+        if (row.gap || row.block.kind != core::BlockKind::Html)
+            continue;
+        QString html = QString::fromUtf8(row.block.html.data(), qsizetype(row.block.html.size()));
+        if (definition.match(html).hasMatch())
+            continue; // (Notes a note refers to stay where they are written.)
+        if (m_options.linkFootnotes && row.addresses) {
+            html = afterLinks(html, [&](const QString &shown) {
+                int number = m_linkNumbers.value(shown);
+                if (!number) {
+                    number = ++lastNumber;
+                    m_linkNumbers.insert(shown, number);
+                    linkNotes.append({number, shown});
+                }
+                return QStringLiteral("<sup><a href=\"#fn-%1\">%2</a></sup>").arg(linkNoteName(number)).arg(number);
+            });
+        }
+        row.refNames = footnotesUsed(html);
+    }
+    if (m_options.footnotesAtPageBottom) {
+        QHash<QString, QString> linkHtml;
+        for (const auto &[number, address] : std::as_const(linkNotes))
+            linkHtml.insert(linkNoteName(number), QStringLiteral("<div class=\"footnote\"><a name=\"fn-%1\"></a><sup>%2</sup> %3</div>")
+                                                     .arg(linkNoteName(number)).arg(number).arg(address.toHtmlEscaped()));
+        for (int r = 0; r < int(m_rows.size()); ++r) {
+            for (const QString &name : std::as_const(m_rows[size_t(r)].refNames)) {
+                if (m_noteIndex.contains(name))
+                    continue;
+                Note note;
+                note.name = name;
+                note.firstRow = r;
+                if (const int d = definitions.value(name, -1); d >= 0) {
+                    note.row = d;
+                    m_rows[size_t(d)].noteDefinition = true;
+                } else if (linkHtml.contains(name)) {
+                    note.html = linkHtml.value(name);
+                } else {
+                    continue;
+                }
+                m_noteIndex.insert(name, int(m_notes.size()));
+                m_notes.push_back(note);
+            }
+        }
+    } else if (!linkNotes.isEmpty()) {
+        // At the end: after a blank line, in their order.
+        const int end = qMax(0, lines - 1);
+        Row gap;
+        gap.firstLine = gap.lastLine = end;
+        gap.gap = true;
+        gap.stale = false;
+        gap.kind = md::RowKind::Gap;
+        gap.tops = {0};
+        m_rows.push_back(gap);
+        for (const auto &[number, address] : std::as_const(linkNotes)) {
+            Row row;
+            row.firstLine = row.lastLine = end;
+            row.synthetic = true;
+            const QString html = QStringLiteral("<div class=\"footnote\"><a name=\"fn-%1\"></a><sup>%2</sup> %3</div>")
+                                     .arg(linkNoteName(number)).arg(number).arg(address.toHtmlEscaped());
+            row.block = htmlBlock(html);
+            m_rows.push_back(std::move(row));
+        }
+    }
+}
+
+void MarkdownSource::numberItems()
+{
+    int figures = 0;
+    int tables = 0;
+    for (int i = 0; i < m_items.size(); ++i) {
+        Item &item = m_items[i];
+        const bool numbered = choicesFor(i).number.value_or(m_options.numberFigures);
+        item.number = !numbered ? 0 : item.kind == Item::Kind::Table ? ++tables : ++figures;
+        item.page = -1;
+        item.rect = {};
+        item.moved = item.sideways = false;
+    }
 }
 
 MarkdownSource::Row &MarkdownSource::rendered(int index)
@@ -607,6 +1535,15 @@ MarkdownSource::Row &MarkdownSource::rendered(int index)
         row.stale = false;
     }
     return row;
+}
+
+void MarkdownSource::markStale(int index)
+{
+    Row &row = m_rows[size_t(index)];
+    if (!row.gap)
+        row.stale = true;
+    if (row.wrapOwner >= 0)
+        m_rows[size_t(row.wrapOwner)].stale = true;
 }
 
 void MarkdownSource::paginate(const QSizeF &size)
@@ -624,16 +1561,21 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
 
-    // What has to be rendered again. (Front matter is parsed differently;
-    // page breaks before headings change only the layout.)
-    if (m_parsed && m_laidOut.frontMatter != m_options.frontMatter)
+    // What has to be rendered again. (Front matter and footnotes are parsed
+    // differently; page breaks before headings change only the layout.)
+    if (m_parsed
+        && (m_laidOut.frontMatter != m_options.frontMatter
+            || m_laidOut.footnotesAtPageBottom != m_options.footnotesAtPageBottom
+            || m_laidOut.linkFootnotes != m_options.linkFootnotes))
         m_parsed = false;
     Options linked = m_laidOut;
     linked.linkAddresses = m_options.linkAddresses;
     linked.breakBeforeTopHeading = m_options.breakBeforeTopHeading;
     linked.breakAtRules = m_options.breakAtRules;
+    linked.mentionMoved = m_options.mentionMoved;
     const bool all = !m_parsed || !(linked == m_options) || m_renderedWidth != width;
-    bool changed = all || m_laidOut.breakBeforeTopHeading != m_options.breakBeforeTopHeading;
+    bool changed = all || m_laidOut.breakBeforeTopHeading != m_options.breakBeforeTopHeading
+                   || m_laidOut.mentionMoved != m_options.mentionMoved;
     if (!m_parsed)
         parse();
     if (!all && m_laidOut.breakAtRules != m_options.breakAtRules) {
@@ -641,20 +1583,22 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
         for (Row &row : m_rows)
             row.stale = row.stale || row.rule;
     }
+    const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
     if (all) {
-        const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
         for (Row &row : m_rows) {
             if (row.gap)
                 row.height = gapHeight;
             else
                 row.stale = true;
         }
+        for (Note &note : m_notes)
+            note.stale = true;
     } else {
         // Pictures and diagrams fit the column's height.
         if (columnHeight != m_columnHeight) {
             changed = true;
             for (Row &row : m_rows)
-                row.stale = row.stale || row.figures;
+                row.stale = row.stale || row.figures || row.item >= 0;
         }
         if (m_laidOut.linkAddresses != m_options.linkAddresses) {
             changed = true;
@@ -671,6 +1615,29 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     // (The header, footer or page range changed: the same pages.)
     if (!changed && size == m_size && (m_complete || m_flow))
         return;
+    m_gapHeight = gapHeight;
+    // The paragraphs that said where a figure went: as the new layout says.
+    for (int r = 0; r < int(m_rows.size()); ++r) {
+        if (!m_rows[size_t(r)].mention.isEmpty()) {
+            m_rows[size_t(r)].mention.clear();
+            markStale(r);
+        }
+    }
+    // Text beside a figure goes with it: both made again, or neither.
+    for (Row &row : m_rows) {
+        if (row.beside.empty())
+            continue;
+        bool any = row.stale;
+        for (const Row::Beside &b : row.beside)
+            any = any || m_rows[size_t(b.row)].stale;
+        if (!any)
+            continue;
+        row.stale = true;
+        for (const Row::Beside &b : row.beside) {
+            if (!m_rows[size_t(b.row)].gap)
+                m_rows[size_t(b.row)].stale = true;
+        }
+    }
     m_size = size;
     m_columnWidth = width;
     m_columnHeight = columnHeight;
@@ -678,10 +1645,31 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     *m_context = ctx;
     m_laidOut = m_options;
     m_renderedWidth = width;
+    numberItems();
+
+    // Sideways pages: the paper turned, 1 cm (or what the printer needs)
+    // at the sides, the margins at the top and bottom as on the others.
+    const QMarginsF printer = m_options.printerMargins;
+    const qreal side = std::max({sidewaysMargin, printer.left(), printer.right(), printer.top(), printer.bottom()});
+    if (!m_options.paper.isEmpty()) {
+        const QSizeF paper = m_options.paper;
+        m_sidewaysMargins = QMarginsF(side, m_options.margins.top(), side, m_options.margins.bottom());
+        m_sidewaysSize = QSizeF(paper.height() - 2 * side, paper.width() - m_options.margins.top() - m_options.margins.bottom());
+        if (columns == 1)
+            m_overhang = QMarginsF(qMax<qreal>(0, m_options.margins.left() - printer.left()), 0,
+                                   qMax<qreal>(0, m_options.margins.right() - printer.right()), 0);
+        else
+            m_overhang = {};
+    } else {
+        m_sidewaysMargins = {};
+        m_sidewaysSize = size.transposed();
+        m_overhang = {};
+    }
 
     // The pages, one screen of read mode's columns after another.
     m_pages.clear();
     m_spots.clear();
+    m_detachedFrom = 0;
     m_flow = std::make_unique<md::ReadFlow>(m_source.get());
     m_flow->setKeptLines(0);
     md::Geometry geometry;
@@ -694,6 +1682,62 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     m_complete = false;
 }
 
+// A numbered figure or table that moved away from the page being filled
+// (to the next column or page, or a page of its own): the paragraph before
+// its place says where it went, if that paragraph is on this page.
+bool MarkdownSource::mentionMoves(const md::Screen &screen)
+{
+    if (!m_options.mentionMoved)
+        return false;
+    QList<int> moved;
+    for (const md::Column &column : screen.columns) {
+        for (const md::Segment &s : column.segments) {
+            if (s.part == md::Segment::Part::Chip)
+                moved.append(s.row);
+        }
+    }
+    const int until = screen.atEnd ? int(m_rows.size()) : screen.end.row;
+    for (int r = m_detachedFrom; r < until; ++r) {
+        if (!m_rows[size_t(r)].stale && m_rows[size_t(r)].detached)
+            moved.append(r);
+    }
+    bool changed = false;
+    for (const int r : std::as_const(moved)) {
+        const int index = m_rows[size_t(r)].item;
+        if (index < 0 || m_items.at(index).number <= 0)
+            continue;
+        const Item &item = m_items.at(index);
+        const QString label = item.kind == Item::Kind::Table ? tr("Table %1").arg(item.number)
+                                                             : tr("Figure %1").arg(item.number);
+        int p = r - 1;
+        while (p >= 0 && (m_rows[size_t(p)].gap || m_rows[size_t(p)].block.kind == core::BlockKind::Hidden
+                          || m_rows[size_t(p)].noteDefinition))
+            --p;
+        if (p < 0 || !m_rows[size_t(p)].mentionable)
+            continue;
+        // Only on this page: the pages before are done.
+        if (p < m_next.row || (p == m_next.row && (m_next.y > 0 || m_next.floatRow >= 0)))
+            continue;
+        if (m_rows[size_t(p)].mention.contains(label))
+            continue;
+        m_rows[size_t(p)].mention.append(label);
+        markStale(p);
+        changed = true;
+    }
+    return changed;
+}
+
+namespace {
+
+bool emptyScreen(const md::Screen &screen)
+{
+    return std::all_of(screen.columns.begin(), screen.columns.end(), [](const md::Column &c) {
+        return c.segments.empty() && c.bottom.empty() && c.footnotes.empty();
+    });
+}
+
+} // namespace
+
 bool MarkdownSource::paginateMore(int milliseconds)
 {
     if (m_complete || !m_flow)
@@ -701,9 +1745,15 @@ bool MarkdownSource::paginateMore(int milliseconds)
     QElapsedTimer timer;
     timer.start();
     const int rows = int(m_rows.size());
-    while (m_next.row < rows || m_next.floatRow >= 0) {
+    const auto order = [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); };
+    while (m_next.row < rows || m_next.floatRow >= 0 || m_next.noteY >= 0) {
         md::Screen screen = m_flow->fill(m_next);
-        if (screen.empty())
+        // The paragraphs before figures that moved say so: the page again.
+        for (int again = 0; again < 2 && mentionMoves(screen); ++again) {
+            m_flow->forgetRows();
+            screen = m_flow->fill(m_next);
+        }
+        if (emptyScreen(screen))
             break;
         const int page = int(m_pages.size());
         const size_t before = m_spots.size();
@@ -712,22 +1762,139 @@ bool MarkdownSource::paginateMore(int milliseconds)
                 if (s.part == md::Segment::Part::Row && !m_rows[size_t(s.row)].gap)
                     m_spots.push_back({s.row, s.yFrom, page});
             }
+            for (const md::Segment &s : column.bottom)
+                m_spots.push_back({s.row, 0, page});
         }
+        m_pages.push_back({std::move(screen.columns), false, {}});
+        placeItems(page);
+        addDetachedPages(screen.atEnd ? rows : screen.end.row);
         // In document order (pictures that moved come after what follows
         // them): this page's, then merged with the pages before.
-        const auto order = [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); };
         const auto middle = m_spots.begin() + qsizetype(before);
         std::stable_sort(middle, m_spots.end(), order);
         std::inplace_merge(m_spots.begin(), middle, m_spots.end(), order);
-        m_pages.push_back({std::move(screen.columns)});
         if (screen.atEnd || !(m_next < screen.end))
             break;
         m_next = screen.end;
         if (milliseconds >= 0 && timer.elapsed() >= milliseconds)
             return false;
     }
+    const size_t before = m_spots.size();
+    addDetachedPages(rows);
+    const auto middle = m_spots.begin() + qsizetype(before);
+    std::stable_sort(middle, m_spots.end(), order);
+    std::inplace_merge(m_spots.begin(), middle, m_spots.end(), order);
     finish();
     return true;
+}
+
+// Where the items on a page are, and which moved away from it.
+void MarkdownSource::placeItems(int index)
+{
+    const Page &page = m_pages[size_t(index)];
+    const qreal columnLeft = m_columnWidth + columnGap;
+    for (int c = 0; c < int(page.columns.size()); ++c) {
+        const md::Column &column = page.columns[size_t(c)];
+        const auto place = [&](const md::Segment &s, int y, int h) {
+            const Row &row = m_rows[size_t(s.row)];
+            if (row.item < 0)
+                return;
+            Item &item = m_items[row.item];
+            if (item.page >= 0)
+                return;
+            item.page = index;
+            const qreal width = row.figureWidth > 0 ? row.figureWidth : m_columnWidth * m_scale;
+            item.rect = QRectF(c * columnLeft + row.figureLeft / m_scale, y / m_scale, width / m_scale, h / m_scale);
+        };
+        int y = 0;
+        for (const md::Segment &s : column.segments) {
+            if (s.part == md::Segment::Part::Chip && m_rows[size_t(s.row)].item >= 0)
+                m_items[m_rows[size_t(s.row)].item].moved = true;
+            if (s.part != md::Segment::Part::Row)
+                continue;
+            const int h = m_flow ? m_flow->drawnHeight(s) : s.yTo - s.yFrom;
+            place(s, y, h);
+            y += h;
+        }
+        y = m_columnHeight - column.reserved();
+        for (const md::Segment &s : column.bottom) {
+            place(s, y, s.yTo - s.yFrom);
+            y += s.yTo - s.yFrom;
+        }
+    }
+}
+
+// The pages of rows on pages of their own (a figure alone, a table or
+// equation sideways, a table split by columns), after the page their place
+// is on: from where the last such pages were added up to `until`.
+void MarkdownSource::addDetachedPages(int until)
+{
+    for (int r = m_detachedFrom; r < until && r < int(m_rows.size()); ++r) {
+        Row &row = m_rows[size_t(r)];
+        if (row.stale || !row.detached || !row.rendered)
+            continue;
+        const int first = int(m_pages.size());
+        const qreal pageWidth = row.sideways ? m_sidewaysSize.width() * m_scale : m_columnWidth * m_scale;
+        const int pageHeight = row.sideways ? qMax(1, qFloor(m_sidewaysSize.height() * m_scale)) : m_columnHeight;
+        const bool figure = row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table;
+        if (figure) {
+            Page page;
+            Piece piece{r, 0, row.fullHeight};
+            piece.y = qMax(0, (pageHeight - row.fullHeight) / 2);
+            page.pieces.push_back(piece);
+            m_pages.push_back(std::move(page));
+        } else {
+            const qreal scale = row.detachedScale;
+            const qreal natural = row.rendered->contentWidth() * scale;
+            const int slices = qMax<int>(1, int(row.slices.size()));
+            for (int k = 0; k < slices; ++k) {
+                qreal shown = natural;
+                if (!row.slices.empty()) {
+                    const RenderedBlock::TableGrid *grid = row.rendered->tableGrid();
+                    const auto &xs = grid->xs;
+                    const auto [a, e] = row.slices[size_t(k)];
+                    shown = ((xs[1] - xs[0]) + (xs[size_t(e)] - xs[size_t(a)])) * scale;
+                }
+                const qreal x = qMax<qreal>(0, (pageWidth - shown) / 2);
+                const int height = row.fullHeight;
+                int y = 0;
+                while (y < height) {
+                    const int header = y > 0 && row.headerHeight > 0 && y > row.blockTop ? row.headerHeight : 0;
+                    const int room = qMax(1, pageHeight - header);
+                    int to = qMin(height, y + room);
+                    if (to < height) {
+                        int best = 0;
+                        for (const int c : std::as_const(row.pieceCuts)) {
+                            if (c > y && c <= y + room)
+                                best = c;
+                        }
+                        if (best > y)
+                            to = best;
+                    }
+                    Page page;
+                    page.sideways = row.sideways;
+                    Piece piece{r, y, to, header > 0, row.slices.empty() ? -1 : k};
+                    piece.x = x;
+                    page.pieces.push_back(piece);
+                    m_pages.push_back(std::move(page));
+                    y = to;
+                }
+            }
+        }
+        m_spots.push_back({r, 0, first});
+        if (row.item >= 0) {
+            Item &item = m_items[row.item];
+            item.page = first;
+            item.moved = true;
+            item.sideways = row.sideways;
+            const Piece &piece = m_pages[size_t(first)].pieces.front();
+            const qreal width = figure ? row.figureWidth : row.rendered->contentWidth() * row.detachedScale;
+            const qreal left = figure ? row.figureLeft : piece.x;
+            item.rect = QRectF(left / m_scale, piece.y / m_scale, width / m_scale,
+                               (piece.yTo - piece.yFrom) / m_scale);
+        }
+    }
+    m_detachedFrom = qMax(m_detachedFrom, until);
 }
 
 void MarkdownSource::finish()
@@ -766,6 +1933,140 @@ int MarkdownSource::pageCount() const
     return qMax(1, int(m_pages.size()));
 }
 
+// A row at `top` of the column (units): the block, and a figure's or
+// table's caption and the text beside a figure; a figure drawn to
+// `scaledTo` high (its caption as it is).
+void MarkdownSource::paintRow(QPainter &painter, const Row &row, qreal top, qreal width, int scaledTo) const
+{
+    if (!row.rendered)
+        return;
+    const RenderedBlock &b = *row.rendered;
+    const qreal room = m_options.numberEquations ? equationRoom() : 0;
+    if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table) {
+        qreal s = 1;
+        if (scaledTo > 0 && row.figureBottom > 0)
+            s = qBound<qreal>(0.01, (scaledTo - (row.height - row.figureBottom)) / qreal(row.figureBottom), 1);
+        const qreal lost = row.figureWidth * (1 - s);
+        const qreal shift = row.align == ItemAlign::Centre ? lost / 2 : row.align == ItemAlign::Right ? lost : 0;
+        painter.save();
+        painter.translate(row.figureLeft + shift, top);
+        painter.scale(s, s);
+        b.paint(painter, QPointF(row.x - row.figureLeft, 0), row.paintWidth > 0 ? row.paintWidth : width);
+        painter.restore();
+        if (row.caption) {
+            const qreal y = top + row.figureBottom * s + (row.captionTop - row.figureBottom);
+            row.caption->paint(painter, QPointF(row.captionX, y), row.caption->contentWidth());
+        }
+        for (const Row::Beside &beside : row.beside) {
+            if (!beside.block)
+                continue;
+            painter.save();
+            painter.setClipRect(QRectF(row.besideX - 2, top + beside.top, beside.block->contentWidth() + 4, beside.height),
+                                Qt::IntersectClip);
+            beside.block->paint(painter, QPointF(row.besideX, top + beside.top), beside.block->contentWidth());
+            painter.restore();
+        }
+        return;
+    }
+    if (row.item >= 0) {
+        if (row.caption)
+            row.caption->paint(painter, QPointF(row.captionX, top + row.captionTop), row.caption->contentWidth());
+        painter.save();
+        painter.translate(row.x, top + row.blockTop);
+        painter.scale(row.scale, row.scale);
+        b.paint(painter, QPointF(0, 0), b.contentWidth());
+        painter.restore();
+        return;
+    }
+    if (row.scale != 1) {
+        painter.save();
+        painter.translate(0, top);
+        painter.scale(row.scale, row.scale);
+        b.paint(painter, QPointF(0, 0), b.contentWidth());
+        painter.restore();
+    } else if (row.equation > 0 && room > 0) {
+        // In the middle of the room it was rendered for, its number at the right.
+        b.paint(painter, QPointF(room, top), width - 2 * room);
+        painter.save();
+        painter.setFont(m_context->font);
+        painter.setPen(theme::color(theme::Role::text));
+        painter.drawText(QRectF(width - room, top + b.stripHeight(), room, b.height() - b.stripHeight()),
+                         Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("(%1)").arg(row.equation));
+        painter.restore();
+    } else {
+        b.paint(painter, QPointF(0, top), width);
+    }
+}
+
+void MarkdownSource::paintColumn(QPainter &painter, const md::Column &column, qreal width) const
+{
+    // Tables may reach into the side margins.
+    const qreal left = -m_overhang.left() * m_scale - 2;
+    const qreal right = width + m_overhang.right() * m_scale + 2;
+    qreal y = 0;
+    for (const md::Segment &s : column.segments) {
+        if (s.part != md::Segment::Part::Row)
+            continue;
+        const Row &row = m_rows[size_t(s.row)];
+        if (!row.rendered) {
+            y += s.yTo - s.yFrom;
+            continue;
+        }
+        if (s.repeatHeader) {
+            // The table's header row, again over the part that goes on here.
+            painter.save();
+            painter.setClipRect(QRectF(left, y, right - left, row.headerHeight), Qt::IntersectClip);
+            paintRow(painter, row, y - row.headerTop, width);
+            painter.restore();
+            y += row.headerHeight;
+        }
+        const qreal h = s.scaledTo > 0 ? s.scaledTo : s.yTo - s.yFrom;
+        if (h <= 0)
+            continue;
+        painter.save();
+        painter.setClipRect(QRectF(left, y, right - left, h), Qt::IntersectClip);
+        paintRow(painter, row, y - s.yFrom, width, s.scaledTo);
+        painter.restore();
+        if (s.yTo < row.height && row.kind == md::RowKind::Table) {
+            // A table cut here: its line closes the part.
+            const RenderedBlock &b = *row.rendered;
+            const RenderedBlock::TableGrid *grid = b.tableGrid();
+            if (grid && b.breaks().lineColor.isValid()) {
+                const qreal from = row.x + grid->xs.front() * row.scale;
+                const qreal to = qMin<qreal>(right, row.x + grid->xs.back() * row.scale);
+                if (to > from)
+                    painter.fillRect(QRectF(from, y + h - 1, to - from, 1), b.breaks().lineColor);
+            }
+        }
+        y += h;
+    }
+    // The foot: pictures placed at the bottom, then footnotes under a rule.
+    y = m_columnHeight - column.reserved();
+    for (const md::Segment &s : column.bottom) {
+        const Row &row = m_rows[size_t(s.row)];
+        painter.save();
+        painter.setClipRect(QRectF(left, y, right - left, s.yTo - s.yFrom), Qt::IntersectClip);
+        paintRow(painter, row, y, width);
+        painter.restore();
+        y += s.yTo - s.yFrom;
+    }
+    if (!column.footnotes.empty()) {
+        const qreal rule = noteRule();
+        painter.fillRect(QRectF(0, y + rule * 0.4, width / 3, qMax<qreal>(1, 0.5 * m_scale)), footnoteRuleColor);
+        y += rule;
+        for (const md::Segment &s : column.footnotes) {
+            if (s.row < 0 || s.row >= int(m_notes.size()) || !m_notes[size_t(s.row)].rendered)
+                continue;
+            const RenderedBlock &b = *m_notes[size_t(s.row)].rendered;
+            painter.save();
+            painter.setClipRect(QRectF(-2, y, width + 4, s.yTo - s.yFrom), Qt::IntersectClip);
+            b.paint(painter, QPointF(0, y - s.yFrom), width);
+            painter.restore();
+            y += s.yTo - s.yFrom;
+        }
+    }
+}
+
 void MarkdownSource::paintPage(QPainter &painter, int index) const
 {
     if (index < 0 || index >= int(m_pages.size()))
@@ -773,70 +2074,74 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
     const theme::PaperColors paper;
     const Page &page = m_pages[size_t(index)];
     const qreal width = qFloor(m_columnWidth * m_scale);
-    const qreal room = m_options.numberEquations ? equationRoom() : 0;
-    const auto paintRow = [&](const Row &row, qreal top) {
-        const RenderedBlock &b = *row.rendered;
-        if (row.scale != 1) {
-            painter.save();
-            painter.translate(0, top);
-            painter.scale(row.scale, row.scale);
-            b.paint(painter, QPointF(0, 0), b.contentWidth());
-            painter.restore();
-        } else if (row.equation > 0 && room > 0) {
-            // In the middle of the room it was rendered for, its number at the right.
-            b.paint(painter, QPointF(room, top), width - 2 * room);
-            painter.save();
-            painter.setFont(m_context->font);
-            painter.setPen(theme::color(theme::Role::text));
-            painter.drawText(QRectF(width - room, top + b.stripHeight(), room, b.height() - b.stripHeight()),
-                             Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("(%1)").arg(row.equation));
-            painter.restore();
-        } else {
-            b.paint(painter, QPointF(0, top), width);
+    if (!page.pieces.empty()) {
+        // A page of its own.
+        painter.save();
+        painter.scale(1 / m_scale, 1 / m_scale);
+        for (const Piece &piece : page.pieces) {
+            const Row &row = m_rows[size_t(piece.row)];
+            if (!row.rendered)
+                continue;
+            qreal y = piece.y;
+            const qreal pageWidth = page.sideways ? m_sidewaysSize.width() * m_scale : width;
+            const auto paintPart = [&](qreal top, int from, int to) {
+                // The row from `from` to `to` at `top`; a slice of a split table's columns.
+                if (piece.slice < 0) {
+                    painter.save();
+                    painter.setClipRect(QRectF(-2, top, pageWidth + 4, to - from), Qt::IntersectClip);
+                    if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table) {
+                        paintRow(painter, row, top - from, width);
+                    } else {
+                        if (row.caption && from < row.blockTop)
+                            row.caption->paint(painter, QPointF(piece.x + (row.rendered->contentWidth() * row.detachedScale
+                                                                           - row.caption->contentWidth()) / 2,
+                                                                top - from + row.captionTop),
+                                               row.caption->contentWidth());
+                        painter.translate(piece.x, top - from + row.blockTop);
+                        painter.scale(row.detachedScale, row.detachedScale);
+                        row.rendered->paint(painter, QPointF(0, 0), row.rendered->contentWidth());
+                    }
+                    painter.restore();
+                    return;
+                }
+                const RenderedBlock::TableGrid *grid = row.rendered->tableGrid();
+                const auto &xs = grid->xs;
+                const auto [a, e] = row.slices[size_t(piece.slice)];
+                const qreal s = row.detachedScale;
+                const qreal firstWidth = (xs[1] - xs[0]) * s;
+                const qreal sliceWidth = (xs[size_t(e)] - xs[size_t(a)]) * s;
+                if (row.caption && from < row.blockTop)
+                    row.caption->paint(painter, QPointF(piece.x + (firstWidth + sliceWidth - row.caption->contentWidth()) / 2,
+                                                        top - from + row.captionTop),
+                                       row.caption->contentWidth());
+                const qreal blockTop = qMax<qreal>(top, top - from + row.blockTop);
+                // The first column, then the slice's columns beside it.
+                const auto paintColumns = [&](qreal x0, qreal x1, qreal at) {
+                    painter.save();
+                    painter.setClipRect(QRectF(at, blockTop, (x1 - x0) * s + 1, top + to - from - blockTop),
+                                        Qt::IntersectClip);
+                    painter.translate(at - x0 * s, top - from + row.blockTop);
+                    painter.scale(s, s);
+                    row.rendered->paint(painter, QPointF(0, 0), row.rendered->contentWidth());
+                    painter.restore();
+                };
+                paintColumns(xs[0], xs[1], piece.x);
+                paintColumns(xs[size_t(a)], xs[size_t(e)], piece.x + firstWidth);
+            };
+            if (piece.header) {
+                paintPart(y, row.headerTop, row.headerTop + row.headerHeight);
+                y += row.headerHeight;
+            }
+            paintPart(y, piece.yFrom, piece.yTo);
         }
-    };
+        painter.restore();
+        return;
+    }
     for (int c = 0; c < int(page.columns.size()); ++c) {
         painter.save();
         painter.translate(c * (m_columnWidth + columnGap), 0);
         painter.scale(1 / m_scale, 1 / m_scale);
-        qreal y = 0;
-        for (const md::Segment &s : page.columns[size_t(c)].segments) {
-            if (s.part != md::Segment::Part::Row)
-                continue;
-            const Row &row = m_rows[size_t(s.row)];
-            if (!row.rendered) {
-                y += s.yTo - s.yFrom;
-                continue;
-            }
-            // Only the column: a line or border on its edge is kept whole.
-            if (s.repeatHeader) {
-                // The table's header row, again over the part that goes on here.
-                painter.save();
-                painter.setClipRect(QRectF(-2, y, width + 4, row.headerHeight), Qt::IntersectClip);
-                paintRow(row, y - row.headerTop);
-                painter.restore();
-                y += row.headerHeight;
-            }
-            const qreal h = s.yTo - s.yFrom;
-            if (h <= 0)
-                continue;
-            painter.save();
-            painter.setClipRect(QRectF(-2, y, width + 4, h), Qt::IntersectClip);
-            paintRow(row, y - s.yFrom);
-            painter.restore();
-            if (s.yTo < row.height && row.kind == md::RowKind::Table) {
-                // A table cut here: its line closes the part.
-                const RenderedBlock &b = *row.rendered;
-                const RenderedBlock::TableGrid *grid = b.tableGrid();
-                if (grid && b.breaks().lineColor.isValid()) {
-                    const qreal from = grid->xs.front() * row.scale;
-                    const qreal to = qMin<qreal>(width, grid->xs.back() * row.scale);
-                    if (to > from)
-                        painter.fillRect(QRectF(from, y + h - 1, to - from, 1), b.breaks().lineColor);
-                }
-            }
-            y += h;
-        }
+        paintColumn(painter, page.columns[size_t(c)], width);
         painter.restore();
     }
 }
@@ -914,26 +2219,100 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
     if (index < 0 || index >= int(m_pages.size()))
         return result;
     const Page &page = m_pages[size_t(index)];
+    const auto placedOf = [&](const Row &row, int column, qreal top, qreal height) {
+        Placed placed;
+        placed.column = column;
+        placed.firstLine = row.firstLine;
+        placed.lastLine = row.lastLine;
+        placed.kind = row.kind;
+        placed.top = top / m_scale;
+        placed.height = height / m_scale;
+        placed.item = row.item;
+        placed.left = (row.item >= 0 ? row.figureLeft : 0) / m_scale;
+        placed.width = (row.item >= 0 && row.figureWidth > 0 ? row.figureWidth : qFloor(m_columnWidth * m_scale)) / m_scale;
+        placed.scale = row.item >= 0 && m_items.at(row.item).kind == Item::Kind::Table ? row.scale : 1;
+        return placed;
+    };
+    for (const Piece &piece : page.pieces) {
+        const Row &row = m_rows[size_t(piece.row)];
+        Placed placed = placedOf(row, 0, piece.y, piece.yTo - piece.yFrom + (piece.header ? row.headerHeight : 0));
+        placed.kind = row.item >= 0 && m_items.at(row.item).kind == Item::Kind::Table ? md::RowKind::Table
+                      : row.item >= 0                                                   ? md::RowKind::Picture
+                                                                                        : md::RowKind::Unbreakable;
+        placed.whole = piece.yFrom == 0 && piece.yTo >= row.fullHeight;
+        placed.repeatHeader = piece.header;
+        placed.left = piece.x / m_scale;
+        if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table)
+            placed.left = row.figureLeft / m_scale;
+        placed.width = (row.rendered ? row.rendered->contentWidth() * row.detachedScale : 0) / m_scale;
+        if (piece.slice >= 0 && row.rendered && row.rendered->tableGrid()) {
+            // The first column and the slice's.
+            const auto &xs = row.rendered->tableGrid()->xs;
+            const auto [a, e] = row.slices[size_t(piece.slice)];
+            placed.width = ((xs[1] - xs[0]) + (xs[size_t(e)] - xs[size_t(a)])) * row.detachedScale / m_scale;
+        }
+        if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table)
+            placed.width = row.figureWidth / m_scale;
+        placed.scale = row.detachedScale;
+        result.append(placed);
+    }
     for (int c = 0; c < int(page.columns.size()); ++c) {
+        const md::Column &column = page.columns[size_t(c)];
         qreal y = 0;
-        for (const md::Segment &s : page.columns[size_t(c)].segments) {
+        for (const md::Segment &s : column.segments) {
             if (s.part != md::Segment::Part::Row)
                 continue;
             const Row &row = m_rows[size_t(s.row)];
             const qreal header = s.repeatHeader ? row.headerHeight : 0;
+            const qreal h = s.scaledTo > 0 ? s.scaledTo : s.yTo - s.yFrom;
             if (!row.gap) {
-                Placed placed;
-                placed.column = c;
-                placed.firstLine = row.firstLine;
-                placed.lastLine = row.lastLine;
-                placed.kind = row.kind;
+                Placed placed = placedOf(row, c, y, h + header);
                 placed.whole = s.yFrom == 0 && s.yTo >= row.height;
                 placed.repeatHeader = s.repeatHeader;
-                placed.top = y / m_scale;
-                placed.height = (s.yTo - s.yFrom + header) / m_scale;
+                if (s.scaledTo > 0 && row.figureBottom > 0)
+                    placed.scale = (s.scaledTo - (row.height - row.figureBottom)) / qreal(row.figureBottom);
                 result.append(placed);
+                for (const Row::Beside &b : row.beside) {
+                    if (!b.block)
+                        continue;
+                    const Row &text = m_rows[size_t(b.row)];
+                    Placed beside;
+                    beside.column = c;
+                    beside.firstLine = text.firstLine;
+                    beside.lastLine = text.lastLine;
+                    beside.kind = md::RowKind::Normal;
+                    beside.whole = !text.tail;
+                    beside.beside = true;
+                    beside.top = (y + b.top) / m_scale;
+                    beside.height = b.height / m_scale;
+                    beside.left = row.besideX / m_scale;
+                    beside.width = b.block->contentWidth() / m_scale;
+                    result.append(beside);
+                }
             }
-            y += s.yTo - s.yFrom + header;
+            y += h + header;
+        }
+        y = m_columnHeight - column.reserved();
+        for (const md::Segment &s : column.bottom) {
+            Placed placed = placedOf(m_rows[size_t(s.row)], c, y, s.yTo - s.yFrom);
+            placed.bottom = true;
+            result.append(placed);
+            y += s.yTo - s.yFrom;
+        }
+        if (!column.footnotes.empty())
+            y += noteRule();
+        for (const md::Segment &s : column.footnotes) {
+            Placed placed;
+            placed.column = c;
+            placed.footnote = true;
+            const Note &note = m_notes[size_t(s.row)];
+            placed.firstLine = placed.lastLine = note.row >= 0 ? m_rows[size_t(note.row)].firstLine : -1;
+            placed.whole = s.yFrom == 0 && s.yTo >= note.height;
+            placed.top = y / m_scale;
+            placed.height = (s.yTo - s.yFrom) / m_scale;
+            placed.width = m_columnWidth;
+            result.append(placed);
+            y += s.yTo - s.yFrom;
         }
     }
     return result;

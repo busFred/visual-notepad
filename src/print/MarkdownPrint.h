@@ -4,22 +4,43 @@
 // rules (md::ReadFlow): a heading does not end a column, a table breaks
 // between its rows and repeats its header, a picture moves whole to the next
 // column, blank space is dropped at the top of a column.
+//
+// Figures (pictures on their own and Mermaid diagrams) and tables are items
+// (items()): numbered and captioned if asked, each with its own choices
+// (ItemChoices). A figure is sized (as in the Visual view, a part of the
+// line, the whole line) and placed (where it is, at the top or bottom of a
+// column, on a page of its own); a narrow one has the text beside it; one
+// that does not fit the room left is drawn up to 15% smaller to stay, else
+// moves on (the text after it filling the room if it is numbered, so that
+// the paragraph before it can say where it went: "(Figure 2)"). A table
+// takes its width with each cell on one line: as it is if it fits the line,
+// else wider into the side margins, else smaller, else on a sideways page
+// of its own, else its columns split over pages. Footnotes go at the end or
+// at the foot of the column that first refers to them.
 #pragma once
 
 #include "markdown/ReadFlow.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
 
+#include <QHash>
 #include <QList>
+#include <QMarginsF>
+#include <QRectF>
+#include <QSizeF>
 #include <QString>
 #include <QUrl>
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace vn {
 class RenderedBlock;
 struct RenderContext;
+namespace core {
+struct Block;
+}
 }
 
 namespace vn::print {
@@ -52,8 +73,51 @@ public:
         // The user agreed to this document's remote pictures: those already
         // downloaded print (nothing is downloaded for printing).
         bool remoteImages = false;
+
+        // Figures and tables (PrintSettings's): numbered (Figure 1, Table
+        // 1); figures captioned with their descriptions (a picture's alt
+        // text, a diagram's title); "(Figure N)" after the paragraph before
+        // a numbered figure or table that moved away; narrow pictures with
+        // the text beside them (one column only); each item's own choices.
+        bool numberFigures = false;
+        bool captions = true;
+        bool mentionMoved = false;
+        bool wrapNarrow = false;
+        QList<ItemChoices> items;
+        // What the user made of figures in the Visual view
+        // (RenderContext::figureScales), for FigureWidth::Automatic.
+        QHash<QString, QList<qreal>> figureScales;
+        // The paper as it lies and the margins of the content area on it,
+        // and the least margins the printer can print in (QPageLayout::
+        // minimumMargins; none for a PDF), in points: tables grow into the
+        // side margins, and sideways pages are laid out on the paper. An
+        // empty paper: not known (tables keep to the content area; a
+        // sideways page is the content area turned).
+        QSizeF paper;
+        QMarginsF margins;
+        QMarginsF printerMargins;
+        // A display equation wider than the line goes on a sideways page of
+        // its own (else it is drawn smaller).
+        bool sidewaysEquations = false;
+        // Footnotes at the foot of the column that first refers to each
+        // (else where they are written, at the end); links' addresses as
+        // footnotes, numbered after the document's (linkAddresses: after
+        // the text instead).
+        bool footnotesAtPageBottom = false;
+        bool linkFootnotes = false;
+        // A paragraph is not cut so that a line of it is alone at the foot
+        // or the top of a column.
+        bool avoidSingleLines = true;
         bool operator==(const Options &) const = default;
     };
+    // Between a figure and the text beside it, and the most of the column a
+    // figure may take and still be narrow (wrapped).
+    static constexpr qreal wrapGap = 12;      // Points
+    static constexpr qreal narrowShare = 0.5;
+    // The least a figure is drawn at to stay where it is.
+    static constexpr qreal leastShrink = 0.85;
+    // Sideways pages' side margins: at least this far from the paper's edge.
+    static constexpr qreal sidewaysMargin = 28.3465; // 1 cm
     // Between two columns, in points (a quarter of an inch).
     static constexpr qreal columnGap = 18;
 
@@ -113,6 +177,50 @@ public:
     // The text added, in order, goes to *added (as it shows: " (address)").
     static QString withLinkAddresses(const QString &html, QStringList *added = nullptr);
 
+    // The document's figures and tables, in its order (after paginate();
+    // their pages once laid out).
+    struct Item
+    {
+        enum class Kind { Picture, Diagram, Table };
+        Kind kind = Kind::Picture;
+        // "figure-2-1a2b3c4d": the kind, its place among the figures (or
+        // tables) from 1, and the start of the SHA-1 of the block's source.
+        // The same for the same text in any session; choices whose id is
+        // not found are matched by kind and source alone if one item has it.
+        QString id;
+        int number = 0; // Figure (Table) number; 0: not numbered
+        // The picture's file name, the diagram's title (else "Diagram"),
+        // the table's first header cell (else "Table").
+        QString name;
+        QString caption;         // As printed, after its label; empty: none
+        QString documentCaption; // From the document: a picture's description, a diagram's title
+        int page = -1;           // From 0; -1: not laid out yet
+        // On its page, in points from the content area's top-left (a table
+        // in the margins reaches outside it; on a sideways page, of that
+        // page's content area).
+        QRectF rect;
+        bool moved = false;   // Away from its place in the text
+        bool sideways = false; // On a sideways page of its own
+        // How it is laid out, for a list: "wrap · 25%", "centred · full",
+        // "8.7 pt · margins", "own sideways page", ...
+        QString summary;
+        int firstLine = 0; // Source lines (0-based)
+        int lastLine = 0;
+    };
+    const QList<Item> &items() const { return m_items; }
+    // The choices applying to an item (its own, else the defaults).
+    ItemChoices choicesFor(int item) const;
+    // A page of its own turned sideways (a wide table or equation): its
+    // content area's size, in points (and PageSource::sidewaysMargins).
+    bool isSideways(int index) const;
+    QSizeF sidewaysSize() const { return m_sidewaysSize; }
+    std::optional<QMarginsF> sidewaysMargins(int index) const override;
+    // How far pages may be drawn into the side margins (tables), in points.
+    QMarginsF overhang() const override { return m_overhang; }
+    // For tests: the paragraphs that say where a figure went (row's first
+    // line, the text added).
+    QList<std::pair<int, QString>> mentions() const;
+
     // For tests: what a page shows, block by block (blank lines left out).
     struct Placed
     {
@@ -124,6 +232,15 @@ public:
         bool repeatHeader = false; // A table's part under its header again
         qreal top = 0;             // In points, from the top of the column
         qreal height = 0;
+        // In points from the column's left: where the block is drawn (a
+        // figure: where the picture is) and how wide.
+        qreal left = 0;
+        qreal width = 0;
+        bool bottom = false;   // At the foot of the column (Place::Bottom)
+        bool footnote = false; // A footnote at the foot (firstLine: its definition's)
+        bool beside = false;   // Text beside a figure (the figure is the Placed before)
+        qreal scale = 1;       // Drawn this much smaller (or larger) than rendered
+        int item = -1;         // Its index in items()
     };
     QList<Placed> pageContents(int index) const;
     // Of a column, in points.
@@ -137,6 +254,8 @@ private:
     struct Row;
     class Rows;
     struct Page;
+    struct Note;
+    struct Piece;
 
     static RenderContext context(const Options &options, qreal width, int height, qreal *scale);
     // Room at the right of a column for an equation's number, in units.
@@ -147,7 +266,29 @@ private:
     // Renders the row if it was not, or is out of date.
     Row &rendered(int row);
     void render(Row &row, const RenderContext &context);
+    // The parts of render() for figures, tables and the text beside a figure.
+    void renderFigure(Row &row, RenderContext ctx, const core::Block &block);
+    void renderTable(Row &row, RenderContext ctx, const core::Block &block);
+    void wrapText(int index, const RenderContext &ctx, qreal textWidth, qreal x, int boxHeight);
+    std::shared_ptr<RenderedBlock> renderCaption(const QString &html, const RenderContext &ctx, qreal width) const;
+    core::Block preparedBlock(Row &row); // Its HTML as printed
+    void findRefs(Row &row);
+    Note &note(int index);
+    int noteRule() const; // The room for the rule over footnotes
+    void numberItems();
+    // Renders the row again when the layout reaches it (and the figure it
+    // is beside, which renders it).
+    void markStale(int row);
     void finish();
+    // The pages of rows placed on pages of their own, after the page their
+    // place is on.
+    void addDetachedPages(int until);
+    void paintRow(QPainter &painter, const Row &row, qreal top, qreal width, int scaledTo = 0) const;
+    void paintColumn(QPainter &painter, const md::Column &column, qreal width) const;
+    // After a page is filled: the items that moved away from it, and the
+    // paragraphs before them, which say so; true if one was changed.
+    bool mentionMoves(const md::Screen &screen);
+    void placeItems(int page);
 
     QString m_text;
     Options m_options;
@@ -167,6 +308,16 @@ private:
         int page = 0;
     };
     std::vector<Spot> m_spots;
+    QList<Item> m_items;
+    std::vector<int> m_itemRows; // Row of each item
+    std::vector<Note> m_notes;   // Footnotes at the foot of columns, by first reference
+    QHash<QString, int> m_noteIndex; // By name (fn-NAME)
+    QHash<QString, int> m_linkNumbers; // Address -> footnote number (Options::linkFootnotes)
+    int m_detachedFrom = 0; // The next row whose own pages are still to add
+    QSizeF m_sidewaysSize;
+    QMarginsF m_sidewaysMargins;
+    QMarginsF m_overhang;
+    int m_gapHeight = 0;
 
     // Layout: units of the rendering (about a 96th of an inch, so that the
     // renderer's pixel sizes look as on screen) per point.

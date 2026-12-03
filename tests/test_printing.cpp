@@ -1270,6 +1270,16 @@ void TestPrinting::markdownWideTableFits()
     MarkdownSource source(text, markdownOptions(2));
     const PageSetup setup = letter();
     source.paginate(setup.contentRect().size());
+    // (Too wide even at the smallest text: by itself it would go on pages
+    // of its own, split. Asked to shrink to fit:)
+    QCOMPARE(source.items().size(), 1);
+    ItemChoices shrink;
+    shrink.id = source.items().first().id;
+    shrink.fit = TableFit::Shrink;
+    MarkdownSource::Options options = markdownOptions(2);
+    options.items = {shrink};
+    source.setOptions(options);
+    source.paginate(setup.contentRect().size());
     const QList<MarkdownSource::Placed> placed = source.pageContents(0);
     QCOMPARE(placed.size(), 1);
     QCOMPARE(placed.first().kind, md::RowKind::Table);
