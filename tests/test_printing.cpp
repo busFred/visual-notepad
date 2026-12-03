@@ -63,10 +63,23 @@
 #include <sys/resource.h>
 #endif
 
+#include <filesystem>
+
 using namespace vn;
 using namespace vn::print;
 
 namespace {
+
+// A symbolic link at `link` to `target`; false where one cannot be made
+// (Windows without the right to; QFile::link makes a shortcut there, which
+// is a file of its own when its name does not end in .lnk).
+bool makeSymLink(const QString &target, const QString &link)
+{
+    std::error_code error;
+    std::filesystem::create_symlink(std::filesystem::path(target.toStdU16String()),
+                                    std::filesystem::path(link.toStdU16String()), error);
+    return !error && QFileInfo(link).isSymbolicLink();
+}
 
 PlainTextSource::Options textOptions(bool lineNumbers = false, bool wrap = true)
 {
@@ -3481,7 +3494,8 @@ void TestPrinting::settingsFilesStayTheDocuments()
     // One of this document's names, but a link to another document's file:
     // that file is not replaced through it; a new version is saved.
     const QString c = QDir(dir.path()).filePath(QStringLiteral("c.md"));
-    QVERIFY(QFile::link(settingsFilePath(b, 0), settingsFilePath(c, 0)));
+    if (!makeSymLink(settingsFilePath(b, 0), settingsFilePath(c, 0)))
+        QSKIP("No symbolic links here (Windows without the right to make them).");
     dialog = openDialog(markdownDocument(QStringLiteral("# C\n\nText.\n"), c));
     QCOMPARE(dialog->startedFrom(), settingsFilePath(c, 0)); // (Read through it.)
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
