@@ -24,6 +24,7 @@ constexpr qreal margin = 12; // Around a fitted picture.
 ImageViewer::ImageViewer(const QImage &image, const QString &title, QWidget *parent)
     : QDialog(parent)
     , m_image(image)
+    , m_size(image.size())
 {
     useOrdinaryWindow(this);
     setWindowTitle(title);
@@ -36,7 +37,7 @@ ImageViewer::ImageViewer(const QImage &image, const QString &title, QWidget *par
     m_bar = m_strip->bar();
     // Never narrower than the bar, which a small picture's window would cut.
     setMinimumWidth(qMax(minimumWidth(), m_bar->sizeHint().width() + int(2 * margin)));
-    resize(viewerWindowSize(QSizeF(m_image.size()) / devicePixelRatioF(), QSize(int(2 * margin), int(2 * margin) + m_strip->height()), this));
+    resizeToPicture();
 
     connect(m_bar, &ZoomBar::fitRequested, this, [this] { fit(); });
     connect(m_bar, &ZoomBar::zoomOutRequested, this, [this] { zoomAt(windowCentre(), 1 / 1.25); });
@@ -54,9 +55,24 @@ ImageViewer::ImageViewer(const QImage &image, const QString &title, QWidget *par
                     [this](const QPointF &at) { toggleActualSize(at); });
 }
 
+// An entry's size at 100 %: its own (a diagram's, drawn), else its picture's.
+static QSizeF sizeOf(const ImageViewer::Entry &entry)
+{
+    return entry.draw && !entry.size.isEmpty() ? entry.size : QSizeF(entry.image.size());
+}
+
+void ImageViewer::resizeToPicture()
+{
+    resize(viewerWindowSize(m_size / devicePixelRatioF(), QSize(int(2 * margin), int(2 * margin) + m_strip->height()), this));
+}
+
 ImageViewer::ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent)
     : ImageViewer(pictures.empty() ? QImage() : pictures[qBound(0, index, int(pictures.size()) - 1)].image, QString(), parent)
 {
+    if (!pictures.empty()) {
+        m_size = sizeOf(pictures[qBound(0, index, int(pictures.size()) - 1)]);
+        resizeToPicture();
+    }
     m_pictures = std::move(pictures);
     if (m_pictures.size() > 1) {
         m_back = new columns::PageButton(columns::PageButton::Direction::Left, true, this);
@@ -85,6 +101,7 @@ void ImageViewer::showIndex(int index)
     const Entry &entry = m_pictures[index];
     m_image = entry.image;
     m_draw = entry.draw;
+    m_size = sizeOf(entry);
     setWindowTitle(count() > 1 ? tr("%1 (%2 of %3)").arg(entry.title).arg(index + 1).arg(count()) : entry.title);
     if (m_back) {
         m_back->setEnabled(index > 0);
@@ -136,13 +153,13 @@ void ImageViewer::refresh()
 
 qreal ImageViewer::fitScale() const
 {
-    if (m_image.isNull())
+    if (m_size.isEmpty())
         return 1;
     const QRect content = contentRect();
     const qreal w = qMax<qreal>(1, content.width() - 2 * margin);
     const qreal h = qMax<qreal>(1, content.height() - 2 * margin);
     // Small pictures stay at their real size rather than blow up.
-    return std::min({w / m_image.width(), h / m_image.height(), 1 / devicePixelRatioF()});
+    return std::min({w / m_size.width(), h / m_size.height(), 1 / devicePixelRatioF()});
 }
 
 void ImageViewer::fit()
@@ -150,7 +167,7 @@ void ImageViewer::fit()
     m_fitted = true;
     m_scale = fitScale();
     const QRect content = contentRect();
-    m_offset = QPointF(content.width() - m_image.width() * m_scale, content.height() - m_image.height() * m_scale) / 2;
+    m_offset = QPointF(content.width() - m_size.width() * m_scale, content.height() - m_size.height() * m_scale) / 2;
     refresh();
 }
 
@@ -181,7 +198,7 @@ void ImageViewer::clampOffset()
 {
     // A picture smaller than the content area is centred; a larger one cannot
     // be dragged off so that the area shows empty space beside it.
-    const QSizeF shown(m_image.width() * m_scale, m_image.height() * m_scale);
+    const QSizeF shown(m_size * m_scale);
     auto clamp = [](qreal offset, qreal image, qreal view) {
         return image <= view ? (view - image) / 2 : qBound(view - image, offset, qreal(0));
     };
@@ -213,7 +230,7 @@ void ImageViewer::paintEvent(QPaintEvent *)
     const QRect content = contentRect();
     painter.setClipRect(content);
     painter.fillRect(content, palette().color(QPalette::Base));
-    const QRectF shown(m_offset, QSizeF(m_image.width() * m_scale, m_image.height() * m_scale));
+    const QRectF shown(m_offset, m_size * m_scale);
     if (m_draw) {
         m_draw(painter, shown);
         return;

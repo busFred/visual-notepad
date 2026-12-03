@@ -3669,7 +3669,8 @@ bool VisualView::openPicture(const RenderedBlock *block, const QPointF &point, c
     QApplication::setOverrideCursor(Qt::WaitCursor);
     // A diagram is drawn as shapes, sharp at any zoom.
     std::vector<ImageViewer::Entry> pictures;
-    pictures.push_back({block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing())});
+    pictures.push_back({block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
+                        block->pictureDrawingSize()});
     QApplication::restoreOverrideCursor();
     if (pictures.front().image.isNull())
         return false;

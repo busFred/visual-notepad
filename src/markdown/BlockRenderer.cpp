@@ -4140,9 +4140,13 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
     if (!picture.url.isEmpty())
         return RemoteImages::instance().fullImage(QUrl(picture.url)); // Not downloaded again.
     if (m_diagram) {
-        // Shapes: drawn larger rather than magnified (the viewer draws them
-        // as shapes too: see pictureDrawing()).
-        return m_diagram->toImage(diagramViewerScale);
+        // Shapes: the viewer draws them (pictureDrawing()); this picture of
+        // them is only a small one, never one of the full size (a large
+        // diagram's would be tens of MiB).
+        const QSizeF size = pictureDrawingSize();
+        const qreal longer = qMax(size.width(), size.height());
+        const qreal scale = longer > diagramPreviewSide ? diagramViewerScale * diagramPreviewSide / longer : diagramViewerScale;
+        return m_diagram->toImage(scale);
     }
     if (m_formula) {
         // Shapes: drawn larger rather than magnified, as diagrams are.
@@ -4157,6 +4161,11 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
 std::shared_ptr<const DiagramDrawing> RenderedBlock::pictureDrawing() const
 {
     return m_diagram;
+}
+
+QSizeF RenderedBlock::pictureDrawingSize() const
+{
+    return m_diagram ? m_diagram->size() * diagramViewerScale : QSizeF();
 }
 
 QRectF RenderedBlock::scrollTrack(qreal width) const

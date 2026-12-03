@@ -38,6 +38,9 @@ public:
         // rectangle, sharp at any zoom, instead of magnifying `image`
         // (which then gives its size).
         std::function<void(QPainter &, const QRectF &)> draw;
+        // With `draw`: its size at 100 %, in pixels (else `image` gives it,
+        // which may then be a smaller picture of it).
+        QSizeF size;
     };
     ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent = nullptr);
 
@@ -76,11 +79,13 @@ private:
     void showIndex(int index);
     void placeSteps();
     void placeStrip();
+    void resizeToPicture(); // The window sized for m_size
 
     ZoomStrip *m_strip = nullptr;
     ZoomBar *m_bar = nullptr;
     QImage m_image;
     std::function<void(QPainter &, const QRectF &)> m_draw; // See Entry::draw.
+    QSizeF m_size; // At 100 %, in pixels (Entry::size, else the image's)
     qreal m_scale = 1;
     QPointF m_offset; // Where the image's top-left is, in widget coordinates.
     bool m_fitted = true; // Keep fitting when the window is resized.

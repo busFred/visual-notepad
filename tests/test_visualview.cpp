@@ -11,6 +11,7 @@
 #include "editor/ReadControls.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/BlockViewer.h"
+#include "markdown/DiagramDrawing.h"
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/TableLayout.h"
@@ -504,6 +505,7 @@ private Q_SLOTS:
     void diagramsFitTheBox();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
+    void diagramViewerNeedsNoBigPicture();
     void diagramsDrawnOnceForEveryZoom();
     void figureBarSizesOneFigure();
     void collapsedBlocksAreOneChip();
@@ -3913,6 +3915,47 @@ void TestVisualView::diagramsStaySharpInTheViewer()
                                           .arg(zoomed).arg(own)));
     viewer->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void TestVisualView::diagramViewerNeedsNoBigPicture()
+{
+    // A 60-box flowchart: the viewer draws its shapes, counting in pixels of
+    // a picture 3 times its size, without a picture of it that size (it
+    // would be tens of MiB), only a small one.
+    QString code = QStringLiteral("flowchart TD\n");
+    for (int i = 0; i < 60; ++i)
+        code += QStringLiteral("  N%1[\"Step %1 of the long process\"] --> N%2\n").arg(i).arg(i + 1);
+    const QString source = QStringLiteral("```mermaid\n") + code + QStringLiteral("```\n");
+    const QByteArray utf8 = source.toUtf8();
+    const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), size_t(utf8.size())), MarkdownModel::options());
+    QCOMPARE(blocks.size(), size_t(1));
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 700;
+    QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(blocks[0], source, ctx)->isPending(), 60000);
+    const auto rendered = RenderedBlock::create(blocks[0], source, ctx);
+    QCOMPARE(rendered->kind(), RenderedBlock::Kind::Image);
+    const auto picture = rendered->firstPicture();
+    QVERIFY(picture);
+    const QImage image = rendered->pictureImage(*picture);
+    QVERIFY(!image.isNull());
+    QVERIFY2(image.sizeInBytes() <= 4 * 1024 * 1024, qPrintable(QString::number(image.sizeInBytes())));
+    const QSizeF full = rendered->pictureDrawing()->size() * RenderedBlock::diagramViewerScale;
+    QVERIFY(full.width() * full.height() * 4 > 16 * 1024 * 1024); // (What it would have been.)
+    // The viewer counts in the full size all the same: fitted, it shows the
+    // diagram as the window's height allows.
+    QWidget host;
+    std::vector<ImageViewer::Entry> entries;
+    entries.push_back({image, picture->title, drawInto(rendered->pictureDrawing()), full});
+    ImageViewer viewer(std::move(entries), 0, &host);
+    viewer.resize(800, 600);
+    viewer.fit();
+    const QRect content = viewer.contentRect();
+    const qreal fitted = viewer.scale();
+    QVERIFY(fitted > 0);
+    QVERIFY(qAbs(full.height() * fitted - (content.height() - 24)) < 2
+            || qAbs(full.width() * fitted - (content.width() - 24)) < 2);
 }
 
 void TestVisualView::diagramsDrawnOnceForEveryZoom()

@@ -337,13 +337,17 @@ public:
     std::optional<Picture> pictureAt(const QPointF &point) const;
     // The first picture it shows (a diagram's or an equation's own), if any.
     std::optional<Picture> firstPicture() const;
-    // It at full size; null if it cannot be read. A diagram's is
-    // diagramViewerScale times its size.
+    // It at full size; null if it cannot be read. A diagram's is a picture
+    // of its shapes no larger than diagramPreviewSide on its longer side
+    // (the viewer draws the shapes, pictureDrawingSize() big at 100 %).
     QImage pictureImage(const Picture &picture) const;
     static constexpr qreal diagramViewerScale = 3;
+    static constexpr int diagramPreviewSide = 1024;
     // A diagram's shapes (null for other blocks), for the viewer to draw at
-    // any zoom: pictureImage() is a picture of them.
+    // any zoom, and their size there at 100 %: diagramViewerScale times the
+    // diagram's (empty for other blocks).
     std::shared_ptr<const DiagramDrawing> pictureDrawing() const;
+    QSizeF pictureDrawingSize() const;
     // The decoded figures the block already holds, at their rendered sizes.
     QList<QImage> picturePreviews() const;
 

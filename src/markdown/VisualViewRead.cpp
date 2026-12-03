@@ -1333,7 +1333,8 @@ void VisualView::openMovedPictures(int row)
         if (!picture)
             continue;
         // A diagram is drawn as shapes, sharp at any zoom.
-        ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing())};
+        ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
+                                 block->pictureDrawingSize()};
         if (entry.image.isNull())
             continue;
         if (r == row)
