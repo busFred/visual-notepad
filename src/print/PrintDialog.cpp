@@ -2383,7 +2383,14 @@ bool PrintDialog::saveSettingsIfChanged()
     if (now == m_started)
         return true;
     const QString document = m_document.info.path;
-    QString target = m_startedFrom.isEmpty() ? settingsFilePath(document, nextSettingsVersion(document)) : m_startedFrom;
+    // Only ever this document's own files: over the one it started from,
+    // else (Defaults, or a file of another name) as its next version.
+    const QList<SettingsFile> own = settingsFiles(document);
+    const bool startedFromOwn = std::any_of(own.cbegin(), own.cend(), [&](const SettingsFile &f) {
+        return !m_startedFrom.isEmpty() && QFileInfo(f.path) == QFileInfo(m_startedFrom);
+    });
+    QString target = startedFromOwn ? m_startedFrom : settingsFilePath(document, nextSettingsVersion(document));
+    bool fresh = !startedFromOwn;
     QPointer<PrintDialog> self(this);
     // As the other questions here: on the heap, were this window deleted
     // meanwhile (by its parent), the box would go with it.
@@ -2414,19 +2421,35 @@ bool PrintDialog::saveSettingsIfChanged()
         return true;
     if (save != 0)
         return false; // Cancelled, or the window is gone.
-    if (QFileInfo::exists(target)) {
+    if (!fresh && QFileInfo::exists(target)) {
         const int free = nextSettingsVersion(document);
         const int replace = ask(tr("%1 already exists.").arg(QFileInfo(target).fileName()), tr("Replace it?"),
                                 {{tr("Replace"), QMessageBox::AcceptRole},
                                  {tr("Save as v%1").arg(free), QMessageBox::ActionRole},
                                  {tr("Cancel"), QMessageBox::RejectRole}});
-        if (replace == 1)
+        if (replace == 1) {
             target = settingsFilePath(document, free);
-        else if (replace != 0)
+            fresh = true;
+        } else if (replace != 0) {
             return false;
+        }
     }
+    // A new version never replaces a file: one that came meanwhile moves it
+    // on to the next free version.
     QString error;
-    if (!writeSettingsFile(target, now, &error)) {
+    bool written = false;
+    if (fresh) {
+        for (int tries = 0; tries < 8 && !written; ++tries) {
+            if (tries > 0)
+                target = settingsFilePath(document, nextSettingsVersion(document));
+            written = writeNewSettingsFile(target, now, &error);
+            if (!written && !QFileInfo::exists(target))
+                break; // (Not that: it could not be written.)
+        }
+    } else {
+        written = writeSettingsFile(target, now, &error);
+    }
+    if (!written) {
         QMessageBox::warning(this, windowTitle(),
                              tr("Could not save the print settings as “%1”.").arg(QFileInfo(target).fileName()) + u' '
                                  + error);

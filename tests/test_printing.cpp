@@ -482,6 +482,7 @@ private Q_SLOTS:
     void settingsFileRoundTrip();
     void startFromSettingsFiles();
     void askToSaveSettings();
+    void settingsFilesStayTheDocuments();
     void printWindowScreenshots();
 
 private:
@@ -3282,6 +3283,49 @@ void TestPrinting::askToSaveSettings()
     QCOMPARE(text, QStringLiteral("Save these print settings?"));
     QVERIFY(!QApplication::activeModalWidget());
     QVERIFY(dialog->isVisible());
+    delete dialog;
+}
+
+// Settings files are only ever written as the document's own versions, and
+// a new version never replaces a file: not one a pattern in the document's
+// name hid, not another document's file the window started from.
+void TestPrinting::settingsFilesStayTheDocuments()
+{
+    QTemporaryDir dir;
+    // Brackets in the name are not a pattern.
+    const QString draft = QDir(dir.path()).filePath(QStringLiteral("[draft].md"));
+    PrintSettings two;
+    two.columns = 2;
+    QVERIFY(writeSettingsFile(settingsFilePath(draft, 0), two));
+    QVERIFY(writeSettingsFile(QDir(dir.path()).filePath(QStringLiteral("d.md.v4.vnprint")), two));
+    QCOMPARE(settingsFiles(draft).size(), 1);
+    QCOMPARE(nextSettingsVersion(draft), 1);
+    // A new version is not written over a file that is there.
+    QString error;
+    QVERIFY(!writeNewSettingsFile(settingsFilePath(draft, 0), PrintSettings(), &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(readSettingsFile(settingsFilePath(draft, 0))->columns, 2);
+    QVERIFY(writeNewSettingsFile(settingsFilePath(draft, 1), PrintSettings()));
+    QCOMPARE(readSettingsFile(settingsFilePath(draft, 1))->columns, 1);
+
+    // Started from another document's file: saved as this one's next version.
+    const QString a = QDir(dir.path()).filePath(QStringLiteral("a.md"));
+    const QString b = QDir(dir.path()).filePath(QStringLiteral("b.md"));
+    QVERIFY(writeSettingsFile(settingsFilePath(b, 0), two));
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# A\n\nText.\n"), a));
+    QVERIFY(dialog->openSettingsFile(settingsFilePath(b, 0)));
+    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
+    QString text;
+    QString detail;
+    answerBoxWith(dialog, QStringLiteral("Save"), &text, &detail);
+    QString replace; // (Not asked: no file to replace.)
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(replace, QString());
+    QCOMPARE(detail, QStringLiteral("As a.md.v0.vnprint"));
+    QVERIFY(!readSettingsFile(settingsFilePath(b, 0))->codeLineNumbers);
+    QVERIFY(readSettingsFile(settingsFilePath(a, 0))->codeLineNumbers);
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(a, 0));
     delete dialog;
 }
 

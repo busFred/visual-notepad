@@ -470,8 +470,8 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
                                   + QStringLiteral("\\.v(\\d{1,6})") + QRegularExpression::escape(QLatin1String(settingsSuffix))
                                   + u'$');
     const QDir dir = document.dir();
-    const QStringList entries =
-        dir.entryList({document.fileName() + QStringLiteral(".v*") + QLatin1String(settingsSuffix)}, QDir::Files);
+    // (The name as a pattern would read "[...]" in it as one: only the suffix is.)
+    const QStringList entries = dir.entryList({u'*' + QLatin1String(settingsSuffix)}, QDir::Files);
     for (const QString &entry : entries) {
         const QRegularExpressionMatch match = name.match(entry);
         if (match.hasMatch())
@@ -499,6 +499,24 @@ bool writeSettingsFile(const QString &path, const PrintSettings &settings, QStri
     if (!file.commit()) {
         if (error)
             *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
+{
+    // The name taken first (only if no file has it), then written whole over
+    // that empty file; taken back if that fails.
+    QFile reserved(path);
+    if (!reserved.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        if (error)
+            *error = QFileInfo::exists(path) ? QObject::tr("A file with that name is there already.") : reserved.errorString();
+        return false;
+    }
+    reserved.close();
+    if (!writeSettingsFile(path, settings, error)) {
+        QFile::remove(path);
         return false;
     }
     return true;

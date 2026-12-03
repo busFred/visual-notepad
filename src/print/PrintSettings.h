@@ -210,6 +210,9 @@ int nextSettingsVersion(const QString &documentPath);
 // Written whole or not at all (QSaveFile): an existing file is kept as it
 // was if writing fails.
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
+// As writeSettingsFile, for a new file: false (and why in *error) if there
+// is a file at `path` already, which is left as it is.
+bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
 std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error = nullptr);
 inline constexpr char settingsSuffix[] = ".vnprint";
 
