@@ -202,6 +202,7 @@ private Q_SLOTS:
     void captionOnlyForPrinting();
     void captionDontAskAgain();
     void captionPictureGone();
+    void captionWindowGone();
     void settingsChangedDetection();
     void captionKeepsSavedChoices();
     void selectionUsesItsOwnChoices();
@@ -1090,6 +1091,39 @@ void TestPrintItems::captionPictureGone()
         QVERIFY(warning.startsWith(QStringLiteral("The picture is not where it was")));
         QCOMPARE(dialog->itemChoices(first).caption, std::optional<QString>(QStringLiteral("New")));
     }
+}
+
+// The window's parent deletes it while it asks about a caption (the main
+// window closing, say): nothing of it is touched afterwards, nothing written.
+void TestPrintItems::captionWindowGone()
+{
+    folder();
+    const QString text = QStringLiteral("![Old](profile.png)\n\nAfter.\n");
+    QTextDocument document;
+    setText(document, text);
+    PrintDocument d;
+    d.text = text;
+    d.markdown = true;
+    d.info.name = QStringLiteral("notes.md");
+    d.info.path = QDir(m_folder).filePath(QStringLiteral("notes.md"));
+    d.textDocument = &document;
+    auto *parent = new QWidget;
+    QPointer<PrintDialog> dialog = new PrintDialog(d, parent);
+    dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"))->setCurrentIndex(1);
+    QVERIFY(settle(dialog));
+    QObject answers;
+    int asked = 0;
+    answerBoxes(&answers, [&](QMessageBox *) {
+        ++asked;
+        delete parent;
+        return false;
+    });
+    auto *caption = child<QLineEdit>(dialog, "itemCaption");
+    caption->setText(QStringLiteral("New"));
+    Q_EMIT caption->editingFinished();
+    QCOMPARE(asked, 1);
+    QVERIFY(!dialog);
+    QCOMPARE(document.toPlainText(), text);
 }
 
 // Choices of an item are a change to the print settings (asked about

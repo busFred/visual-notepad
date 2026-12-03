@@ -483,6 +483,7 @@ private Q_SLOTS:
     void startFromSettingsFiles();
     void askToSaveSettings();
     void settingsFilesStayTheDocuments();
+    void printWaitWindowGone();
     void printWindowScreenshots();
 
 private:
@@ -3327,6 +3328,28 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QVERIFY(readSettingsFile(settingsFilePath(a, 0))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(a, 0));
     delete dialog;
+}
+
+// The window's parent deletes it while printing waits for a diagram (the
+// main window closing, say): printing stops, touching nothing of it.
+void TestPrinting::printWaitWindowGone()
+{
+    PrintDocument document;
+    document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
+    document.info.name = QStringLiteral("flow.md");
+    document.markdown = true;
+    auto *parent = new QWidget;
+    QPointer<PrintDialog> dialog = new PrintDialog(document, parent);
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown && markdown->isPending());
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(m_dir.filePath(QStringLiteral("gone.pdf")));
+    printer.setPageSize(QPageSize(QPageSize::Letter));
+    QTimer::singleShot(0, qApp, [parent] { delete parent; });
+    PrintDialog *raw = dialog;
+    QVERIFY(!raw->printWithSystemChoices(printer));
+    QVERIFY(!dialog);
 }
 
 void TestPrinting::printWindowScreenshots()

@@ -1886,7 +1886,14 @@ void PrintDialog::captionEdited()
     const int index = selectedIndex();
     if (index < 0)
         return;
-    const QScopedValueRollback<bool> editing(m_editingCaption, true);
+    // (Reset only if the window is still there: its parent may delete it
+    // while the question below is open.)
+    QPointer<PrintDialog> self(this);
+    m_editingCaption = true;
+    const auto editing = qScopeGuard([self] {
+        if (self)
+            self->m_editingCaption = false;
+    });
     const MarkdownSource::Item item = items().at(index);
     ItemChoices c = itemChoices(item.id);
     const QString text = m_itemCaption->text().trimmed();
@@ -1903,7 +1910,6 @@ void PrintDialog::captionEdited()
     // A picture's: its description in the document too, if the user wants.
     if (item.kind == MarkdownSource::Item::Kind::Picture && text != item.documentCaption && m_document.textDocument
         && !m_document.readOnly) {
-        QPointer<PrintDialog> self(this);
         const CaptionAnswer answer = askAboutCaption();
         if (!self || answer == CaptionAnswer::Ask)
             return;
@@ -2748,9 +2754,14 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
         points.setUnits(QPageLayout::Point);
         m_printerMargins = points.minimumMargins();
     }
-    const auto unset = qScopeGuard([this] {
-        m_printing.reset();
-        m_printerMargins = {};
+    // (Only if the window is still there: its parent may delete it while
+    // printing waits for diagrams and pictures.)
+    QPointer<PrintDialog> self(this);
+    const auto unset = qScopeGuard([self] {
+        if (!self)
+            return;
+        self->m_printing.reset();
+        self->m_printerMargins = {};
     });
 
     // The selection's pages: chosen there (Linux, Windows: All there is the
