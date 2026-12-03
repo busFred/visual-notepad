@@ -570,7 +570,9 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn,
 void ReadFlow::placeCarriedNote(Position &position, Column &column, const Screen &screen, int pending) const
 {
     QList<int> waiting;
-    if (pending >= 0) {
+    // (No note carried: nothing to pass over, and the pictures' notes are not
+    // looked for, which measures each.)
+    if (pending >= 0 && position.noteY >= 0) {
         const int last = pictureGroup(pending).second;
         for (int r = pending; r <= last; ++r) {
             if (m_source->kind(r) == RowKind::Picture)
