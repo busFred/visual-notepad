@@ -170,7 +170,9 @@ const MARKED_SHAPES: &[&str] = &["path", "line", "polyline", "polygon", "rect", 
 /// read with svgtypes (as usvg reads it: quotes, spaces; roxmltree has
 /// already decoded entities) and must name a marker; a name must be given
 /// once, by a plain `id` (usvg also takes `xml:id`, and the last element of
-/// a name, which may be one it leaves out of its tree).
+/// a name, which may be one it leaves out of its tree); and no element may
+/// give an attribute twice (usvg reads `marker-end` and `xml:marker-end`
+/// alike, and takes the first).
 fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
     fn element_name<'a>(node: &usvg::roxmltree::Node<'a, '_>) -> &'a str {
         node.tag_name().name()
@@ -178,9 +180,14 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
     let refused = || String::from(MARKUP_ERROR);
     // CSS could add markers (or anything) where Mermaid has none.
     let bad_css = |css: &str| css.contains('\\') || css.to_ascii_lowercase().contains("marker");
-    // How many elements have each name.
+    // How many elements have each name; no attribute given twice.
     let mut names: HashMap<&str, usize> = HashMap::new();
+    let mut given = std::collections::HashSet::new();
     for node in doc.descendants().filter(|n| n.is_element()) {
+        given.clear();
+        if !node.attributes().all(|a| given.insert(a.name())) {
+            return Err(refused());
+        }
         for attribute in node.attributes().filter(|a| a.name() == "id") {
             if attribute.namespace().is_some() {
                 return Err(refused());
@@ -1090,6 +1097,32 @@ mod tests {
             let svg = marker_svg("<marker id='m' markerWidth='4' markerHeight='4'>", rects, 3, "{}", &path(reference).repeat(3));
             assert!(read_svg(&svg, String::from("sans-serif")).is_ok(), "{reference}");
         }
+    }
+
+    /// An attribute given twice on one element (once in a namespace usvg
+    /// also reads, such as `xml:`) is refused: usvg takes the first copy and
+    /// a check might take the other. With a marker named in the first copy
+    /// and `none` in the second, 250 paths drew 1000 rectangles each
+    /// (250 250 paths) past the count.
+    #[test]
+    fn attributes_given_twice_are_refused() {
+        let rects = "<rect width='1' height='1'/>";
+        let ns = "xmlns:s='http://www.w3.org/2000/svg'";
+        for (first, second) in
+            [("marker-end", "xml:marker-end"), ("xml:marker-end", "marker-end"), ("s:marker-start", "marker-start")]
+        {
+            let shapes = format!("<path {ns} d='M0 0 L1 1' stroke='#000' {first}='url(#m)' {second}='none'/>").repeat(250);
+            let svg = marker_svg("<marker id='m'>", rects, 1000, "{}", &shapes);
+            assert_eq!(read_svg(&svg, String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{first}, {second}");
+        }
+        // Any attribute: either copy might be the one drawn.
+        for markup in ["<circle r='1' xml:r='2'/>", "<path d='M0 0' xml:d='M0 0 L1 1'/>", "<rect width='1' xml:height='1' height='1'/>"] {
+            let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{markup}</svg>");
+            assert_eq!(read_svg(&svg, String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{markup}");
+        }
+        // Through a diagram's text.
+        let markup = "<path d=\"M0 0 L1 1\" marker-end=\"none\" xml:marker-end=\"none\"/>";
+        assert_eq!(drawing(&with_markup(markup), "default").err().as_deref(), Some(MARKUP_ERROR));
     }
 
     /// The largest legitimate diagrams stay well within the limits on
