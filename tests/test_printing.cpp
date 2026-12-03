@@ -2398,6 +2398,16 @@ void TestPrinting::selectionKeepsDefinitions()
     QVERIFY(withNotes.contains(QStringLiteral("[^a]: See[^b].")));
     QVERIFY(withNotes.contains(QStringLiteral("[^b]: Deeper.")));
     QVERIFY(!withNotes.contains(QStringLiteral("Unused")));
+    // A definition the selection takes part of is not added again.
+    const QString partly = QStringLiteral("A[^a] and [x][ref].\n\n[^a]: The note text here.\n\n[ref]: https://example.org/page\n");
+    const int inNote = int(partly.indexOf(QStringLiteral("text here")));
+    const QString noteCut = MarkdownSource::selectionText(partly, 0, inNote, &added);
+    QCOMPARE(noteCut.count(QStringLiteral("[^a]:")), 1);
+    QCOMPARE(noteCut.count(QStringLiteral("[ref]:")), 1);
+    const int inLink = int(partly.indexOf(QStringLiteral("example.org")));
+    const QString linkCut = MarkdownSource::selectionText(partly, 0, inLink, &added);
+    QCOMPARE(linkCut.count(QStringLiteral("[^a]:")), 1);
+    QCOMPARE(linkCut.count(QStringLiteral("[ref]:")), 1);
 }
 
 void TestPrinting::diagramsPrintAsShapes()

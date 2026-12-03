@@ -430,8 +430,8 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
     for (const core::Block &block : parseBlocks(document)) {
         const int begin = lineStart(block.first_line);
         const int end = lineStart(block.last_line + 1);
-        if (begin >= from && end <= to)
-            continue; // Part of the selection already.
+        if (begin < to && end > from)
+            continue; // In the selection already, at least in part.
         QString definition = document.mid(begin, end - begin);
         if (!definition.endsWith(u'\n'))
             definition += u'\n';
