@@ -1706,7 +1706,7 @@ void TestPrintFigures::noteOnTinySidewaysPageEnds()
 void TestPrintFigures::layoutHasPageBudget()
 {
     QString text = QStringLiteral("# Log\n\n```text\n");
-    for (int i = 0; i < 6000; ++i)
+    for (int i = 0; i < 12000; ++i)
         text += QStringLiteral("line %1 of the log\n").arg(i);
     text += QStringLiteral("```\n\nThe end.\n");
     MarkdownSource source(text, options());

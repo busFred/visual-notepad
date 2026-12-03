@@ -4060,6 +4060,10 @@ void TestVisualView::diagramsDrawnOnceForEveryZoom()
     ctx.font = theme::textFont();
     ctx.codeFont = theme::editorFont();
     ctx.width = 800;
+    // (Diagrams earlier tests started may still be drawn: the count is of
+    // every diagram drawn.)
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
     const int before = DiagramNotifier::renderCount();
     ctx.devicePixelRatio = 1;
     QVERIFY(RenderedBlock::create(blocks[0], source, ctx)->isPending());
