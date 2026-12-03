@@ -464,6 +464,7 @@ private Q_SLOTS:
     void markdownPdf();
     void markdownCurrentPage();
     void markdownLargeIsFast();
+    void longDocumentKeepsOrderOnce();
     void markdownScreenshots();
 
     // Review fixes.
@@ -1557,6 +1558,42 @@ void TestPrinting::markdownCurrentPage()
     QCOMPARE(source.pageAt(0), 0);
     QCOMPARE(source.pageAt(int(document.text.size())), source.pageCount() - 1);
     delete dialog;
+}
+
+// A book-length file: where each part of a row went (for pageAt) is kept
+// in document order without going over all the parts before again for each
+// page, which slowed the layout down page by page.
+void TestPrinting::longDocumentKeepsOrderOnce()
+{
+    const int blocks = qEnvironmentVariableIntValue("VN_BOOK_BLOCKS") > 0 ? qEnvironmentVariableIntValue("VN_BOOK_BLOCKS") : 3000;
+    QString text;
+    for (int i = 0; i < blocks; ++i) {
+        if (i % 50 == 0)
+            text += QStringLiteral("## Chapter %1\n\n").arg(i / 50);
+        text += paragraph(i, 30) + QStringLiteral("\n\n");
+    }
+    QElapsedTimer timer;
+    timer.start();
+    MarkdownSource source(text, markdownOptions());
+    source.paginate(letter().contentRect().size());
+    qInfo("%d blocks, %d pages: laid out %lld ms, %lld parts ordered", blocks, source.pageCount(), timer.elapsed(),
+          qlonglong(source.spotSteps()));
+    QVERIFY(source.pageCount() > 100);
+    // Each part is put in order about once, not once for each page after it.
+    QVERIFY2(source.spotSteps() < 4 * blocks, qPrintable(QString::number(source.spotSteps())));
+    QCOMPARE(source.pageAt(0), 0);
+    QCOMPARE(source.pageAt(int(text.indexOf(QStringLiteral("p%1w0").arg(blocks - 1)))), source.pageCount() - 1);
+    // Every paragraph's page, as the pages show it.
+    for (int page = 0; page < source.pageCount(); page += 7) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (!p.whole)
+                continue;
+            qsizetype at = 0;
+            for (int line = 0; line < p.firstLine; ++line)
+                at = text.indexOf(u'\n', at) + 1;
+            QCOMPARE(source.pageAt(int(at)), page);
+        }
+    }
 }
 
 void TestPrinting::markdownLargeIsFast()

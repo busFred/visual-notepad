@@ -311,6 +311,9 @@ public:
     qreal columnWidth() const { return m_columnWidth; }
     // For tests: blocks rendered so far.
     int renderCount() const { return m_renderCount; }
+    // For tests: parts of rows on the pages put in document order so far
+    // (sorted or merged).
+    qsizetype spotSteps() const { return m_spotSteps; }
     // For tests: bytes of decoded pictures the rendered blocks hold now.
     qsizetype pictureBytes() const;
     // The most bytes of decoded pictures the rendered blocks keep between
@@ -384,6 +387,9 @@ private:
         int page = 0;
     };
     std::vector<Spot> m_spots;
+    qsizetype m_spotSteps = 0;
+    // Puts the spots from `from` on (a page's) in document order among the others.
+    void orderSpots(size_t from);
     QList<Item> m_items;
     std::vector<int> m_itemRows; // Row of each item
     QStringList m_earlierIds;    // Of each item (DocumentItem::earlierId)

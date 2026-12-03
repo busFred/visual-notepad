@@ -1968,6 +1968,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     // The pages, one screen of read mode's columns after another.
     m_pages.clear();
     m_spots.clear();
+    m_spotSteps = 0;
     m_detachedFrom = 0;
     m_flow = std::make_unique<md::ReadFlow>(m_source.get());
     m_flow->setKeptLines(0);
@@ -2044,7 +2045,6 @@ bool MarkdownSource::paginateMore(int milliseconds)
     QElapsedTimer timer;
     timer.start();
     const int rows = int(m_rows.size());
-    const auto order = [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); };
     while (m_next.row < rows || m_next.floatRow >= 0 || m_next.noteY >= 0) {
         md::Screen screen = m_flow->fill(m_next);
         // The paragraphs before figures that moved say so: the page again.
@@ -2069,9 +2069,7 @@ bool MarkdownSource::paginateMore(int milliseconds)
         addDetachedPages(screen.atEnd ? rows : screen.end.row);
         // In document order (pictures that moved come after what follows
         // them): this page's, then merged with the pages before.
-        const auto middle = m_spots.begin() + qsizetype(before);
-        std::stable_sort(middle, m_spots.end(), order);
-        std::inplace_merge(m_spots.begin(), middle, m_spots.end(), order);
+        orderSpots(before);
         if (screen.atEnd || !(m_next < screen.end))
             break;
         m_next = screen.end;
@@ -2080,11 +2078,26 @@ bool MarkdownSource::paginateMore(int milliseconds)
     }
     const size_t before = m_spots.size();
     addDetachedPages(rows);
-    const auto middle = m_spots.begin() + qsizetype(before);
-    std::stable_sort(middle, m_spots.end(), order);
-    std::inplace_merge(m_spots.begin(), middle, m_spots.end(), order);
+    orderSpots(before);
     finish();
     return true;
+}
+
+void MarkdownSource::orderSpots(size_t from)
+{
+    const auto order = [](const Spot &a, const Spot &b) { return std::pair(a.row, a.y) < std::pair(b.row, b.y); };
+    const auto middle = m_spots.begin() + qsizetype(from);
+    if (middle == m_spots.end())
+        return;
+    m_spotSteps += m_spots.end() - middle;
+    std::stable_sort(middle, m_spots.end(), order);
+    // Only the spots before that come after the first of these (pictures
+    // that moved on) are merged with them: those before it stay before all
+    // of them, as a merge of all would leave them. (Merging all of them made
+    // each page go over every spot before it.)
+    const auto first = std::upper_bound(m_spots.begin(), middle, *middle, order);
+    m_spotSteps += m_spots.end() - first;
+    std::inplace_merge(first, middle, m_spots.end(), order);
 }
 
 // Where the items on a page are, and which moved away from it.
