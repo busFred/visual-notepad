@@ -3126,6 +3126,7 @@ void MainWindow::print(DocumentTab *tab)
     // Pictures as the user sized them in the Visual view.
     if (document.markdown && tab->visualView())
         document.figureScales = tab->visualView()->figureScales();
+    document.textDocument = tab->document();
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();
