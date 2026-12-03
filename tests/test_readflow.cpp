@@ -223,6 +223,7 @@ private slots:
     void onePieceLinesForEveryLineCuts();
     void tableCutRule();
     void tableHeaderRepeats();
+    void tallTableHeaderNotRepeated();
     void tableCutsKeepOneRowEachSide();
     void tallTableRowBreaksBetweenItsLines();
     void pictureMovesToTheNextColumn();
@@ -573,6 +574,32 @@ void TestReadFlow::tableHeaderRepeats()
 
     // A page that starts inside a table has the header too.
     QCOMPARE(describe(second.fill({1, 70}), after), QStringLiteral("h1[70-140]"));
+}
+
+// A header taller than half the column is not repeated: the part under it
+// had a unit of room in each column, a column per unit of the table.
+void TestReadFlow::tallTableHeaderNotRepeated()
+{
+    FakeSource source;
+    source.table(30, 120); // Header 120, body rows of 10: 420 high.
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    Position at;
+    QStringList pages;
+    for (int i = 0; i < 1000; ++i) {
+        const Screen s = flow.fill(at);
+        pages.append(describe(s, source));
+        if (s.atEnd)
+            break;
+        at = s.end;
+    }
+    QCOMPARE(pages, QStringList({QStringLiteral("0[0-100]"), QStringLiteral("0[100-200]"), QStringLiteral("0[200-300]"),
+                                 QStringLiteral("0[300-400]"), QStringLiteral("0[400-420]")}));
+    // Half the column, or less: repeated.
+    flow.setGeometry(geo(1, 240));
+    QCOMPARE(describe(flow.fill({0, 230}), source), QStringLiteral("h0[230-350]"));
+    flow.setGeometry(geo(1, 239));
+    QCOMPARE(describe(flow.fill({0, 230}), source), QStringLiteral("0[230-420]"));
 }
 
 void TestReadFlow::tableCutsKeepOneRowEachSide()

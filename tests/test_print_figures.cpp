@@ -265,6 +265,7 @@ private Q_SLOTS:
     void footnoteCarriesOver();
     void footnotesOfTablesOnOwnPages();
     void tallHeaderTableWithNoteOnOwnPagesEnds();
+    void tallTableHeaderPrintedOnce();
     void linkAddressesAsFootnotes();
     void singleLinesAtPageEdges();
     void itemChoicesRoundTrip();
@@ -1198,6 +1199,46 @@ void TestPrintFigures::tallHeaderTableWithNoteOnOwnPagesEnds()
         }
         QCOMPARE(notes, 1);
     }
+}
+
+// A table whose header row is taller than half a page: the header once, the
+// body under it on as many pages as it needs (it was repeated on each page
+// with a unit of the body under it: a 1.4 KB file made 2,864 pages).
+void TestPrintFigures::tallTableHeaderPrintedOnce()
+{
+    const QString text = tallHeaderTable(80, 60) + QStringLiteral("\nAfter the table.\n");
+    const int after = lineOf(text, QStringLiteral("After the table."));
+    MarkdownSource::Options o = options();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QVERIFY2(source.pageCount() <= 6, qPrintable(QString::number(source.pageCount())));
+    QVERIFY(pageOfLine(source, after) >= 0);
+    qreal shown = 0;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : placedOf(source, page, md::RowKind::Table)) {
+            QVERIFY(!p.repeatHeader);
+            shown += p.height;
+        }
+    }
+    // On pages of their own too (sideways, or columns split over pages).
+    for (const TableFit fit : {TableFit::Sideways, TableFit::Split}) {
+        ItemChoices c = choice(source, 0);
+        c.fit = fit;
+        MarkdownSource own(text, o);
+        own.paginate(content);
+        relayout(own, o, {c});
+        const int pages = own.pageCount() - 1; // (The page with the text after it.)
+        QVERIFY2(pages <= (fit == TableFit::Split ? 2 : 1) * 8, qPrintable(QString::number(pages)));
+        for (int page = 0; page < own.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &p : own.pageContents(page))
+                QVERIFY(!p.repeatHeader);
+        }
+    }
+    // A header of a few lines is still repeated.
+    MarkdownSource shortHeader(tallHeaderTable(3, 120), o);
+    shortHeader.paginate(content);
+    QVERIFY(shortHeader.pageCount() > 1);
+    QVERIFY(placedOf(shortHeader, 1, md::RowKind::Table).value(0).repeatHeader);
 }
 
 // Links' addresses as footnotes, numbered after the document's; the same

@@ -319,11 +319,16 @@ int ReadFlow::drawnHeight(const Segment &segment) const
 
 namespace {
 
-// The header a table's part from y takes: the header row, but not for the
-// part that has it already (y == 0).
-int repeatedHeader(RowSource *source, int row, RowKind kind, int y)
+// The header a table's part from y takes in a column `limit` high: the
+// header row, but not for the part that has it already (y == 0), nor if it
+// takes more than half the column (the part under it would have little room
+// or none: a column for each line of the table).
+int repeatedHeader(RowSource *source, int row, RowKind kind, int y, int limit)
 {
-    return kind == RowKind::Table && y > 0 ? qMax(0, source->headerHeight(row)) : 0;
+    if (kind != RowKind::Table || y <= 0)
+        return 0;
+    const int header = qMax(0, source->headerHeight(row));
+    return header <= limit / 2 ? header : 0;
 }
 
 // A piece of a row between two cuts has at least 2 lines (table rows) in it:
@@ -639,7 +644,7 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
         // A picture after pictures moved on waits for them: the text stops.
         if (kind == RowKind::Picture && pending >= 0)
             break;
-        const int header = repeatedHeader(m_source, row, kind, y);
+        const int header = repeatedHeader(m_source, row, kind, y, limit);
         const int room = limit - column.used - column.reserved();
         if (kind == RowKind::Picture && y == 0) {
             const Place where = m_source->place(row);
@@ -912,7 +917,7 @@ Position ReadFlow::backwardStart(Position end) const
                 continue;
             }
             const int h = m_source->height(row);
-            const int header = kind == RowKind::Table ? qMax(0, m_source->headerHeight(row)) : 0;
+            const int header = repeatedHeader(m_source, row, kind, 1, limit); // (A part from a cut repeats it.)
             const QList<int> cuts = legalCuts(row, kind, h);
             const QList<int> t = cuts.isEmpty() ? QList<int>() : tops(row);
             const int least = m_source->minPieceLines(row);

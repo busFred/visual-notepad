@@ -2271,8 +2271,11 @@ void MarkdownSource::addDetachedPages(int until)
             };
             std::vector<Part> parts;
             const int height = row.fullHeight;
+            // The header row again over each part after the first, unless it
+            // takes more than half the page (as in a column: md::ReadFlow).
+            const bool repeat = row.headerHeight > 0 && row.headerHeight <= pageHeight / 2;
             for (int y = 0; y < height;) {
-                const int header = y > 0 && row.headerHeight > 0 && y > row.blockTop ? row.headerHeight : 0;
+                const int header = repeat && y > 0 && y > row.blockTop ? row.headerHeight : 0;
                 const auto end = [&](int room) {
                     int to = qMin(height, y + room);
                     if (to < height) {
