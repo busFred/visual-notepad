@@ -2392,11 +2392,15 @@ bool PrintDialog::saveSettingsIfChanged()
         return true;
     const QString document = m_document.info.path;
     // Only ever this document's own files: over the one it started from,
-    // else (Defaults, or a file of another name) as its next version.
+    // else (Defaults, a file of another name, or one of its names that is a
+    // link to another file) as its next version. (By the paths as named:
+    // QFileInfo's == would take a link for the file it leads to.)
     const QList<SettingsFile> own = settingsFiles(document);
-    const bool startedFromOwn = std::any_of(own.cbegin(), own.cend(), [&](const SettingsFile &f) {
-        return !m_startedFrom.isEmpty() && QFileInfo(f.path) == QFileInfo(m_startedFrom);
-    });
+    const QString started = QFileInfo(m_startedFrom).absoluteFilePath();
+    const bool startedFromOwn = !m_startedFrom.isEmpty() && !QFileInfo(m_startedFrom).isSymLink()
+                                && std::any_of(own.cbegin(), own.cend(), [&](const SettingsFile &f) {
+                                       return QFileInfo(f.path).absoluteFilePath() == started;
+                                   });
     QString target = startedFromOwn ? m_startedFrom : settingsFilePath(document, nextSettingsVersion(document));
     bool fresh = !startedFromOwn;
     QPointer<PrintDialog> self(this);

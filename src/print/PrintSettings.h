@@ -208,7 +208,7 @@ QList<SettingsFile> settingsFiles(const QString &documentPath);
 // One more than the highest version beside the document (0 if none).
 int nextSettingsVersion(const QString &documentPath);
 // Written whole or not at all (QSaveFile): an existing file is kept as it
-// was if writing fails.
+// was if writing fails. Never through a link (false).
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
 // As writeSettingsFile, for a new file: false (and why in *error) if there
 // is a file at `path` already, which is left as it is.

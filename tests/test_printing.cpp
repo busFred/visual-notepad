@@ -3410,6 +3410,28 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QVERIFY(readSettingsFile(settingsFilePath(a, 0))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(a, 0));
     delete dialog;
+
+    // One of this document's names, but a link to another document's file:
+    // that file is not replaced through it; a new version is saved.
+    const QString c = QDir(dir.path()).filePath(QStringLiteral("c.md"));
+    QVERIFY(QFile::link(settingsFilePath(b, 0), settingsFilePath(c, 0)));
+    dialog = openDialog(markdownDocument(QStringLiteral("# C\n\nText.\n"), c));
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(c, 0)); // (Read through it.)
+    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
+    detail.clear();
+    answerBoxWith(dialog, QStringLiteral("Save"), &text, &detail);
+    replace.clear();
+    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
+    QVERIFY(dialog->saveSettingsIfChanged());
+    QCOMPARE(replace, QString());
+    QCOMPARE(detail, QStringLiteral("As c.md.v1.vnprint"));
+    QVERIFY(QFileInfo(settingsFilePath(c, 0)).isSymLink());
+    QVERIFY(!readSettingsFile(settingsFilePath(b, 0))->codeLineNumbers);
+    QVERIFY(readSettingsFile(settingsFilePath(c, 1))->codeLineNumbers);
+    // Nor written through by anything else.
+    QVERIFY(!writeSettingsFile(settingsFilePath(c, 0), PrintSettings(), &error));
+    QCOMPARE(readSettingsFile(settingsFilePath(b, 0))->columns, 2);
+    delete dialog;
 }
 
 // The window's parent deletes it while printing waits for a diagram (the

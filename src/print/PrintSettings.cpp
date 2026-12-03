@@ -489,6 +489,12 @@ int nextSettingsVersion(const QString &documentPath)
 
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
 {
+    // Never through a link: the file it leads to may be another's.
+    if (QFileInfo(path).isSymLink()) {
+        if (error)
+            *error = QObject::tr("It is a link to another file.");
+        return false;
+    }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
