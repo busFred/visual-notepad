@@ -177,8 +177,10 @@ struct MarkdownSource::Page
     bool sideways = false;
     std::vector<Piece> pieces; // A page of its own
     // On a page of its own, the footnotes first referred to there, at its
-    // foot from notesTop (under a rule).
-    std::vector<int> notes;
+    // foot from notesTop (under a rule): parts of them (row: the note), the
+    // rest of one that did not fit on the pages after it, which hold only
+    // footnotes.
+    std::vector<md::Segment> notes;
     int notesTop = 0;
 };
 
@@ -2430,12 +2432,60 @@ void MarkdownSource::addDetachedPages(int until)
                 h += note(n).height;
             return h;
         };
-        const auto addNotes = [&](Page &page, std::vector<int> ids, int partBottom) {
-            const int h = notesHeight(ids);
-            page.notesTop = pageHeight - qMin(h, qMax(0, pageHeight - partBottom));
+        // Adds the page with the notes `ids` at its foot, under what it
+        // shows down to partBottom: all of them if they fit, else as much as
+        // does (the last cut after a line) from partBottom on, the rest at
+        // the top of pages of their own after it. (They ran off the page.)
+        const auto addPage = [&](Page page, const std::vector<int> &ids, int partBottom) {
             for (const int n : ids)
                 placedNotes.insert(n);
-            page.notes = std::move(ids);
+            if (const int h = notesHeight(ids); h <= pageHeight - partBottom) {
+                page.notesTop = pageHeight - h;
+                for (const int n : ids)
+                    page.notes.push_back({n, 0, note(n).height, false, 0, md::Segment::Part::Footnote});
+                m_pages.push_back(std::move(page));
+                return;
+            }
+            const int rule = noteRule();
+            size_t i = 0;
+            int from = 0;
+            int top = partBottom;
+            while (i < ids.size()) {
+                page.notesTop = top;
+                int y = top + rule;
+                bool any = false;
+                while (i < ids.size()) {
+                    const Note &n = note(ids[i]);
+                    const int left = pageHeight - y;
+                    if (n.height - from <= left) {
+                        page.notes.push_back({ids[i], from, n.height, false, 0, md::Segment::Part::Footnote});
+                        y += n.height - from;
+                        from = 0;
+                        ++i;
+                        any = true;
+                        continue;
+                    }
+                    // After the deepest line that fits; on a page of nothing
+                    // else, where the page ends if no line does.
+                    int cut = from;
+                    for (const int t : n.tops) {
+                        if (t > from && t - from <= left)
+                            cut = t;
+                    }
+                    if (cut <= from && !any && page.pieces.empty())
+                        cut = qMin(n.height, from + qMax(1, left));
+                    if (cut > from) {
+                        page.notes.push_back({ids[i], from, cut, false, 0, md::Segment::Part::Footnote});
+                        from = cut;
+                    }
+                    break;
+                }
+                const bool sideways = page.sideways;
+                m_pages.push_back(std::move(page));
+                page = Page();
+                page.sideways = sideways;
+                top = 0;
+            }
         };
         if (figure) {
             Page page;
@@ -2443,8 +2493,7 @@ void MarkdownSource::addDetachedPages(int until)
             const std::vector<int> ids = m_options.footnotesAtPageBottom ? notesIn(0, row.fullHeight + 1) : std::vector<int>();
             piece.y = qMax(0, (pageHeight - notesHeight(ids) - row.fullHeight) / 2);
             page.pieces.push_back(piece);
-            addNotes(page, ids, piece.y + row.fullHeight);
-            m_pages.push_back(std::move(page));
+            addPage(std::move(page), ids, piece.y + row.fullHeight);
         } else {
             const qreal scale = row.detachedScale;
             const qreal natural = b->contentWidth() * scale;
@@ -2512,9 +2561,7 @@ void MarkdownSource::addDetachedPages(int until)
                     Piece piece{r, part.y, part.to, part.header > 0, row.slices.empty() ? -1 : k};
                     piece.x = x;
                     page.pieces.push_back(piece);
-                    if (k == 0)
-                        addNotes(page, part.notes, part.header + part.to - part.y);
-                    m_pages.push_back(std::move(page));
+                    addPage(std::move(page), k == 0 ? part.notes : std::vector<int>(), part.header + part.to - part.y);
                 }
             }
         }
@@ -2716,8 +2763,8 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
     const theme::PaperColors paper;
     const Page &page = m_pages[size_t(index)];
     const qreal width = qFloor(m_columnWidth * m_scale);
-    if (!page.pieces.empty()) {
-        // A page of its own.
+    if (!page.pieces.empty() || !page.notes.empty()) {
+        // A page of its own (or of the rest of its footnotes).
         painter.save();
         painter.scale(1 / m_scale, 1 / m_scale);
         for (const Piece &piece : page.pieces) {
@@ -2784,18 +2831,15 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
             qreal y = page.notesTop;
             painter.fillRect(QRectF(0, y + rule * 0.4, width / 3, qMax<qreal>(1, 0.5 * m_scale)), footnoteRuleColor);
             y += rule;
-            const qreal bottom = page.sideways ? qMax(1, qFloor(m_sidewaysSize.height() * m_scale)) : m_columnHeight;
-            for (const int n : page.notes) {
-                const Note &note = m_notes[size_t(n)];
-                const std::shared_ptr<const RenderedBlock> noteHeld = noteBlock(n);
+            for (const md::Segment &s : page.notes) {
+                const std::shared_ptr<const RenderedBlock> noteHeld = noteBlock(s.row);
                 if (!noteHeld)
                     continue;
                 painter.save();
-                painter.setClipRect(QRectF(-2, y, width + 4, qMax<qreal>(0, qMin<qreal>(note.height, bottom - y))),
-                                    Qt::IntersectClip);
-                noteHeld->paint(painter, QPointF(0, y), width);
+                painter.setClipRect(QRectF(-2, y, width + 4, s.yTo - s.yFrom), Qt::IntersectClip);
+                noteHeld->paint(painter, QPointF(0, y - s.yFrom), width);
                 painter.restore();
-                y += note.height;
+                y += s.yTo - s.yFrom;
             }
         }
         painter.restore();
@@ -2924,16 +2968,17 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
         result.append(placed);
     }
     qreal noteY = page.notesTop + (page.notes.empty() ? 0 : noteRule());
-    for (const int n : page.notes) {
-        const Note &note = m_notes[size_t(n)];
+    for (const md::Segment &s : page.notes) {
+        const Note &note = m_notes[size_t(s.row)];
         Placed placed;
         placed.footnote = true;
         placed.firstLine = placed.lastLine = note.row >= 0 ? m_rows[size_t(note.row)].firstLine : -1;
+        placed.whole = s.yFrom == 0 && s.yTo >= note.height;
         placed.top = noteY / m_scale;
-        placed.height = note.height / m_scale;
+        placed.height = (s.yTo - s.yFrom) / m_scale;
         placed.width = m_columnWidth;
         result.append(placed);
-        noteY += note.height;
+        noteY += s.yTo - s.yFrom;
     }
     for (int c = 0; c < int(page.columns.size()); ++c) {
         const md::Column &column = page.columns[size_t(c)];

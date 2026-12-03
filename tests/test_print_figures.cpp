@@ -275,6 +275,7 @@ private Q_SLOTS:
     void picturesHeldAreBounded();
     void blocksKeptAreBounded();
     void figureKeepsLinkNotesWherePlaced();
+    void longNoteOnSidewaysTableCarriesOver();
 
 private:
     QTemporaryDir m_dir;
@@ -1613,6 +1614,52 @@ void TestPrintFigures::figureKeepsLinkNotesWherePlaced()
         QCOMPARE(notePages(numbered), QList<int>{numbered.items()[0].page});
     }
     QVERIFY(moved);
+}
+
+// A table on a sideways page of its own whose footnote is longer than the
+// room under it: the rest of the note on the pages after it (it ran off the
+// page, cut off).
+void TestPrintFigures::longNoteOnSidewaysTableCarriesOver()
+{
+    const QString text = table(9, 10, QStringLiteral("a long value"), QStringLiteral("Run[^t]"))
+                         + QStringLiteral("\nAfter.\n\n[^t]: ") + paragraph(7, 1500) + u'\n';
+    MarkdownSource::Options o = options();
+    o.footnotesAtPageBottom = true;
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    ItemChoices c = choice(source, 0);
+    c.fit = TableFit::Sideways;
+    relayout(source, o, {c});
+    const int first = source.items()[0].page;
+    QVERIFY(source.isSideways(first));
+    QList<std::pair<int, MarkdownSource::Placed>> parts;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (p.footnote)
+                parts.append({page, p});
+        }
+    }
+    QVERIFY2(parts.size() >= 2, qPrintable(QString::number(parts.size())));
+    QCOMPARE(parts.first().first, first);
+    QVERIFY(!parts.first().second.whole);
+    qreal shown = 0;
+    for (const auto &[page, p] : parts) {
+        const qreal foot = source.isSideways(page) ? source.sidewaysSize().height() : content.height();
+        QVERIFY2(p.top + p.height <= foot + 0.5, qPrintable(QStringLiteral("page %1: %2 + %3 > %4").arg(page).arg(p.top).arg(p.height).arg(foot)));
+        shown += p.height;
+    }
+    // All of it, in order on the pages after the table's.
+    QVERIFY(shown > source.sidewaysSize().height());
+    for (qsizetype i = 1; i < parts.size(); ++i)
+        QCOMPARE(parts[i].first, parts[i - 1].first + 1);
+    // Printed there: ink near the foot of the last.
+    const int last = parts.last().first;
+    saveScreenshot(source, first, QStringLiteral("long-note-sideways"));
+    saveScreenshot(source, last, QStringLiteral("long-note-sideways"));
+    const QImage page = renderPage(letter(), DocumentInfo(), source, last, source.isSideways(last) ? 792 : 612);
+    QVERIFY(hasInk(page, page.rect()));
+    // "After." follows them.
+    QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
 }
 
 QTEST_MAIN(TestPrintFigures)
