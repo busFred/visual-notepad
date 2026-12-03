@@ -1019,6 +1019,7 @@ dependencies = [
  "comrak",
  "cxx",
  "flate2",
+ "imagesize",
  "mermaid-rs-renderer",
  "resvg",
 ]

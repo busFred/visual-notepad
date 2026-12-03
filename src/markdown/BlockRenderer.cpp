@@ -998,6 +998,8 @@ bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *
             const core::DiagramDrawing drawing = core::mermaid_drawing(
                 rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()));
             diagram.drawing = DiagramDrawing::make(drawing);
+            if (!diagram.drawing)
+                diagram.error = QObject::tr("diagram too large");
         } catch (const std::exception &e) { // rust::Error
             diagram.error = QString::fromUtf8(e.what());
         }

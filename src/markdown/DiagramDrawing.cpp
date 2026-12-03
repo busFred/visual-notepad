@@ -3,6 +3,7 @@
 #include "vn_core_bridge/lib.h"
 
 #include <QBuffer>
+#include <QHash>
 #include <QImageReader>
 #include <QLinearGradient>
 #include <QPaintEngine>
@@ -15,8 +16,12 @@ namespace vn {
 namespace {
 
 // Pictures carried in a diagram are small icons (the C4 person is 48 x 48);
-// one that says it is bigger is not decoded.
+// one that says it is bigger is not decoded. A diagram's text can add
+// pictures too: no more different ones, nor pixels of them together, than
+// core allows (mermaid.rs: MAX_PICTURES, MAX_PICTURE_PIXELS).
 constexpr int maxPictureSide = 4096;
+constexpr int maxPictures = 64;
+constexpr qint64 maxPicturePixels = 64 * 1024 * 1024;
 
 QTransform toQt(const std::array<float, 6> &m)
 {
@@ -73,7 +78,10 @@ QBrush gradientBrush(const core::DiagramGradient &g)
     return brush;
 }
 
-QImage decodePicture(const rust::Vec<uint8_t> &data)
+// The picture in `data`, decoded; null if it cannot be or is too big. Its
+// pixels are added to *pixels first, and it is not decoded if that makes
+// them more than maxPicturePixels (*tooMany is set).
+QImage decodePicture(const rust::Vec<uint8_t> &data, qint64 *pixels, bool *tooMany)
 {
     QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(data.data()), qsizetype(data.size()));
     QBuffer buffer(&bytes);
@@ -81,6 +89,11 @@ QImage decodePicture(const rust::Vec<uint8_t> &data)
     const QSize size = reader.size();
     if (!size.isValid() || size.width() > maxPictureSide || size.height() > maxPictureSide)
         return {};
+    *pixels += qint64(size.width()) * size.height();
+    if (*pixels > maxPicturePixels) {
+        *tooMany = true;
+        return {};
+    }
     QImage image = reader.read();
     image.detach(); // Owns its pixels, not the bytes'.
     return image;
@@ -93,9 +106,28 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
     auto result = std::make_shared<DiagramDrawing>();
     DiagramDrawing &out = *result;
     out.m_size = QSizeF(d.width, d.height);
+    // Each different picture decoded once (and counted once), whatever
+    // number of entries or shapes have it.
     std::vector<QImage> pictures;
-    for (const core::DiagramPicture &picture : d.pictures)
-        pictures.push_back(decodePicture(picture.data));
+    pictures.reserve(d.pictures.size());
+    QHash<QByteArray, size_t> decoded;
+    qint64 pixels = 0;
+    bool tooMany = false;
+    for (const core::DiagramPicture &picture : d.pictures) {
+        const QByteArray key = QByteArray::fromRawData(reinterpret_cast<const char *>(picture.data.data()),
+                                                       qsizetype(picture.data.size()));
+        if (const auto it = decoded.constFind(key); it != decoded.cend()) {
+            pictures.push_back(pictures[*it]);
+            continue;
+        }
+        if (decoded.size() >= maxPictures)
+            return nullptr;
+        decoded.insert(key, pictures.size());
+        pictures.push_back(decodePicture(picture.data, &pixels, &tooMany));
+        if (tooMany)
+            return nullptr;
+        out.m_bytes += pictures.back().sizeInBytes();
+    }
     out.m_shapes.reserve(d.shapes.size());
     size_t verb = 0;
     size_t point = 0;
@@ -198,7 +230,6 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
             shape.pictureSize = QSizeF(d.pictures[size_t(s.picture)].width, d.pictures[size_t(s.picture)].height);
             shape.transformed = true;
             shape.transform = transform;
-            out.m_bytes += shape.picture.sizeInBytes();
             break;
         }
         out.m_bytes += qsizetype(sizeof(Shape)) + shape.path.elementCount() * qsizetype(sizeof(QPainterPath::Element));

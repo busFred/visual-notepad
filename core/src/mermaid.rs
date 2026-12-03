@@ -60,6 +60,13 @@ const MAX_LAYOUT_MS: f64 = 1500.0;
 /// Most non-blank source lines of a diagram kind without a cost model below
 /// (journey and C4 take about 1 s at 2500 lines).
 const MAX_OTHER_LINES: usize = 3000;
+/// Pictures carried in a diagram's SVG: most different ones, most pixels
+/// they may have together once decoded (64 Mpx: 256 MiB), and most times
+/// they may be drawn. A diagram's text can add pictures and references to
+/// them (`<use>`), each decoded on its own were it a copy.
+const MAX_PICTURES: usize = 64;
+const MAX_PICTURE_PIXELS: u64 = 64 * 1024 * 1024;
+const MAX_PICTURE_DRAWS: usize = 4096;
 
 /// Rough worst-case layout time in milliseconds from what the parser found,
 /// or `None` for a kind that scales linearly (measured up to 100 KB of
@@ -187,6 +194,11 @@ struct Flattener {
     drawing: ffi::DiagramDrawing,
     /// Gradients already added, by the paint server and opacity.
     gradients: HashMap<(usize, u32), i32>,
+    /// Pictures already added, by a hash of their data; their pixels
+    /// together, and how many times pictures are drawn.
+    pictures: HashMap<u64, Vec<i32>>,
+    picture_pixels: u64,
+    picture_draws: usize,
     /// Of the innermost group that has one.
     blend: u8,
 }
@@ -204,6 +216,9 @@ impl Flattener {
                 pictures: Vec::new(),
             },
             gradients: HashMap::new(),
+            pictures: HashMap::new(),
+            picture_pixels: 0,
+            picture_draws: 0,
             blend: 0,
         }
     }
@@ -301,15 +316,49 @@ impl Flattener {
             | usvg::ImageKind::GIF(data)
             | usvg::ImageKind::WEBP(data) => data,
         };
+        self.picture_draws += 1;
+        if self.picture_draws > MAX_PICTURE_DRAWS {
+            return Err(String::from("diagram too large"));
+        }
+        let size = image.size();
+        let Some(index) = self.picture(data, size.width(), size.height())? else {
+            return Ok(()); // (Not a picture usvg could size: it would skip it too.)
+        };
+        // Drawn over the picture's box (usvg sizes the same data the same:
+        // its pixels), this use's size from it.
+        let picture = &self.drawing.pictures[index as usize];
+        let transform = transform.pre_scale(size.width() / picture.width, size.height() / picture.height);
         let mut shape = self.shape(2, None, transform, opacity)?;
-        shape.picture = self.drawing.pictures.len() as i32;
-        self.drawing.pictures.push(ffi::DiagramPicture {
-            data: data.as_ref().clone(),
-            width: image.size().width(),
-            height: image.size().height(),
-        });
+        shape.picture = index;
         self.drawing.shapes.push(shape);
         Ok(())
+    }
+
+    /// The index of a picture with `data` (each use of the same one shares
+    /// it, as usvg reads a copy for each), added at `width` x `height` if it
+    /// is new; an error past the limits on pictures.
+    fn picture(&mut self, data: &[u8], width: f32, height: f32) -> Result<Option<i32>, String> {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(found) = self.pictures.get(&key).and_then(|same| {
+            same.iter().copied().find(|&i| self.drawing.pictures[i as usize].data.as_slice() == data)
+        }) {
+            return Ok(Some(found));
+        }
+        let Ok(pixels) = imagesize::blob_size(data) else { return Ok(None) };
+        if !(width > 0.0 && height > 0.0) {
+            return Ok(None);
+        }
+        self.picture_pixels += pixels.width as u64 * pixels.height as u64;
+        if self.drawing.pictures.len() >= MAX_PICTURES || self.picture_pixels > MAX_PICTURE_PIXELS {
+            return Err(String::from("diagram too large"));
+        }
+        let index = self.drawing.pictures.len() as i32;
+        self.drawing.pictures.push(ffi::DiagramPicture { data: data.to_vec(), width, height });
+        self.pictures.entry(key).or_default().push(index);
+        Ok(Some(index))
     }
 
     /// The color, or the gradient, to paint with; none for a pattern.
@@ -671,6 +720,71 @@ mod tests {
         assert_eq!(shape.picture, 0);
         let ts = transform(shape.transform);
         assert!(ts.tx > 0.0 && ts.ty > 0.0 && ts.tx + 48.0 <= d.width && ts.ty + 48.0 <= d.height);
+    }
+
+    /// The start of a PNG that says it is `width` x `height` (all a size
+    /// check reads; it is never decoded here).
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R'];
+        png.extend_from_slice(&width.to_be_bytes());
+        png.extend_from_slice(&height.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        png.extend_from_slice(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82]);
+        png
+    }
+
+    fn base64(data: &[u8]) -> String {
+        const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let n = (u32::from(chunk[0]) << 16)
+                | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*chunk.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                out.push(if i <= chunk.len() { DIGITS[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+            }
+        }
+        out
+    }
+
+    /// A diagram whose text adds pictures to its SVG: `pictures` (width,
+    /// height) as data: PNGs, then `uses` references to each. (A sequence
+    /// diagram's box colour, quoted, reaches the SVG as written.)
+    fn with_pictures(pictures: &[(u32, u32)], uses: usize) -> String {
+        let mut markup = String::new();
+        for (i, &(w, h)) in pictures.iter().enumerate() {
+            markup.push_str(&format!(
+                "<image id=\"p{i}\" width=\"10\" height=\"10\" href=\"data:image/png;base64,{}\"/>",
+                base64(&png_header(w, h))
+            ));
+            for u in 0..uses {
+                markup.push_str(&format!("<use href=\"#p{i}\" x=\"{}\"/>", u % 50));
+            }
+        }
+        format!("sequenceDiagram\nbox '#fff\"/>{markup}<rect fill=\"#fff' G\nparticipant A\nend\nA->>A: x\n")
+    }
+
+    /// Pictures a diagram's text adds are shared, not copied for each use,
+    /// and a diagram that would decode too many pixels, or draw pictures too
+    /// many times, fails as too large.
+    #[test]
+    fn pictures_are_shared_and_limited() {
+        let d = drawing(&with_pictures(&[(4096, 4096)], 1000), "default").expect("render");
+        assert_eq!(d.pictures.len(), 1, "one picture for all its uses");
+        let drawn: Vec<_> = d.shapes.iter().filter(|s| s.kind == 2).collect();
+        assert_eq!(drawn.len(), 1001);
+        assert!(drawn.iter().all(|s| s.picture == 0));
+        // Each drawn 10 x 10 (the picture's box is its own size, in pixels).
+        assert_eq!((d.pictures[0].width, d.pictures[0].height), (4096.0, 4096.0));
+        assert!(drawn.iter().all(|s| (transform(s.transform).sx * 4096.0 - 10.0).abs() < 1e-3));
+        // 5 x 16 million pixels: too many.
+        let big: Vec<(u32, u32)> = (0..5).map(|i| (4096, 4096 - i)).collect();
+        assert_eq!(drawing(&with_pictures(&big, 0), "default").err().as_deref(), Some("diagram too large"));
+        // Drawn too often.
+        assert_eq!(
+            drawing(&with_pictures(&[(8, 8)], MAX_PICTURE_DRAWS), "default").err().as_deref(),
+            Some("diagram too large")
+        );
     }
 
     #[test]

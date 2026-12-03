@@ -24,7 +24,8 @@ struct DiagramDrawing;
 class DiagramDrawing
 {
 public:
-    // Made on any thread (a worker's); only read afterwards, from any.
+    // Made on any thread (a worker's); only read afterwards, from any. Null
+    // when its pictures are too many or too big (it is too large to draw).
     static std::shared_ptr<const DiagramDrawing> make(const core::DiagramDrawing &drawing);
 
     // In the diagram's own units: pixels at 100 %.

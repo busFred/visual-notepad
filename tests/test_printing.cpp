@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "editor/TextView.h"
+#include "markdown/DiagramDrawing.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
@@ -15,6 +16,7 @@
 
 #include <QAbstractButton>
 #include <QAction>
+#include <QBuffer>
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
@@ -23,6 +25,7 @@
 #include <QFile>
 #include <QFontMetricsF>
 #include <QImage>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPageRanges>
@@ -41,6 +44,8 @@
 #include <QMessageBox>
 #include <QScopeGuard>
 #include <QTcpServer>
+
+#include "vn_core_bridge/lib.h"
 #include <QTcpSocket>
 #include <QBuffer>
 #include <QJsonDocument>
@@ -462,6 +467,7 @@ private Q_SLOTS:
     void webPicturesWaitAsks();
     void selectionKeepsDefinitions();
     void diagramsPrintAsShapes();
+    void diagramPicturesDecodedOnce();
     void diagramPreviewKeepsThinLines();
     void darkDiagramsPrintLight();
 
@@ -2410,6 +2416,82 @@ void TestPrinting::selectionKeepsDefinitions()
     const QString linkCut = MarkdownSource::selectionText(partly, 0, inLink, &added);
     QCOMPARE(linkCut.count(QStringLiteral("[^a]:")), 1);
     QCOMPARE(linkCut.count(QStringLiteral("[ref]:")), 1);
+}
+
+// A diagram's pictures are decoded once each, however often they are
+// drawn, and a diagram with too many pixels of pictures is not made (it is
+// "too large", as core says).
+void TestPrinting::diagramPicturesDecodedOnce()
+{
+    QImage icon(64, 64, QImage::Format_ARGB32);
+    icon.fill(Qt::red);
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QVERIFY(icon.save(&buffer, "PNG"));
+    const auto bytes = [](const QByteArray &data) {
+        rust::Vec<uint8_t> v;
+        for (const char c : data)
+            v.push_back(uint8_t(c));
+        return v;
+    };
+    const auto shape = [](int picture) {
+        core::DiagramShape s{};
+        s.kind = 2;
+        s.transform = {1, 0, 0, 1, 0, 0};
+        s.opacity = 1;
+        s.picture = picture;
+        return s;
+    };
+    // 1000 copies of one picture (as a producer that does not share them
+    // would hand over), each drawn once.
+    core::DiagramDrawing copies{};
+    copies.width = copies.height = 100;
+    for (int i = 0; i < 1000; ++i) {
+        copies.pictures.push_back(core::DiagramPicture{bytes(png), 64, 64});
+        copies.shapes.push_back(shape(i));
+    }
+    const std::shared_ptr<const DiagramDrawing> drawing = DiagramDrawing::make(copies);
+    QVERIFY(drawing);
+    QVERIFY2(drawing->bytes() < 2 * 64 * 64 * 4 + 1000 * 1024, qPrintable(QString::number(drawing->bytes())));
+    QImage drawn = drawing->toImage(1);
+    QCOMPARE(drawn.pixelColor(10, 10), QColor(Qt::red));
+    // Five pictures of 4096 x 4096 (headers only: they are not decoded).
+    const auto bigEndian = [](QByteArray &out, quint32 v) {
+        for (const int shift : {24, 16, 8, 0})
+            out.append(char(v >> shift));
+    };
+    const auto crc32 = [](const QByteArray &data) {
+        quint32 crc = 0xffffffffu;
+        for (const char c : data) {
+            crc ^= quint8(c);
+            for (int k = 0; k < 8; ++k)
+                crc = crc & 1 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+        }
+        return ~crc;
+    };
+    core::DiagramDrawing big{};
+    big.width = big.height = 100;
+    for (int i = 0; i < 5; ++i) {
+        QByteArray chunk("IHDR");
+        bigEndian(chunk, 4096);
+        bigEndian(chunk, quint32(4096 - i));
+        chunk += QByteArray("\x08\x06\0\0\0", 5);
+        QByteArray header("\x89PNG\r\n\x1a\n\0\0\0\x0d", 12);
+        header += chunk;
+        bigEndian(header, crc32(chunk));
+        // (An empty IDAT and IEND: Qt reads the size up to the first IDAT.)
+        for (const char *name : {"IDAT", "IEND"}) {
+            bigEndian(header, 0);
+            header += name;
+            bigEndian(header, crc32(name));
+        }
+        QBuffer probe(&header);
+        QCOMPARE(QImageReader(&probe).size(), QSize(4096, 4096 - i));
+        big.pictures.push_back(core::DiagramPicture{bytes(header), 10, 10});
+        big.shapes.push_back(shape(i));
+    }
+    QVERIFY(!DiagramDrawing::make(big));
 }
 
 void TestPrinting::diagramsPrintAsShapes()
