@@ -526,6 +526,7 @@ private Q_SLOTS:
     void settingsFilesStayTheDocuments();
     void settingsFilesAreReadSafely();
     void newerSettingsFilesAreKept();
+    void settingsTooLargeAreNotSaved();
     void settingsVersionsRunOut();
     void pdfNotWrittenThroughLink();
     void pdfNotWrittenThroughLinkMadeWhileWaiting();
@@ -3952,11 +3953,16 @@ void TestPrinting::settingsFilesAreReadSafely()
     QCOMPARE(error, notSettings);
     QVERIFY2(timer.elapsed() < 100, qPrintable(QString::number(timer.elapsed())));
     QVERIFY(QFile::remove(huge));
-    // Too many items: not print settings.
+    // Too many items: not print settings (written by hand: the app never
+    // writes such a file, settingsTooLargeAreNotSaved).
     PrintSettings many;
     for (qsizetype i = 0; i <= PrintSettings::mostItems; ++i)
         many.items.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("table:%1").arg(i)}});
-    QVERIFY(writeSettingsFile(settingsFilePath(document, 1), many));
+    {
+        QFile file(settingsFilePath(document, 1));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QJsonDocument(many.toJson()).toJson());
+    }
     QVERIFY(!readSettingsFile(settingsFilePath(document, 1), &error));
     QCOMPARE(error, notSettings);
     many.items.removeLast();
@@ -4045,6 +4051,53 @@ void TestPrinting::newerSettingsFilesAreKept()
     QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
     delete dialog;
+}
+
+// Settings the reader would refuse (a file over mostSettingsFileBytes, or
+// over mostItems figures and tables) are not saved: the writer says why,
+// and leaves what was there as it was.
+void TestPrinting::settingsTooLargeAreNotSaved()
+{
+    QTemporaryDir dir;
+    const QString document = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    // 500 captions each as long as the reader takes: some 4.5 MB in all.
+    const auto captioned = [](int count) {
+        PrintSettings s;
+        for (int i = 0; i < count; ++i) {
+            ItemChoices item;
+            item.id = QStringLiteral("figure:%1.png").arg(i);
+            item.caption = QString(9000, u'c');
+            s.items.append(item.toJson());
+        }
+        return s;
+    };
+    const PrintSettings big = captioned(500);
+    QVERIFY(QJsonDocument(big.toJson()).toJson(QJsonDocument::Indented).size() > mostSettingsFileBytes);
+    const QString v0 = settingsFilePath(document, 0);
+    QVERIFY(writeSettingsFile(v0, PrintSettings()));
+    const QByteArray before = fileBytes(v0);
+    QString error;
+    QVERIFY(!writeSettingsFile(v0, big, &error));
+    QVERIFY2(error.contains(QStringLiteral("too large")), qPrintable(error));
+    QCOMPARE(fileBytes(v0), before);
+    // Nor as a new file: none is left behind.
+    const QString v1 = settingsFilePath(document, 1);
+    error.clear();
+    QVERIFY(!writeNewSettingsFile(v1, big, &error));
+    QVERIFY2(error.contains(QStringLiteral("too large")), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(v1));
+    // Too many figures and tables.
+    PrintSettings many;
+    for (qsizetype i = 0; i <= PrintSettings::mostItems; ++i)
+        many.items.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("table:%1").arg(i)}});
+    QVERIFY(!writeSettingsFile(v0, many, &error));
+    QCOMPARE(fileBytes(v0), before);
+    // What the reader takes is saved, and reads back.
+    const PrintSettings fits = captioned(400);
+    QVERIFY2(writeSettingsFile(v0, fits, &error), qPrintable(error));
+    const std::optional<PrintSettings> read = readSettingsFile(v0, &error);
+    QVERIFY2(read, qPrintable(error));
+    QCOMPARE(read->items, fits.items);
 }
 
 // Versions past six digits are found (and the next one after them); at the

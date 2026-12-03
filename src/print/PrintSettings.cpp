@@ -1,4 +1,5 @@
 #include "print/PrintSettings.h"
+#include "print/ReplacingFile.h"
 
 #include "Settings.h"
 #include "markdown/BlockRenderer.h"
@@ -9,7 +10,6 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRegularExpression>
-#include <QSaveFile>
 
 #include <algorithm>
 #include <climits>
@@ -508,31 +508,45 @@ int nextSettingsVersion(const QString &documentPath)
     return files.constFirst().version < INT_MAX ? files.constFirst().version + 1 : -1;
 }
 
+namespace {
+
+// The file's bytes, if readSettingsFile would take them: never a file it
+// refuses as a whole (too large, or too many items), else why in *error.
+std::optional<QByteArray> settingsBytes(const PrintSettings &settings, QString *error)
+{
+    QByteArray bytes;
+    if (settings.items.size() <= PrintSettings::mostItems)
+        bytes = QJsonDocument(settings.toJson()).toJson(QJsonDocument::Indented);
+    if (bytes.isEmpty() || bytes.size() > mostSettingsFileBytes) {
+        if (error)
+            *error = QObject::tr("These settings are too large to save (over %1 MB, or over %2 figures and tables): "
+                                 "shorten or remove some captions.")
+                         .arg(mostSettingsFileBytes / (1024 * 1024))
+                         .arg(PrintSettings::mostItems);
+        return std::nullopt;
+    }
+    return bytes;
+}
+
+} // namespace
+
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
 {
+    const std::optional<QByteArray> bytes = settingsBytes(settings, error);
+    if (!bytes)
+        return false;
     // Never through a link: the file it leads to may be another's.
-    if (QFileInfo(path).isSymLink()) {
-        if (error)
-            *error = QObject::tr("It is a link to another file.");
+    ReplacingFile file(path);
+    if (!file.open(error))
         return false;
-    }
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) {
-        if (error)
-            *error = file.errorString();
-        return false;
-    }
-    file.write(QJsonDocument(settings.toJson()).toJson(QJsonDocument::Indented));
-    if (!file.commit()) {
-        if (error)
-            *error = file.errorString();
-        return false;
-    }
-    return true;
+    file.device()->write(*bytes);
+    return file.commit(error);
 }
 
 bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
 {
+    if (!settingsBytes(settings, error))
+        return false; // (No name taken for nothing.)
     // The name taken first (only if no file has it), then written whole over
     // that empty file; taken back if that fails.
     QFile reserved(path);
