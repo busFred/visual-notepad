@@ -633,6 +633,136 @@ QList<std::pair<int, QString>> MarkdownSource::mentions() const
     return result;
 }
 
+// The part of an item's id from its block's source.
+static QString sourceHash(const QString &source)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+}
+
+QString MarkdownSource::idWithSource(const QString &id, const QString &source)
+{
+    return id.section(u'-', 0, 1) + u'-' + sourceHash(source);
+}
+
+QImage MarkdownSource::itemPicture(int index) const
+{
+    if (index < 0 || index >= m_items.size() || size_t(index) >= m_itemRows.size())
+        return {};
+    const Row &row = m_rows[size_t(m_itemRows[size_t(index)])];
+    if (!row.rendered || m_items.at(index).kind == Item::Kind::Table)
+        return {};
+    const QList<QImage> pictures = row.rendered->picturePreviews();
+    return pictures.isEmpty() ? QImage() : pictures.constFirst();
+}
+
+namespace {
+
+// Where the bracketed text from `open` (a '[') ends: at its matching ']',
+// brackets inside escaped or balanced (as CommonMark reads a link's text);
+// -1 if it does not end.
+int closingBracket(const QString &text, int open)
+{
+    int depth = 0;
+    for (int i = open; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (c == u'\\') {
+            ++i;
+        } else if (c == u'`') {
+            // A code span: brackets in it do not count.
+            int run = 1;
+            while (i + run < text.size() && text.at(i + run) == u'`')
+                ++run;
+            const QString fence(run, u'`');
+            const int end = int(text.indexOf(fence, i + run));
+            if (end >= 0)
+                i = end + run - 1;
+            else
+                i += run - 1;
+        } else if (c == u'[') {
+            ++depth;
+        } else if (c == u']') {
+            if (--depth == 0)
+                return i;
+        }
+    }
+    return -1;
+}
+
+// Text that reads as itself in a picture's description: what Markdown
+// would take as markup escaped with a backslash (an "&" only where it
+// would start a character reference).
+QString escapedDescription(const QString &text)
+{
+    static const QString special = QStringLiteral("\\[]*_`~$<");
+    static const QRegularExpression reference(QStringLiteral("&#?[A-Za-z0-9]+;"));
+    QString out;
+    out.reserve(text.size() + 8);
+    for (int i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        if (special.contains(c)
+            || (c == u'&' && reference.match(text, i, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption).hasMatch()))
+            out += u'\\';
+        out += c;
+    }
+    return out;
+}
+
+} // namespace
+
+std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const QString &block, const QString &description)
+{
+    // A Markdown picture: ![description](address), ![description][label],
+    // ![label][] or ![label] (the last two name a definition by their text,
+    // which then goes after it as the label).
+    for (int at = int(block.indexOf(QStringLiteral("!["))); at >= 0; at = int(block.indexOf(QStringLiteral("!["), at + 2))) {
+        int slashes = 0;
+        while (at - slashes - 1 >= 0 && block.at(at - slashes - 1) == u'\\')
+            ++slashes;
+        if (slashes % 2)
+            continue; // (An escaped "!".)
+        const int open = at + 1;
+        const int close = closingBracket(block, open);
+        if (close < 0)
+            return std::nullopt;
+        Replacement r;
+        r.from = open + 1;
+        r.to = close;
+        r.text = escapedDescription(description);
+        const QStringView after = QStringView(block).mid(close + 1);
+        const QString label = block.mid(open + 1, close - open - 1);
+        if (after.startsWith(u'(')) {
+            // Inline.
+        } else if (after.startsWith(QStringLiteral("[]"))) {
+            r.to = close + 3; // ![label][] -> ![description][label]
+            r.text += QStringLiteral("][") + label + u']';
+        } else if (after.startsWith(u'[')) {
+            // ![description][label]
+        } else {
+            r.text += QStringLiteral("][") + label; // ![label] -> ![description][label]
+        }
+        return r;
+    }
+    // An HTML picture: <img ... alt="description" ...>.
+    static const QRegularExpression img(QStringLiteral("<img\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch tag = img.match(block);
+    if (!tag.hasMatch())
+        return std::nullopt;
+    QString value = description.toHtmlEscaped();
+    static const QRegularExpression alt(QStringLiteral("\\salt\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"),
+                                        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch a = alt.match(tag.captured(0));
+    Replacement r;
+    if (a.hasMatch()) {
+        r.from = int(tag.capturedStart(0) + a.capturedStart(1));
+        r.to = int(tag.capturedStart(0) + a.capturedEnd(1));
+        r.text = u'"' + value + u'"';
+    } else {
+        r.from = r.to = int(tag.capturedStart(0)) + 4; // After "<img".
+        r.text = QStringLiteral(" alt=\"") + value + u'"';
+    }
+    return r;
+}
+
 // An item's id without its place: its kind and source ("table-1a2b3c4d").
 static QString itemKey(const QString &id)
 {
@@ -968,6 +1098,14 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
         break;
     }
     row.align = align;
+    item.around = wrap ? (left ? TextAround::WrapLeft : TextAround::WrapRight) : TextAround::None;
+    item.automaticAround = m_options.columns == 1 && c.where == FigurePlace::InText && m_options.wrapNarrow && !row.pending
+                                   && fw < column * narrowShare
+                               ? TextAround::WrapRight
+                               : TextAround::None;
+    item.align = align;
+    item.automaticAlign = item.kind == Item::Kind::Diagram ? ItemAlign::Centre : ItemAlign::Left;
+    item.widthPercent = qBound(1, qRound(100 * fw / column), 100);
     row.figureLeft = figLeft;
     row.figureWidth = fw;
     row.x = figLeft - box.left();
@@ -1145,6 +1283,12 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
         leftRoom = qMax<qreal>(0, m_options.margins.left() - qMax(limit, m_options.printerMargins.left())) * m_scale;
         rightRoom = qMax<qreal>(0, m_options.margins.right() - qMax(limit, m_options.printerMargins.right())) * m_scale;
     }
+    // Automatic, it is centred on the page once it grows into the margins
+    // (or is drawn smaller to fit them).
+    const bool grows = natural > column + 0.5
+                       && (c.fit == TableFit::Shrink
+                           || (c.fit == TableFit::Automatic && natural * least <= column + leftRoom + rightRoom + 0.5));
+    item.automaticAlign = grows ? ItemAlign::Centre : ItemAlign::Left;
     ItemAlign align = c.align;
     if (align == ItemAlign::Left)
         leftRoom = 0; // (It grows to the right only.)
@@ -1203,6 +1347,7 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
     }
     const bool centred = align == ItemAlign::Centre
                          || (align == ItemAlign::Automatic && (mode == Mode::Margins || mode == Mode::Shrunk));
+    item.align = centred ? ItemAlign::Centre : ItemAlign::Left;
     const qreal drawn = natural * scale;
     if (mode == Mode::Sideways || mode == Mode::Split) {
         row.detached = true;
@@ -1395,8 +1540,7 @@ void MarkdownSource::parse()
             if (fold == folding::FoldKind::Figure || table) {
                 Item item;
                 const QString source = sourceOf(row);
-                const QString hash = QString::fromLatin1(
-                    QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+                const QString hash = sourceHash(source);
                 item.firstLine = first;
                 item.lastLine = last;
                 const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));

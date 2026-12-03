@@ -24,6 +24,7 @@
 #include "print/PrintSettings.h"
 
 #include <QHash>
+#include <QImage>
 #include <QList>
 #include <QMarginsF>
 #include <QRectF>
@@ -204,10 +205,40 @@ public:
         // How it is laid out, for a list: "wrap · 25%", "centred · full",
         // "8.7 pt · margins", "own sideways page", ...
         QString summary;
+        // How it is laid out (once rendered), for showing an item's choices:
+        // the side the text is on (None: not wrapped; WrapRight: the figure
+        // on the right) and where it sits (Left, Centre or Right; a table
+        // Left or Centre), and what Automatic would give for each with its
+        // other choices as they are; a figure's width, in per cent of the
+        // column.
+        TextAround around = TextAround::None;
+        TextAround automaticAround = TextAround::None;
+        ItemAlign align = ItemAlign::Left;
+        ItemAlign automaticAlign = ItemAlign::Left;
+        int widthPercent = 0;
         int firstLine = 0; // Source lines (0-based)
         int lastLine = 0;
     };
     const QList<Item> &items() const { return m_items; }
+    // The picture an item shows (a picture's, a diagram's), at the size it
+    // is drawn; null for a table, or before it is rendered.
+    QImage itemPicture(int item) const;
+    // An item's id for the same kind and place with `source` as its block's
+    // source (Item::id).
+    static QString idWithSource(const QString &id, const QString &source);
+    // A picture's description (alt text) in the Markdown source of its
+    // block: where it is (characters from..to in `block`) and what it
+    // becomes for `description`, so that the picture is described as that
+    // (escaped as Markdown, or as HTML for an <img> tag; a reference to a
+    // link definition by its description keeps its reference). The rest of
+    // the block is kept as it is. Nullopt if the block has no picture.
+    struct Replacement
+    {
+        int from = 0;
+        int to = 0;
+        QString text;
+    };
+    static std::optional<Replacement> describePicture(const QString &block, const QString &description);
     // The choices applying to an item (its own, else the defaults).
     ItemChoices choicesFor(int item) const;
     // A page of its own turned sideways (a wide table or equation): its
