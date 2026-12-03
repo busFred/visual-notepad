@@ -148,13 +148,57 @@ QString describe(const Screen &screen, FakeSource &source)
                 text += QStringLiteral("[%1-%2]").arg(s.yFrom).arg(s.yTo);
             if (s.repeatHeader)
                 text.prepend('h');
+            if (s.scaledTo > 0) // Drawn smaller, to this height.
+                text += QStringLiteral("~%1").arg(s.scaledTo);
             parts.push_back(text);
         }
+        // The foot: pictures placed at the bottom (b), footnotes (n).
+        for (const Segment &s : column.bottom)
+            parts.push_back(QStringLiteral("b%1").arg(s.row));
+        for (const Segment &s : column.footnotes)
+            parts.push_back(QStringLiteral("n%1[%2-%3]").arg(s.row).arg(s.yFrom).arg(s.yTo));
         if (!parts.isEmpty())
             columns.push_back(parts.join(' '));
     }
     return columns.join(QStringLiteral(" | "));
 }
+
+// As printing reads its rows: pictures move without chips and alone, some
+// are placed at the top or bottom, some may be drawn smaller to stay, and
+// footnotes go at the foot of the column.
+class PrintSource : public FakeSource
+{
+public:
+    QHash<int, Place> places;
+    bool shrinks = false; // Up to 15% smaller
+    struct Ref
+    {
+        int row, y, note;
+    };
+    QList<Ref> refs;
+    QList<int> notes; // Heights; lines of 10
+    int rule = 5;
+
+    bool movesPictures(int) override { return true; }
+    bool groupsPictures() override { return false; }
+    Place place(int row) override { return places.value(row, Place::InText); }
+    int shrunkHeight(int row, int room) override
+    {
+        return shrinks && room * 100 >= rows[row].height * 85 ? room : 0;
+    }
+    QList<int> footnotesIn(int row, int yFrom, int yTo) override
+    {
+        QList<int> found;
+        for (const Ref &r : std::as_const(refs)) {
+            if (r.row == row && r.y >= yFrom && r.y < yTo)
+                found.append(r.note);
+        }
+        return found;
+    }
+    int footnoteHeight(int note) override { return notes.value(note); }
+    QList<int> footnoteTops(int note) override { return topsOf(notes.value(note) / lineHeight); }
+    int footnoteRule() override { return rule; }
+};
 
 } // namespace
 
@@ -185,6 +229,12 @@ private slots:
     void pictureGroupMovesTogether();
     void secondPictureWaitsForTheFirst();
     void picturesStayWithoutChips();
+    void printPicturesMoveAlone();
+    void printPictureShrinksToStay();
+    void printPictureAtTheTop();
+    void printPictureAtTheBottom();
+    void printFootnotesAtTheFoot();
+    void printFootnoteCarriesOver();
     void pageForwardKeepsLines();
     void keptLinesSetting();
     void keptLinesSkipFiguresAndTallBlocks();
@@ -1385,4 +1435,136 @@ void TestReadFlow::picturesStayWithoutChips()
     ReadFlow flow(&source);
     flow.setGeometry(geo(2, 100));
     QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 | 1 2[0-50]"));
+}
+
+// Printing: a picture that does not fit moves on with no chip and no notes,
+// and the text after it fills the room; pictures move one by one.
+void TestReadFlow::printPicturesMoveAlone()
+{
+    PrintSource source;
+    source.para(6);     // 0: 60
+    source.picture(50); // 1: room 40
+    source.gap();       // 2
+    source.picture(20); // 3
+    source.para(8);     // 4
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    QCOMPARE(flow.pictureGroup(1), std::make_pair(1, 1));
+    const Screen first = flow.fill({0, 0});
+    // The second picture waits for the first: the text stops there (and
+    // the blank before it goes).
+    QCOMPARE(describe(first, source), QStringLiteral("0 c1"));
+    QCOMPARE(first.columns[0].used, 60);
+    QCOMPARE(describe(flow.fill(first.end), source), QStringLiteral("F1 1 2 3 4[0-20]"));
+}
+
+// A picture that would fit if it were up to 15% smaller is drawn so, in its
+// place; one that needs more moves on.
+void TestReadFlow::printPictureShrinksToStay()
+{
+    PrintSource source;
+    source.shrinks = true;
+    source.para(6);     // 0: room 40
+    source.picture(45); // 1: 40 is 89%
+    source.para(4);     // 2
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 1~40"));
+    source.rows[1].height = 60; // 40 is 67%
+    ReadFlow again(&source);
+    again.setGeometry(geo(1, 100));
+    QCOMPARE(describe(again.fill({0, 0}), source), QStringLiteral("0 c1 2"));
+}
+
+// Place::Top: at the top of the next column, unless it is at the top of this one.
+void TestReadFlow::printPictureAtTheTop()
+{
+    PrintSource source;
+    source.para(3);     // 0
+    source.picture(20); // 1
+    source.para(10);    // 2
+    source.places[1] = Place::Top;
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen first = flow.fill({0, 0});
+    QCOMPARE(describe(first, source), QStringLiteral("0 c1 2[0-70]"));
+    QCOMPARE(describe(flow.fill(first.end), source), QStringLiteral("F1 1 2[70-100]"));
+    // At the top already: it stays.
+    QCOMPARE(describe(flow.fill({1, 0}), source), QStringLiteral("1 2[0-80]"));
+}
+
+// Place::Bottom: at the foot of the column where it fits, the text after it
+// above it; else at the foot of the next column.
+void TestReadFlow::printPictureAtTheBottom()
+{
+    PrintSource source;
+    source.para(3);     // 0: 30
+    source.picture(20); // 1
+    source.para(4);     // 2: 40
+    source.para(4);     // 3: room 10
+    source.places[1] = Place::Bottom;
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen first = flow.fill({0, 0});
+    QCOMPARE(describe(first, source), QStringLiteral("0 2 b1"));
+    QCOMPARE(first.columns[0].bottomUsed, 20);
+    QCOMPARE(first.end.row, 3);
+
+    PrintSource later;
+    later.para(9);     // 0: room 10
+    later.picture(20); // 1
+    later.para(4);     // 2
+    later.places[1] = Place::Bottom;
+    ReadFlow next(&later);
+    next.setGeometry(geo(1, 100));
+    const Screen a = next.fill({0, 0});
+    QCOMPARE(describe(a, later), QStringLiteral("0 c1"));
+    QCOMPARE(describe(next.fill(a.end), later), QStringLiteral("2 b1"));
+}
+
+// Footnotes at the foot of the column of their first reference, under a
+// rule: a line that refers to one fits only with it.
+void TestReadFlow::printFootnotesAtTheFoot()
+{
+    PrintSource source;
+    source.para(5); // 0: refers to note 0 at 10
+    source.para(5); // 1: refers to note 1 at 30
+    source.para(3); // 2: refers to note 0 again
+    source.refs = {{0, 10, 0}, {1, 30, 1}, {2, 0, 0}};
+    source.notes = {20, 30};
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen first = flow.fill({0, 0});
+    // 50 + rule 5 + note 20: 25 left, the first 2 lines of row 1 (its
+    // reference is in its fourth).
+    QCOMPARE(describe(first, source), QStringLiteral("0 1[0-20] n0[0-20]"));
+    QCOMPARE(first.columns[0].footnotesUsed, 25);
+    QCOMPARE(first.end.note, 1);
+    // Note 0 is placed: the second reference to it adds nothing.
+    QCOMPARE(describe(flow.fill(first.end), source), QStringLiteral("1[20-50] 2 n1[0-30]"));
+}
+
+// A footnote too long for the room left: cut after a line, the rest at the
+// foot of the next column, first.
+void TestReadFlow::printFootnoteCarriesOver()
+{
+    PrintSource source;
+    source.para(2);  // 0: refers to note 0
+    source.para(20); // 1
+    source.refs = {{0, 0, 0}};
+    source.notes = {120};
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen first = flow.fill({0, 0});
+    // 20 + rule 5: 75 left, 7 lines of the note.
+    QCOMPARE(describe(first, source), QStringLiteral("0 n0[0-70]"));
+    QCOMPARE(first.end.note, 0);
+    QCOMPARE(first.end.noteY, 70);
+    QVERIFY(!first.atEnd);
+    // The rest, as much as half the column holds.
+    const Screen second = flow.fill(first.end);
+    QCOMPARE(describe(second, source), QStringLiteral("1[0-50] n0[70-110]"));
+    const Screen third = flow.fill(second.end);
+    QCOMPARE(describe(third, source), QStringLiteral("1[50-130] n0[110-120]"));
+    QCOMPARE(third.end.noteY, -1);
 }

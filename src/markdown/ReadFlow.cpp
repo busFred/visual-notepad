@@ -95,10 +95,14 @@ Position ReadFlow::skipGaps(Position position) const
     const int n = m_source->count();
     position.row = qMax(0, position.row);
     position.y = qMax(0, position.y);
-    while (position.row < n && m_source->kind(position.row) == RowKind::Gap)
-        position = {position.row + 1, 0, position.floatRow};
-    if (position.row >= n)
-        return {n, 0, position.floatRow};
+    while (position.row < n && m_source->kind(position.row) == RowKind::Gap) {
+        ++position.row;
+        position.y = 0;
+    }
+    if (position.row >= n) {
+        position.row = n;
+        position.y = 0;
+    }
     return position;
 }
 
@@ -305,7 +309,11 @@ int ReadFlow::drawnHeight(const Segment &segment) const
     case Segment::Part::FromNote:
     case Segment::Part::OnNote:
         return m_source->noteHeight();
+    case Segment::Part::Footnote:
+        return segment.yTo - segment.yFrom;
     }
+    if (segment.scaledTo > 0)
+        return segment.scaledTo;
     return segment.yTo - segment.yFrom + (segment.repeatHeader ? m_source->headerHeight(segment.row) : 0);
 }
 
@@ -347,6 +355,7 @@ Screen ReadFlow::fill(Position start) const
     for (int c = 0; c < int(screen.columns.size()); ++c) {
         Column &column = screen.columns[c];
         const bool last = c + 1 == int(screen.columns.size());
+        placeCarriedNote(position, column);
         if (pending >= 0) {
             pending = placePictures(pending, column, c == 0, last);
             if (pending >= 0)
@@ -366,13 +375,15 @@ Screen ReadFlow::fill(Position start) const
     }
     screen.end = position;
     screen.end.floatRow = pending;
-    screen.atEnd = position.row >= n && pending < 0;
+    screen.atEnd = position.row >= n && pending < 0 && position.noteY < 0;
     screen.atStart = screen.start.floatRow < 0 && (screen.start.row >= n || !prevLine(screen.start));
     return screen;
 }
 
 std::pair<int, int> ReadFlow::pictureGroup(int row) const
 {
+    if (!m_source->groupsPictures())
+        return {row, row};
     const int n = m_source->count();
     const auto isPicture = [this](int r) { return m_source->kind(r) == RowKind::Picture; };
     int first = row;
@@ -415,6 +426,13 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
     const int limit = qMax(1, m_geometry.height);
     const int note = m_source->noteHeight();
     const int last = pictureGroup(row).second;
+    if (last == row && m_source->place(row) == Place::Bottom) {
+        // At the foot of this column, the text above it.
+        const int h = m_source->height(row);
+        column.bottom.push_back({row, 0, h});
+        column.bottomUsed += h;
+        return -1;
+    }
     column.segments.push_back({row, 0, 0, false, 0, Segment::Part::FromNote, page});
     column.used += note;
     int r = row;
@@ -434,7 +452,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
         const int h = m_source->height(next);
         const bool more = next < last;
         const int need = gaps + h + (more ? note : 0);
-        if (any && column.used + need > limit)
+        if (any && column.used + column.reserved() + need > limit)
             break;
         if (any) {
             for (int g = r; g < next; ++g) {
@@ -453,7 +471,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
         // All placed: the blank after the group, if it fits, before the text.
         const int n = m_source->count();
         for (int g = last + 1; g < n && m_source->kind(g) == RowKind::Gap; ++g) {
-            if (column.used + m_source->height(g) > limit)
+            if (column.used + column.reserved() + m_source->height(g) > limit)
                 break;
             column.segments.push_back({g, 0, m_source->height(g)});
             column.used += m_source->height(g);
@@ -465,6 +483,79 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
     return r;
 }
 
+// The rest of a footnote carried over from the column before, at the top
+// of this one's foot: as much of it as half the column holds (at least a
+// line), the rest carried again.
+void ReadFlow::placeCarriedNote(Position &position, Column &column) const
+{
+    if (position.noteY < 0)
+        return;
+    const int note = position.note;
+    const int h = m_source->footnoteHeight(note);
+    const int limit = qMax(1, m_geometry.height);
+    const int rule = column.footnotes.empty() ? m_source->footnoteRule() : 0;
+    const int reach = position.noteY + qMax(1, limit / 2 - rule);
+    int to = h;
+    if (reach < h) {
+        const QList<int> t = m_source->footnoteTops(note);
+        const auto it = std::upper_bound(t.begin(), t.end(), reach);
+        to = it != t.begin() && *(it - 1) > position.noteY ? *(it - 1) : qMin(h, reach);
+    }
+    column.footnotes.push_back({note, position.noteY, to, false, 0, Segment::Part::Footnote});
+    column.footnotesUsed += rule + to - position.noteY;
+    if (to >= h) {
+        position.note = note + 1;
+        position.noteY = -1;
+    } else {
+        position.noteY = to;
+    }
+}
+
+// Whether `part` (the height a part of a row from yFrom to yTo takes) fits
+// `room` with the footnotes it first refers to at the column's foot: all
+// whole but the last, which may be cut after a line, its rest carried over.
+// With `place` they are added to the column and `notes` (the note state)
+// moves on.
+bool ReadFlow::fitNotes(int row, int yFrom, int yTo, int part, int room, Column &column, Position &notes,
+                        bool place) const
+{
+    if (part > room)
+        return false;
+    QList<int> ids = m_source->footnotesIn(row, yFrom, yTo);
+    ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) { return id < notes.note; }), ids.end());
+    if (ids.isEmpty())
+        return true;
+    if (notes.noteY >= 0)
+        return false; // (One goes on still: those after it wait for it.)
+    int left = room - part - (column.footnotes.empty() ? m_source->footnoteRule() : 0);
+    for (qsizetype i = 0; i + 1 < ids.size(); ++i)
+        left -= m_source->footnoteHeight(ids.at(i));
+    if (left <= 0)
+        return false;
+    const int lastNote = ids.constLast();
+    const int lastHeight = m_source->footnoteHeight(lastNote);
+    int cut = lastHeight;
+    if (lastHeight > left) {
+        const QList<int> t = m_source->footnoteTops(lastNote);
+        const auto it = std::upper_bound(t.begin(), t.end(), left);
+        if (it == t.begin() || *(it - 1) <= 0)
+            return false; // Not even its first line.
+        cut = *(it - 1);
+    }
+    if (!place)
+        return true;
+    if (column.footnotes.empty())
+        column.footnotesUsed += m_source->footnoteRule();
+    for (const int id : std::as_const(ids)) {
+        const int to = id == lastNote ? cut : m_source->footnoteHeight(id);
+        column.footnotes.push_back({id, 0, to, false, 0, Segment::Part::Footnote});
+        column.footnotesUsed += to;
+    }
+    notes.note = lastNote + (cut >= lastHeight ? 1 : 0);
+    notes.noteY = cut >= lastHeight ? -1 : cut;
+    return true;
+}
+
 // One column from position: whole rows while they fit, else the deepest cut
 // that does, else the column ends early; a row taller than an empty column is
 // cut where the column ends. Returns where the next column starts.
@@ -474,6 +565,14 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
     const int limit = qMax(1, m_geometry.height);
     int row = position.row;
     int y = position.y;
+    Position notes = position; // The footnotes' state (note, noteY).
+    const auto at = [&](int r, int ry) {
+        Position p = notes;
+        p.row = r;
+        p.y = ry;
+        p.floatRow = -1;
+        return p;
+    };
     const auto hasContent = [&] {
         return onScreen || std::any_of(column.segments.begin(), column.segments.end(), [this](const Segment &s) {
                    return s.part != Segment::Part::Row || m_source->kind(s.row) != RowKind::Gap;
@@ -491,7 +590,7 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
             column.used = 0;
             for (const Segment &s : column.segments)
                 column.used += drawnHeight(s);
-            return {row, 0};
+            return at(row, 0);
         }
         if (kind == RowKind::Gap && column.segments.empty()) {
             ++row;
@@ -508,20 +607,57 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
         if (kind == RowKind::Picture && pending >= 0)
             break;
         const int header = repeatedHeader(m_source, row, kind, y);
-        const int room = limit - column.used;
-        if (kind == RowKind::Picture && y == 0 && h > room && !column.segments.empty()
-            && m_source->chipHeight() > 0 && m_source->chipHeight() <= room && canMove(row)) {
-            // It moves to the top of the next column; a chip here, and what
-            // follows it fills the room.
-            const int last = pictureGroup(row).second;
-            column.segments.push_back({row, 0, 0, false, 0, Segment::Part::Chip});
-            column.used += m_source->chipHeight();
-            pending = row;
-            row = last + 1;
-            y = 0;
-            continue;
+        const int room = limit - column.used - column.reserved();
+        if (kind == RowKind::Picture && y == 0) {
+            const Place where = m_source->place(row);
+            const bool moves = m_source->movesPictures(row) && m_source->chipHeight() <= room && canMove(row);
+            const auto moveOn = [&] {
+                // It moves to the next column; a chip here (if the source
+                // has one), and what follows it fills the room.
+                const int last = pictureGroup(row).second;
+                column.segments.push_back({row, 0, 0, false, 0, Segment::Part::Chip});
+                column.used += m_source->chipHeight();
+                pending = row;
+                row = last + 1;
+                y = 0;
+            };
+            if (where == Place::Bottom && pictureGroup(row).second == row) {
+                if (h <= room) {
+                    // At this column's foot, the text after it above it.
+                    column.bottom.push_back({row, 0, h});
+                    column.bottomUsed += h;
+                    ++row;
+                    continue;
+                }
+                if (moves) {
+                    moveOn();
+                    continue;
+                }
+            }
+            const bool above = std::any_of(column.segments.begin(), column.segments.end(), [this](const Segment &s) {
+                return s.part == Segment::Part::Row && m_source->kind(s.row) != RowKind::Gap;
+            });
+            if (where == Place::Top && above && moves) {
+                moveOn();
+                continue;
+            }
+            if (h > room) {
+                if (const int shrunk = m_source->shrunkHeight(row, room); shrunk > 0 && shrunk <= room) {
+                    // A little smaller, it stays.
+                    Segment segment{row, 0, h};
+                    segment.scaledTo = shrunk;
+                    column.segments.push_back(segment);
+                    column.used += shrunk;
+                    ++row;
+                    continue;
+                }
+                if (!column.segments.empty() && moves) {
+                    moveOn();
+                    continue;
+                }
+            }
         }
-        if (h - y + header <= room) {
+        if (fitNotes(row, y, h, h - y + header, room, column, notes, true)) {
             column.segments.push_back({row, y, h, header > 0});
             column.used += h - y + header;
             ++row;
@@ -534,13 +670,15 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
             const QList<int> t = tops(row);
             const int least = m_source->minPieceLines(row);
             for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
-                if (*it > y && *it - y + header <= room && piece2Lines(t, y, *it, h, least)) {
+                if (*it > y && *it - y + header <= room && piece2Lines(t, y, *it, h, least)
+                    && fitNotes(row, y, *it, *it - y + header, room, column, notes, false)) {
                     cut = *it;
                     break;
                 }
             }
         }
         if (cut > y) {
+            fitNotes(row, y, cut, cut - y + header, room, column, notes, true);
             column.segments.push_back({row, y, cut, header > 0});
             column.used += cut - y + header;
             y = cut;
@@ -549,30 +687,40 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
         if (column.segments.empty()) {
             // Taller than an empty column, whatever its kind: cut at the
             // deepest line top that fits, or where the column ends.
-            const int reach = qMin(h, y + qMax(1, limit - header));
-            int at = reach;
+            const int reach = qMin(h, y + qMax(1, room - header));
+            int to = reach;
             if (reach < h) {
                 const QList<int> t = tops(row);
                 const auto it = std::upper_bound(t.begin(), t.end(), reach);
                 // (Not after a table's header alone: something of its body too.)
                 const int least = kind == RowKind::Table && y == 0 && t.size() > 1 ? t[1] : y;
                 if (it != t.begin() && *(it - 1) > least)
-                    at = *(it - 1);
+                    to = *(it - 1);
             }
-            column.segments.push_back({row, y, at, header > 0});
-            column.used += at - y + header;
-            if (at >= h) {
+            if (!fitNotes(row, y, to, to - y + header, room, column, notes, true)) {
+                // Its notes do not fit with it: the first goes at the next
+                // column's foot, any others are left out.
+                QList<int> ids = m_source->footnotesIn(row, y, to);
+                ids.erase(std::remove_if(ids.begin(), ids.end(), [&](int id) { return id < notes.note; }), ids.end());
+                if (!ids.isEmpty() && notes.noteY < 0) {
+                    notes.note = ids.constFirst();
+                    notes.noteY = 0;
+                }
+            }
+            column.segments.push_back({row, y, to, header > 0});
+            column.used += to - y + header;
+            if (to >= h) {
                 ++row;
                 y = 0;
             } else {
-                y = at;
+                y = to;
             }
         }
         break; // Too tall for what is left: it starts the next column.
     }
     if (row < n)
         trimColumn(column, row, y);
-    return {row, y};
+    return at(row, y);
 }
 
 // A heading is not left last in a column (the part it heads goes on in the
@@ -597,6 +745,15 @@ void ReadFlow::trimColumn(Column &column, int &row, int &y) const
         row = segments[last].row;
         y = segments[last].yFrom;
         segments.resize(last);
+    }
+    // Pictures at the foot from what goes on in the next column go with it.
+    for (auto it = column.bottom.begin(); it != column.bottom.end();) {
+        if (it->row >= row) {
+            column.bottomUsed -= it->yTo - it->yFrom;
+            it = column.bottom.erase(it);
+        } else {
+            ++it;
+        }
     }
     column.used = 0;
     for (const Segment &s : segments)

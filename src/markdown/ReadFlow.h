@@ -35,6 +35,14 @@ enum class RowKind {
     Picture,
 };
 
+// Where a picture goes on its page (printing; read mode keeps each in its
+// place): in its place in the text (moving on to the next column only if it
+// does not fit there), at the top of a column (the next one, if this one has
+// something above already) or at the bottom of one (this one if it fits
+// with the text before it, else the next), the text after it filling the
+// room above.
+enum class Place { InText, Top, Bottom };
+
 // Where a screen starts, or ends: a row and a place in it, in pixels from the
 // row's top, normally the top of a visual line. {count, 0} is the end of the
 // document.
@@ -46,6 +54,11 @@ struct Position
     // them, from this row to the end of its group, then goes on from row, y.
     // -1: none.
     int floatRow = -1;
+    // Footnotes at the foot of columns (RowSource::footnotesIn): those
+    // before `note` are placed; noteY >= 0: the rest of `note`, from noteY,
+    // goes at the foot of the next column first.
+    int note = 0;
+    int noteY = -1;
     friend auto operator<=>(const Position &, const Position &) = default;
 };
 
@@ -95,6 +108,32 @@ public:
     // Then the row starts the next screen. Read mode has none.
     virtual bool breaksPageBefore(int row) { Q_UNUSED(row); return false; }
 
+    // Printing's figures. Whether a picture that does not fit the room left
+    // moves on to the top of the next column while the text after it fills
+    // the room (read mode: when it leaves a chip; printing: without chip or
+    // notes, both 0 high).
+    virtual bool movesPictures(int row) { Q_UNUSED(row); return chipHeight() > 0; }
+    // Pictures with only gap rows between them move together.
+    virtual bool groupsPictures() { return true; }
+    virtual Place place(int row) { Q_UNUSED(row); return Place::InText; }
+    // A picture in its place that does not fit the room left may be drawn
+    // smaller to stay: the height it can be drawn at within `room`, else 0.
+    // The segment then has scaledTo set.
+    virtual int shrunkHeight(int row, int room) { Q_UNUSED(row); Q_UNUSED(room); return 0; }
+    // Footnotes at the foot of the column where they are first referred to.
+    // Notes are numbered from 0 in the order of those first references; the
+    // ones first referred to from yFrom (included) to yTo (not) of a row, in
+    // order. Their heights, the tops of their lines (to carry the rest of one
+    // over to the next column), and the room the rule above them takes.
+    virtual QList<int> footnotesIn(int row, int yFrom, int yTo)
+    {
+        Q_UNUSED(row); Q_UNUSED(yFrom); Q_UNUSED(yTo);
+        return {};
+    }
+    virtual int footnoteHeight(int note) { Q_UNUSED(note); return 0; }
+    virtual QList<int> footnoteTops(int note) { Q_UNUSED(note); return {0}; }
+    virtual int footnoteRule() { return 0; }
+
     // The source line shown at a place in a row, and the place that shows a
     // source line. The defaults spread the row's source lines evenly over its
     // visual lines (exact for code, where each source line is one); a source
@@ -143,6 +182,7 @@ struct Segment
         Chip,     // Where pictures were: row is the first of them, to the end of its group.
         FromNote, // Over moved pictures: row is the first shown here.
         OnNote,   // Under them, more to come: row is the next.
+        Footnote, // At the foot of the column: row is the note (RowSource::footnotesIn).
     };
     int row = 0;
     int yFrom = 0;
@@ -156,12 +196,22 @@ struct Segment
     Part part = Part::Row;
     // A note: of the page before or after (else of the column).
     bool page = false;
+    // A picture drawn smaller to stay in its place (RowSource::shrunkHeight):
+    // the height it takes (yFrom and yTo are the whole row). 0: as it is.
+    int scaledTo = 0;
 };
 
 struct Column
 {
     std::vector<Segment> segments;
-    int used = 0; // Height taken, headers included.
+    int used = 0; // Height taken, headers included (not the foot's).
+    // At the bottom of the column, in this order: pictures placed at the
+    // bottom (Place::Bottom), then footnotes under a rule.
+    std::vector<Segment> bottom;
+    std::vector<Segment> footnotes;
+    int bottomUsed = 0;
+    int footnotesUsed = 0; // With the rule.
+    int reserved() const { return bottomUsed + footnotesUsed; }
 };
 
 struct Screen
@@ -283,6 +333,11 @@ private:
     // *pageBreak: the column ended at a forced break (RowSource::breaksPageBefore);
     // `onScreen`: something is on the screen in the columns before.
     Position fillColumn(Position position, Column &column, int &pending, bool onScreen, bool *pageBreak) const;
+    // Footnotes: the carried part of one at the top of a column's foot, and
+    // whether a part of a row fits `room` with the notes it first refers to
+    // (placing them if `place`; the last may be cut, the rest of it carried).
+    void placeCarriedNote(Position &position, Column &column) const;
+    bool fitNotes(int row, int yFrom, int yTo, int part, int room, Column &column, Position &notes, bool place) const;
     int placePictures(int row, Column &column, bool page, bool lastColumn) const;
     bool canMove(int row) const;
     void trimColumn(Column &column, int &row, int &y) const;
