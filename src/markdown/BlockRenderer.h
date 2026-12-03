@@ -36,6 +36,10 @@ namespace vn {
 
 class DiagramDrawing;
 
+// Heading sizes, times the body text's, for levels 1, 2, 3 and 4 to 6: the
+// style sheet's, which headings are given (over Qt's own larger steps).
+inline constexpr qreal headingScale[4] = {1.55, 1.2, 1.07, 1.0};
+
 struct RenderContext
 {
     QString baseDirectory; // For relative image paths.
@@ -86,8 +90,8 @@ struct RenderContext
     bool codeColors = true;  // Syntax colours; false: all in the text colour.
     bool codeShading = true; // The box's background.
     // Text sizes in pixels; 0: from the body font as the Visual view sizes
-    // them (Qt's heading sizes: 2, 1.5, 1.2 and 1 times it; footnotes 0.9
-    // times; tables as the body).
+    // them (headings by headingScale; footnotes 0.9 times; tables as the
+    // body).
     qreal heading1Pixels = 0;
     qreal heading2Pixels = 0;
     qreal heading3Pixels = 0;

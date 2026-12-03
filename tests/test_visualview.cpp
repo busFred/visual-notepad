@@ -567,6 +567,7 @@ private Q_SLOTS:
     void hugeBlocksFallBackToTheirSource();
     void inlineMathSitsOnTheBaseline();
     void mathFollowsTheTextSize();
+    void headingsTakeTheStyleSheetSizes();
     void wideMathShrinksToTheColumn();
     void mathIsSharpWhenZoomed();
     void lineSpacingIsTheTextsBesideFormulas();
@@ -4791,6 +4792,23 @@ void TestVisualView::mathFollowsTheTextSize()
     QVERIFY(!heading.isEmpty() && !paragraph.isEmpty());
     QVERIFY2(heading.height() > paragraph.height() * 1.3,
              qPrintable(QStringLiteral("%1 %2").arg(heading.height()).arg(paragraph.height())));
+}
+
+void TestVisualView::headingsTakeTheStyleSheetSizes()
+{
+    // Headings are as large as the style sheet says (1.55, 1.2, 1.07 and 1
+    // times the body text), not Qt's own larger steps: the height of capital
+    // letters against the body text's.
+    const qreal body = inkBounds(paintBlock(*renderFirstBlock(QStringLiteral("HHHH")))).height();
+    QVERIFY(body > 4);
+    const qreal expected[] = {1.55, 1.2, 1.07, 1.0};
+    for (int level = 1; level <= 4; ++level) {
+        const QString markdown = QString(level, u'#') + QStringLiteral(" HHHH");
+        const qreal height = inkBounds(paintBlock(*renderFirstBlock(markdown))).height();
+        const qreal ratio = height / body;
+        QVERIFY2(qAbs(ratio - expected[level - 1]) < 0.12,
+                 qPrintable(QStringLiteral("level %1: %2 times the body text").arg(level).arg(ratio, 0, 'f', 2)));
+    }
 }
 
 void TestVisualView::wideMathShrinksToTheColumn()

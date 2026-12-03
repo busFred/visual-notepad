@@ -1785,9 +1785,9 @@ td, th { border: 1px solid %9; }
 table.frontmatter th { text-align: left; color: %11; font-weight: normal; }
 div.footnote { font-size: %12px; color: #444444; }
 )")
-        .arg(qRound(px * 1.55))
-        .arg(qRound(px * 1.2))
-        .arg(qRound(px * 1.07))
+        .arg(qRound(px * headingScale[0]))
+        .arg(qRound(px * headingScale[1]))
+        .arg(qRound(px * headingScale[2]))
         .arg(px)
         .arg(hex(theme::Role::accent), hex(theme::Role::text), context.codeFont.family(), hex(theme::Role::codeBlock), hex(theme::Role::divider))
         .arg(hex(theme::Role::sideBar), hex(theme::Role::mutedText))
@@ -1798,22 +1798,20 @@ div.footnote { font-size: %12px; color: #444444; }
     return lastSheet;
 }
 
-// Printing's heading sizes (RenderContext::heading1Pixels, ...), over the
-// ones Qt gives headings: its own (twice the body text's for level 1, 1.5,
-// 1.2 and 1 times it for levels 2 to 4) win over the style sheet's.
+// Headings at the style sheet's sizes (headingScale times the body text),
+// or printing's own (RenderContext::heading1Pixels, ...): Qt gives headings
+// its own larger steps (twice the body text for level 1, 1.5, 1.2 and 1
+// times it for levels 2 to 4), which win over a style sheet's sizes.
 void sizeHeadings(QTextDocument *doc, const RenderContext &context)
 {
-    if (context.heading1Pixels <= 0 && context.heading2Pixels <= 0 && context.heading3Pixels <= 0
-        && context.heading4Pixels <= 0)
-        return;
+    const qreal body = QFontInfo(context.font).pixelSize();
+    const qreal own[4] = {context.heading1Pixels, context.heading2Pixels, context.heading3Pixels, context.heading4Pixels};
     for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
         const int level = block.blockFormat().headingLevel();
         if (level <= 0)
             continue;
-        const qreal pixels = level == 1   ? context.heading1Pixels
-                             : level == 2 ? context.heading2Pixels
-                             : level == 3 ? context.heading3Pixels
-                                          : context.heading4Pixels;
+        const int step = qMin(level, 4) - 1;
+        const qreal pixels = own[step] > 0 ? own[step] : body * headingScale[step];
         if (pixels <= 0)
             continue;
         // (Qt's step of size, FontSizeAdjustment, wins over a size set with it.)

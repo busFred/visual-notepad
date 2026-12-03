@@ -3124,7 +3124,7 @@ void TestPrinting::textSizes()
     TextSizes scaled;
     scaled.body = 10;
     const TextSizes r = scaled.resolved();
-    QCOMPARE(r.heading1, 20.0); // (As Qt's rich text sizes a level 1 heading.)
+    QCOMPARE(r.heading1, 15.5); // (As the Visual view sizes a level 1 heading: 1.55 times.)
     QCOMPARE(r.footnote, 9.0);
     QCOMPARE(r.headerFooter, 8 * 10 / TextSizes::visualBody());
     QCOMPARE(r.smallestTable, 7.0); // Never scaled.
@@ -3161,7 +3161,7 @@ void TestPrinting::textSizesInTheWindow()
     // Scaling: greyed, showing the sizes they take.
     QVERIFY(!heading->isEnabled());
     body->setCurrentIndex(body->findData(10.0));
-    QCOMPARE(heading->currentData().toDouble(), 20.0);
+    QCOMPARE(heading->currentData().toDouble(), 15.5);
     QCOMPARE(smallest->currentData().toDouble(), 7.0);
     QCOMPARE(dialog->settings().sizes.body, 10.0);
     QCOMPARE(dialog->pageSetup().headerPoints, 8 * 10 / TextSizes::visualBody());

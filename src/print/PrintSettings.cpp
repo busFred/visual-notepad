@@ -1,6 +1,7 @@
 #include "print/PrintSettings.h"
 
 #include "Settings.h"
+#include "markdown/BlockRenderer.h"
 #include "Theme.h"
 
 #include <QDir>
@@ -255,13 +256,12 @@ TextSizes TextSizes::resolved() const
         if (scale || out.*size <= 0)
             out.*size = scaled;
     };
-    // As the Visual view shows them: headings as Qt's rich text sizes them
-    // (its sizes win over the style sheet's, BlockRenderer.cpp), footnotes
-    // as the style sheet does.
-    set(&TextSizes::heading1, out.body * 2);
-    set(&TextSizes::heading2, out.body * 1.5);
-    set(&TextSizes::heading3, out.body * 1.2);
-    set(&TextSizes::heading4, out.body);
+    // As the Visual view shows them (the style sheet's sizes,
+    // BlockRenderer.h headingScale).
+    set(&TextSizes::heading1, out.body * headingScale[0]);
+    set(&TextSizes::heading2, out.body * headingScale[1]);
+    set(&TextSizes::heading3, out.body * headingScale[2]);
+    set(&TextSizes::heading4, out.body * headingScale[3]);
     set(&TextSizes::code, visualCode() * factor);
     set(&TextSizes::table, out.body);
     set(&TextSizes::footnote, out.body * 0.9);
