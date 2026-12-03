@@ -199,11 +199,17 @@ int closingAfter(const QString &source, int at)
     const QChar close = open == u'[' ? u']' : u')';
     int depth = 0;
     QChar quote;
+    // Whether source[i] is escaped, kept on the way (counting the
+    // backslashes before each character again made a long run of them
+    // quadratic, outside the budget).
+    bool escaped = escapedAt(source, at);
     for (int i = at; i < source.size(); ++i) {
         if (!scanStep())
             return -1;
         const QChar c = source.at(i);
-        if (escapedAt(source, i))
+        const bool isEscaped = escaped;
+        escaped = !isEscaped && c == u'\\';
+        if (isEscaped)
             continue;
         if (!quote.isNull()) {
             if (c == quote)

@@ -440,6 +440,7 @@ private Q_SLOTS:
     void picturesInTextMapToTheirSource();
     void hiddenMarkupIsNotTakenForAPicture();
     void unclosedMarkupDoesNotSlowTheMapping();
+    void longBackslashRunsDoNotSlowTheMapping();
     void pointingPastInlineMath_data();
     void pointingPastInlineMath();
     void backspaceAfterInlineMath();
@@ -1607,6 +1608,28 @@ void TestVisualView::unclosedMarkupDoesNotSlowTheMapping()
     const QString longSource = words + QStringLiteral("$x$ after");
     const QString longRendered = words + object + QStringLiteral(" after");
     QCOMPARE(caretSourceOffset(longRendered, longSource, int(words.size()) + 1), int(longSource.indexOf(QLatin1String(" after"))));
+}
+
+// A long run of backslashes in a picture's alt text keeps the mapping fast:
+// whether each character is escaped is not found by counting the
+// backslashes before it again (100,000 of them froze every click).
+void TestVisualView::longBackslashRunsDoNotSlowTheMapping()
+{
+    const QChar object = QChar::ObjectReplacementCharacter;
+    const QString source = QStringLiteral("a ![") + QString(100000, u'\\') + QStringLiteral("](x.png) b");
+    const QString rendered = QStringLiteral("a ") + object + QStringLiteral(" b");
+    ThreadCpuTimer timer;
+    for (int k = 0; k <= rendered.size(); ++k)
+        caretSourceOffset(rendered, source, k);
+    QVERIFY2(timer.elapsed() < 500, qPrintable(QString::number(timer.elapsed())));
+    // Still found where it ends.
+    const int after = int(source.indexOf(QLatin1String(" b")));
+    QCOMPARE(caretSourceOffset(rendered, source, 3), after);
+    QCOMPARE(renderedOffsetFor(rendered, source, after), 3);
+    // An odd run escapes the closing bracket: the picture does not end there.
+    const QString odd = QStringLiteral("![") + QString(5, u'\\') + QStringLiteral("](x.png) b](y.png) c");
+    const QString oddRendered = object + QStringLiteral(" c");
+    QCOMPARE(caretSourceOffset(oddRendered, odd, 1), int(odd.indexOf(QLatin1String(" c"))));
 }
 
 void TestVisualView::pointingPastInlineMath_data()
