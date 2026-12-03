@@ -191,8 +191,8 @@ private:
     CaptionAnswer askAboutCaption();
     // Writes `caption` as the description of picture `index` in the open
     // document (one edit the user can undo), and prints from the document
-    // so changed, the item's choices kept under its new id. False if the
-    // picture is not in the document as it was any more.
+    // so changed, the item keeping its id and choices. False if the picture
+    // is not in the document as it was any more (or the tab is read-only).
     bool writeCaption(int index, const QString &caption, bool keepForPrinting);
     void buildCodeOptions(QVBoxLayout *page);
     QWidget *buildPreviewPane();
