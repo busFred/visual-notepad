@@ -3059,10 +3059,15 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
             paintPart(y, piece.yFrom, piece.yTo);
         }
         if (!page.notes.empty()) {
-            // Its footnotes at its foot, under a rule, as in a column.
+            // Its footnotes at its foot, under a rule, as in a column: in the
+            // room kept for it, none if there is none (a page shorter than
+            // the rule, see addDetachedPages; it was drawn over the notes).
             const qreal rule = page.noteRule;
             qreal y = page.notesTop;
-            painter.fillRect(QRectF(0, y + rule * 0.4, width / 3, qMax<qreal>(1, 0.5 * m_scale)), footnoteRuleColor);
+            if (rule > 0) {
+                const qreal stroke = qMin<qreal>(qMax<qreal>(1, 0.5 * m_scale), rule);
+                painter.fillRect(QRectF(0, y + qMin(rule * 0.4, rule - stroke), width / 3, stroke), footnoteRuleColor);
+            }
             y += rule;
             for (const md::Segment &s : page.notes) {
                 const std::shared_ptr<const RenderedBlock> noteHeld = noteBlock(s.row);

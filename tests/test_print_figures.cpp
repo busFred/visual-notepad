@@ -203,6 +203,27 @@ bool hasInk(const QImage &image, const QRect &rect)
     return false;
 }
 
+// The longest run of pixels on a line of `image` all of one light grey, as
+// the footnote rule is (lighter where it is smoothed over two lines of
+// pixels); glyphs' edges and table lines make short ones only.
+int longestRuleRun(const QImage &image)
+{
+    const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+    const auto ruleGrey = [](QRgb c) {
+        return qRed(c) == qGreen(c) && qGreen(c) == qBlue(c) && qRed(c) >= 0xa0 && qRed(c) < 0xf0;
+    };
+    int longest = 0;
+    for (int y = 0; y < rgb.height(); ++y) {
+        int run = 0;
+        for (int x = 0; x < rgb.width(); ++x) {
+            const QRgb c = rgb.pixel(x, y);
+            run = !ruleGrey(c) ? 0 : run > 0 && c == rgb.pixel(x - 1, y) ? run + 1 : 1;
+            longest = qMax(longest, run);
+        }
+    }
+    return longest;
+}
+
 QString shaStart(const QString &source)
 {
     return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
@@ -335,6 +356,7 @@ private Q_SLOTS:
     void figureKeepsLinkNotesWherePlaced();
     void longNoteOnSidewaysTableCarriesOver();
     void noteOnTinySidewaysPageEnds();
+    void noRuleWhereNoRoomForIt();
     void layoutHasPageBudget();
     void longNoteOnShortPagesEnds();
     void movedFigureNoteAfterCarriedNoteOnce();
@@ -1779,6 +1801,69 @@ void TestPrintFigures::noteOnTinySidewaysPageEnds()
                          qPrintable(QStringLiteral("page %1: %2 + %3 > %4").arg(page).arg(p.top).arg(p.height).arg(foot)));
         }
     }
+}
+
+// A sideways page with no room for the rule over its footnotes (A10 paper
+// with margins that leave it a point of height): no rule is drawn (it was,
+// over the notes, in the room it did not have); on a page with room, it is.
+void TestPrintFigures::noRuleWhereNoRoomForIt()
+{
+    const QString text = table(4, 2, QStringLiteral("value"), QStringLiteral("Run[^t]"))
+                         + QStringLiteral("\nAfter.\n\n[^t]: A short note.\n");
+    MarkdownSource::Options o = options();
+    o.paper = QSizeF(74, 105);
+    o.margins = QMarginsF(8, 36.5, 8, 36.5);
+    o.footnotesAtPageBottom = true;
+    const QSizeF tiny(58, 32);
+    const Watchdog watchdog(20, "The layout of a footnote on a tiny sideways page");
+    MarkdownSource source(text, o);
+    source.paginate(tiny);
+    ItemChoices c = choice(source, 0);
+    c.fit = TableFit::Sideways;
+    o.items = {c};
+    source.setOptions(o);
+    source.paginate(tiny);
+    QVERIFY(source.isComplete());
+    QVERIFY(source.sidewaysSize().height() < 2);
+    PageSetup setup;
+    setup.paper = QPageSize(QSizeF(74, 105), QPageSize::Point, QString(), QPageSize::ExactMatch);
+    setup.header = Header::None;
+    setup.footer = Footer::None;
+    int checked = 0;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QList<MarkdownSource::Placed> placed = source.pageContents(page);
+        if (!source.isSideways(page)
+            || std::none_of(placed.begin(), placed.end(), [](const MarkdownSource::Placed &p) { return p.footnote; }))
+            continue;
+        ++checked;
+        const int run = longestRuleRun(renderPage(setup, DocumentInfo(), source, page, 420));
+        // (The rule there is a third of the width, 76 pixels; the text
+        // and the table's lines make runs up to 11.)
+        QVERIFY2(run < 40, qPrintable(QStringLiteral("page %1: a rule %2 pixels long").arg(page).arg(run)));
+    }
+    QVERIFY(checked > 0);
+    // A letter page with room: its notes under a rule.
+    MarkdownSource::Options roomyOptions = options();
+    roomyOptions.footnotesAtPageBottom = true;
+    MarkdownSource roomy(QStringLiteral("Start[^t].\n\n[^t]: A short note.\n"), roomyOptions);
+    roomy.paginate(content);
+    QVERIFY(roomy.isComplete());
+    QVERIFY(longestRuleRun(renderPage(letter(), DocumentInfo(), roomy, 0, 612)) >= 40);
+    // And a sideways page of letter paper.
+    roomyOptions.items.clear();
+    MarkdownSource wide(text, roomyOptions);
+    wide.paginate(content);
+    ItemChoices sideways = choice(wide, 0);
+    sideways.fit = TableFit::Sideways;
+    roomyOptions.items = {sideways};
+    wide.setOptions(roomyOptions);
+    wide.paginate(content);
+    QVERIFY(wide.isComplete());
+    const int widePage = wide.items()[0].page;
+    QVERIFY(wide.isSideways(widePage));
+    const QList<MarkdownSource::Placed> widePlaced = wide.pageContents(widePage);
+    QVERIFY(std::any_of(widePlaced.begin(), widePlaced.end(), [](const MarkdownSource::Placed &p) { return p.footnote; }));
+    QVERIFY(longestRuleRun(renderPage(letter(), DocumentInfo(), wide, widePage, 792)) >= 40);
 }
 
 // The layout ends within a budget of pages, whatever it does (a backstop
