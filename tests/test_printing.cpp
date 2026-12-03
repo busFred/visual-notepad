@@ -1664,6 +1664,9 @@ void TestPrinting::markdownPdf()
     document.info.name = QStringLiteral("long.md");
     document.markdown = true;
     PrintDialog *dialog = openDialog(document);
+    // The count once all is laid out (the window lays out the rest between
+    // its events: on a slow machine only some pages are ready at first).
+    QTRY_VERIFY_WITH_TIMEOUT(dialog->source().isComplete(), 60000);
     const int total = dialog->source().pageCount();
     QVERIFY(total > 2);
     const QString file = m_dir.filePath(QStringLiteral("long.pdf"));
@@ -1675,7 +1678,9 @@ void TestPrinting::markdownPdf()
     columns->setCurrentIndex(columns->findData(2));
     const QString two = m_dir.filePath(QStringLiteral("long-two.pdf"));
     QVERIFY(dialog->writePdf(two));
+    QTRY_VERIFY_WITH_TIMEOUT(dialog->source().isComplete(), 60000);
     QCOMPARE(pdfPageCount(two), dialog->source().pageCount());
+    QVERIFY(dialog->source().pageCount() <= total);
     delete dialog;
 
     // A diagram is drawn on another thread: saving waits for it.
@@ -4087,9 +4092,16 @@ void TestPrinting::pdfNotWrittenThroughLink()
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.write("my notes");
     }
-    const QString link = m_dir.filePath(QStringLiteral("report.pdf"));
-    if (!makeSymLink(notes, link))
+    // (A name of its own: other tests leave report.pdf in the folder.)
+    const QString link = m_dir.filePath(QStringLiteral("linked-report.pdf"));
+    QVERIFY(!QFileInfo::exists(link) && !QFileInfo(link).isSymLink());
+    if (!makeSymLink(notes, link)) {
+#ifdef Q_OS_WIN
         QSKIP("No symbolic links here (Windows without the right to make them).");
+#else
+        QFAIL("Could not make a symbolic link.");
+#endif
+    }
     PrintDialog *dialog = openDialog(document);
     QString error;
     QVERIFY(!dialog->writePdf(link, &error));
@@ -4097,7 +4109,7 @@ void TestPrinting::pdfNotWrittenThroughLink()
     QCOMPARE(fileBytes(notes), QByteArray("my notes"));
     QVERIFY(QFileInfo(link).isSymbolicLink());
     // Another name still saves.
-    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("report2.pdf"))));
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("linked-report2.pdf"))));
     delete dialog;
 }
 
