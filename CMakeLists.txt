@@ -138,6 +138,8 @@ add_library(vn_app STATIC
     src/print/PrintLayout.h
     src/print/PrintSettings.cpp
     src/print/PrintSettings.h
+    src/print/ReplacingFile.cpp
+    src/print/ReplacingFile.h
 )
 target_include_directories(vn_app PUBLIC src)
 

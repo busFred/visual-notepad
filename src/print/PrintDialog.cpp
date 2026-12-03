@@ -1,4 +1,5 @@
 #include "print/PrintDialog.h"
+#include "print/ReplacingFile.h"
 
 #include "PlainText.h"
 #include "PrefWidgets.h"
@@ -43,7 +44,6 @@
 #include <QStandardPaths>
 #include <QTabBar>
 #include <QTabWidget>
-#include <QTemporaryFile>
 #include <QTextCursor>
 #include <QTimer>
 #include <QToolButton>
@@ -54,9 +54,6 @@
 #include <cmath>
 #include <tuple>
 
-#ifdef Q_OS_UNIX
-#include <unistd.h>
-#endif
 
 namespace vn::print {
 
@@ -2717,36 +2714,16 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
 
     // Never through a link: that would write the file it leads to, which
     // may be another's (a link someone else put in the folder). Looked at
-    // now, after any wait for pictures, and the file is put in place by a
-    // rename, which replaces whatever has the name then (a link made
-    // meanwhile included) and never writes where a link leads, as QSaveFile
-    // would. (A shortcut on Windows too: isSymLink is true for .lnk files.)
-    const QFileInfo target(fileName);
-    if (target.isSymLink())
-        return fail(tr("It is a link to another file."));
-    // As QSaveFile: not over a folder, a device or a file one may not write.
-    if (target.exists() && (!target.isFile() || !target.isWritable()))
-        return fail(tr("It cannot be replaced."));
-
-    // Written beside the file and put in its place once complete: a failure
-    // (a full disk) leaves an existing file as it was.
-    QTemporaryFile file(fileName + QStringLiteral(".XXXXXX"));
-    if (!file.open())
-        return fail(file.errorString());
-    // The permissions it replaces, or those of a new file (QTemporaryFile
-    // makes its own for the owner only): a file made, never through a link,
-    // and removed.
-    QFile::Permissions permissions = target.exists() ? target.permissions() : QFile::Permissions();
-    if (!permissions) {
-        QFile probe(file.fileName() + u'~');
-        if (probe.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-            permissions = probe.permissions();
-            probe.remove();
-        }
-    }
+    // now, after any wait for pictures; written beside the file and put in
+    // its place once complete, so a failure (a full disk) leaves an
+    // existing file as it was (ReplacingFile).
+    ReplacingFile file(fileName);
+    QString reason;
+    if (!file.open(&reason))
+        return fail(reason);
     bool painted = false;
     {
-        QPdfWriter writer(&file);
+        QPdfWriter writer(file.device());
         writer.setPageLayout(QPageLayout(m_setup.paper, m_setup.orientation, QMarginsF(), QPageLayout::Point));
         writer.setTitle(m_document.info.name);
         writer.setCreator(QStringLiteral("Visual Notepad"));
@@ -2754,16 +2731,8 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
     }
     if (!painted)
         return fail({});
-    if (!file.flush() || file.error() != QFileDevice::NoError)
-        return fail(file.errorString());
-#ifdef Q_OS_UNIX
-    ::fsync(file.handle()); // (As QSaveFile: on the disk before it replaces the old one.)
-#endif
-    if (permissions)
-        file.setPermissions(permissions);
-    if (!file.renameOverwrite(fileName))
-        return fail(file.errorString());
-    file.setAutoRemove(false); // (It is the PDF now.)
+    if (!file.commit(&reason))
+        return fail(reason);
     Q_EMIT pagesPrinted(m_pages);
     saveSettings();
     return true;

@@ -13,6 +13,7 @@
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
+#include "print/ReplacingFile.h"
 #include "ThreadCpuTime.h"
 
 #include <QAbstractButton>
@@ -529,6 +530,8 @@ private Q_SLOTS:
     void pdfNotWrittenThroughLink();
     void pdfNotWrittenThroughLinkMadeWhileWaiting();
     void pdfKeepsPermissions();
+    void replacingFile_data();
+    void replacingFile();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -4195,6 +4198,116 @@ void TestPrinting::pdfKeepsPermissions()
     QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(probe).permissions());
     delete dialog;
 #endif
+}
+
+// A file written beside and put in place by a rename, with Qt's rename
+// (Qt 6.11 and later) and with the one used with Qt 6.10.
+void TestPrinting::replacingFile_data()
+{
+    QTest::addColumn<bool>("ownRename");
+    QTest::newRow("Qt's rename") << false;
+    QTest::newRow("own rename (Qt 6.10)") << true;
+}
+
+void TestPrinting::replacingFile()
+{
+    QFETCH(bool, ownRename);
+    ReplacingFile::setOwnRenameForTests(ownRename);
+    const auto reset = qScopeGuard([] { ReplacingFile::setOwnRenameForTests(false); });
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto write = [](const QString &path, const QByteArray &bytes, QString *error) {
+        ReplacingFile file(path);
+        if (!file.open(error))
+            return false;
+        file.device()->write(bytes);
+        return file.commit(error);
+    };
+    const auto names = [&](const QString &prefix) {
+        return QDir(dir.path()).entryList({prefix + u'*'}, QDir::Files | QDir::System | QDir::Hidden);
+    };
+    QString error;
+
+    // A new file: written, with the permissions any new file gets.
+    const QString fresh = dir.filePath(QStringLiteral("fresh.txt"));
+    QVERIFY2(write(fresh, "new", &error), qPrintable(error));
+    QCOMPARE(fileBytes(fresh), QByteArray("new"));
+    QCOMPARE(names(QStringLiteral("fresh")), QStringList{QStringLiteral("fresh.txt")});
+#ifdef Q_OS_UNIX
+    const QString probe = dir.filePath(QStringLiteral("probe"));
+    {
+        QFile made(probe);
+        QVERIFY(made.open(QIODevice::WriteOnly));
+    }
+    QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(probe).permissions());
+#endif
+
+    // Over an old file: replaced, keeping its permissions.
+    const QString old = dir.filePath(QStringLiteral("old.txt"));
+    {
+        QFile file(old);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("old");
+    }
+#ifdef Q_OS_UNIX
+    const QFile::Permissions shared = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+    QVERIFY(QFile::setPermissions(old, shared));
+#endif
+    QVERIFY2(write(old, "replaced", &error), qPrintable(error));
+    QCOMPARE(fileBytes(old), QByteArray("replaced"));
+    QCOMPARE(names(QStringLiteral("old")), QStringList{QStringLiteral("old.txt")});
+#ifdef Q_OS_UNIX
+    QCOMPARE(QFileInfo(old).permissions() & ~QFile::Permissions(0x0700), shared); // (Less the "user" ones.)
+#endif
+
+    // Not over a folder.
+    QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("folder.txt")));
+    QVERIFY(!write(dir.filePath(QStringLiteral("folder.txt")), "x", &error));
+    QVERIFY(QFileInfo(dir.filePath(QStringLiteral("folder.txt"))).isDir());
+
+    // Never through a link, there before or put there while it was written.
+    const QString theirs = dir.filePath(QStringLiteral("theirs.md"));
+    {
+        QFile file(theirs);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("their notes");
+    }
+    const QString linked = dir.filePath(QStringLiteral("linked.txt"));
+    if (!makeSymLink(theirs, linked)) {
+#ifdef Q_OS_WIN
+        QSKIP("No symbolic links here (Windows without the right to make them).");
+#else
+        QFAIL("Could not make a symbolic link.");
+#endif
+    }
+    error.clear();
+    QVERIFY(!write(linked, "mine", &error));
+    QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
+    QCOMPARE(fileBytes(theirs), QByteArray("their notes"));
+    QVERIFY(QFileInfo(linked).isSymbolicLink());
+    const QString later = dir.filePath(QStringLiteral("later.txt"));
+    {
+        ReplacingFile file(later);
+        QVERIFY(file.open(&error));
+        file.device()->write("mine");
+        QVERIFY(makeSymLink(theirs, later));
+        error.clear();
+        QVERIFY(!file.commit(&error));
+        QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
+    }
+    QCOMPARE(fileBytes(theirs), QByteArray("their notes"));
+    QVERIFY(QFileInfo(later).isSymbolicLink());
+    // No stray file is left beside it.
+    QCOMPARE(names(QStringLiteral("later")), QStringList{QStringLiteral("later.txt")});
+
+    // A PDF saved over an old one.
+    PrintDocument document;
+    document.text = numberedLines(10);
+    document.info.name = QStringLiteral("replace.txt");
+    PrintDialog *dialog = openDialog(document);
+    QVERIFY2(dialog->writePdf(old, &error), qPrintable(error));
+    QCOMPARE(pdfPageCount(old), 1);
+    delete dialog;
 }
 
 // The window's parent deletes it while printing waits for a diagram (the
