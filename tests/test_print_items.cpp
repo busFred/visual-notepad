@@ -1036,6 +1036,35 @@ void TestPrintItems::captionPictureGone()
     Q_EMIT caption->editingFinished();
     QCOMPARE(document.toPlainText(), QStringLiteral("Added.\n\n![Moved](profile.png)\n\nAfter.\n"));
     QCOMPARE(dialog->itemChoices(dialog->selectedItem()).caption, std::nullopt);
+    // Changed (reloaded, say) so that the picture's text is only in a code
+    // block or a comment now: that is not the picture, and is left alone.
+    for (const QString &now : {QStringLiteral("```\n![Old](profile.png)\n```\n"),
+                               QStringLiteral("<!--\n![Old](profile.png)\n-->\n")}) {
+        delete dialog;
+        setText(document, text);
+        dialog = open(text, &document);
+        QVERIFY(settle(dialog));
+        const QString first = dialog->items()[0].id;
+        boxes = 0;
+        warning.clear();
+        answerBoxes(dialog, [&](QMessageBox *box) {
+            if (++boxes == 1) {
+                setText(document, now);
+                buttonNamed(box, QStringLiteral("Save to File"))->click();
+                return true;
+            }
+            warning = box->text();
+            box->accept();
+            return false;
+        });
+        caption = child<QLineEdit>(dialog, "itemCaption");
+        caption->setText(QStringLiteral("New"));
+        Q_EMIT caption->editingFinished();
+        QCOMPARE(document.toPlainText(), now);
+        QCOMPARE(boxes, 2);
+        QVERIFY(warning.startsWith(QStringLiteral("The picture is not where it was")));
+        QCOMPARE(dialog->itemChoices(first).caption, std::optional<QString>(QStringLiteral("New")));
+    }
 }
 
 // Choices of an item are a change to the print settings (asked about
