@@ -273,6 +273,7 @@ private Q_SLOTS:
     void windowPassesChoices();
     void largeDocumentStaysFast();
     void picturesHeldAreBounded();
+    void blocksKeptAreBounded();
 
 private:
     QTemporaryDir m_dir;
@@ -1490,6 +1491,66 @@ void TestPrintFigures::picturesHeldAreBounded()
     QCOMPARE(whole.pageCount(), source.pageCount());
     for (int page = 0; page < source.pageCount(); ++page)
         QCOMPARE(renderPage(letter(), info, source, page, 600), renderPage(letter(), info, whole, page, 600));
+}
+
+// A long document: the pages keep at most so many rendered blocks (each was
+// kept for good, some 42 KiB each: 1.7 GiB for 40,000 blocks), making those
+// let go again when painted; the pages, their items, the page of a place
+// and the text are the same.
+void TestPrintFigures::blocksKeptAreBounded()
+{
+    QString text;
+    for (int i = 0; i < 100; ++i) {
+        text += QStringLiteral("## Part %1\n\n").arg(i);
+        text += paragraph(i, 50) + QStringLiteral(" with $x_%1^2$ and [a link](https://example.org/%1).[^n%1]\n\n").arg(i);
+        text += QStringLiteral("- [ ] one %1\n- [x] two\n\n").arg(i);
+        if (i % 4 == 0)
+            text += table(3, 3) + u'\n';
+        else if (i % 4 == 1)
+            text += QStringLiteral("```cpp\nint f%1(int x) {\n    return x * %1;\n}\n```\n\n").arg(i);
+        else if (i % 4 == 2)
+            text += QStringLiteral("$$\n\\sum_{k=1}^{%1} k = \\frac{n(n+1)}{2}\n$$\n\n").arg(i);
+        else
+            text += table(12, 6, QStringLiteral("a rather long value")) + u'\n';
+        text += QStringLiteral("[^n%1]: Note %1, [see](https://example.com/%1).\n\n").arg(i);
+    }
+    MarkdownSource::Options o = options();
+    o.numberFigures = true;
+    o.numberEquations = true;
+    o.footnotesAtPageBottom = true;
+    o.linkAddresses = true;
+    const int limit = 30;
+    MarkdownSource::setBlockLimit(limit);
+    const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    // (A table's caption goes with it.)
+    QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
+    MarkdownSource::setBlockLimit(1 << 30);
+    MarkdownSource whole(text, o);
+    whole.paginate(content);
+    QVERIFY(whole.blocksKept() > 500);
+    MarkdownSource::setBlockLimit(limit);
+    QCOMPARE(source.pageCount(), whole.pageCount());
+    QCOMPARE(source.renderCount(), whole.renderCount());
+    DocumentInfo info;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const QImage a = renderPage(letter(), info, source, page, 500);
+        const QImage b = renderPage(letter(), info, whole, page, 500);
+        QVERIFY2(a == b, qPrintable(QString::number(page)));
+        QCOMPARE(source.pageContents(page).size(), whole.pageContents(page).size());
+    }
+    QVERIFY(source.remadeCount() > 0);
+    QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
+    for (int i = 0; i < source.items().size(); ++i) {
+        QCOMPARE(source.items()[i].page, whole.items()[i].page);
+        QCOMPARE(source.items()[i].rect, whole.items()[i].rect);
+    }
+    for (qsizetype at = 0; at < text.size(); at += 997)
+        QCOMPARE(source.pageAt(int(at)), whole.pageAt(int(at)));
+    QCOMPARE(source.renderedTexts(), whole.renderedTexts());
+    // (Tables on pages of their own too.)
+    QVERIFY(std::any_of(source.items().begin(), source.items().end(), [](const MarkdownSource::Item &i) { return i.moved; }));
 }
 
 QTEST_MAIN(TestPrintFigures)

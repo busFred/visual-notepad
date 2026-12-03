@@ -157,7 +157,8 @@ public:
     // (all of them); the column's height (those with pictures or diagrams,
     // which fit it); link addresses (those whose links get one); a diagram
     // or picture coming in (those that waited for one). The pages are the
-    // same as if all were rendered again.
+    // same as if all were rendered again. (Blocks let go to keep at most
+    // blockLimit are made again when painted, as they were.)
     void paginate(const QSizeF &size) override;
     void beginPaginate(const QSizeF &size) override;
     bool paginateMore(int milliseconds) override;
@@ -320,6 +321,16 @@ public:
     // paints (for tests; -1: the default, pictureLimit).
     static constexpr qsizetype pictureLimit = qsizetype(128) * 1024 * 1024;
     static void setPictureLimitKiB(int kib);
+    // The most rendered blocks of text, code and tables kept (each holds a
+    // laid-out text document, some 40 KiB): those used longest ago are let
+    // go once laid out, and made again when painted (setBlockLimit is for
+    // tests; -1: the default).
+    static constexpr int blockLimit = 400;
+    static void setBlockLimit(int blocks);
+    // For tests: rendered blocks held now (captions, notes and text beside
+    // figures too), and blocks made again since they were let go.
+    int blocksKept() const;
+    int remadeCount() const { return m_remadeCount; }
     // For tests: the text of each block on the pages, in order.
     QStringList renderedTexts() const;
 
@@ -344,7 +355,17 @@ private:
     void renderTable(Row &row, RenderContext ctx, const core::Block &block);
     void wrapText(int index, const RenderContext &ctx, qreal textWidth, qreal x, int boxHeight);
     std::shared_ptr<RenderedBlock> renderCaption(const QString &html, const RenderContext &ctx, qreal width) const;
-    core::Block preparedBlock(Row &row); // Its HTML as printed
+    // Its HTML as printed (the addresses added after links to *added).
+    core::Block preparedBlock(const Row &row, QStringList *added) const;
+    // A row's (a note's) block, made again in the context it was rendered in
+    // if it was let go; null if it has none. The rows' blocks used longest
+    // ago are let go to keep at most blockLimit (list, unlist and trimBlocks:
+    // rows by index, notes by -1 - index).
+    std::shared_ptr<const RenderedBlock> block(const Row &row) const;
+    std::shared_ptr<const RenderedBlock> noteBlock(int note) const;
+    void list(int key) const;
+    void unlist(int key) const;
+    void trimBlocks() const;
     void findRefs(Row &row);
     Note &note(int index);
     int noteRule() const; // The room for the rule over footnotes
@@ -417,6 +438,7 @@ private:
     QSizeF m_size;
     qreal m_columnWidth = 0;
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
+    std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for
     qreal m_renderedWidth = -1;
     int m_columnHeight = 0;
@@ -429,6 +451,8 @@ private:
     bool m_complete = false;
     bool m_arrived = false;
     int m_renderCount = 0;
+    mutable std::list<int> m_blocks; // Blocks that may be let go, used longest ago first
+    mutable int m_remadeCount = 0;
     mutable std::list<int> m_holding; // Rows whose blocks hold pictures, used longest ago first
     mutable qsizetype m_heldBytes = 0; // As each was when last used
 };
