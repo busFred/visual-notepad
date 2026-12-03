@@ -363,7 +363,7 @@ Screen ReadFlow::fill(Position start) const
         placeCarriedNote(position, column);
         if (pending >= 0) {
             const size_t placed = column.segments.size() + column.bottom.size();
-            pending = placePictures(pending, column, c == 0, last);
+            pending = placePictures(pending, column, c == 0, last, position);
             if (pending >= 0 && column.segments.size() + column.bottom.size() > placed)
                 continue; // (The column is theirs.)
             // (None fitted over the rest of a footnote: the text fills the
@@ -411,25 +411,58 @@ std::pair<int, int> ReadFlow::pictureGroup(int row) const
     return {first, last};
 }
 
-// Pictures move only if each of them, with a note over and under it, fits
-// an empty column: one taller is cut where columns end, in its place.
+// Pictures move only if each of them, with a note over and under it and
+// the footnotes it refers to, fits an empty column: one taller is cut where
+// columns end, in its place.
 bool ReadFlow::canMove(int row) const
 {
     const int limit = qMax(1, m_geometry.height);
     const int notes = 2 * m_source->noteHeight();
     const int last = pictureGroup(row).second;
+    const Column empty;
     for (int r = row; r <= last; ++r) {
-        if (m_source->kind(r) == RowKind::Picture && m_source->height(r) + notes > limit)
+        if (m_source->kind(r) == RowKind::Picture && m_source->height(r) + notes + pictureNotesHeight(r, empty) > limit)
             return false;
     }
     return true;
+}
+
+int ReadFlow::pictureNotesHeight(int row, const Column &column) const
+{
+    const QList<int> ids = m_source->footnotesIn(row, 0, m_source->height(row));
+    if (ids.isEmpty())
+        return 0;
+    int h = column.footnotes.empty() ? m_source->footnoteRule() : 0;
+    for (const int id : ids)
+        h += m_source->footnoteHeight(id);
+    return h;
+}
+
+// A picture placed away from its place in the text (moved on, or at the
+// foot of a column): its footnotes whole at the foot of the column it is
+// in. (They are first referred to by it alone, so they were not placed with
+// the text before or after it, whatever the note state says.)
+void ReadFlow::placePictureNotes(int row, Column &column, Position &notes) const
+{
+    const QList<int> ids = m_source->footnotesIn(row, 0, m_source->height(row));
+    if (ids.isEmpty())
+        return;
+    if (column.footnotes.empty())
+        column.footnotesUsed += m_source->footnoteRule();
+    for (const int id : ids) {
+        const int h = m_source->footnoteHeight(id);
+        column.footnotes.push_back({id, 0, h, false, 0, Segment::Part::Footnote});
+        column.footnotesUsed += h;
+    }
+    if (notes.noteY < 0)
+        notes.note = qMax(notes.note, ids.constLast() + 1);
 }
 
 // Moved pictures at the top of a column, from row on in its group, under a
 // note (from the page before if page, else from the column before). Those
 // that do not fit wait for the next column, with a note saying so: the row
 // returned, or -1 if all are placed.
-int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn) const
+int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes) const
 {
     const int limit = qMax(1, m_geometry.height);
     const int note = m_source->noteHeight();
@@ -440,17 +473,18 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
     const int room = limit - column.used - column.reserved();
     const auto waits = [&](int need) { return need > room && need <= limit; };
     if (last == row && m_source->place(row) == Place::Bottom) {
-        // At the foot of this column, the text above it.
+        // At the foot of this column, the text above it (its notes under it).
         const int h = m_source->height(row);
-        if (waits(h))
+        if (waits(h + pictureNotesHeight(row, column)))
             return row;
         column.bottom.push_back({row, 0, h});
         column.bottomUsed += h;
+        placePictureNotes(row, column, notes);
         return -1;
     }
     for (int r = row; r <= last; ++r) {
         if (m_source->kind(r) == RowKind::Picture) {
-            if (waits(note + m_source->height(r) + (r < last ? note : 0)))
+            if (waits(note + m_source->height(r) + (r < last ? note : 0) + pictureNotesHeight(r, column)))
                 return row;
             break;
         }
@@ -473,7 +507,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
             gaps = 0; // (Not at the top of the column.)
         const int h = m_source->height(next);
         const bool more = next < last;
-        const int need = gaps + h + (more ? note : 0);
+        const int need = gaps + h + (more ? note : 0) + pictureNotesHeight(next, column);
         if (any && column.used + column.reserved() + need > limit)
             break;
         if (any) {
@@ -484,6 +518,7 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
         }
         column.segments.push_back({next, 0, h});
         column.used += h;
+        placePictureNotes(next, column, notes);
         any = true;
         r = next + 1;
     }
@@ -660,8 +695,9 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
                 y = 0;
             };
             if (where == Place::Bottom && pictureGroup(row).second == row) {
-                if (h <= room) {
-                    // At this column's foot, the text after it above it.
+                if (h <= room && fitNotes(row, 0, h, h, room, column, notes, true)) {
+                    // At this column's foot, the text after it above it (its
+                    // notes under it).
                     column.bottom.push_back({row, 0, h});
                     column.bottomUsed += h;
                     ++row;

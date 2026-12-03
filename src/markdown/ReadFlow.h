@@ -347,8 +347,14 @@ private:
     // (placing them if `place`; the last may be cut, the rest of it carried).
     void placeCarriedNote(Position &position, Column &column) const;
     bool fitNotes(int row, int yFrom, int yTo, int part, int room, Column &column, Position &notes, bool place) const;
-    int placePictures(int row, Column &column, bool page, bool lastColumn) const;
+    // `notes`: the footnotes' state, which a moved picture's notes (placed
+    // with it, whole) move on.
+    int placePictures(int row, Column &column, bool page, bool lastColumn, Position &notes) const;
     bool canMove(int row) const;
+    // A picture's footnotes (all it first refers to), whole: their height
+    // with the rule if `column` has none yet; and placing them.
+    int pictureNotesHeight(int row, const Column &column) const;
+    void placePictureNotes(int row, Column &column, Position &notes) const;
     void trimColumn(Column &column, int &row, int &y) const;
     Position startingBefore(Position end, std::optional<Position> limit) const;
     Position backwardStart(Position end) const;

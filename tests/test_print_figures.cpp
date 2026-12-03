@@ -274,6 +274,7 @@ private Q_SLOTS:
     void largeDocumentStaysFast();
     void picturesHeldAreBounded();
     void blocksKeptAreBounded();
+    void figureKeepsLinkNotesWherePlaced();
 
 private:
     QTemporaryDir m_dir;
@@ -1551,6 +1552,67 @@ void TestPrintFigures::blocksKeptAreBounded()
     QCOMPARE(source.renderedTexts(), whole.renderedTexts());
     // (Tables on pages of their own too.)
     QVERIFY(std::any_of(source.items().begin(), source.items().end(), [](const MarkdownSource::Item &i) { return i.moved; }));
+}
+
+// A linked picture, links' addresses as footnotes at the foot of the page:
+// its note is on the page it is on, wherever it is placed (it had none at
+// the bottom of a page, or at the top of the next).
+void TestPrintFigures::figureKeepsLinkNotesWherePlaced()
+{
+    const QString text = paragraphs(2, 60) + QStringLiteral("[![Wide](wide.png)](https://example.com/wide)\n\n"
+                                                            "Right after the picture.\n\n")
+                         + paragraphs(8, 60, 10);
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.linkFootnotes = true;
+    o.footnotesAtPageBottom = true;
+    const auto notePages = [](const MarkdownSource &source) {
+        QList<int> pages;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+                if (p.footnote)
+                    pages.append(page);
+            }
+        }
+        return pages;
+    };
+    for (const FigurePlace where : {FigurePlace::InText, FigurePlace::Bottom, FigurePlace::Top}) {
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        QCOMPARE(source.items().size(), 1);
+        ItemChoices c = choice(source, 0);
+        c.where = where;
+        relayout(source, o, {c});
+        const int page = source.items()[0].page;
+        QVERIFY(page >= 0);
+        QCOMPARE(notePages(source), QList<int>{page});
+    }
+    // Too tall for the room left at the bottom of the first page: at the
+    // bottom of the next, its note there too.
+    const QString later = paragraphs(9, 60) + QStringLiteral("[![Wide](wide.png)](https://example.com/wide)\n\n")
+                          + paragraphs(8, 60, 10);
+    MarkdownSource source(later, o);
+    source.paginate(content);
+    ItemChoices c = choice(source, 0);
+    c.where = FigurePlace::Bottom;
+    relayout(source, o, {c});
+    QCOMPARE(source.items()[0].page, 1);
+    QCOMPARE(notePages(source), QList<int>{1});
+    // A numbered picture that moves on to the next page: its note goes with it.
+    o.numberFigures = true;
+    bool moved = false;
+    for (int before = 4; before < 14 && !moved; ++before) {
+        MarkdownSource numbered(paragraphs(before, 60) + QStringLiteral("[![Wide](wide.png)](https://example.com/wide)\n\n")
+                                    + paragraphs(8, 60, 10),
+                                o);
+        numbered.paginate(content);
+        if (!numbered.items()[0].moved)
+            continue;
+        moved = true;
+        QVERIFY(numbered.items()[0].page > 0);
+        QCOMPARE(notePages(numbered), QList<int>{numbered.items()[0].page});
+    }
+    QVERIFY(moved);
 }
 
 QTEST_MAIN(TestPrintFigures)
