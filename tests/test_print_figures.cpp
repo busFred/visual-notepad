@@ -184,6 +184,7 @@ private Q_SLOTS:
     void initTestCase();
 
     void itemsAndIds();
+    void htmlPictureIds();
     void itemsKeepTheirChoices();
     void numbersAndCaptions();
     void figureWidths();
@@ -229,6 +230,34 @@ void TestPrintFigures::initTestCase()
 
 // Figures (pictures on their own, diagrams) and tables in the document's
 // order: ids from their kind, place and source; names; pages; summaries.
+// HTML pictures, their attributes quoted any way: named by their address
+// (so that their ids follow them when they change places) and described by
+// their alt text.
+void TestPrintFigures::htmlPictureIds()
+{
+    const QString wide = QStringLiteral("<img src='wide.png' alt='The wide one'>");
+    const QString small = QStringLiteral("<img src=small.png alt=Small>");
+    const auto items = [&](const QString &text) {
+        MarkdownSource::Options o = options();
+        o.baseDirectory = m_dir.path();
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        return source.items();
+    };
+    const QList<MarkdownSource::Item> before = items(wide + QStringLiteral("\n\nText.\n\n") + small + u'\n');
+    QCOMPARE(before.size(), 2);
+    QCOMPARE(before[0].name, QStringLiteral("wide.png"));
+    QCOMPARE(before[0].documentCaption, QStringLiteral("The wide one"));
+    QCOMPARE(before[1].name, QStringLiteral("small.png"));
+    QCOMPARE(before[1].documentCaption, QStringLiteral("Small"));
+    const QList<MarkdownSource::Item> after = items(small + QStringLiteral("\n\nText.\n\n") + wide + u'\n');
+    QCOMPARE(after.size(), 2);
+    const auto hash = [](const MarkdownSource::Item &item) { return item.id.section(u'-', 2); };
+    QVERIFY(hash(before[0]) != hash(before[1]));
+    QCOMPARE(hash(after[1]), hash(before[0]));
+    QCOMPARE(hash(after[0]), hash(before[1]));
+}
+
 void TestPrintFigures::itemsAndIds()
 {
     const QString picture = QStringLiteral("![Profile of the climb](small.png)");

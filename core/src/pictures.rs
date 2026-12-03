@@ -7,7 +7,7 @@
 use comrak::nodes::NodeValue;
 use comrak::{Arena, parse_document};
 
-use crate::ffi::{PictureSpan, RenderOptions};
+use crate::ffi::{HtmlImage, PictureSpan, RenderOptions};
 use crate::md;
 
 /// A picture in byte offsets of the source.
@@ -171,6 +171,36 @@ fn read_tag(src: &[u8], i: usize, to: usize) -> Option<Tag> {
     None
 }
 
+/// The value of a tag's attribute without its quotes (entities not
+/// decoded); empty if it has none.
+fn value(src: &[u8], tag: &Tag, name: &[u8]) -> String {
+    tag.attribute(src, name).and_then(|a| a.value).map_or(String::new(), |(a, b)| {
+        let quoted = b - a >= 2 && matches!(src[a], b'"' | b'\'') && src[b - 1] == src[a];
+        let (a, b) = if quoted { (a + 1, b - 1) } else { (a, b) };
+        String::from_utf8_lossy(&src[a..b]).into_owned()
+    })
+}
+
+/// The first `<img>` shown in `html` (not in a comment, a script or the
+/// like), read as html_pictures reads it.
+pub fn html_image(html: &str) -> HtmlImage {
+    let src = html.as_bytes();
+    let mut found = Vec::new();
+    html_pictures(src, 0, src.len(), &mut None, &mut found);
+    match found.first().and_then(|s| read_tag(src, s.start, s.end)) {
+        Some(tag) => HtmlImage {
+            found: true,
+            src: value(src, &tag, b"src"),
+            alt: value(src, &tag, b"alt"),
+        },
+        None => HtmlImage {
+            found: false,
+            src: String::new(),
+            alt: String::new(),
+        },
+    }
+}
+
 /// Elements whose content is not shown as HTML: an `<img>` in them is text
 /// (or nothing).
 const RAW_TEXT: [&[u8]; 9] = [
@@ -224,12 +254,8 @@ fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, 
             let (alt_start, alt_end) = tag
                 .attribute(src, b"alt")
                 .map_or((i + 4, i + 4), |a| (a.name.0, a.value.map_or(a.name.1, |v| v.1)));
-            // Its address as written (src's value without its quotes).
-            let dest = tag.attribute(src, b"src").and_then(|a| a.value).map_or(String::new(), |(a, b)| {
-                let quoted = b - a >= 2 && matches!(src[a], b'"' | b'\'') && src[b - 1] == src[a];
-                let (a, b) = if quoted { (a + 1, b - 1) } else { (a, b) };
-                String::from_utf8_lossy(&src[a..b]).into_owned()
-            });
+            // Its address as written.
+            let dest = value(src, &tag, b"src");
             out.push(Span {
                 start: i,
                 end: tag.end,
@@ -455,6 +481,14 @@ mod tests {
         let dests = |doc: &str| -> Vec<String> { spans(doc, &options()).into_iter().map(|s| s.dest).collect() };
         assert_eq!(dests("![a](p.png) ![b][r]\n\n[r]: <q.png>\n"), vec!["p.png", "q.png"]);
         assert_eq!(dests("<img src='a b.png' alt=x> <img src=c.png>"), vec!["a b.png", "c.png"]);
+    }
+
+    #[test]
+    fn first_image_attributes() {
+        let image = html_image("<!-- <img src=x> --><p><img alt='A \"b\"' src=a.png> <img src=\"c.png\"></p>");
+        assert!(image.found);
+        assert_eq!((image.src.as_str(), image.alt.as_str()), ("a.png", "A \"b\""));
+        assert!(!html_image("<p>none</p>").found);
     }
 
     #[test]

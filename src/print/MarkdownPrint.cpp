@@ -1576,11 +1576,9 @@ void MarkdownSource::parse()
                     item.name = item.documentCaption.isEmpty() ? tr("Diagram") : item.documentCaption;
                 } else {
                     item.kind = Item::Kind::Picture;
-                    static const QRegularExpression img(QStringLiteral("<img\\s[^>]*>"));
-                    static const QRegularExpression src(QStringLiteral("\\ssrc=\"([^\"]*)\""));
-                    static const QRegularExpression alt(QStringLiteral("\\salt=\"([^\"]*)\""));
-                    const QString tag = img.match(text).captured(0);
-                    const QString address = plainOf(src.match(tag).captured(1));
+                    // (Its attributes quoted any way, or not at all: raw HTML's.)
+                    const core::HtmlImage image = core::html_image(rust::Str(html.data(), html.size()));
+                    const QString address = plainOf(QString::fromUtf8(image.src.data(), qsizetype(image.src.size())));
                     // By what it shows, not how it is described.
                     const int nth = ++addresses[address];
                     item.id = QStringLiteral("figure-%1-%2")
@@ -1588,7 +1586,7 @@ void MarkdownSource::parse()
                                   .arg(sourceHash(QStringLiteral("picture\n%1\n%2").arg(address).arg(nth)));
                     earlier = QStringLiteral("figure-%1-%2").arg(figures).arg(hash);
                     item.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
-                    item.documentCaption = plainOf(alt.match(tag).captured(1));
+                    item.documentCaption = plainOf(QString::fromUtf8(image.alt.data(), qsizetype(image.alt.size())));
                     if (item.name.isEmpty())
                         item.name = tr("Picture");
                 }

@@ -175,6 +175,14 @@ mod ffi {
         dest: String,
     }
 
+    /// The first `<img>` tag shown in some HTML: its src and alt values as
+    /// written (without quotes; entities not decoded).
+    struct HtmlImage {
+        found: bool,
+        src: String,
+        alt: String,
+    }
+
     /// What can be done to a table (see `table_edit`).
     #[derive(Debug, PartialEq)]
     enum TableOp {
@@ -305,6 +313,8 @@ mod ffi {
         fn link_targets(markdown: &str) -> Vec<LinkTarget>;
         /// The pictures of a document, in order.
         fn picture_spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan>;
+        /// The first `<img>` shown in `html`.
+        fn html_image(html: &str) -> HtmlImage;
         /// Contents of gzip data (all members), or nothing if it is not valid
         /// gzip or longer than `limit` bytes.
         fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8>;
@@ -386,6 +396,17 @@ fn link_targets(markdown: &str) -> Vec<ffi::LinkTarget> {
 
 fn picture_spans(markdown: &str, options: &ffi::RenderOptions) -> Vec<ffi::PictureSpan> {
     guarded(|| pictures::spans(markdown, options), Vec::new)
+}
+
+fn html_image(html: &str) -> ffi::HtmlImage {
+    guarded(
+        || pictures::html_image(html),
+        || ffi::HtmlImage {
+            found: false,
+            src: String::new(),
+            alt: String::new(),
+        },
+    )
 }
 
 fn table_info(text: &str, line: usize, column: usize) -> ffi::TableInfo {
