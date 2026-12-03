@@ -515,6 +515,7 @@ private Q_SLOTS:
     void settingsFilesAreReadSafely();
     void newerSettingsFilesAreKept();
     void settingsVersionsRunOut();
+    void pdfNotWrittenThroughLink();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -3676,6 +3677,33 @@ void TestPrinting::settingsVersionsRunOut()
     QVERIFY(!dialog->saveSettingsIfChanged());
     QVERIFY2(warning.contains(QStringLiteral("every version number")), qPrintable(warning));
     QCOMPARE(settingsFiles(path).size(), 3);
+    delete dialog;
+}
+
+// Save as PDF over a link does not write the file it leads to (it may be
+// another's: a link someone else put in the folder).
+void TestPrinting::pdfNotWrittenThroughLink()
+{
+    PrintDocument document;
+    document.text = numberedLines(10);
+    document.info.name = QStringLiteral("report.txt");
+    const QString notes = m_dir.filePath(QStringLiteral("notes.md"));
+    {
+        QFile file(notes);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("my notes");
+    }
+    const QString link = m_dir.filePath(QStringLiteral("report.pdf"));
+    if (!makeSymLink(notes, link))
+        QSKIP("No symbolic links here (Windows without the right to make them).");
+    PrintDialog *dialog = openDialog(document);
+    QString error;
+    QVERIFY(!dialog->writePdf(link, &error));
+    QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
+    QCOMPARE(fileBytes(notes), QByteArray("my notes"));
+    QVERIFY(QFileInfo(link).isSymbolicLink());
+    // Another name still saves.
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("report2.pdf"))));
     delete dialog;
 }
 

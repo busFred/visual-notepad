@@ -2691,6 +2691,11 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
     };
     if (m_busy || (m_pages.isEmpty() && laidOut()))
         return fail({});
+    // Never through a link: QSaveFile would write the file it leads to,
+    // which may be another's (a link someone else put in the folder).
+    // (A shortcut on Windows too: isSymLink is true for .lnk files.)
+    if (QFileInfo(fileName).isSymLink())
+        return fail(tr("It is a link to another file."));
     m_cancelled = false;
     PageSource &chosen = range() == Range::Selection && m_selectionSource ? *m_selectionSource : *m_source;
     switch (layOutForPrinting(chosen, m_setup.contentRect().size())) {
