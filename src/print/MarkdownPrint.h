@@ -310,6 +310,7 @@ private:
     std::vector<Spot> m_spots;
     QList<Item> m_items;
     std::vector<int> m_itemRows; // Row of each item
+    QHash<QString, int> m_itemKeys; // How many items have each kind and source
     std::vector<Note> m_notes;   // Footnotes at the foot of columns, by first reference
     QHash<QString, int> m_noteIndex; // By name (fn-NAME)
     QHash<QString, int> m_linkNumbers; // Address -> footnote number (Options::linkFootnotes)

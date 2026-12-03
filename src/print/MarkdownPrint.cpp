@@ -633,6 +633,13 @@ QList<std::pair<int, QString>> MarkdownSource::mentions() const
     return result;
 }
 
+// An item's id without its place: its kind and source ("table-1a2b3c4d").
+static QString itemKey(const QString &id)
+{
+    const QStringList parts = id.split(u'-');
+    return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
+}
+
 ItemChoices MarkdownSource::choicesFor(int index) const
 {
     ItemChoices none;
@@ -640,24 +647,22 @@ ItemChoices MarkdownSource::choicesFor(int index) const
         return none;
     const QString &id = m_items.at(index).id;
     none.id = id;
+    if (m_options.items.isEmpty())
+        return none;
     for (const ItemChoices &c : m_options.items) {
         if (c.id == id)
             return c;
     }
     // The document changed before it: the same kind and source, if only one
     // item and one set of choices have them.
-    const auto key = [](const QString &value) {
-        const QStringList parts = value.split(u'-');
-        return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
-    };
-    const QString mine = key(id);
+    const QString mine = itemKey(id);
     if (mine.isEmpty())
         return none;
-    const auto sameItems = std::count_if(m_items.begin(), m_items.end(), [&](const Item &i) { return key(i.id) == mine; });
+    const int sameItems = m_itemKeys.value(mine);
     const ItemChoices *found = nullptr;
     int count = 0;
     for (const ItemChoices &c : m_options.items) {
-        if (key(c.id) == mine) {
+        if (itemKey(c.id) == mine) {
             found = &c;
             ++count;
         }
@@ -1366,8 +1371,10 @@ void MarkdownSource::parse()
         row.block = block;
         if (block.kind != core::BlockKind::Hidden) {
             row.figures = RenderedBlock::mayHaveFigure(sourceOf(row));
-            const folding::FoldKind fold = folding::classify(block).kind;
             const std::string_view html(block.html.data(), block.html.size());
+            // (Only a block that may have a picture or is a table can be an item.)
+            const folding::FoldKind fold = row.figures || html.starts_with("<table") ? folding::classify(block).kind
+                                                                                    : folding::FoldKind::Other;
             if (block.kind == core::BlockKind::Html) {
                 if (html.find("<a ") != std::string_view::npos) {
                     const QString text = QString::fromUtf8(html.data(), qsizetype(html.size()));
@@ -1431,6 +1438,9 @@ void MarkdownSource::parse()
     // (Blank lines at the end show nothing: no gap rows for them.)
     for (; line < lines; ++line)
         m_lineToRow[size_t(line)] = qMax(0, int(m_rows.size()) - 1);
+    m_itemKeys.clear();
+    for (const Item &item : std::as_const(m_items))
+        ++m_itemKeys[itemKey(item.id)];
 
     // Footnotes: the document's (their numbers as written), then links'
     // addresses (numbered after them, the same for the same address).
@@ -1440,6 +1450,8 @@ void MarkdownSource::parse()
     for (int r = 0; r < int(m_rows.size()); ++r) {
         const Row &row = m_rows[size_t(r)];
         if (row.gap || row.block.kind != core::BlockKind::Html)
+            continue;
+        if (!std::string_view(row.block.html.data(), row.block.html.size()).starts_with("<div class=\"footnote\">"))
             continue;
         const QString html = QString::fromUtf8(row.block.html.data(), qsizetype(row.block.html.size()));
         if (const QRegularExpressionMatch m = definition.match(html); m.hasMatch()) {
@@ -1451,8 +1463,11 @@ void MarkdownSource::parse()
     for (Row &row : m_rows) {
         if (row.gap || row.block.kind != core::BlockKind::Html)
             continue;
-        QString html = QString::fromUtf8(row.block.html.data(), qsizetype(row.block.html.size()));
-        if (definition.match(html).hasMatch())
+        const std::string_view raw(row.block.html.data(), row.block.html.size());
+        if (raw.find("#fn-") == std::string_view::npos && !(m_options.linkFootnotes && row.addresses))
+            continue; // (Nothing that refers to a note.)
+        QString html = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
+        if (raw.starts_with("<div class=\"footnote\">") && definition.match(html).hasMatch())
             continue; // (Notes a note refers to stay where they are written.)
         if (m_options.linkFootnotes && row.addresses) {
             html = afterLinks(html, [&](const QString &shown) {
