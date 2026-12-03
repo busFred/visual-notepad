@@ -2058,7 +2058,13 @@ void TestPrinting::systemPrintOrderAndCopies()
     const QString file = m_dir.filePath(QStringLiteral("order.pdf"));
     {
         // Last page first: Qt leaves it to the application (QPrinter::setPageOrder).
+        // (Set on a PDF printer: Windows' own print engine keeps no page
+        // order, always giving the first page first, and its print window
+        // offers none: QWin32PrintEngine::setProperty and property,
+        // qprintengine_win.cpp. Switched to PDF after, the printer would
+        // take that from it: QPrinterPrivate::changeEngines, qprinter.cpp.)
         QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
         printer.setPageOrder(QPrinter::LastPageFirst);
         printer.setPrintRange(QPrinter::AllPages);
         QCOMPARE(printedPages(dialog, printer, file), QList<int>({2, 1, 0}));
