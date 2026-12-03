@@ -39,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
+#include <QThread>
 #include <QTimer>
 #include <QHBoxLayout>
 #include <QMessageBox>
@@ -62,8 +63,15 @@
 #include <csignal>
 #include <sys/resource.h>
 #endif
+#ifdef Q_OS_UNIX
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
+#include <atomic>
 #include <filesystem>
+#include <thread>
 
 using namespace vn;
 using namespace vn::print;
@@ -503,6 +511,7 @@ private Q_SLOTS:
     void startFromSettingsFiles();
     void askToSaveSettings();
     void settingsFilesStayTheDocuments();
+    void settingsFilesAreReadSafely();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -3513,6 +3522,87 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QVERIFY(!writeSettingsFile(settingsFilePath(c, 0), PrintSettings(), &error));
     QCOMPARE(readSettingsFile(settingsFilePath(b, 0))->columns, 2);
     delete dialog;
+}
+
+// Only a file of print settings is read: not a FIFO beside the document
+// (or a link to one), which would block the window until something wrote
+// to it, nor a huge file or one of absurd sizes inside.
+void TestPrinting::settingsFilesAreReadSafely()
+{
+    QTemporaryDir dir;
+    const QString document = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const QString notSettings = QStringLiteral("It is not a Visual Notepad print settings file.");
+    QString error;
+    // Huge (a gigabyte, sparse): refused without reading it.
+    const QString huge = settingsFilePath(document, 0);
+    {
+        QFile file(huge);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.resize(qint64(1) << 30));
+    }
+    QElapsedTimer timer;
+    timer.start();
+    QVERIFY(!readSettingsFile(huge, &error));
+    QCOMPARE(error, notSettings);
+    QVERIFY2(timer.elapsed() < 100, qPrintable(QString::number(timer.elapsed())));
+    QVERIFY(QFile::remove(huge));
+    // Too many items: not print settings.
+    PrintSettings many;
+    for (qsizetype i = 0; i <= PrintSettings::mostItems; ++i)
+        many.items.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("table:%1").arg(i)}});
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 1), many));
+    QVERIFY(!readSettingsFile(settingsFilePath(document, 1), &error));
+    QCOMPARE(error, notSettings);
+    many.items.removeLast();
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 1), many));
+    QCOMPARE(readSettingsFile(settingsFilePath(document, 1))->items.size(), PrintSettings::mostItems);
+    // Texts far too long keep their defaults.
+    PrintSettings wordy;
+    wordy.customPages = QString(5000, u'1');
+    wordy.header = QString(5000, u'h');
+    wordy.items = QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("figure:a.png")},
+                                         {QStringLiteral("caption"), QString(20000, u'c')}}};
+    QVERIFY(writeSettingsFile(settingsFilePath(document, 2), wordy));
+    const std::optional<PrintSettings> read = readSettingsFile(settingsFilePath(document, 2));
+    QVERIFY(read);
+    QCOMPARE(read->customPages, PrintSettings().customPages);
+    QCOMPARE(read->header, PrintSettings().header);
+    QCOMPARE(read->itemChoices().size(), 1);
+    QVERIFY(!read->itemChoices().constFirst().caption);
+#ifdef Q_OS_UNIX
+    // A FIFO, and a link to one, named as the document's newest files.
+    const QString fifo = settingsFilePath(document, 5);
+    QCOMPARE(mkfifo(QFile::encodeName(fifo).constData(), 0600), 0);
+    const QString link = settingsFilePath(document, 6);
+    QVERIFY(makeSymLink(fifo, link));
+    for (const QString &path : {fifo, link}) {
+        std::atomic<bool> done = false;
+        std::optional<PrintSettings> got;
+        QString why;
+        std::thread reader([&] {
+            got = readSettingsFile(path, &why);
+            done = true;
+        });
+        QElapsedTimer waited;
+        waited.start();
+        while (!done && waited.elapsed() < 3000)
+            QThread::msleep(10);
+        const bool blocked = !done;
+        if (blocked) { // A writer that writes nothing lets it go on.
+            const int writer = ::open(QFile::encodeName(fifo).constData(), O_WRONLY | O_NONBLOCK);
+            if (writer >= 0)
+                ::close(writer);
+        }
+        reader.join();
+        QVERIFY2(!blocked, qPrintable(path + QStringLiteral(": reading it blocked")));
+        QVERIFY(!got);
+        QCOMPARE(why, notSettings);
+    }
+    // The window starts from the last choices used, without waiting.
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n"), document));
+    QCOMPARE(dialog->startedFrom(), QString());
+    delete dialog;
+#endif
 }
 
 // The window's parent deletes it while printing waits for a diagram (the

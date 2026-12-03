@@ -180,6 +180,9 @@ struct PrintSettings
 
     static constexpr int version = 1;
     static constexpr char formatName[] = "visual-notepad-print-settings";
+    // More items than this: not print settings (a file of thousands of
+    // figures and tables has a few thousand at most).
+    static constexpr qsizetype mostItems = 20000;
     QJsonObject toJson() const;
     // The choices in `json`; nullopt (and why in *error) if it is not print
     // settings at all.
@@ -213,7 +216,10 @@ bool writeSettingsFile(const QString &path, const PrintSettings &settings, QStri
 // As writeSettingsFile, for a new file: false (and why in *error) if there
 // is a file at `path` already, which is left as it is.
 bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
+// Only a file (never a FIFO or a device, which could block) of at most
+// mostSettingsFileBytes.
 std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error = nullptr);
+inline constexpr qint64 mostSettingsFileBytes = 4 * 1024 * 1024;
 inline constexpr char settingsSuffix[] = ".vnprint";
 
 } // namespace vn::print

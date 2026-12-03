@@ -14,6 +14,14 @@
 #include <algorithm>
 #include <utility>
 
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace vn::print {
 
 namespace {
@@ -64,11 +72,17 @@ qreal readNumber(const QJsonObject &json, const char *key, qreal fallback, qreal
     return value.isDouble() ? qBound(least, value.toDouble(), most) : fallback;
 }
 
+// Longest text a choice may be (a page range, a paper's name, a custom
+// header), and a caption; longer is not understood (the default is kept).
+constexpr qsizetype mostTextLength = 1000;
+constexpr qsizetype mostCaptionLength = 10000;
+
 QString readText(const QJsonObject &json, const char *key, const QString &fallback,
                  const QStringList &allowed = {})
 {
     const QJsonValue value = json.value(QLatin1String(key));
-    if (!value.isString() || (!allowed.isEmpty() && !allowed.contains(value.toString())))
+    if (!value.isString() || value.toString().size() > mostTextLength
+        || (!allowed.isEmpty() && !allowed.contains(value.toString())))
         return fallback;
     return value.toString();
 }
@@ -140,7 +154,7 @@ ItemChoices ItemChoices::fromJson(const QJsonObject &json)
     c.id = json.value(QStringLiteral("id")).toString();
     if (const QJsonValue v = json.value(QStringLiteral("number")); v.isBool())
         c.number = v.toBool();
-    if (const QJsonValue v = json.value(QStringLiteral("caption")); v.isString())
+    if (const QJsonValue v = json.value(QStringLiteral("caption")); v.isString() && v.toString().size() <= mostCaptionLength)
         c.caption = v.toString();
     c.width = read(json, "width", figureWidthNames, c.width);
     c.widthPercent = int(readNumber(json, "widthPercent", c.widthPercent, 5, 100));
@@ -329,7 +343,8 @@ QJsonObject PrintSettings::toJson() const
 
 std::optional<PrintSettings> PrintSettings::fromJson(const QJsonObject &json, QString *error)
 {
-    if (json.value(QStringLiteral("format")).toString() != QLatin1String(formatName)) {
+    if (json.value(QStringLiteral("format")).toString() != QLatin1String(formatName)
+        || json.value(QStringLiteral("items")).toArray().size() > mostItems) {
         if (error)
             *error = QObject::tr("It is not a Visual Notepad print settings file.");
         return std::nullopt;
@@ -531,19 +546,49 @@ bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QS
 
 std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error)
 {
+    const auto notSettings = [error] {
+        if (error)
+            *error = QObject::tr("It is not a Visual Notepad print settings file.");
+        return std::nullopt;
+    };
+    // Only a file (through a link or not), and read only if small enough:
+    // a FIFO beside the document would block the window until something
+    // wrote to it, and a huge file would take the memory it holds.
     QFile file(path);
+#ifdef Q_OS_UNIX
+    // Opened without waiting for a writer (no effect on a file), then looked at.
+    const int handle = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (handle < 0) {
+        if (error)
+            *error = QString::fromLocal8Bit(strerror(errno));
+        return std::nullopt;
+    }
+    struct stat status;
+    if (::fstat(handle, &status) != 0 || !S_ISREG(status.st_mode)) {
+        ::close(handle);
+        return notSettings();
+    }
+    if (!file.open(handle, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(handle);
+#else
+    // (No FIFOs in folders here; a pipe or a device by name is not a file.)
+    if (const QFileInfo info(path); info.exists() && !info.isFile())
+        return notSettings();
     if (!file.open(QIODevice::ReadOnly)) {
+#endif
         if (error)
             *error = file.errorString();
         return std::nullopt;
     }
+    if (file.size() > mostSettingsFileBytes)
+        return notSettings();
+    const QByteArray data = file.read(mostSettingsFileBytes + 1);
+    if (data.size() > mostSettingsFileBytes)
+        return notSettings();
     QJsonParseError parse;
-    const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &parse);
-    if (parse.error != QJsonParseError::NoError || !json.isObject()) {
-        if (error)
-            *error = QObject::tr("It is not a Visual Notepad print settings file.");
-        return std::nullopt;
-    }
+    const QJsonDocument json = QJsonDocument::fromJson(data, &parse);
+    if (parse.error != QJsonParseError::NoError || !json.isObject())
+        return notSettings();
     return PrintSettings::fromJson(json.object(), error);
 }
 
