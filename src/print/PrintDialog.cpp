@@ -910,8 +910,9 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         loop.exec();
         if (!self)
             return Wait::Gone;
-        // (The window's handler marked the arrivals of its own sources.)
-        markdown->picturesArrived();
+        // Laid out again only if something came in: the window's handler
+        // marked the arrivals of its own sources (marking them here as well
+        // laid all out again every 200 ms whether or not one did).
         beginPaginate(source, firstLineOf(source), content);
     }
     return Wait::Ready;

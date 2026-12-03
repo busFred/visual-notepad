@@ -492,6 +492,7 @@ private Q_SLOTS:
     void markdownWindowLaysOutInSteps();
     void webPicturesDownloadForPrinting();
     void webPicturesWaitAsks();
+    void waitingLaysOutOnlyOnArrival();
     void selectionKeepsDefinitions();
     void diagramsPrintAsShapes();
     void diagramPicturesDecodedOnce();
@@ -2483,6 +2484,41 @@ void TestPrinting::webPicturesWaitAsks()
     QVERIFY2(one.match(informative.value(0)).hasMatch(), qPrintable(informative.value(0)));
     QVERIFY(dialog->isVisible());
     QVERIFY(pdf->isEnabled());
+    delete dialog;
+}
+
+// While printing waits for a download, the pages are laid out again when a
+// picture comes in, not every 200 ms whether or not one did.
+void TestPrinting::waitingLaysOutOnlyOnArrival()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    PrintDocument document;
+    document.text = QStringLiteral("# Trip\n\n![Summit](%1)\n\n").arg(server.url(QStringLiteral("/hang/summit.jpg")))
+                    + sections(2);
+    document.info.name = QStringLiteral("trip.md");
+    document.markdown = true;
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->setDownloadWait(1200);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QTRY_VERIFY(markdown->isComplete() && !markdown->downloading().isEmpty());
+    const int before = markdown->renderCount();
+    int atAsk = -1;
+    answerBoxes(this, [&](QMessageBox *box) {
+        atAsk = markdown->renderCount();
+        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        return false;
+    });
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("waiting.pdf"))));
+    QVERIFY(atAsk >= 0);
+    QCOMPARE(atAsk - before, 0);
     delete dialog;
 }
 
