@@ -94,6 +94,14 @@ struct RenderContext
     qreal heading4Pixels = 0; // Levels 4 to 6
     qreal tablePixels = 0;
     qreal footnotePixels = 0;
+    // A block that is one table (with overflow): each cell's text on one
+    // line, the table as wide as that takes whatever the width (see
+    // contentWidth); with equal columns, each as wide as the widest.
+    bool tableOneLine = false;
+    bool tableEqualColumns = false;
+    // Pictures and diagrams fill the box (figureWidth, else the width),
+    // enlarged if they are smaller.
+    bool figureFill = false;
 };
 
 // What to highlight in a block: ranges of rendered-text characters (for code,
@@ -175,6 +183,17 @@ public:
     // next item. A view shows a long list so, an item a row (VisualView).
     static std::unique_ptr<RenderedBlock> createItem(const core::Block &block, const QString &source,
                                                      const RenderContext &context);
+    // Rich text from character `position` of its rendered text on (a
+    // paragraph whose start is laid out elsewhere, narrower: printing's text
+    // beside a picture); null for other blocks.
+    static std::unique_ptr<RenderedBlock> createFrom(const core::Block &block, const QString &source,
+                                                     const RenderContext &context, int position);
+    // Rich text: the character the laid-out line whose top is at or after y
+    // (relative to the block's top-left) starts with; none if no line is.
+    std::optional<int> lineStartBelow(qreal y) const;
+    // Rich text: the top of the line of each link whose address starts with
+    // `prefix` (relative to the block's top-left), with the address, in order.
+    QList<std::pair<QString, qreal>> anchorTops(const QString &prefix) const;
     // What a collapsed table, figure, equation or code block shows instead of
     // itself: a rounded box with its label and, after it in the secondary
     // text colour, a detail (see folding::chipText), elided to the width.
