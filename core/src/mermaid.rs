@@ -153,6 +153,9 @@ const MAX_PICTURE_DATA: usize = 32 * 1024 * 1024;
 
 const MARKUP_ERROR: &str = "diagram text contains SVG markup";
 
+/// Shapes usvg draws markers on: all its basic shapes, not only paths.
+const MARKED_SHAPES: &[&str] = &["path", "line", "polyline", "polygon", "rect", "circle", "ellipse"];
+
 /// Refuses an SVG that usvg would turn into a tree far larger than the SVG
 /// itself. A diagram's text reaches the SVG as written in places (a
 /// sequence diagram's box colour, a `style` line), so it can add markup
@@ -161,41 +164,76 @@ const MARKUP_ERROR: &str = "diagram text contains SVG markup";
 /// SVG, which is gigabytes. Mermaid writes neither `use` nor markers within
 /// markers, nor markers in CSS, so those are refused, and what markers copy
 /// is counted.
+///
+/// Markers are followed as usvg follows them, and anything this cannot
+/// follow the same way is refused rather than guessed at: a reference is
+/// read with svgtypes (as usvg reads it: quotes, spaces; roxmltree has
+/// already decoded entities) and must name a marker; a name must be given
+/// once, by a plain `id` (usvg also takes `xml:id`, and the last element of
+/// a name, which may be one it leaves out of its tree).
 fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
     fn element_name<'a>(node: &usvg::roxmltree::Node<'a, '_>) -> &'a str {
         node.tag_name().name()
     }
+    let refused = || String::from(MARKUP_ERROR);
     // CSS could add markers (or anything) where Mermaid has none.
     let bad_css = |css: &str| css.contains('\\') || css.to_ascii_lowercase().contains("marker");
-    // What each marker draws: its elements and picture data.
+    // How many elements have each name.
+    let mut names: HashMap<&str, usize> = HashMap::new();
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        for attribute in node.attributes().filter(|a| a.name() == "id") {
+            if attribute.namespace().is_some() {
+                return Err(refused());
+            }
+            *names.entry(attribute.value()).or_default() += 1;
+        }
+    }
+    // What each marker draws: its elements (and characters of text, each
+    // laid out again for each copy) and picture data.
     let mut markers: HashMap<&str, (usize, usize)> = HashMap::new();
     for marker in doc.descendants().filter(|n| n.is_element() && element_name(n) == "marker") {
         let mut size = (0, 0);
-        for node in marker.descendants().filter(|n| n.is_element()) {
-            size.0 += 1;
-            if element_name(&node) == "image" {
-                size.1 += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
+        for node in marker.descendants() {
+            if node.is_text() {
+                size.0 += node.text().map_or(0, |text| text.chars().count());
+            } else if node.is_element() {
+                size.0 += 1;
+                if element_name(&node) == "image" {
+                    size.1 += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
+                }
             }
         }
         if let Some(id) = marker.attribute("id") {
+            if names.get(id) != Some(&1) {
+                return Err(refused());
+            }
             markers.insert(id, size);
         }
     }
+    // What a `marker-start` or `marker-end` value draws: nothing for `none`
+    // (as usvg compares it), else the marker it names.
+    let marker_of = |value: &str| -> Result<Option<(usize, usize)>, String> {
+        if value == "none" {
+            return Ok(None);
+        }
+        let name = svgtypes::FuncIRI::from_str(value).map_err(|_| refused())?.0;
+        markers.get(name).copied().map(Some).ok_or_else(refused)
+    };
     // Per element, by node id: its depth, whether it is in a marker, and
-    // the markers it draws (as set on it or a group around it).
+    // what the markers it draws (as set on it or a group around it) hold.
     #[derive(Clone, Copy, Default)]
-    struct Inherited<'a> {
+    struct Inherited {
         depth: usize,
         in_marker: bool,
-        start: Option<&'a str>,
-        end: Option<&'a str>,
+        start: Option<(usize, usize)>,
+        end: Option<(usize, usize)>,
     }
     let mut state: HashMap<usize, Inherited> = HashMap::new();
     let (mut elements, mut picture_data) = (0usize, 0usize);
     for node in doc.descendants().filter(|n| n.is_element()) {
         let name = element_name(&node);
         if !MERMAID_ELEMENTS.contains(&name) {
-            return Err(String::from(MARKUP_ERROR));
+            return Err(refused());
         }
         let mut here = node.parent_element().and_then(|p| state.get(&p.id().get_usize()).copied()).unwrap_or_default();
         here.depth += 1;
@@ -205,32 +243,29 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
         if name == "marker" {
             // A marker inside one that draws markers would draw them too.
             if here.in_marker || here.start.is_some() || here.end.is_some() {
-                return Err(String::from(MARKUP_ERROR));
+                return Err(refused());
             }
             here.in_marker = true;
         }
         for attribute in node.attributes() {
             match attribute.name() {
-                "marker" | "marker-mid" => return Err(String::from(MARKUP_ERROR)),
-                "marker-start" | "marker-end" if here.in_marker => return Err(String::from(MARKUP_ERROR)),
-                "marker-start" => here.start = Some(attribute.value()),
-                "marker-end" => here.end = Some(attribute.value()),
-                "style" if bad_css(attribute.value()) => return Err(String::from(MARKUP_ERROR)),
+                "marker" | "marker-mid" => return Err(refused()),
+                "marker-start" | "marker-end" if here.in_marker => return Err(refused()),
+                "marker-start" => here.start = marker_of(attribute.value())?,
+                "marker-end" => here.end = marker_of(attribute.value())?,
+                "style" if bad_css(attribute.value()) => return Err(refused()),
                 "href" if name == "image" => picture_data += attribute.value().len(),
                 _ => {}
             }
         }
         if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
-            return Err(String::from(MARKUP_ERROR));
+            return Err(refused());
         }
         elements += 1;
-        if matches!(name, "path" | "line" | "polyline" | "polygon") {
-            for reference in [here.start, here.end].into_iter().flatten() {
-                let id = reference.trim().trim_start_matches("url(").trim_end_matches(')').trim().trim_start_matches('#');
-                if let Some(&(count, data)) = markers.get(id) {
-                    elements += count;
-                    picture_data += data;
-                }
+        if MARKED_SHAPES.contains(&name) {
+            for (count, data) in [here.start, here.end].into_iter().flatten() {
+                elements += count;
+                picture_data += data;
             }
         }
         if elements > MAX_SVG_ELEMENTS || picture_data > MAX_PICTURE_DATA {
@@ -976,6 +1011,85 @@ mod tests {
         many.push_str("</marker></defs>");
         many.push_str(&"<path d=\"M0 0 L1 1\" marker-end=\"url(#m)\"/>".repeat(250));
         assert_eq!(drawing(&with_markup(&many), "default").err().as_deref(), Some("diagram too large"));
+    }
+
+    /// An SVG with a marker of `content` (repeated `copies` times) and
+    /// `shapes`, around which `around` wraps (`{}` marks where they go).
+    fn marker_svg(marker: &str, content: &str, copies: usize, around: &str, shapes: &str) -> String {
+        let defs = format!("<defs>{}{}</marker></defs>", marker, content.repeat(copies));
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{defs}{}</svg>", around.replace("{}", shapes))
+    }
+
+    /// However a marker is named (quoted, spaced, through entities, set on
+    /// a group around the shapes, on shapes other than paths), what it
+    /// draws is counted; a name usvg might read otherwise than this check is
+    /// refused. Each of these would have usvg build 250 000 copies of a
+    /// rectangle or more (the auditor's 90 KB diagram took 5.7 s and 2 GiB).
+    #[test]
+    fn every_way_of_naming_a_marker_is_counted() {
+        let rects = "<rect width='1' height='1'/>";
+        let path = |reference: &str| format!("<path d='M0 0 L1 1' stroke='#000' marker-end=\"{reference}\"/>");
+        let mut cases: Vec<(String, String)> = Vec::new();
+        for reference in [
+            "url(#m)",
+            "url('#m')",
+            "url(&quot;#m&quot;)",
+            "url(&#35;m)",
+            "url( #m )",
+            "url(\t#m\t)",
+            "url(#m)  ",
+            "  url( ' #m ' )",
+            "url(#m) none",
+            "url('m')",
+            "url(#n)",
+            "#m",
+        ] {
+            let svg = marker_svg("<marker id='m'>", rects, 1000, "{}", &path(reference).repeat(250));
+            cases.push((reference.to_owned(), svg));
+        }
+        let plain = || path("url(#m)").repeat(250);
+        // On a group around the shapes.
+        let grouped = "<path d='M0 0 L1 1' stroke='#000'/>".repeat(250);
+        cases.push((String::from("group"), marker_svg("<marker id='m'>", rects, 1000, "<g marker-end=\"url('#m')\">{}</g>", &grouped)));
+        // Rectangles, circles and ellipses draw markers too.
+        for shape in ["<rect width='2' height='2'", "<circle r='2'", "<ellipse rx='2' ry='2'"] {
+            let shapes = format!("{shape} stroke='#000' marker-end='url(#m)'/>").repeat(250);
+            cases.push((shape.to_owned(), marker_svg("<marker id='m'>", rects, 1000, "{}", &shapes)));
+        }
+        // Names given otherwise than as `id`, or given twice: usvg takes the
+        // last element of a name.
+        cases.push((String::from("xml:id"), marker_svg("<marker xml:id='m'>", rects, 1000, "{}", &plain())));
+        let small_then_big = format!("<marker id='m'>{rects}</marker><marker id='m'>");
+        cases.push((String::from("duplicate"), marker_svg(&small_then_big, rects, 1000, "{}", &plain())));
+        // A second marker of the name that usvg leaves out of its tree (in
+        // text, which keeps only text), leaving the first one.
+        let hidden = "<text><marker id='m'/></text>{}";
+        cases.push((String::from("duplicate in text"), marker_svg("<marker id='m'>", rects, 1000, hidden, &plain())));
+        // Text in a marker is laid out for each copy.
+        let text = format!("<text>{}</text>", "x".repeat(4000));
+        cases.push((String::from("text"), marker_svg("<marker id='m'>", &text, 1, "{}", &path("url(#m)").repeat(125))));
+        let mut passed = Vec::new();
+        for (name, svg) in &cases {
+            let start = crate::cpu_time::Instant::now();
+            let result = read_svg(svg, String::from("sans-serif"));
+            let took = start.elapsed();
+            eprintln!("{name}: {:?} in {took:?}", result.as_ref().err());
+            if result.is_ok() || took.as_secs_f64() >= 1.0 {
+                passed.push(format!("{name} ({took:?})"));
+            }
+        }
+        assert!(passed.is_empty(), "read: {passed:?}");
+        // Through a diagram's text, as the auditor's diagrams did.
+        let mut markup = String::from("<defs><marker id=\"m\">");
+        markup.push_str(&"<rect width=\"1\" height=\"1\"/>".repeat(1000));
+        markup.push_str("</marker></defs>");
+        markup.push_str(&"<path d=\"M0 0 L1 1\" marker-end=\"url(&quot;#m&quot;)\"/>".repeat(250));
+        assert!(drawing(&with_markup(&markup), "default").is_err());
+        // A few copies of a marker, however it is named, still draw.
+        for reference in ["url(#m)", "url('#m')", "url( #m )", "none"] {
+            let svg = marker_svg("<marker id='m' markerWidth='4' markerHeight='4'>", rects, 3, "{}", &path(reference).repeat(3));
+            assert!(read_svg(&svg, String::from("sans-serif")).is_ok(), "{reference}");
+        }
     }
 
     /// The largest legitimate diagrams stay well within the limits on
