@@ -12,6 +12,7 @@
 #include <QSaveFile>
 
 #include <algorithm>
+#include <climits>
 #include <utility>
 
 #ifdef Q_OS_UNIX
@@ -482,7 +483,7 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
         return files;
     const QFileInfo document(documentPath);
     const QRegularExpression name(QStringLiteral("^") + QRegularExpression::escape(document.fileName())
-                                  + QStringLiteral("\\.v(\\d{1,6})") + QRegularExpression::escape(QLatin1String(settingsSuffix))
+                                  + QStringLiteral("\\.v(\\d+)") + QRegularExpression::escape(QLatin1String(settingsSuffix))
                                   + u'$');
     const QDir dir = document.dir();
     // (The name as a pattern would read "[...]" in it as one: only the suffix is.)
@@ -490,8 +491,10 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
     const QStringList entries = dir.entryList({u'*' + QLatin1String(settingsSuffix)}, QDir::Files | QDir::Hidden);
     for (const QString &entry : entries) {
         const QRegularExpressionMatch match = name.match(entry);
-        if (match.hasMatch())
-            files.append({match.captured(1).toInt(), dir.filePath(entry)});
+        bool number = false;
+        const int version = match.hasMatch() ? match.captured(1).toInt(&number) : 0;
+        if (number) // (Not one past the largest int.)
+            files.append({version, dir.filePath(entry)});
     }
     std::sort(files.begin(), files.end(), [](const SettingsFile &a, const SettingsFile &b) { return a.version > b.version; });
     return files;
@@ -500,7 +503,9 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
 int nextSettingsVersion(const QString &documentPath)
 {
     const QList<SettingsFile> files = settingsFiles(documentPath);
-    return files.isEmpty() ? 0 : files.constFirst().version + 1;
+    if (files.isEmpty())
+        return 0;
+    return files.constFirst().version < INT_MAX ? files.constFirst().version + 1 : -1;
 }
 
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error)

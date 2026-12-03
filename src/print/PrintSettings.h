@@ -208,7 +208,8 @@ struct SettingsFile
 QString settingsFilePath(const QString &documentPath, int version);
 // The document's settings files, newest (highest version) first.
 QList<SettingsFile> settingsFiles(const QString &documentPath);
-// One more than the highest version beside the document (0 if none).
+// One more than the highest version beside the document (0 if none); -1
+// if the highest is the largest int.
 int nextSettingsVersion(const QString &documentPath);
 // Written whole or not at all (QSaveFile): an existing file is kept as it
 // was if writing fails. Never through a link (false).

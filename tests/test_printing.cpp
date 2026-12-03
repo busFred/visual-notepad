@@ -70,6 +70,7 @@
 #endif
 
 #include <atomic>
+#include <climits>
 #include <filesystem>
 #include <thread>
 
@@ -513,6 +514,7 @@ private Q_SLOTS:
     void settingsFilesStayTheDocuments();
     void settingsFilesAreReadSafely();
     void newerSettingsFilesAreKept();
+    void settingsVersionsRunOut();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -3639,6 +3641,41 @@ void TestPrinting::newerSettingsFilesAreKept()
     QCOMPARE(fileBytes(v0), before);
     QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    delete dialog;
+}
+
+// Versions past six digits are found (and the next one after them); at the
+// largest int there is none, and saving says so instead of failing.
+void TestPrinting::settingsVersionsRunOut()
+{
+    QTemporaryDir dir;
+    const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const auto named = [&](const QString &version) {
+        return QDir(dir.path()).filePath(QStringLiteral("notes.md.v%1.vnprint").arg(version));
+    };
+    QVERIFY(writeSettingsFile(named(QStringLiteral("999999")), PrintSettings()));
+    QCOMPARE(nextSettingsVersion(path), 1000000);
+    QVERIFY(writeNewSettingsFile(settingsFilePath(path, 1000000), PrintSettings()));
+    QCOMPARE(settingsFiles(path).size(), 2);
+    QCOMPARE(nextSettingsVersion(path), 1000001);
+    // One past the largest int is no version.
+    QVERIFY(writeSettingsFile(named(QStringLiteral("2147483648")), PrintSettings()));
+    QCOMPARE(nextSettingsVersion(path), 1000001);
+    // The largest: no next one.
+    QVERIFY(writeSettingsFile(named(QString::number(INT_MAX)), PrintSettings()));
+    QCOMPARE(settingsFiles(path).constFirst().version, INT_MAX);
+    QCOMPARE(nextSettingsVersion(path), -1);
+    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, INT_MAX));
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    start->setCurrentIndex(start->findText(QStringLiteral("Defaults")));
+    QCOMPARE(dialog->startedFrom(), QString());
+    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
+    QString warning;
+    answerBoxWith(dialog, QStringLiteral("OK"), &warning);
+    QVERIFY(!dialog->saveSettingsIfChanged());
+    QVERIFY2(warning.contains(QStringLiteral("every version number")), qPrintable(warning));
+    QCOMPARE(settingsFiles(path).size(), 3);
     delete dialog;
 }
 

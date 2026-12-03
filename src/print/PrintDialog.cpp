@@ -2409,7 +2409,16 @@ bool PrintDialog::saveSettingsIfChanged()
                                                    return QFileInfo(f.path).absoluteFilePath() == started;
                                                })
                                 && !newerSchema(m_startedFrom);
-    QString target = startedFromOwn ? m_startedFrom : settingsFilePath(document, nextSettingsVersion(document));
+    const auto noVersionLeft = [this] {
+        QMessageBox::warning(this, windowTitle(),
+                             tr("Could not save the print settings: this document's settings files have used every "
+                                "version number. Rename or remove the newest."));
+        return false;
+    };
+    const int next = nextSettingsVersion(document);
+    if (!startedFromOwn && next < 0)
+        return noVersionLeft();
+    QString target = startedFromOwn ? m_startedFrom : settingsFilePath(document, next);
     bool fresh = !startedFromOwn;
     QPointer<PrintDialog> self(this);
     // As the other questions here: on the heap, were this window deleted
@@ -2443,11 +2452,12 @@ bool PrintDialog::saveSettingsIfChanged()
         return false; // Cancelled, or the window is gone.
     if (!fresh && QFileInfo::exists(target)) {
         const int free = nextSettingsVersion(document);
-        const int replace = ask(tr("%1 already exists.").arg(QFileInfo(target).fileName()), tr("Replace it?"),
-                                {{tr("Replace"), QMessageBox::AcceptRole},
-                                 {tr("Save as v%1").arg(free), QMessageBox::ActionRole},
-                                 {tr("Cancel"), QMessageBox::RejectRole}});
-        if (replace == 1) {
+        QList<std::pair<QString, QMessageBox::ButtonRole>> buttons = {{tr("Replace"), QMessageBox::AcceptRole}};
+        if (free >= 0)
+            buttons.append({tr("Save as v%1").arg(free), QMessageBox::ActionRole});
+        buttons.append({tr("Cancel"), QMessageBox::RejectRole});
+        const int replace = ask(tr("%1 already exists.").arg(QFileInfo(target).fileName()), tr("Replace it?"), buttons);
+        if (replace == 1 && free >= 0) {
             target = settingsFilePath(document, free);
             fresh = true;
         } else if (replace != 0) {
@@ -2460,8 +2470,12 @@ bool PrintDialog::saveSettingsIfChanged()
     bool written = false;
     if (fresh) {
         for (int tries = 0; tries < 8 && !written; ++tries) {
-            if (tries > 0)
-                target = settingsFilePath(document, nextSettingsVersion(document));
+            if (tries > 0) {
+                const int free = nextSettingsVersion(document);
+                if (free < 0)
+                    return noVersionLeft();
+                target = settingsFilePath(document, free);
+            }
             written = writeNewSettingsFile(target, now, &error);
             if (!written && !QFileInfo::exists(target))
                 break; // (Not that: it could not be written.)
