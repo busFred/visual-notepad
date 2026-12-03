@@ -33,6 +33,67 @@ enum class WideEquations { Shrink, Sideways };
 enum class FootnotePlace { PageBottom, End };
 enum class FrontMatter { Visual, Hide, Table };
 
+// Choices for one figure (a picture or a Mermaid diagram) or table: the
+// Figures and Tables tab. Each starts "as set for all" (the Page and Text
+// tab's choices and the automatic rules) and may be set for the item alone.
+// Kept in PrintSettings::items by id (MarkdownSource::Item::id).
+enum class FigureWidth {
+    Automatic, // As in the Visual view if the user sized it there, else fitted to the line
+    Percent,   // ItemChoices::widthPercent of the line
+    Full,      // The whole line
+};
+enum class FigurePlace { InText, Top, Bottom, OwnPage };
+enum class TextAround {
+    Automatic, // Wrapped on the right if narrow and "Wrap text around narrow pictures" is on
+    None,
+    WrapRight, // Wrapped, the picture on the right
+    WrapLeft,
+};
+// Figures: Left, Centre, Right (Automatic: pictures left, diagrams centred).
+// Tables: Centre (on the page) or Left (Automatic: left while a table fits
+// the column, centred on the page once it grows into the margins).
+enum class ItemAlign { Automatic, Left, Centre, Right };
+enum class DiagramColours {
+    Automatic, // Light, for paper
+    Visual,    // As the Visual view's theme for diagrams
+};
+enum class TableFit {
+    Automatic,  // Fits, else into the margins, else smaller, else sideways, else split
+    Shrink,     // Smaller to fit the line (as small as it takes)
+    Sideways,   // Its own sideways page
+    Split,      // Its columns over pages, the first column repeated
+};
+enum class ColumnWidths { Automatic, Equal };
+
+struct ItemChoices
+{
+    QString id;
+    // Caption and number.
+    std::optional<bool> number;     // Unset: as for all (PrintSettings::numberFigures)
+    std::optional<QString> caption; // Unset: from the document (figures); empty: none
+    // Figures.
+    FigureWidth width = FigureWidth::Automatic;
+    int widthPercent = 50; // 5 to 100
+    FigurePlace where = FigurePlace::InText;
+    TextAround around = TextAround::Automatic;
+    ItemAlign align = ItemAlign::Automatic;
+    DiagramColours colours = DiagramColours::Automatic;
+    // Tables.
+    TableFit fit = TableFit::Automatic;
+    bool growIntoMargins = true;
+    qreal marginLimit = 10;  // Millimetres from the paper's edge it may grow to
+    qreal smallestText = 0;  // Points; 0: the document's (TextSizes::smallestTable)
+    ColumnWidths columnWidths = ColumnWidths::Automatic;
+    bool repeatHeader = true; // On each page it goes on to
+    bool operator==(const ItemChoices &) const = default;
+
+    // Only what differs from the defaults is written; reading, a value
+    // missing or not understood keeps its default.
+    QJsonObject toJson() const;
+    static ItemChoices fromJson(const QJsonObject &json);
+    bool isDefault() const;
+};
+
 // Text sizes for printing a Markdown file as the Visual view shows it, in
 // points.
 struct TextSizes
@@ -86,8 +147,8 @@ struct PrintSettings
     // Figures and tables.
     bool numberFigures = false; // Figure 1, Table 1
     Captions captions = Captions::Description;
-    bool mentionMoved = false; // "(Figure N)" where a figure moved away
-    bool wrapNarrow = false;   // Text around narrow pictures
+    bool mentionMoved = true; // "(Figure N)" where a figure moved away (with numbers)
+    bool wrapNarrow = true;   // Text around narrow pictures
     TextSizes sizes;
     // Code and More: code blocks.
     CodeLines codeLines = CodeLines::Wrap;
@@ -106,9 +167,14 @@ struct PrintSettings
     FrontMatter frontMatter = FrontMatter::Visual;
     bool taskBoxes = true; // Show ticks; false: hide the boxes
     // Choices for single figures and tables: objects, each naming its item
-    // ("id"). Kept as read and written back as they are until the window
-    // has its own (the Figures and Tables tab).
+    // ("id"), as ItemChoices::toJson writes them (what this version does not
+    // know is kept as read). Those of items the document does not have are
+    // kept too, and ignored.
     QJsonArray items;
+    QList<ItemChoices> itemChoices() const;
+    // Replaces the item's choices (by id), keeping what else its object
+    // holds; choices all at their defaults take the item out.
+    void setItemChoices(const ItemChoices &choices);
 
     bool operator==(const PrintSettings &) const = default;
 

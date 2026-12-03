@@ -77,10 +77,146 @@ QJsonObject group(const QJsonObject &json, const char *key)
     return json.value(QLatin1String(key)).toObject();
 }
 
+const Names<FigureWidth> figureWidthNames = {
+    {FigureWidth::Automatic, "automatic"}, {FigureWidth::Percent, "percent"}, {FigureWidth::Full, "full"}};
+const Names<FigurePlace> figurePlaceNames = {{FigurePlace::InText, "inText"},
+                                             {FigurePlace::Top, "top"},
+                                             {FigurePlace::Bottom, "bottom"},
+                                             {FigurePlace::OwnPage, "ownPage"}};
+const Names<TextAround> aroundNames = {{TextAround::Automatic, "automatic"},
+                                       {TextAround::None, "none"},
+                                       {TextAround::WrapRight, "wrapRight"},
+                                       {TextAround::WrapLeft, "wrapLeft"}};
+const Names<ItemAlign> alignNames = {
+    {ItemAlign::Automatic, "automatic"}, {ItemAlign::Left, "left"}, {ItemAlign::Centre, "centre"}, {ItemAlign::Right, "right"}};
+const Names<DiagramColours> colourNames = {{DiagramColours::Automatic, "paper"}, {DiagramColours::Visual, "visual"}};
+const Names<TableFit> fitNames = {{TableFit::Automatic, "automatic"},
+                                  {TableFit::Shrink, "shrink"},
+                                  {TableFit::Sideways, "sideways"},
+                                  {TableFit::Split, "split"}};
+const Names<ColumnWidths> columnWidthNames = {{ColumnWidths::Automatic, "automatic"}, {ColumnWidths::Equal, "equal"}};
+
 constexpr qreal leastPoints = 4;
 constexpr qreal mostPoints = 96;
 
 } // namespace
+
+QJsonObject ItemChoices::toJson() const
+{
+    const ItemChoices d;
+    QJsonObject json{{QStringLiteral("id"), id}};
+    if (number)
+        json.insert(QStringLiteral("number"), *number);
+    if (caption)
+        json.insert(QStringLiteral("caption"), *caption);
+    const auto put = [&](const char *key, const auto &names, auto value, auto fallback) {
+        if (value != fallback)
+            json.insert(QLatin1String(key), idOf(names, value));
+    };
+    put("width", figureWidthNames, width, d.width);
+    if (width == FigureWidth::Percent)
+        json.insert(QStringLiteral("widthPercent"), widthPercent);
+    put("where", figurePlaceNames, where, d.where);
+    put("textAround", aroundNames, around, d.around);
+    put("alignment", alignNames, align, d.align);
+    put("diagramColours", colourNames, colours, d.colours);
+    put("fit", fitNames, fit, d.fit);
+    if (growIntoMargins != d.growIntoMargins)
+        json.insert(QStringLiteral("growIntoMargins"), growIntoMargins);
+    if (marginLimit != d.marginLimit)
+        json.insert(QStringLiteral("marginLimitMm"), marginLimit);
+    if (smallestText != d.smallestText)
+        json.insert(QStringLiteral("smallestText"), smallestText);
+    put("columnWidths", columnWidthNames, columnWidths, d.columnWidths);
+    if (repeatHeader != d.repeatHeader)
+        json.insert(QStringLiteral("repeatHeader"), repeatHeader);
+    return json;
+}
+
+ItemChoices ItemChoices::fromJson(const QJsonObject &json)
+{
+    ItemChoices c;
+    c.id = json.value(QStringLiteral("id")).toString();
+    if (const QJsonValue v = json.value(QStringLiteral("number")); v.isBool())
+        c.number = v.toBool();
+    if (const QJsonValue v = json.value(QStringLiteral("caption")); v.isString())
+        c.caption = v.toString();
+    c.width = read(json, "width", figureWidthNames, c.width);
+    c.widthPercent = int(readNumber(json, "widthPercent", c.widthPercent, 5, 100));
+    c.where = read(json, "where", figurePlaceNames, c.where);
+    c.around = read(json, "textAround", aroundNames, c.around);
+    c.align = read(json, "alignment", alignNames, c.align);
+    c.colours = read(json, "diagramColours", colourNames, c.colours);
+    c.fit = read(json, "fit", fitNames, c.fit);
+    c.growIntoMargins = readFlag(json, "growIntoMargins", c.growIntoMargins);
+    c.marginLimit = readNumber(json, "marginLimitMm", c.marginLimit, 0, 100);
+    c.smallestText = readNumber(json, "smallestText", c.smallestText, 0, mostPoints);
+    if (c.smallestText > 0 && c.smallestText < leastPoints)
+        c.smallestText = leastPoints;
+    c.columnWidths = read(json, "columnWidths", columnWidthNames, c.columnWidths);
+    c.repeatHeader = readFlag(json, "repeatHeader", c.repeatHeader);
+    return c;
+}
+
+bool ItemChoices::isDefault() const
+{
+    ItemChoices d;
+    d.id = id;
+    if (width != FigureWidth::Percent)
+        d.widthPercent = widthPercent; // (Only means something with Percent.)
+    return *this == d;
+}
+
+QList<ItemChoices> PrintSettings::itemChoices() const
+{
+    QList<ItemChoices> result;
+    for (const QJsonValue &value : items) {
+        if (!value.isObject())
+            continue;
+        ItemChoices c = ItemChoices::fromJson(value.toObject());
+        if (!c.id.isEmpty())
+            result.append(c);
+    }
+    return result;
+}
+
+void PrintSettings::setItemChoices(const ItemChoices &choices)
+{
+    if (choices.id.isEmpty())
+        return;
+    // The keys this version writes; any others are kept.
+    static const QStringList known = {QStringLiteral("number"),          QStringLiteral("caption"),
+                                      QStringLiteral("width"),           QStringLiteral("widthPercent"),
+                                      QStringLiteral("where"),           QStringLiteral("textAround"),
+                                      QStringLiteral("alignment"),       QStringLiteral("diagramColours"),
+                                      QStringLiteral("fit"),             QStringLiteral("growIntoMargins"),
+                                      QStringLiteral("marginLimitMm"),   QStringLiteral("smallestText"),
+                                      QStringLiteral("columnWidths"),    QStringLiteral("repeatHeader")};
+    QJsonObject merged;
+    qsizetype at = -1;
+    for (qsizetype i = 0; i < items.size(); ++i) {
+        const QJsonObject object = items.at(i).toObject();
+        if (object.value(QStringLiteral("id")).toString() == choices.id) {
+            merged = object;
+            at = i;
+            break;
+        }
+    }
+    for (const QString &key : known)
+        merged.remove(key);
+    const QJsonObject written = choices.toJson();
+    for (auto it = written.begin(); it != written.end(); ++it)
+        merged.insert(it.key(), it.value());
+    const bool empty = choices.isDefault() && merged.size() == 1;
+    if (at >= 0) {
+        if (empty)
+            items.removeAt(at);
+        else
+            items.replace(at, merged);
+    } else if (!empty) {
+        items.append(merged);
+    }
+}
 
 QString linkAddressesId(LinkAddresses value)
 {
