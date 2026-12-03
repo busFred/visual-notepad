@@ -360,7 +360,8 @@ private:
     // The decoded pictures of the rows' blocks: a row just rendered or
     // painted is the last to let its pictures go; trimPictures() lets those
     // of the rows used longest ago go (read again when painted) until no more
-    // than the limit is held.
+    // than the limit is held. Downloaded pictures are not let go: they count
+    // as held all the same.
     void touchPictures(const Row &row) const;
     void trimPictures() const;
     void paintColumn(QPainter &painter, const md::Column &column, qreal width) const;

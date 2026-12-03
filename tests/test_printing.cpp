@@ -492,6 +492,7 @@ private Q_SLOTS:
     void markdownWindowLaysOutInSteps();
     void webPicturesDownloadForPrinting();
     void webPicturesWaitAsks();
+    void webPicturesCountAsHeld();
     void waitingLaysOutOnlyOnArrival();
     void selectionKeepsDefinitions();
     void selectionOfManyNotesAndItemsIsQuick();
@@ -2545,6 +2546,66 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
 // thousands of tables: what it needs from the document is found by name and
 // place, not by going over all of them for each (it took 2 s for 8,000 notes
 // on a fast machine, 8 s for 16,000, and grew with the square).
+// Downloaded pictures are never let go (their cache may have lost them):
+// they count against the most the pages keep of decoded pictures, so that
+// the files' pictures go instead (they were taken as let go, and as many
+// bytes of files' pictures again were kept).
+void TestPrinting::webPicturesCountAsHeld()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+        MarkdownSource::setPictureLimitKiB(-1);
+    });
+    PictureServer server;
+    server.delay = 0;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QImage photo(120, 90, QImage::Format_RGB32);
+    photo.fill(Qt::darkRed);
+    QVERIFY(photo.save(dir.filePath(QStringLiteral("photo.png"))));
+    QVERIFY(photo.save(dir.filePath(QStringLiteral("photo2.png"))));
+    QString web;
+    for (int i = 0; i < 3; ++i)
+        web += QStringLiteral("![Web %1](%2)\n\n").arg(i).arg(server.url(QStringLiteral("/slow/web%1.png").arg(i)));
+    const QString files = QStringLiteral("![File 1](photo.png)\n\nText.\n\n![File 2](photo2.png)\n");
+    MarkdownSource::Options o;
+    o.baseDirectory = dir.path();
+    o.remoteImages = true;
+    PageSetup setup;
+    setup.paper = QPageSize(QPageSize::Letter);
+    const QSizeF size = setup.contentRect().size();
+    // Laid out and painted: the bytes each holds.
+    const auto held = [&](MarkdownSource &source) {
+        source.paginate(size);
+        QTRY_VERIFY_WITH_TIMEOUT(source.downloading().isEmpty(), 10000);
+        if (source.isPending()) {
+            source.picturesArrived();
+            source.paginate(size);
+        }
+        for (int page = 0; page < source.pageCount(); ++page)
+            renderPage(setup, DocumentInfo(), source, page, 300);
+    };
+    MarkdownSource webOnly(web, o);
+    held(webOnly);
+    const qsizetype webBytes = webOnly.pictureBytes();
+    MarkdownSource fileOnly(QStringLiteral("![File 1](photo.png)\n"), o);
+    held(fileOnly);
+    const qsizetype fileBytes = fileOnly.pictureBytes();
+    QVERIFY(fileBytes > 0);
+    // Room for one file's picture, not for the downloads.
+    const int limitKiB = int(fileBytes / 1024) + 1;
+    QVERIFY2(webBytes > qsizetype(limitKiB) * 1024, qPrintable(QStringLiteral("%1 %2").arg(webBytes).arg(fileBytes)));
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    MarkdownSource both(web + files, o);
+    held(both);
+    QVERIFY(!both.isPending());
+    QVERIFY2(both.pictureBytes() <= qMax(qsizetype(limitKiB) * 1024, webBytes),
+             qPrintable(QStringLiteral("held %1, downloads %2, a file's %3").arg(both.pictureBytes()).arg(webBytes).arg(fileBytes)));
+}
+
 void TestPrinting::selectionOfManyNotesAndItemsIsQuick()
 {
     const int n = 16000;

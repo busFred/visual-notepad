@@ -778,9 +778,9 @@ void MarkdownSource::touchPictures(const Row &row) const
 {
     if (row.holding) {
         m_holding.erase(row.holdingAt);
-        m_heldBytes -= row.heldBytes;
         row.holding = false;
     }
+    m_heldBytes -= row.heldBytes;
     row.heldBytes = row.rendered ? row.rendered->heldPictureBytes() : 0;
     if (row.heldBytes <= 0)
         return;
@@ -794,12 +794,15 @@ void MarkdownSource::trimPictures() const
     while (m_heldBytes > pictureLimitBytes && !m_holding.empty()) {
         const Row &row = m_rows[size_t(m_holding.front())];
         m_holding.pop_front();
-        m_heldBytes -= row.heldBytes;
         row.holding = false;
-        row.heldBytes = 0;
         // (Rendered for printing only: no one else holds the block.)
         if (row.rendered)
             row.rendered->releasePictures();
+        // What it cannot let go (downloads, which their cache may have lost
+        // since) is still held: it counts until the row is used again.
+        const qsizetype kept = row.rendered ? row.rendered->heldPictureBytes() : 0;
+        m_heldBytes -= row.heldBytes - kept;
+        row.heldBytes = kept;
     }
 }
 
