@@ -2416,6 +2416,17 @@ void TestPrinting::selectionKeepsDefinitions()
     const QString linkCut = MarkdownSource::selectionText(partly, 0, inLink, &added);
     QCOMPARE(linkCut.count(QStringLiteral("[^a]:")), 1);
     QCOMPARE(linkCut.count(QStringLiteral("[ref]:")), 1);
+    // Starting inside a definition the selection refers to later: the whole
+    // definition is added (the picture is still a picture).
+    const QString photo = QStringLiteral("Intro.\n\n[photo]: a.png\n\n![cap][photo]\n");
+    const int inPhoto = int(photo.indexOf(QStringLiteral("a.png")));
+    const QString photoCut = MarkdownSource::selectionText(photo, inPhoto, int(photo.size()), &added);
+    QVERIFY2(photoCut.contains(QStringLiteral("[photo]: a.png")), qPrintable(photoCut));
+    // Ending inside a definition it starts: all of it, once.
+    const QString longNote = QStringLiteral("Text[^n].\n\n[^n]: First line\n    second line.\n\nAfter.\n");
+    const QString noteEnd = MarkdownSource::selectionText(longNote, 0, int(longNote.indexOf(QStringLiteral("second"))), &added);
+    QVERIFY2(noteEnd.contains(QStringLiteral("second line.")), qPrintable(noteEnd));
+    QCOMPARE(noteEnd.count(QStringLiteral("[^n]:")), 1);
 }
 
 // A diagram's pictures are decoded once each, however often they are

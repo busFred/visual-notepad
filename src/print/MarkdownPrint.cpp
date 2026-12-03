@@ -413,7 +413,7 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
     *addedLine = -1;
     from = qBound(0, from, int(document.size()));
     to = qBound(from, to, int(document.size()));
-    const QString selection = document.mid(from, to - from);
+    QString selection = document.mid(from, to - from);
     // Reference links and footnotes are written in brackets.
     if (!selection.contains(u'['))
         return selection;
@@ -423,24 +423,43 @@ QString MarkdownSource::selectionText(const QString &document, int from, int to,
         starts.push_back(int(i + 1));
     const auto lineStart = [&](size_t line) { return line < starts.size() ? starts[line] : int(document.size()); };
 
-    // The definitions outside the selection: of links (hidden blocks) and of footnotes.
+    // The definitions outside the selection: of links (hidden blocks) and of
+    // footnotes. One whose first line is in it is all in it: it ends after
+    // the definition if it ends in one (not cut short, nor added again).
     QString links;
     QList<std::pair<QString, QString>> notes; // (name, definition)
     static const QRegularExpression linkDefinition(QStringLiteral("^ {0,3}\\[(?!\\^)"));
-    for (const core::Block &block : parseBlocks(document)) {
+    const rust::Vec<core::Block> blocks = parseBlocks(document);
+    const auto definitionOf = [&](const core::Block &block, QString *name) {
         const int begin = lineStart(block.first_line);
-        const int end = lineStart(block.last_line + 1);
-        if (begin < to && end > from)
-            continue; // In the selection already, at least in part.
-        QString definition = document.mid(begin, end - begin);
+        QString definition = document.mid(begin, lineStart(block.last_line + 1) - begin);
         if (!definition.endsWith(u'\n'))
             definition += u'\n';
-        if (block.kind == core::BlockKind::Hidden) {
-            if (linkDefinition.match(definition).hasMatch())
-                links += definition;
-        } else if (const QString name = footnoteName(htmlOf(block)); !name.isEmpty()) {
+        if (block.kind == core::BlockKind::Hidden)
+            return linkDefinition.match(definition).hasMatch() ? definition : QString();
+        *name = footnoteName(htmlOf(block));
+        return name->isEmpty() ? QString() : definition;
+    };
+    for (const core::Block &block : blocks) {
+        const int begin = lineStart(block.first_line);
+        const int end = lineStart(block.last_line + 1);
+        QString name;
+        if (begin >= from && begin < to && end > to && !definitionOf(block, &name).isEmpty())
+            to = end;
+    }
+    selection = document.mid(from, to - from);
+    for (const core::Block &block : blocks) {
+        const int begin = lineStart(block.first_line);
+        if (begin >= from && begin < to)
+            continue; // In the selection already (its first line, so all of it).
+        QString name;
+        const QString definition = definitionOf(block, &name);
+        if (definition.isEmpty())
+            continue;
+        if (name.isEmpty())
+            links += definition;
+        else
             notes.append({name, definition});
-        }
     }
     if (links.isEmpty() && notes.isEmpty())
         return selection;
