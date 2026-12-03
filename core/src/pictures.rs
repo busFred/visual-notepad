@@ -4,6 +4,8 @@
 //! that only looks like a picture (in code, in an HTML comment, in another
 //! tag's attribute) is not one.
 
+use std::collections::HashSet;
+
 use comrak::nodes::NodeValue;
 use comrak::{Arena, parse_document};
 
@@ -96,79 +98,126 @@ impl Tag {
     }
 }
 
-/// The tag at `i` (a `<` then a letter, or `</` then one), read with its
-/// attributes: quoted values may hold `<` and `>`. None if it is not one.
-fn read_tag(src: &[u8], i: usize, to: usize) -> Option<Tag> {
-    let closing = src.get(i + 1) == Some(&b'/');
-    let name_start = i + 1 + usize::from(closing);
-    if name_start >= to || !src[name_start].is_ascii_alphabetic() {
-        return None;
+/// Where the next byte of a kind is, from a point on, remembered: a scan
+/// made for one tag is not made again for the next.
+struct Seek {
+    /// No byte of the kind in `from..at`; one at `at` (or none, `at` is `to`).
+    from: usize,
+    at: usize,
+}
+
+impl Seek {
+    fn new() -> Self {
+        Seek { from: usize::MAX, at: 0 }
     }
-    let mut j = name_start;
-    while j < to && !is_space(src[j]) && src[j] != b'/' && src[j] != b'>' {
-        j += 1;
+
+    fn find(&mut self, src: &[u8], k: usize, to: usize, hit: fn(u8) -> bool) -> usize {
+        if !(self.from <= k && k <= self.at) {
+            self.at = src[k.min(to)..to].iter().position(|&c| hit(c)).map_or(to, |p| k + p);
+            self.from = k;
+        }
+        self.at
     }
-    let name = (name_start, j);
-    let mut attributes = Vec::new();
-    while j < to {
-        while j < to && (is_space(src[j]) || src[j] == b'/') {
-            j += 1;
+}
+
+/// Reads tags from `src[..to]`. A tag that turns out not to be one (a quote
+/// not closed, no `>`) is read again from the next `<`, which may be inside
+/// it; what was read is remembered, so a block of such tags takes time in
+/// proportion to its length, not to its square.
+struct TagReader<'a> {
+    src: &'a [u8],
+    to: usize,
+    name_end: Seek,
+    attribute: Seek,
+    attribute_end: Seek,
+    not_space: Seek,
+    value_end: Seek,
+    double_quote: Seek,
+    single_quote: Seek,
+    /// Points between a tag's attributes from which reading does not reach
+    /// a `>`: from there on, whichever tag it is, it is not one.
+    dead: HashSet<usize>,
+}
+
+impl<'a> TagReader<'a> {
+    fn new(src: &'a [u8], to: usize) -> Self {
+        TagReader {
+            src,
+            to,
+            name_end: Seek::new(),
+            attribute: Seek::new(),
+            attribute_end: Seek::new(),
+            not_space: Seek::new(),
+            value_end: Seek::new(),
+            double_quote: Seek::new(),
+            single_quote: Seek::new(),
+            dead: HashSet::new(),
         }
-        if j >= to {
-            break;
+    }
+
+    /// The tag at `i` (a `<` then a letter, or `</` then one), read with its
+    /// attributes: quoted values may hold `<` and `>`. None if it is not one.
+    fn read(&mut self, i: usize) -> Option<Tag> {
+        let (src, to) = (self.src, self.to);
+        let closing = src.get(i + 1) == Some(&b'/');
+        let name_start = i + 1 + usize::from(closing);
+        if name_start >= to || !src[name_start].is_ascii_alphabetic() {
+            return None;
         }
-        if src[j] == b'>' {
-            return Some(Tag {
-                name,
-                closing,
-                end: j + 1,
-                attributes,
-            });
-        }
-        let attr_start = j;
-        while j < to && !is_space(src[j]) && !matches!(src[j], b'/' | b'>' | b'=') {
-            j += 1;
-        }
-        if j == attr_start {
-            j += 1; // (A stray "=".)
-            continue;
-        }
-        let attr = (attr_start, j);
-        let mut k = j;
-        while k < to && is_space(src[k]) {
-            k += 1;
-        }
-        if k < to && src[k] == b'=' {
-            k += 1;
-            while k < to && is_space(src[k]) {
-                k += 1;
+        let mut j = self.name_end.find(src, name_start, to, |c| is_space(c) || c == b'/' || c == b'>');
+        let name = (name_start, j);
+        let mut attributes = Vec::new();
+        let mut between = Vec::new();
+        while !self.dead.contains(&j) {
+            between.push(j);
+            j = self.attribute.find(src, j, to, |c| !is_space(c) && c != b'/');
+            if j >= to {
+                break;
             }
-            let value_start = k;
-            if k < to && (src[k] == b'"' || src[k] == b'\'') {
-                let quote = src[k];
-                k += 1;
-                while k < to && src[k] != quote {
+            if src[j] == b'>' {
+                return Some(Tag {
+                    name,
+                    closing,
+                    end: j + 1,
+                    attributes,
+                });
+            }
+            let attr_start = j;
+            j = self.attribute_end.find(src, j, to, |c| is_space(c) || matches!(c, b'/' | b'>' | b'='));
+            if j == attr_start {
+                j += 1; // (A stray "=".)
+                continue;
+            }
+            let attr = (attr_start, j);
+            let mut k = self.not_space.find(src, j, to, |c| !is_space(c));
+            if k < to && src[k] == b'=' {
+                k = self.not_space.find(src, k + 1, to, |c| !is_space(c));
+                let value_start = k;
+                if k < to && (src[k] == b'"' || src[k] == b'\'') {
+                    k = if src[k] == b'"' {
+                        self.double_quote.find(src, k + 1, to, |c| c == b'"')
+                    } else {
+                        self.single_quote.find(src, k + 1, to, |c| c == b'\'')
+                    };
+                    if k >= to {
+                        break; // Not closed: not a tag.
+                    }
                     k += 1;
+                } else {
+                    k = self.value_end.find(src, k, to, |c| is_space(c) || c == b'>');
                 }
-                if k >= to {
-                    return None; // Not closed: not a tag.
-                }
-                k += 1;
+                attributes.push(Attribute {
+                    name: attr,
+                    value: Some((value_start, k)),
+                });
+                j = k;
             } else {
-                while k < to && !is_space(src[k]) && src[k] != b'>' {
-                    k += 1;
-                }
+                attributes.push(Attribute { name: attr, value: None });
             }
-            attributes.push(Attribute {
-                name: attr,
-                value: Some((value_start, k)),
-            });
-            j = k;
-        } else {
-            attributes.push(Attribute { name: attr, value: None });
         }
+        self.dead.extend(between);
+        None
     }
-    None
 }
 
 /// The value of a tag's attribute without its quotes (entities not
@@ -187,7 +236,7 @@ pub fn html_image(html: &str) -> HtmlImage {
     let src = html.as_bytes();
     let mut found = Vec::new();
     html_pictures(src, 0, src.len(), &mut None, &mut found);
-    match found.first().and_then(|s| read_tag(src, s.start, s.end)) {
+    match found.first().and_then(|s| TagReader::new(src, s.end).read(s.start)) {
         Some(tag) => HtmlImage {
             found: true,
             src: value(src, &tag, b"src"),
@@ -222,6 +271,7 @@ fn closing_tag(src: &[u8], from: usize, to: usize, name: &[u8]) -> Option<usize>
 /// of elements not shown (RAW_TEXT) are skipped. `raw`: such an element
 /// open from an earlier piece of HTML (its name), and left open by this one.
 fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, out: &mut Vec<Span>) {
+    let mut reader = TagReader::new(src, to);
     let mut i = from;
     while i < to {
         if let Some(name) = raw.as_deref() {
@@ -244,7 +294,7 @@ fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, 
                 .map_or(to, |p| i + 4 + p + 3);
             continue;
         }
-        let Some(tag) = read_tag(src, i, to) else {
+        let Some(tag) = reader.read(i) else {
             i += 1;
             continue;
         };
@@ -489,6 +539,33 @@ mod tests {
         assert!(image.found);
         assert_eq!((image.src.as_str(), image.alt.as_str()), ("a.png", "A \"b\""));
         assert!(!html_image("<p>none</p>").found);
+    }
+
+    /// A tag that is not one (a quote never closed, no `>`) is read again
+    /// from the next `<`, but what was read is not read again: a long HTML
+    /// block of such tags takes time in proportion to its length.
+    #[test]
+    fn broken_tags_are_read_in_linear_time() {
+        for (name, unit) in [
+            ("unclosed quote", "<a x=\""),
+            ("unclosed single quote", "<a x='"),
+            ("no end", "<a x=y "),
+            ("names", "<a<"),
+            ("attributes", "<a b"),
+            ("closed far away", "<a x=\"<"),
+        ] {
+            let tail = if name == "closed far away" { "\" y" } else { "" };
+            let doc = format!("<div>\n{}{tail}", unit.repeat(240_000 / unit.len()));
+            let start = crate::cpu_time::Instant::now();
+            let pictures = found(&doc);
+            let took = start.elapsed();
+            eprintln!("{name}: {} bytes in {took:?}", doc.len());
+            assert!(pictures.is_empty(), "{name}");
+            assert!(took.as_secs_f64() < 0.5, "{name}: took {took:?}");
+        }
+        // And still read as before: a tag in a broken one's quote is one.
+        assert_eq!(found("<a x=\"<img src=p.png>").len(), 1);
+        assert_eq!(found("<a x=\"<a y='<img src=p.png>").len(), 1);
     }
 
     #[test]
