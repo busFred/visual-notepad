@@ -2305,12 +2305,13 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     const qint64 opened = timer.elapsed();
     qInfo("window with its first page: %lld ms, %d blocks made (all at once: %lld ms, %d blocks)", opened,
           markdown->renderCount(), allTime, all.renderCount());
-    // Only a small part of it was laid out (not all, then shown) ...
+    // Only a part of it was laid out (not all, then shown). The window lays
+    // out for a set time before showing, so how many blocks that makes, and
+    // how the time compares with laying out all of it, depend on the
+    // machine; that the layout isn't finished doesn't.
     QVERIFY(!markdown->isComplete());
-    QVERIFY2(markdown->renderCount() * 5 < all.renderCount(), qPrintable(QString::number(markdown->renderCount())));
-    // ... in a small part of the time all of it takes, however fast the
-    // machine (a slow one took 332 ms); and not long at all.
-    QVERIFY2(opened * 3 < allTime, qPrintable(QStringLiteral("%1 of %2").arg(opened).arg(allTime)));
+    QVERIFY2(markdown->renderCount() < all.renderCount(), qPrintable(QString::number(markdown->renderCount())));
+    // ... and not long at all, even on a slow machine (one took 332 ms).
     QVERIFY2(opened < 2000, qPrintable(QString::number(opened)));
     QVERIFY(!markdown->pageContents(0).isEmpty());
     QVERIFY(hasInk(first, QRect(40, 60, 300, 200)));
