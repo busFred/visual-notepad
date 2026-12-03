@@ -374,12 +374,17 @@ void TestPrintFigures::numbersAndCaptions()
     // (A table's takes the room over it, and a little more.)
     QVERIFY(heightOf(numbered, 2) >= heightOf(plain, 2));
     QCOMPARE(numbered.items()[0].rect.width(), plain.items()[0].rect.width());
-    // The caption is under the picture: ink right under it, from its left.
+    // The caption is under the picture, inside the figure's box (which takes
+    // it in): ink in the box's last line, from its left, where the picture
+    // alone has none.
     const QImage page = renderPage(letter(), DocumentInfo(), numbered, 0, 612);
     const QRectF figure = items[0].rect.translated(72, 72);
-    QVERIFY(hasInk(page, QRectF(figure.left(), figure.bottom() + 2, 60, 12).toRect()));
+    const QRectF pictureOnly = plain.items()[0].rect.translated(72, 72);
+    const QRectF captionLine(figure.left(), pictureOnly.bottom() + 2, 60, figure.bottom() - pictureOnly.bottom() - 2);
+    QVERIFY(captionLine.height() > 6);
+    QVERIFY(hasInk(page, captionLine.toRect()));
     const QImage before = renderPage(letter(), DocumentInfo(), plain, 0, 612);
-    QVERIFY(!hasInk(before, QRectF(figure.left(), figure.bottom() + 2, 60, 6).toRect()));
+    QVERIFY(!hasInk(before, QRectF(pictureOnly.left(), pictureOnly.bottom() + 2, 60, 6).toRect()));
     // The table's is over it.
     const QRectF over = QRectF(numbered.items()[2].rect.left() + 72, numbered.items()[2].rect.top() + 72,
                                numbered.items()[2].rect.width(), 12);

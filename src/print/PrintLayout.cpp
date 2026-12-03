@@ -460,13 +460,21 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index, int width)
 {
     const QSizeF paper = pagePaper(setup, source, index);
-    const qreal scale = width / paper.width();
-    QImage image(qMax(1, width), qMax(1, qRound(paper.height() * scale)), QImage::Format_RGB32);
+    const QSize size(qMax(1, width), qMax(1, qRound(paper.height() * width / paper.width())));
+    // Drawn twice as large, then averaged down: a picture made for print (or
+    // a photo) shown several times smaller keeps its fine lines as an even
+    // grey instead of losing some (smooth drawing alone samples only a few
+    // pixels of what it shrinks by more than half).
+    constexpr int over = 2;
+    QImage image(size * over, QImage::Format_RGB32);
     image.fill(Qt::white);
-    QPainter painter(&image);
-    painter.scale(scale, scale);
-    paintPage(painter, setup, info, source, index);
-    return image;
+    {
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.scale(qreal(image.width()) / paper.width(), qreal(image.width()) / paper.width());
+        paintPage(painter, setup, info, source, index);
+    }
+    return image.scaled(size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 }
 
 namespace {

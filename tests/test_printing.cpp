@@ -469,6 +469,7 @@ private Q_SLOTS:
     void diagramsPrintAsShapes();
     void diagramPicturesDecodedOnce();
     void diagramPreviewKeepsThinLines();
+    void photoPreviewKeepsThinLines();
     void darkDiagramsPrintLight();
 
     // The tabbed window (stage A).
@@ -2553,6 +2554,55 @@ void TestPrinting::diagramPreviewKeepsThinLines()
     }
     const int area = rect.width() * rect.height();
     QVERIFY2(differ < area / 200, qPrintable(QStringLiteral("%1 of %2 pixels differ").arg(differ).arg(area)));
+}
+
+void TestPrinting::photoPreviewKeepsThinLines()
+{
+    // A photo shown much smaller in the preview is averaged, not sampled:
+    // each of its fine lines shows as a light grey line (as much ink as it
+    // covers), none black, none gone.
+    QImage stripes(1400, 200, QImage::Format_RGB32);
+    stripes.fill(Qt::white);
+    for (int x = 0; x < stripes.width(); x += 7)
+        for (int y = 0; y < stripes.height(); ++y)
+            stripes.setPixel(x, y, qRgb(0, 0, 0));
+    QVERIFY(stripes.save(m_dir.filePath(QStringLiteral("stripes.png"))));
+    MarkdownSource::Options options = markdownOptions();
+    options.baseDirectory = m_dir.path();
+    MarkdownSource source(QStringLiteral("![stripes](stripes.png)\n"), options);
+    const PageSetup setup = letter();
+    source.paginate(setup.contentRect().size());
+    const QImage page = renderPage(setup, DocumentInfo(), source, 0, 850);
+    // The picture's rows: the first run of rows with ink across the content.
+    const auto inked = [&](int y) {
+        int n = 0;
+        for (int x = 110; x < 740; ++x)
+            n += qGray(page.pixel(x, y)) < 250;
+        return n > 40;
+    };
+    int top = 0;
+    while (top < page.height() && !inked(top))
+        ++top;
+    QVERIFY(top < page.height());
+    int bottom = top;
+    while (bottom + 1 < page.height() && inked(bottom + 1))
+        ++bottom;
+    const int row = (top + bottom) / 2;
+    // 200 lines across the picture's width: count the dark dips along the row.
+    int low = 255, dips = 0;
+    int left = 0, right = page.width() - 1;
+    while (left < right && qGray(page.pixel(left, row)) >= 250)
+        ++left;
+    while (right > left && qGray(page.pixel(right, row)) >= 250)
+        --right;
+    for (int x = left + 1; x < right; ++x) {
+        const int g = qGray(page.pixel(x, row));
+        low = qMin(low, g);
+        if (g < 240 && g <= qGray(page.pixel(x - 1, row)) && g < qGray(page.pixel(x + 1, row)))
+            ++dips;
+    }
+    QVERIFY2(low > 60, qPrintable(QStringLiteral("a line drawn black (grey %1)").arg(low)));
+    QVERIFY2(dips >= 190, qPrintable(QStringLiteral("%1 of 200 lines left").arg(dips)));
 }
 
 void TestPrinting::darkDiagramsPrintLight()
