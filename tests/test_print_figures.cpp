@@ -1736,6 +1736,18 @@ void TestPrintFigures::noteOnTinySidewaysPageEnds()
     QVERIFY(source.isSideways(source.items()[0].page));
     QVERIFY2(source.pageCount() < 200, qPrintable(QString::number(source.pageCount())));
     QVERIFY(pageOfLine(source, lineOf(text, QStringLiteral("After."))) >= 0);
+    // All of the note, each part of it on its page (it was all under the
+    // rule, below the page's foot, so none of it printed).
+    const QString wrong = notesOnce(source, 1);
+    QVERIFY2(wrong.isEmpty(), qPrintable(wrong));
+    for (int page = 0; page < source.pageCount(); ++page) {
+        const qreal foot = source.isSideways(page) ? source.sidewaysSize().height() : tiny.height();
+        for (const MarkdownSource::Placed &p : source.pageContents(page)) {
+            if (p.footnote)
+                QVERIFY2(p.top >= 0 && p.top + p.height <= foot + 1e-6,
+                         qPrintable(QStringLiteral("page %1: %2 + %3 > %4").arg(page).arg(p.top).arg(p.height).arg(foot)));
+        }
+    }
 }
 
 // The layout ends within a budget of pages, whatever it does (a backstop
