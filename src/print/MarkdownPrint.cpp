@@ -714,6 +714,7 @@ std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const
     Replacement r;
     r.from = altStart;
     r.to = altEnd;
+    r.address = QString::fromUtf8(picture->dest.data(), qsizetype(picture->dest.size()));
     if (picture->html) {
         // <img ... alt="description" ...>: in place of its alt attribute
         // (with a value or not), or a new one after "<img".

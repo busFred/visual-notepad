@@ -2012,10 +2012,12 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     if (at < 0)
         return false;
     // Still that picture as the document reads now (its text could be in a
-    // code block or a comment by now): the same description in the same place.
+    // code block, a comment or a script by now, or a reference name another
+    // picture): the same description in the same place, the same address.
     const std::optional<MarkdownSource::Replacement> live
         = MarkdownSource::describePicture(now, caption, at, int(at + block.size()));
-    if (!live || live->from - at != replacement->from || live->to - at != replacement->to || live->text != replacement->text)
+    if (!live || live->from - at != replacement->from || live->to - at != replacement->to || live->text != replacement->text
+        || live->address != replacement->address)
         return false;
 
     // One edit, of the description alone.

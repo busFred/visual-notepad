@@ -264,6 +264,9 @@ public:
         int from = 0;
         int to = 0;
         QString text;
+        // The picture's address as the renderer takes it (a reference's from
+        // its definition), to tell that it is still the same picture.
+        QString address;
     };
     static std::optional<Replacement> describePicture(const QString &text, const QString &description, int from = 0,
                                                       int to = -1);

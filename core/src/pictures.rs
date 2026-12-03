@@ -17,6 +17,7 @@ struct Span {
     alt_start: usize,
     alt_end: usize,
     html: bool,
+    dest: String,
 }
 
 /// Index of the `]` that closes the bracket at `open`: brackets inside
@@ -170,10 +171,38 @@ fn read_tag(src: &[u8], i: usize, to: usize) -> Option<Tag> {
     None
 }
 
-/// The `<img>` tags in raw HTML `src[from..to]`; comments are skipped.
-fn html_pictures(src: &[u8], from: usize, to: usize, out: &mut Vec<Span>) {
+/// Elements whose content is not shown as HTML: an `<img>` in them is text
+/// (or nothing).
+const RAW_TEXT: [&[u8]; 9] = [
+    b"script", b"style", b"textarea", b"title", b"xmp", b"iframe", b"noembed", b"noframes", b"noscript",
+];
+
+/// Where `</name` starts in `src[from..to]`, case-insensitively.
+fn closing_tag(src: &[u8], from: usize, to: usize, name: &[u8]) -> Option<usize> {
+    (from..to).find(|&i| {
+        src[i] == b'<'
+            && src.get(i + 1) == Some(&b'/')
+            && src.len() >= i + 2 + name.len()
+            && i + 2 + name.len() <= to
+            && src[i + 2..i + 2 + name.len()].eq_ignore_ascii_case(name)
+    })
+}
+
+/// The `<img>` tags in raw HTML `src[from..to]`; comments and the content
+/// of elements not shown (RAW_TEXT) are skipped. `raw`: such an element
+/// open from an earlier piece of HTML (its name), and left open by this one.
+fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, out: &mut Vec<Span>) {
     let mut i = from;
     while i < to {
+        if let Some(name) = raw.as_deref() {
+            match closing_tag(src, i, to, name) {
+                Some(at) => {
+                    *raw = None;
+                    i = at;
+                }
+                None => return,
+            }
+        }
         if src[i] != b'<' {
             i += 1;
             continue;
@@ -195,13 +224,24 @@ fn html_pictures(src: &[u8], from: usize, to: usize, out: &mut Vec<Span>) {
             let (alt_start, alt_end) = tag
                 .attribute(src, b"alt")
                 .map_or((i + 4, i + 4), |a| (a.name.0, a.value.map_or(a.name.1, |v| v.1)));
+            // Its address as written (src's value without its quotes).
+            let dest = tag.attribute(src, b"src").and_then(|a| a.value).map_or(String::new(), |(a, b)| {
+                let quoted = b - a >= 2 && matches!(src[a], b'"' | b'\'') && src[b - 1] == src[a];
+                let (a, b) = if quoted { (a + 1, b - 1) } else { (a, b) };
+                String::from_utf8_lossy(&src[a..b]).into_owned()
+            });
             out.push(Span {
                 start: i,
                 end: tag.end,
                 alt_start,
                 alt_end,
                 html: true,
+                dest,
             });
+        } else if !tag.closing
+            && let Some(name) = RAW_TEXT.iter().find(|name| tag.is(src, name))
+        {
+            *raw = Some(name.to_vec());
         }
         i = tag.end;
     }
@@ -218,49 +258,58 @@ pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
     let starts = md::line_starts(markdown);
     let src = markdown.as_bytes();
     let mut found = Vec::new();
-    for node in root.descendants() {
-        let data = node.data();
-        match &data.value {
-            NodeValue::Image(_) => {
-                let (Some(start), Some(last)) = (
-                    md::byte_offset(&starts, data.sourcepos.start),
-                    md::byte_offset(&starts, data.sourcepos.end),
-                ) else {
-                    continue;
-                };
-                let end = (last + 1).min(src.len());
-                if src.get(start) != Some(&b'!') || src.get(start + 1) != Some(&b'[') {
-                    continue;
+    // Each top-level block on its own, as each is rendered on its own.
+    for block in root.children() {
+        let mut raw: Option<Vec<u8>> = None;
+        for node in block.descendants() {
+            let data = node.data();
+            match &data.value {
+                NodeValue::Image(link) => {
+                    if raw.is_some() {
+                        continue; // (In a script or the like.)
+                    }
+                    let (Some(start), Some(last)) = (
+                        md::byte_offset(&starts, data.sourcepos.start),
+                        md::byte_offset(&starts, data.sourcepos.end),
+                    ) else {
+                        continue;
+                    };
+                    let end = (last + 1).min(src.len());
+                    if src.get(start) != Some(&b'!') || src.get(start + 1) != Some(&b'[') {
+                        continue;
+                    }
+                    let Some(close) = closing_bracket(src, start + 1, end) else {
+                        continue;
+                    };
+                    found.push(Span {
+                        start,
+                        end,
+                        alt_start: start + 2,
+                        alt_end: close,
+                        html: false,
+                        dest: link.url.clone(),
+                    });
                 }
-                let Some(close) = closing_bracket(src, start + 1, end) else {
-                    continue;
-                };
-                found.push(Span {
-                    start,
-                    end,
-                    alt_start: start + 2,
-                    alt_end: close,
-                    html: false,
-                });
+                NodeValue::HtmlBlock(_) => {
+                    let (first, last) = md::line_range(node);
+                    let Some(&from) = starts.get(first) else {
+                        continue;
+                    };
+                    let from = from + data.sourcepos.start.column.saturating_sub(1);
+                    raw = None; // (A block ends what it opened.)
+                    html_pictures(src, from, block_end(&starts, src.len(), last), &mut raw, &mut found);
+                }
+                NodeValue::HtmlInline(_) => {
+                    let (Some(from), Some(last)) = (
+                        md::byte_offset(&starts, data.sourcepos.start),
+                        md::byte_offset(&starts, data.sourcepos.end),
+                    ) else {
+                        continue;
+                    };
+                    html_pictures(src, from, (last + 1).min(src.len()), &mut raw, &mut found);
+                }
+                _ => {}
             }
-            NodeValue::HtmlBlock(_) => {
-                let (first, last) = md::line_range(node);
-                let Some(&from) = starts.get(first) else {
-                    continue;
-                };
-                let from = from + data.sourcepos.start.column.saturating_sub(1);
-                html_pictures(src, from, block_end(&starts, src.len(), last), &mut found);
-            }
-            NodeValue::HtmlInline(_) => {
-                let (Some(from), Some(last)) = (
-                    md::byte_offset(&starts, data.sourcepos.start),
-                    md::byte_offset(&starts, data.sourcepos.end),
-                ) else {
-                    continue;
-                };
-                html_pictures(src, from, (last + 1).min(src.len()), &mut found);
-            }
-            _ => {}
         }
     }
     found.retain(|s| {
@@ -296,6 +345,7 @@ pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
             alt_start: at(s.alt_start),
             alt_end: at(s.alt_end),
             html: s.html,
+            dest: s.dest,
         })
         .collect()
 }
@@ -360,6 +410,16 @@ mod tests {
         assert!(found("    ![a](p.png)\n").is_empty());
         assert!(found("<!-- ![a](p.png) <img src=\"p.png\"> -->\n").is_empty());
         assert!(found("$![a](p.png)$").is_empty());
+        // Nor in an element whose content is not shown (script, style, ...).
+        assert!(found("<script>\nvar s = '<img src=\"p.png\" alt=\"x\">';\n</script>\n").is_empty());
+        assert!(found("<style>\n/* <img src=\"p.png\"> */\n</style>\n").is_empty());
+        assert!(found("<div>\n<textarea><img src=\"p.png\"></textarea>\n</div>\n").is_empty());
+        assert_eq!(found("<script>x</script> <img src=\"p.png\">").len(), 1);
+        assert!(found("Text <script>var s = '<img src=\"p.png\">';</script> after.").is_empty());
+        assert_eq!(found("Text <script>s</script> and <img src=\"p.png\"> after.").len(), 1);
+        assert!(found("<script> ![a](p.png) </script>").is_empty());
+        // (Not past its block.)
+        assert_eq!(found("<span><script>\n\n![a](p.png)").len(), 1);
         // A picture's text inside an <img> attribute is part of the tag.
         assert_eq!(
             found("<img title=\"![sample](x)\" src=\"p.png\" alt=\"old\">"),
@@ -388,6 +448,13 @@ mod tests {
             found("Text <img src=\"p.png\" alt=\"x\"> more <a title=\"<img src=q>\">l</a>"),
             vec![html("<img src=\"p.png\" alt=\"x\">", "alt=\"x\"")]
         );
+    }
+
+    #[test]
+    fn addresses_as_the_renderer_resolves_them() {
+        let dests = |doc: &str| -> Vec<String> { spans(doc, &options()).into_iter().map(|s| s.dest).collect() };
+        assert_eq!(dests("![a](p.png) ![b][r]\n\n[r]: <q.png>\n"), vec!["p.png", "q.png"]);
+        assert_eq!(dests("<img src='a b.png' alt=x> <img src=c.png>"), vec!["a b.png", "c.png"]);
     }
 
     #[test]

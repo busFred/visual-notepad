@@ -1095,6 +1095,31 @@ void TestPrintItems::captionPictureGone()
         QVERIFY(warning.startsWith(QStringLiteral("The picture is not where it was")));
         QCOMPARE(dialog->itemChoices(first).caption, std::optional<QString>(QStringLiteral("New")));
     }
+    // The same text, but its reference now names another picture: not it.
+    delete dialog;
+    const QString referenced = QStringLiteral("![Old][ref]\n\n[ref]: profile.png\n");
+    setText(document, referenced);
+    dialog = open(referenced, &document);
+    QVERIFY(settle(dialog));
+    boxes = 0;
+    warning.clear();
+    const QString other = QStringLiteral("![Old][ref]\n\n[ref]: small.png\n");
+    answerBoxes(dialog, [&](QMessageBox *box) {
+        if (++boxes == 1) {
+            setText(document, other);
+            buttonNamed(box, QStringLiteral("Save to File"))->click();
+            return true;
+        }
+        warning = box->text();
+        box->accept();
+        return false;
+    });
+    caption = child<QLineEdit>(dialog, "itemCaption");
+    caption->setText(QStringLiteral("New"));
+    Q_EMIT caption->editingFinished();
+    QCOMPARE(document.toPlainText(), other);
+    QCOMPARE(boxes, 2);
+    QVERIFY(warning.startsWith(QStringLiteral("The picture is not where it was")));
 }
 
 // The window's parent deletes it while it asks about a caption (the main

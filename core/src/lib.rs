@@ -169,6 +169,10 @@ mod ffi {
         alt_end: usize,
         /// An `<img>` tag.
         html: bool,
+        /// Its address as the renderer takes it: a Markdown picture's
+        /// destination (a reference's from its definition), an `<img>`'s src
+        /// as written (without quotes; entities not decoded).
+        dest: String,
     }
 
     /// What can be done to a table (see `table_edit`).
