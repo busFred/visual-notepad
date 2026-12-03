@@ -394,10 +394,19 @@ QList<int> PlainTextSource::pageLineNumbers(int index) const
 
 // Pages -------------------------------------------------------------------------
 
+QSizeF pagePaper(const PageSetup &setup, const PageSource &source, int index)
+{
+    const QSizeF paper = setup.paperSize();
+    return source.sidewaysMargins(index) ? paper.transposed() : paper;
+}
+
 void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                int index)
 {
-    const QRectF content = setup.contentRect();
+    // A page turned sideways has the paper turned, and margins of its own.
+    const std::optional<QMarginsF> sideways = source.sidewaysMargins(index);
+    const QRectF content = sideways ? QRectF(QPointF(0, 0), setup.paperSize().transposed()).marginsRemoved(*sideways)
+                                    : setup.contentRect();
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::TextAntialiasing);
@@ -441,14 +450,16 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     }
 
     painter.translate(content.topLeft());
-    painter.setClipRect(QRectF(QPointF(0, 0), content.size()), Qt::IntersectClip);
+    const QMarginsF over = sideways ? QMarginsF() : source.overhang();
+    painter.setClipRect(QRectF(QPointF(-over.left(), 0), content.size() + QSizeF(over.left() + over.right(), 0)),
+                        Qt::IntersectClip);
     source.paintPage(painter, index);
     painter.restore();
 }
 
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index, int width)
 {
-    const QSizeF paper = setup.paperSize();
+    const QSizeF paper = pagePaper(setup, source, index);
     const qreal scale = width / paper.width();
     QImage image(qMax(1, width), qMax(1, qRound(paper.height() * scale)), QImage::Format_RGB32);
     image.fill(Qt::white);
@@ -460,7 +471,7 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 
 namespace {
 bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages);
+                const PageSource &source, const QList<int> &pages, bool turnPages);
 }
 
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
@@ -468,40 +479,70 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
 {
     // Our own margins: the coordinates start at the paper's corner.
     printer.setFullPage(true);
-    return paintPages(printer, setup, info, source, pages);
+    // A PDF turns its sideways pages; paper is drawn on turned (see paintPages).
+    return paintPages(printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat);
 }
 
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages)
 {
     device.setPageMargins(QMarginsF(), QPageLayout::Point);
-    return paintPages(device, setup, info, source, pages);
+    return paintPages(device, setup, info, source, pages, true);
 }
 
 namespace {
 
+// Pages turned sideways (PageSource::sidewaysMargins): with turnPages (a
+// PDF), each such page is a page of the other orientation (Qt applies a page
+// layout set just before newPage() to the new page: QPagedPaintDevice::
+// setPageOrientation); on paper the page is drawn turned a quarter on the
+// paper as it is, since how a printer takes pages that change orientation
+// in the middle of a job is up to its driver.
 bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages)
+                const PageSource &source, const QList<int> &pages, bool turnPages)
 {
+    const QPageLayout::Orientation normal = setup.orientation;
+    const QPageLayout::Orientation turned =
+        normal == QPageLayout::Portrait ? QPageLayout::Landscape : QPageLayout::Portrait;
+    QList<int> shown;
+    for (const int index : pages) {
+        if (index >= 0 && index < source.pageCount())
+            shown.append(index);
+    }
+    const auto orientationOf = [&](int index) {
+        return turnPages && source.sidewaysMargins(index) ? turned : normal;
+    };
+    if (!shown.isEmpty() && turnPages)
+        device.setPageOrientation(orientationOf(shown.constFirst()));
     QPainter painter;
     if (!painter.begin(&device))
         return false;
     const qreal scale = device.logicalDpiX() / 72.0;
     bool first = true;
-    for (const int index : pages) {
-        if (index < 0 || index >= source.pageCount())
-            continue;
-        if (!first && !device.newPage()) {
-            painter.end();
-            return false;
+    for (const int index : std::as_const(shown)) {
+        if (!first) {
+            if (turnPages && device.pageLayout().orientation() != orientationOf(index))
+                device.setPageOrientation(orientationOf(index));
+            if (!device.newPage()) {
+                painter.end();
+                return false;
+            }
         }
         first = false;
         painter.save();
         painter.scale(scale, scale);
+        if (!turnPages && source.sidewaysMargins(index)) {
+            // The turned page on the paper: its top along the paper's right edge.
+            painter.translate(setup.paperSize().width(), 0);
+            painter.rotate(90);
+        }
         paintPage(painter, setup, info, source, index);
         painter.restore();
     }
-    return painter.end();
+    const bool done = painter.end();
+    if (turnPages)
+        device.setPageOrientation(normal);
+    return done;
 }
 
 } // namespace

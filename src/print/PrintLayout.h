@@ -17,6 +17,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 class QImage;
 class QPagedPaintDevice;
 class QPainter;
@@ -91,6 +93,17 @@ public:
     virtual int pageAt(int position) const = 0;
     // The document's title, for Header::DocumentTitle; empty if it has none.
     virtual QString documentTitle() const { return {}; }
+    // How far past the content area's left and right a page may draw (a
+    // table grown into the side margins), in points.
+    virtual QMarginsF overhang() const { return {}; }
+    // A page of its own turned sideways (a wide table): it is laid out on
+    // the paper turned a quarter, with these margins (in points, of the
+    // turned paper); nullopt: as the others.
+    virtual std::optional<QMarginsF> sidewaysMargins(int index) const
+    {
+        Q_UNUSED(index);
+        return std::nullopt;
+    }
 
     // Laying out a part at a time, so that a window can show the first pages
     // while the rest are laid out: beginPaginate() takes the size as
@@ -191,6 +204,8 @@ private:
 // the paper itself is not filled.
 void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                int index);
+// The paper of page `index` as it lies (turned for a sideways page), in points.
+QSizeF pagePaper(const PageSetup &setup, const PageSource &source, int index);
 // The page on white paper, `width` pixels wide.
 QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index,
                   int width);
