@@ -4,6 +4,7 @@
 //! and print as vector graphics.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mermaid_rs_renderer::{DiagramKind, Graph, LayoutConfig, Theme, compute_layout, parse_mermaid_strict, render_svg};
@@ -46,6 +47,9 @@ const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 /// MiB as Qt keeps them (24 bytes a point), a fifth of the GUI's diagram
 /// cache. A 300-box flowchart has some 260 000.
 const MAX_POINT_FLOATS: usize = 1024 * 1024;
+/// Most shapes (each some 100 bytes, besides its points) a diagram may
+/// have. The 300-node flowchart below has about 3000.
+const MAX_SHAPES: usize = 200_000;
 
 /// Longest layout (milliseconds) a diagram may be expected to need.
 ///
@@ -130,17 +134,159 @@ fn layout_is_affordable(code: &str, graph: &Graph) -> bool {
     }
 }
 
+/// The elements mermaid-rs-renderer (0.3) writes. Others (`use`, `pattern`,
+/// `clipPath`, `mask`, `filter`, ...) can only come from a diagram's text that
+/// closed an attribute; some make usvg copy content many times.
+const MERMAID_ELEMENTS: &[&str] = &[
+    "svg", "g", "defs", "style", "title", "a", "rect", "path", "line", "circle", "ellipse", "polygon", "polyline", "text",
+    "tspan", "marker", "symbol", "stop", "linearGradient", "image",
+];
+/// Most elements usvg may build from a diagram's SVG, with the copies of
+/// marker content that shapes draw. The 300-node flowchart below has
+/// about 4500 (Gantt charts of 2000 tasks 16 000).
+const MAX_SVG_ELEMENTS: usize = 200_000;
+/// Deepest nesting of elements (Mermaid's is under 10).
+const MAX_SVG_DEPTH: usize = 64;
+/// Most bytes of picture data (as written in the SVG, with the copies
+/// markers draw) usvg may decode.
+const MAX_PICTURE_DATA: usize = 32 * 1024 * 1024;
+
+const MARKUP_ERROR: &str = "diagram text contains SVG markup";
+
+/// Refuses an SVG that usvg would turn into a tree far larger than the SVG
+/// itself. A diagram's text reaches the SVG as written in places (a
+/// sequence diagram's box colour, a `style` line), so it can add markup
+/// that multiplies: references (`use`) and markers that draw content at
+/// each point of a path, nested; usvg's own limit is a million elements per
+/// SVG, which is gigabytes. Mermaid writes neither `use` nor markers within
+/// markers, nor markers in CSS, so those are refused, and what markers copy
+/// is counted.
+fn check_markup(doc: &usvg::roxmltree::Document) -> Result<(), String> {
+    fn element_name<'a>(node: &usvg::roxmltree::Node<'a, '_>) -> &'a str {
+        node.tag_name().name()
+    }
+    // CSS could add markers (or anything) where Mermaid has none.
+    let bad_css = |css: &str| css.contains('\\') || css.to_ascii_lowercase().contains("marker");
+    // What each marker draws: its elements and picture data.
+    let mut markers: HashMap<&str, (usize, usize)> = HashMap::new();
+    for marker in doc.descendants().filter(|n| n.is_element() && element_name(n) == "marker") {
+        let mut size = (0, 0);
+        for node in marker.descendants().filter(|n| n.is_element()) {
+            size.0 += 1;
+            if element_name(&node) == "image" {
+                size.1 += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
+            }
+        }
+        if let Some(id) = marker.attribute("id") {
+            markers.insert(id, size);
+        }
+    }
+    // Per element, by node id: its depth, whether it is in a marker, and
+    // the markers it draws (as set on it or a group around it).
+    #[derive(Clone, Copy, Default)]
+    struct Inherited<'a> {
+        depth: usize,
+        in_marker: bool,
+        start: Option<&'a str>,
+        end: Option<&'a str>,
+    }
+    let mut state: HashMap<usize, Inherited> = HashMap::new();
+    let (mut elements, mut picture_data) = (0usize, 0usize);
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let name = element_name(&node);
+        if !MERMAID_ELEMENTS.contains(&name) {
+            return Err(String::from(MARKUP_ERROR));
+        }
+        let mut here = node.parent_element().and_then(|p| state.get(&p.id().get_usize()).copied()).unwrap_or_default();
+        here.depth += 1;
+        if here.depth > MAX_SVG_DEPTH {
+            return Err(String::from("diagram too large"));
+        }
+        if name == "marker" {
+            // A marker inside one that draws markers would draw them too.
+            if here.in_marker || here.start.is_some() || here.end.is_some() {
+                return Err(String::from(MARKUP_ERROR));
+            }
+            here.in_marker = true;
+        }
+        for attribute in node.attributes() {
+            match attribute.name() {
+                "marker" | "marker-mid" => return Err(String::from(MARKUP_ERROR)),
+                "marker-start" | "marker-end" if here.in_marker => return Err(String::from(MARKUP_ERROR)),
+                "marker-start" => here.start = Some(attribute.value()),
+                "marker-end" => here.end = Some(attribute.value()),
+                "style" if bad_css(attribute.value()) => return Err(String::from(MARKUP_ERROR)),
+                "href" if name == "image" => picture_data += attribute.value().len(),
+                _ => {}
+            }
+        }
+        if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
+            return Err(String::from(MARKUP_ERROR));
+        }
+        elements += 1;
+        if matches!(name, "path" | "line" | "polyline" | "polygon") {
+            for reference in [here.start, here.end].into_iter().flatten() {
+                let id = reference.trim().trim_start_matches("url(").trim_end_matches(')').trim().trim_start_matches('#');
+                if let Some(&(count, data)) = markers.get(id) {
+                    elements += count;
+                    picture_data += data;
+                }
+            }
+        }
+        if elements > MAX_SVG_ELEMENTS || picture_data > MAX_PICTURE_DATA {
+            return Err(String::from("diagram too large"));
+        }
+        state.insert(node.id().get_usize(), here);
+    }
+    Ok(())
+}
+
+/// The kind of a picture from its first bytes, if it is one Qt draws:
+/// never an SVG, which usvg would read as a whole document again for each
+/// time it is drawn.
+fn raster_kind(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
+    let kind: fn(Arc<Vec<u8>>) -> usvg::ImageKind = match data.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => usvg::ImageKind::PNG,
+        [0xff, 0xd8, 0xff, ..] => usvg::ImageKind::JPEG,
+        [b'G', b'I', b'F', b'8', ..] => usvg::ImageKind::GIF,
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => usvg::ImageKind::WEBP,
+        _ => return None,
+    };
+    Some(kind(data))
+}
+
 /// How a diagram's SVG is read. A diagram's own text reaches the SVG (a
 /// `style` line can close an attribute and add an <image>), so an image may
 /// only be one carried in the SVG itself (data:, as in the C4 person icon),
 /// never a file: else a document could read any local file, or a network
-/// share on Windows, just by being opened.
-fn svg_options(font_family: String) -> usvg::Options<'static> {
+/// share on Windows, just by being opened. And only a raster picture (the C4
+/// icons are PNGs), up to `MAX_PICTURE_DATA` bytes in all: what passes is
+/// added to `decoded`.
+fn svg_options(font_family: String, decoded: Arc<AtomicUsize>) -> usvg::Options<'static> {
     let image_href_resolver = usvg::ImageHrefResolver {
-        resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+        resolve_data: Box::new(move |_, data, _| {
+            if decoded.fetch_add(data.len(), Ordering::Relaxed) + data.len() > MAX_PICTURE_DATA {
+                return None;
+            }
+            raster_kind(data)
+        }),
         resolve_string: Box::new(|_, _| None),
     };
     usvg::Options { fontdb: fonts(), font_family, image_href_resolver, ..Default::default() }
+}
+
+/// Reads `svg` (Mermaid's) with usvg, after `check_markup`.
+fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
+    // As `usvg::Tree::from_str`.
+    let options = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let xml = usvg::roxmltree::Document::parse_with_options(svg, options).map_err(|e| e.to_string())?;
+    check_markup(&xml)?;
+    let decoded = Arc::new(AtomicUsize::new(0));
+    let tree = usvg::Tree::from_xmltree(&xml, &svg_options(font_family, decoded.clone())).map_err(|e| e.to_string())?;
+    if decoded.load(Ordering::Relaxed) > MAX_PICTURE_DATA {
+        return Err(String::from("diagram too large"));
+    }
+    Ok(tree)
 }
 
 /// The diagram's SVG, read by usvg; the limits on size and layout time
@@ -164,8 +310,7 @@ fn tree(code: &str, theme_name: &str) -> Result<usvg::Tree, String> {
     if svg.len() > MAX_SVG_BYTES {
         return Err(String::from("diagram too large"));
     }
-    let options = svg_options(theme.font_family.clone());
-    usvg::Tree::from_str(&svg, &options).map_err(|e| e.to_string())
+    read_svg(&svg, theme.font_family.clone())
 }
 
 /// The diagram as shapes for Qt (see `ffi::DiagramDrawing`).
@@ -308,18 +453,18 @@ impl Flattener {
         if !image.is_visible() {
             return Ok(());
         }
+        self.picture_draws += 1;
+        if self.picture_draws > MAX_PICTURE_DRAWS {
+            return Err(String::from("diagram too large"));
+        }
         let data = match image.kind() {
-            // Drawn as resvg does: its tree, under the image's transform.
-            usvg::ImageKind::SVG(tree) => return self.group(tree.root(), transform, opacity),
+            // (Not read: see `svg_options`.)
+            usvg::ImageKind::SVG(_) => return Ok(()),
             usvg::ImageKind::PNG(data)
             | usvg::ImageKind::JPEG(data)
             | usvg::ImageKind::GIF(data)
             | usvg::ImageKind::WEBP(data) => data,
         };
-        self.picture_draws += 1;
-        if self.picture_draws > MAX_PICTURE_DRAWS {
-            return Err(String::from("diagram too large"));
-        }
         let size = image.size();
         let Some(index) = self.picture(data, size.width(), size.height())? else {
             return Ok(()); // (Not a picture usvg could size: it would skip it too.)
@@ -428,7 +573,7 @@ impl Flattener {
                 PathSegment::Close => verbs.push(4),
             }
         }
-        if points.len() > MAX_POINT_FLOATS {
+        if points.len() > MAX_POINT_FLOATS || self.drawing.shapes.len() >= MAX_SHAPES {
             return Err(String::from("diagram too large"));
         }
         Ok(ffi::DiagramShape {
@@ -699,17 +844,34 @@ mod tests {
         }
     }
 
-    /// A data: picture inside the SVG still draws (Mermaid's C4 person
-    /// icon); a file named the same way does not.
+    /// A raster data: picture inside the SVG still draws (Mermaid's C4
+    /// person icon); a file named the same way does not, nor an SVG one
+    /// (usvg would read it as a whole document each time it is drawn).
     #[test]
     fn data_images_still_draw() {
-        // A 40 x 40 red square, as SVG in base64: its shapes join the drawing.
-        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><image width='40' height='40' \
-                   href='data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc0MCcgaGVpZ2h0PSc0MCc+PHJlY3Qgd2lkdGg9JzQwJyBoZWlnaHQ9JzQwJyBmaWxsPScjZmYwMDAwJy8+PC9zdmc+'/></svg>";
-        let tree = usvg::Tree::from_str(svg, &svg_options(String::from("sans-serif"))).expect("parse");
-        let mut flat = Flattener::new(40.0, 40.0);
-        flat.group(tree.root(), Transform::identity(), 1.0).expect("flatten");
-        assert!(flat.drawing.shapes.iter().any(|s| s.kind == 0 && s.color == 0xffff0000));
+        let flatten = |href: &str| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><image width='40' height='40' href='{href}'/></svg>"
+            );
+            let tree = read_svg(&svg, String::from("sans-serif")).expect("parse");
+            let mut flat = Flattener::new(40.0, 40.0);
+            flat.group(tree.root(), Transform::identity(), 1.0).expect("flatten");
+            flat.drawing
+        };
+        // A 40 x 40 red square, as SVG in base64, however its type is named.
+        let red = base64(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><rect width='40' height='40' fill='#ff0000'/></svg>",
+        );
+        for mime in ["image/svg+xml", "text/plain", "image/png"] {
+            let d = flatten(&format!("data:{mime};base64,{red}"));
+            assert!(d.shapes.is_empty() && d.pictures.is_empty(), "{mime}: an SVG picture was read");
+        }
+        // A PNG is one, whatever its type is named.
+        let png = base64(&png_header(40, 40));
+        for mime in ["image/png", "text/plain", "image/svg+xml"] {
+            let d = flatten(&format!("data:{mime};base64,{png}"));
+            assert_eq!((d.pictures.len(), d.shapes.len()), (1, 1), "{mime}");
+        }
         // The C4 person: a PNG, handed over as such, over its 48 x 48 box.
         let code = "C4Context\n  Person(a, \"Customer\", \"A customer\")\n  System(b, \"Bank\", \"The bank\")\n  Rel(a, b, \"Uses\")\n";
         let d = drawing(code, "auto").expect("render");
@@ -747,44 +909,166 @@ mod tests {
         out
     }
 
-    /// A diagram whose text adds pictures to its SVG: `pictures` (width,
-    /// height) as data: PNGs, then `uses` references to each. (A sequence
-    /// diagram's box colour, quoted, reaches the SVG as written.)
-    fn with_pictures(pictures: &[(u32, u32)], uses: usize) -> String {
+    /// Markup adding `pictures` (width, height) as data: PNGs, each `copies`
+    /// times.
+    fn pictures_markup(pictures: &[(u32, u32)], copies: usize) -> String {
         let mut markup = String::new();
-        for (i, &(w, h)) in pictures.iter().enumerate() {
-            markup.push_str(&format!(
-                "<image id=\"p{i}\" width=\"10\" height=\"10\" href=\"data:image/png;base64,{}\"/>",
-                base64(&png_header(w, h))
-            ));
-            for u in 0..uses {
-                markup.push_str(&format!("<use href=\"#p{i}\" x=\"{}\"/>", u % 50));
+        for &(w, h) in pictures {
+            let data = base64(&png_header(w, h));
+            for c in 0..copies {
+                markup.push_str(&format!("<image x=\"{}\" width=\"10\" height=\"10\" href=\"data:image/png;base64,{data}\"/>", c % 50));
             }
         }
-        format!("sequenceDiagram\nbox '#fff\"/>{markup}<rect fill=\"#fff' G\nparticipant A\nend\nA->>A: x\n")
+        markup
     }
 
-    /// Pictures a diagram's text adds are shared, not copied for each use,
-    /// and a diagram that would decode too many pixels, or draw pictures too
-    /// many times, fails as too large.
+    /// Pictures a diagram's text adds are shared, not copied for each time
+    /// they are drawn, and a diagram that would decode too many pixels, or
+    /// draw pictures too many times, fails as too large.
     #[test]
     fn pictures_are_shared_and_limited() {
-        let d = drawing(&with_pictures(&[(4096, 4096)], 1000), "default").expect("render");
+        let d = drawing(&with_markup(&pictures_markup(&[(4096, 4096)], 500)), "default").expect("render");
         assert_eq!(d.pictures.len(), 1, "one picture for all its uses");
         let drawn: Vec<_> = d.shapes.iter().filter(|s| s.kind == 2).collect();
-        assert_eq!(drawn.len(), 1001);
+        assert_eq!(drawn.len(), 500);
         assert!(drawn.iter().all(|s| s.picture == 0));
         // Each drawn 10 x 10 (the picture's box is its own size, in pixels).
         assert_eq!((d.pictures[0].width, d.pictures[0].height), (4096.0, 4096.0));
         assert!(drawn.iter().all(|s| (transform(s.transform).sx * 4096.0 - 10.0).abs() < 1e-3));
         // 5 x 16 million pixels: too many.
         let big: Vec<(u32, u32)> = (0..5).map(|i| (4096, 4096 - i)).collect();
-        assert_eq!(drawing(&with_pictures(&big, 0), "default").err().as_deref(), Some("diagram too large"));
-        // Drawn too often.
-        assert_eq!(
-            drawing(&with_pictures(&[(8, 8)], MAX_PICTURE_DRAWS), "default").err().as_deref(),
-            Some("diagram too large")
+        assert_eq!(drawing(&with_markup(&pictures_markup(&big, 1)), "default").err().as_deref(), Some("diagram too large"));
+        // Drawn too often (more than a diagram's text can add: as an SVG).
+        let svg = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'>{}</svg>",
+            pictures_markup(&[(8, 8)], MAX_PICTURE_DRAWS + 1)
         );
+        let tree = read_svg(&svg, String::from("sans-serif")).expect("parse");
+        let mut flat = Flattener::new(40.0, 40.0);
+        assert_eq!(flat.group(tree.root(), Transform::identity(), 1.0).err().as_deref(), Some("diagram too large"));
+    }
+
+    /// Markup Mermaid never writes is refused, before usvg reads it.
+    #[test]
+    fn foreign_markup_is_refused() {
+        for markup in [
+            "<use href=\"#x\"/>",
+            "<pattern id=\"p\"/>",
+            "<foreignObject/>",
+            "<style>path{marker-mid:url(#m)}</style>",
+            "<path d=\"M0 0 L1 1\" style=\"marker-start:url(#m)\"/>",
+            "<path d=\"M0 0 L1 1\" marker-mid=\"url(#m)\"/>",
+            "<marker id=\"m\"><path d=\"M0 0 L1 1\" marker-end=\"url(#n)\"/></marker>",
+            "<g marker-end=\"url(#n)\"><marker id=\"m\"><path d=\"M0 0 L1 1\"/></marker></g>",
+        ] {
+            assert_eq!(drawing(&with_markup(markup), "default").err().as_deref(), Some(MARKUP_ERROR), "{markup}");
+        }
+        // (Mermaid drops a backslash; were one to reach the SVG, CSS could
+        // name a marker in escapes.)
+        let escaped = "<svg xmlns='http://www.w3.org/2000/svg'><style>path{m\\61rker-mid:url(#m)}</style></svg>";
+        assert_eq!(read_svg(escaped, String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR));
+        // Too deep.
+        let deep = format!("{}{}", "<g>".repeat(MAX_SVG_DEPTH), "</g>".repeat(MAX_SVG_DEPTH));
+        assert_eq!(drawing(&with_markup(&deep), "default").err().as_deref(), Some("diagram too large"));
+        // Markers drawn too often: their content is counted each time.
+        let mut many = String::from("<defs><marker id=\"m\">");
+        many.push_str(&"<rect width=\"1\" height=\"1\"/>".repeat(1000));
+        many.push_str("</marker></defs>");
+        many.push_str(&"<path d=\"M0 0 L1 1\" marker-end=\"url(#m)\"/>".repeat(250));
+        assert_eq!(drawing(&with_markup(&many), "default").err().as_deref(), Some("diagram too large"));
+    }
+
+    /// The largest legitimate diagrams stay well within the limits on
+    /// elements, depth and shapes.
+    #[test]
+    fn legitimate_diagrams_are_within_the_markup_limits() {
+        let mut codes: Vec<(String, String)> = KINDS.iter().map(|&(name, code)| (name.to_owned(), code.to_owned())).collect();
+        codes.push((String::from("chain 120"), chain(120, 3)));
+        codes.push((String::from("messages 500"), messages(500)));
+        codes.push((String::from("class 100"), class_dense(100)));
+        codes.push((String::from("gantt 2000"), format!("gantt\ndateFormat YYYY-MM-DD\n{}", "T :t, 2024-01-01, 1d\n".repeat(2000))));
+        let mut nested = String::from("flowchart TD\n");
+        for i in 0..12 {
+            nested.push_str(&format!("subgraph S{i}\nN{i}[n]\n"));
+        }
+        nested.push_str(&"end\n".repeat(12));
+        codes.push((String::from("nested subgraphs"), nested));
+        codes.push((String::from("c4"), String::from("C4Context\n  Person(a, \"Customer\", \"A customer\")\n  System(b, \"Bank\", \"The bank\")\n  Rel(a, b, \"Uses\")\n")));
+        for (name, code) in &codes {
+            let parsed = parse_mermaid_strict(code).expect("parse");
+            let theme = theme("auto");
+            let layout = compute_layout(&parsed.graph, &theme, &LayoutConfig::default());
+            let svg = render_svg(&layout, &theme, &LayoutConfig::default());
+            let xml = usvg::roxmltree::Document::parse(&svg).expect("xml");
+            let elements = xml.descendants().filter(|n| n.is_element()).count();
+            let depth = xml.descendants().map(|n| n.ancestors().count()).max().unwrap_or(0);
+            let d = drawing(code, "auto").unwrap_or_else(|e| panic!("{name}: {e}"));
+            eprintln!("{name}: {elements} elements, depth {depth}, {} shapes", d.shapes.len());
+            assert!(elements * 10 < MAX_SVG_ELEMENTS && depth * 4 < MAX_SVG_DEPTH && d.shapes.len() * 10 < MAX_SHAPES, "{name}");
+        }
+    }
+
+    /// A diagram whose text adds `markup` to its SVG (through a sequence
+    /// diagram's box colour, which reaches the SVG as written).
+    fn with_markup(markup: &str) -> String {
+        format!("sequenceDiagram\nbox '#fff\"/>{markup}<rect fill=\"#fff' G\nparticipant A\nend\nA->>A: x\n")
+    }
+
+    /// SVG pictures inside SVG pictures, `levels` deep, each drawn `copies`
+    /// times by reference: usvg reads a nested picture again for every
+    /// reference, so the work multiplies with each level.
+    fn nested_svg_pictures(levels: usize, copies: usize) -> String {
+        let picture = |svg: &str| {
+            format!(
+                "<image id='q' width='10' height='10' href='data:image/svg+xml;base64,{}'/>{}",
+                base64(svg.as_bytes()),
+                "<use href='#q'/>".repeat(copies)
+            )
+        };
+        let svg = |content: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{content}</svg>");
+        let mut inner = svg("<rect width='10' height='10' fill='#ff0000'/>");
+        for _ in 1..levels {
+            inner = svg(&picture(&inner));
+        }
+        with_markup(&picture(&inner).replace('\'', "\""))
+    }
+
+    /// Markers whose shapes carry markers, `levels` deep, each with
+    /// `vertices` points: every vertex draws the next marker's content.
+    fn nested_markers(levels: usize, vertices: usize) -> String {
+        let line: String = (0..vertices).map(|i| format!("L{} {} ", i % 7, i % 5)).collect();
+        let mut markup = String::from("<defs>");
+        markup.push_str("<marker id=\"m0\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"1\" height=\"1\"/></marker>");
+        for level in 1..=levels {
+            markup.push_str(&format!(
+                "<marker id=\"m{level}\" markerWidth=\"4\" markerHeight=\"4\"><path d=\"M0 0 {line}\" stroke=\"#000\" marker-mid=\"url(#m{})\"/></marker>",
+                level - 1
+            ));
+        }
+        markup.push_str(&format!("</defs><path d=\"M0 0 {line}\" stroke=\"#000\" marker-mid=\"url(#m{levels})\"/>"));
+        with_markup(&markup)
+    }
+
+    /// Markup a diagram's text adds to its SVG that would make usvg build a
+    /// huge tree (pictures inside pictures, markers inside markers, shared
+    /// copies) is refused before usvg reads it: quickly, and without the
+    /// gigabytes it would take (4 levels of 60 copies of a picture ran out
+    /// of memory and aborted the app).
+    #[test]
+    fn injected_amplifying_markup_fails_fast() {
+        for (name, code) in [
+            ("pictures 3 x 100", nested_svg_pictures(3, 100)),
+            ("pictures 4 x 60", nested_svg_pictures(4, 60)),
+            ("markers 3 x 30", nested_markers(3, 30)),
+        ] {
+            assert!(code.len() < 16 * 1024, "{name}: {} bytes", code.len());
+            let start = crate::cpu_time::Instant::now();
+            let result = drawing(&code, "default");
+            let took = start.elapsed();
+            eprintln!("{name}: {:?} in {took:?}", result.as_ref().err());
+            assert!(result.is_err(), "{name} rendered");
+            assert!(took.as_secs_f64() < 1.0, "{name} took {took:?}");
+        }
     }
 
     #[test]
