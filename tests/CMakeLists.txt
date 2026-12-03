@@ -166,6 +166,11 @@ target_link_libraries(test_print_figures PRIVATE vn_app Qt6::Test)
 add_test(NAME print_figures COMMAND test_print_figures)
 set_tests_properties(print_figures PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 
+qt_add_executable(test_print_items test_print_items.cpp)
+target_link_libraries(test_print_items PRIVATE vn_app Qt6::Test)
+add_test(NAME print_items COMMAND test_print_items)
+set_tests_properties(print_items PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+
 qt_add_executable(test_printing test_printing.cpp)
 target_link_libraries(test_printing PRIVATE vn_app Qt6::Test)
 target_compile_definitions(test_printing PRIVATE VN_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

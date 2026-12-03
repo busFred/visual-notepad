@@ -14,9 +14,13 @@
 
 #include <QDialog>
 #include <QHash>
+#include <QIcon>
 #include <QJsonArray>
+#include <QPointer>
+#include <QTextDocument>
 #include <QUrl>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -30,6 +34,7 @@ class QScrollArea;
 class QTabWidget;
 class QTimer;
 class QToolButton;
+class QTreeWidget;
 class QVBoxLayout;
 
 namespace vn::pref {
@@ -56,6 +61,9 @@ struct PrintDocument
     bool remoteImages = false;
     // Pictures as the user sized them in the Visual view (VisualView::figureScales).
     QHash<QString, QList<qreal>> figureScales;
+    // The open document `text` is of, for writing a picture's caption back
+    // to it from the Figures and Tables tab (null: it is not offered).
+    QPointer<QTextDocument> textDocument;
 };
 
 class PrintDialog : public QDialog
@@ -143,6 +151,14 @@ public:
     QList<MarkdownSource::Item> items() const;
     ItemChoices itemChoices(const QString &id) const;
     void setItemChoices(const ItemChoices &choices);
+    // The item chosen in the tab's list (its id; empty: none, as when the
+    // document has none), and choosing one: the preview goes to its page
+    // and, while the tab is shown, outlines it there.
+    QString selectedItem() const { return m_selectedItem; }
+    void selectItem(const QString &id);
+    // For tests: the outline around the chosen item on the page shown, in
+    // points on the paper as it lies on that page (nullopt: none shows).
+    std::optional<QRectF> itemOutline() const;
 
 Q_SIGNALS:
     // The preview was redrawn for new choices (for tests).
@@ -159,6 +175,23 @@ private:
     // and of the other tabs.
     void buildPageOptions(QVBoxLayout *page);
     void buildFiguresOptions(QVBoxLayout *page);
+    // The Figures and Tables tab: the list as items() are now (the chosen
+    // one kept by id; the preview going to its page when that changes), the
+    // chosen one's choices, a change to one of them, and its caption edited
+    // (a picture's: asking whether to write it to the document too).
+    void updateItemList();
+    void followSelectedItem();
+    void showItemOptions();
+    int selectedIndex() const;
+    void editItem(const std::function<void(ItemChoices &)> &change);
+    void captionEdited();
+    enum class CaptionAnswer { Ask, ToFile, ForPrinting };
+    CaptionAnswer askAboutCaption();
+    // Writes `caption` as the description of picture `index` in the open
+    // document (one edit the user can undo), and prints from the document
+    // so changed, the item's choices kept under its new id. False if the
+    // picture is not in the document as it was any more.
+    bool writeCaption(int index, const QString &caption, bool keepForPrinting);
     void buildCodeOptions(QVBoxLayout *page);
     QWidget *buildPreviewPane();
     // The Start from list for the settings files beside the document, with
@@ -319,6 +352,37 @@ private:
     QComboBox *m_footnotes = nullptr;
     QComboBox *m_frontMatter = nullptr;
     QComboBox *m_taskBoxes = nullptr;
+    // Figures and Tables.
+    QTreeWidget *m_itemList = nullptr;
+    QLabel *m_noItems = nullptr;
+    QWidget *m_captionSection = nullptr;
+    QLineEdit *m_itemCaption = nullptr;
+    QLabel *m_captionNote = nullptr;
+    QComboBox *m_itemNumber = nullptr;
+    QWidget *m_placeSection = nullptr; // Figures
+    QComboBox *m_itemWidth = nullptr;
+    QComboBox *m_itemWhere = nullptr;
+    QComboBox *m_itemAround = nullptr;
+    QComboBox *m_itemAlign = nullptr;
+    QLabel *m_alignNote = nullptr;
+    QWidget *m_diagramSection = nullptr;
+    QComboBox *m_itemColours = nullptr;
+    QWidget *m_fitSection = nullptr; // Tables
+    QComboBox *m_tableFit = nullptr;
+    pref::Switch *m_tableGrow = nullptr;
+    QComboBox *m_tableLimit = nullptr;
+    QComboBox *m_tableSmallest = nullptr;
+    QWidget *m_tableLayoutSection = nullptr;
+    QComboBox *m_tableAlign = nullptr;
+    QComboBox *m_tableColumns = nullptr;
+    pref::Switch *m_tableRepeat = nullptr;
+    QString m_selectedItem;
+    QString m_shownItem;      // Whose choices the options show
+    int m_followedPage = -1;  // The chosen item's page the preview last went to
+    bool m_showingItem = false;
+    bool m_editingCaption = false;
+    CaptionAnswer m_captionAnswer = CaptionAnswer::Ask; // "Don't ask again"
+    QHash<QString, QIcon> m_itemIcons;
     QWidget *m_frame = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_pdfButton = nullptr;

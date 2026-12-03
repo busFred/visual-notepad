@@ -388,6 +388,7 @@ QScrollBar::add-page, QScrollBar::sub-page { background: none; }
 #PrefFrame { background: @surface; border: 1px solid @divider; }
 #PrefCategories { background: @sideBar; border: none; border-right: 1px solid @divider; outline: 0; }
 #PrintPreviewPane { background: @sideBar; border: none; border-left: 1px solid @divider; }
+#PrintItems { border-right: 1px solid @divider; }
 #PrintPreviewScroll, #PrintPreviewScroll > QWidget#qt_scrollarea_viewport { background: @sideBar; border: none; }
 #PrefCategories::item { padding: 8px 14px; color: @text; }
 #PrefCategories::item:hover { background: @sideBarHover; }

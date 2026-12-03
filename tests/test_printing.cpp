@@ -37,6 +37,7 @@
 #include <QTest>
 #include <QTextCursor>
 #include <QTimer>
+#include <QHBoxLayout>
 #include <QMessageBox>
 #include <QScopeGuard>
 #include <QTcpServer>
@@ -2622,8 +2623,12 @@ void TestPrinting::tabsOnlyInThePrintWindow()
     tabs->setCurrentIndex(2);
     QCOMPARE(pane->parentWidget(), tabs->widget(2));
     QVERIFY(pane->isVisible());
-    // The Figures and Tables tab: for the next step.
-    QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("figuresTabNote")));
+    // The Figures and Tables tab: its list, its choices, then the preview.
+    tabs->setCurrentIndex(1);
+    auto *figures = static_cast<QHBoxLayout *>(tabs->widget(1)->layout());
+    QCOMPARE(figures->itemAt(0)->widget()->objectName(), QStringLiteral("PrintItems"));
+    QCOMPARE(figures->itemAt(1)->widget()->objectName(), QStringLiteral("PrefScroll"));
+    QCOMPARE(figures->itemAt(2)->widget(), pane);
     delete dialog;
 }
 
