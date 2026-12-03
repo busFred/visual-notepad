@@ -13,6 +13,7 @@
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
+#include "ThreadCpuTime.h"
 
 #include <QAbstractButton>
 #include <QAction>
@@ -34,11 +35,13 @@
 #include <QPointer>
 #include <QPrinter>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
+#include <QTextDocumentFragment>
 #include <QThread>
 #include <QTimer>
 #include <QHBoxLayout>
@@ -457,6 +460,7 @@ private Q_SLOTS:
     void markdownTwoColumns();
     void markdownWideTableFits();
     void markdownLinkAddresses();
+    void linkAddressesOfUnclosedLinks();
     void markdownTextSize();
     void markdownDarkColorsPrintOnWhite();
     void markdownWindow();
@@ -1338,6 +1342,63 @@ void TestPrinting::markdownWideTableFits()
     QVERIFY2(best > (bottom - top) * 9 / 10, qPrintable(QStringLiteral("%1 of %2").arg(best).arg(bottom - top)));
     // Nothing of it in the gap between the columns.
     QVERIFY(!hasInk(page, QRect(qRound(right * 2) + 4, top, 24, bottom - top)));
+}
+
+// Raw HTML with many links that never close: finding the links (each one a
+// search to the end of the block) stays linear. The links found are the ones
+// the pattern used before found.
+void TestPrinting::linkAddressesOfUnclosedLinks()
+{
+    // The pattern as it was.
+    const auto before = [](const QString &html) {
+        if (!html.contains(QLatin1String("<a ")))
+            return html;
+        static const QRegularExpression link(QStringLiteral("<a\\s[^>]*?href=\"([^\"]*)\"[^>]*>(.*?)</a>"),
+                                             QRegularExpression::DotMatchesEverythingOption);
+        static const QRegularExpression scheme(QStringLiteral("^(?:[a-zA-Z][a-zA-Z0-9+.-]*://|mailto:)"));
+        QString out;
+        qsizetype at = 0;
+        for (auto it = link.globalMatch(html); it.hasNext();) {
+            const QRegularExpressionMatch m = it.next();
+            out += QStringView(html).mid(at, m.capturedEnd() - at);
+            at = m.capturedEnd();
+            const QString href = QTextDocumentFragment::fromHtml(m.captured(1)).toPlainText().trimmed();
+            if (href.isEmpty() || href.startsWith(u'#'))
+                continue;
+            const QString text = QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText().trimmed();
+            const QString shown = QUrl::fromPercentEncoding(href.toUtf8());
+            QString bare = shown;
+            bare.remove(scheme);
+            if (!text.isEmpty() && (text == href || text == shown || text == bare))
+                continue;
+            out += QStringLiteral(" (") + shown.toHtmlEscaped() + u')';
+        }
+        out += QStringView(html).mid(at);
+        return out;
+    };
+    static const char *const pieces[] = {"<a ", "<a\thref=\"", "<a\nclass=\"x\" href=\"", "href=\"", "\"", ">", "</a>",
+                                         "x", "<a href=\"#a\">", "https://e.com/", " ", "<b>", "<a", "</a", "y>z", "'",
+                                         "<A href=\"u\">", "<a href=\"v\">v</a>", "<a href=\"w\" title=\"t>\">"};
+    QRandomGenerator random(7);
+    int withAddresses = 0;
+    for (int i = 0; i < 4000; ++i) {
+        QString html;
+        const int count = 1 + int(random.bounded(14));
+        for (int k = 0; k < count; ++k)
+            html += QString::fromUtf8(pieces[random.bounded(int(std::size(pieces)))]);
+        const QString expected = before(html);
+        QCOMPARE(MarkdownSource::withLinkAddresses(html), expected);
+        withAddresses += expected != html;
+    }
+    QVERIFY2(withAddresses > 200, qPrintable(QString::number(withAddresses)));
+
+    QString html = QStringLiteral("<p>");
+    for (int i = 0; i < 10000; ++i)
+        html += QStringLiteral("<a href=\"https://example.com/%1\">link ").arg(i);
+    html += QStringLiteral("</p>");
+    ThreadCpuTimer timer;
+    QCOMPARE(MarkdownSource::withLinkAddresses(html), html);
+    QVERIFY2(timer.elapsed() < 200, qPrintable(QString::number(timer.elapsed())));
 }
 
 void TestPrinting::markdownLinkAddresses()

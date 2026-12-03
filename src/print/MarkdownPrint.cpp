@@ -320,6 +320,76 @@ QList<QUrl> MarkdownSource::downloading() const
 
 namespace {
 
+// Where `needle` is next in `text` from a place, for places that only go
+// forward: each part of the text is searched once, however many places are
+// asked about.
+class NextOf
+{
+public:
+    NextOf(const QString &text, QLatin1StringView needle)
+        : m_text(text)
+        , m_needle(needle)
+    {
+    }
+    // The first at or after `from` (not before the last asked about), or -1.
+    qsizetype from(qsizetype from)
+    {
+        if (m_found == unsearched || (m_found >= 0 && m_found < from))
+            m_found = m_text.indexOf(m_needle, from);
+        return m_found;
+    }
+
+private:
+    static constexpr qsizetype unsearched = -2;
+    const QString &m_text;
+    QLatin1StringView m_needle;
+    qsizetype m_found = unsearched;
+};
+
+// The links <a ... href="ADDRESS" ...>TEXT</a> of `html` (as the pattern
+// <a\s[^>]*?href="([^"]*)"[^>]*>(.*?)</a> finds them, all of the text taken
+// as one line), in order: `found` is told where each ends and its address
+// and text as written. Linear: the pattern searched to the end from each
+// link that never closes.
+template<typename Found>
+void forEachLink(const QString &html, Found &&found)
+{
+    const qsizetype n = html.size();
+    NextOf open(html, QLatin1StringView("<a")), tagEnd(html, QLatin1StringView(">")),
+        href(html, QLatin1StringView("href=\"")), quote(html, QLatin1StringView("\"")),
+        afterQuote(html, QLatin1StringView(">")), close(html, QLatin1StringView("</a>"));
+    const auto space = [](QChar c) {
+        return c == u' ' || c == u'\t' || c == u'\n' || c == u'\v' || c == u'\f' || c == u'\r';
+    };
+    for (qsizetype from = 0;;) {
+        const qsizetype a = open.from(from);
+        if (a < 0)
+            return;
+        from = a + 1;
+        if (a + 2 >= n || !space(html.at(a + 2)))
+            continue;
+        // href=" before the tag's first '>'; its value up to the next quote,
+        // the tag up to the next '>' after it; the text up to the next </a>.
+        // (When one of these is missing, so is it for any later href=" in
+        // the tag: the pattern's other tries fail too.)
+        const qsizetype limit = tagEnd.from(a + 3);
+        const qsizetype h = href.from(a + 3);
+        if (limit < 0 || h < 0 || h + 6 > limit)
+            continue;
+        const qsizetype q = quote.from(h + 6);
+        if (q < 0)
+            continue;
+        const qsizetype e = afterQuote.from(q + 1);
+        if (e < 0)
+            continue;
+        const qsizetype c = close.from(e + 1);
+        if (c < 0)
+            continue;
+        found(c + 4, QStringView(html).mid(h + 6, q - h - 6), QStringView(html).mid(e + 1, c - e - 1));
+        from = c + 4;
+    }
+}
+
 // Each link of `html` that gets its address printed (withLinkAddresses):
 // `replace` is told its address as shown and gives what goes after the link.
 template<typename Replace>
@@ -327,19 +397,16 @@ QString afterLinks(const QString &html, Replace &&replace)
 {
     if (!html.contains(QLatin1String("<a ")))
         return html;
-    static const QRegularExpression link(QStringLiteral("<a\\s[^>]*?href=\"([^\"]*)\"[^>]*>(.*?)</a>"),
-                                         QRegularExpression::DotMatchesEverythingOption);
     QString out;
     qsizetype at = 0;
-    for (auto it = link.globalMatch(html); it.hasNext();) {
-        const QRegularExpressionMatch m = it.next();
-        out += QStringView(html).mid(at, m.capturedEnd() - at);
-        at = m.capturedEnd();
+    forEachLink(html, [&](qsizetype end, QStringView address, QStringView linkText) {
+        out += QStringView(html).mid(at, end - at);
+        at = end;
         // The address as written (the attribute's entities decoded).
-        const QString href = QTextDocumentFragment::fromHtml(m.captured(1)).toPlainText().trimmed();
+        const QString href = QTextDocumentFragment::fromHtml(address.toString()).toPlainText().trimmed();
         if (href.isEmpty() || href.startsWith(u'#'))
-            continue;
-        const QString text = QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText().trimmed();
+            return;
+        const QString text = QTextDocumentFragment::fromHtml(linkText.toString()).toPlainText().trimmed();
         const QString shown = QUrl::fromPercentEncoding(href.toUtf8());
         // An autolink: its text is the address, perhaps without the scheme
         // that linkify or the mail link added.
@@ -347,9 +414,9 @@ QString afterLinks(const QString &html, Replace &&replace)
         QString bare = shown;
         bare.remove(scheme);
         if (!text.isEmpty() && (text == href || text == shown || text == bare))
-            continue;
+            return;
         out += replace(shown);
-    }
+    });
     out += QStringView(html).mid(at);
     return out;
 }
