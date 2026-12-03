@@ -531,6 +531,7 @@ private Q_SLOTS:
     void settingsVersionsRunOut();
     void pdfNotWrittenThroughLink();
     void pdfNotWrittenThroughLinkMadeWhileWaiting();
+    void printToFileNotThroughLink();
     void pdfKeepsPermissions();
     void replacingFile_data();
     void replacingFile();
@@ -4263,6 +4264,58 @@ void TestPrinting::pdfNotWrittenThroughLinkMadeWhileWaiting()
     // No stray temporary file is left beside it.
     QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("trip-link*")}, QDir::System | QDir::Files),
              QStringList{QStringLiteral("trip-link.pdf")});
+    delete dialog;
+}
+
+// The system print window's Print to file (Linux) is a PDF too: never
+// written through a link at its name, and else as the window chose it.
+void TestPrinting::printToFileNotThroughLink()
+{
+    PrintDocument document;
+    document.text = numberedLines(400);
+    document.info.name = QStringLiteral("job.txt");
+    const QString notes = m_dir.filePath(QStringLiteral("job-notes.md"));
+    {
+        QFile file(notes);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("my notes");
+    }
+    const QString link = m_dir.filePath(QStringLiteral("job-linked.pdf"));
+    if (!makeSymLink(notes, link)) {
+#ifdef Q_OS_WIN
+        QSKIP("No symbolic links here (Windows without the right to make them).");
+#else
+        QFAIL("Could not make a symbolic link.");
+#endif
+    }
+    PrintDialog *dialog = openDialog(document);
+    QTRY_VERIFY(dialog->source().isComplete());
+    const int total = dialog->source().pageCount();
+    QVERIFY(total > 3);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(link);
+    printer.setPageSize(QPageSize(QPageSize::Letter));
+    QString error;
+    QVERIFY(!dialog->printWithSystemChoices(printer, &error));
+    QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
+    QCOMPARE(fileBytes(notes), QByteArray("my notes"));
+    QVERIFY(QFileInfo(link).isSymbolicLink());
+
+    // Another name: the pages, order and copies the window chose.
+    const QString file = m_dir.filePath(QStringLiteral("job.pdf"));
+    printer.setOutputFileName(file);
+    printer.setPrintRange(QPrinter::PageRange);
+    printer.setFromTo(2, 3);
+    printer.setPageOrder(QPrinter::LastPageFirst);
+    printer.setCopyCount(2);
+    printer.setCollateCopies(true);
+    QSignalSpy spy(dialog, &PrintDialog::pagesPrinted);
+    QVERIFY2(dialog->printWithSystemChoices(printer, &error), qPrintable(error));
+    QCOMPARE(spy.constLast().constFirst().value<QList<int>>(), QList<int>({2, 1, 2, 1}));
+    QCOMPARE(pdfPageCount(file), 4);
+    QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("job*")}, QDir::Files | QDir::System),
+             QStringList({QStringLiteral("job-linked.pdf"), QStringLiteral("job-notes.md"), QStringLiteral("job.pdf")}));
     delete dialog;
 }
 

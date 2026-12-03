@@ -2780,7 +2780,7 @@ void PrintDialog::prepareSystemPrint(QPrinter &printer, QPrintDialog &dialog) co
     }
 }
 
-bool PrintDialog::printWithSystemChoices(QPrinter &printer)
+bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
 {
     if (m_busy)
         return false;
@@ -2891,13 +2891,44 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer)
     const QList<int> order = printOrder(pages, printer.pageOrder() == QPrinter::LastPageFirst,
                                         printer.supportsMultipleCopies() ? 1 : printer.copyCount(),
                                         printer.collateCopies());
-    const bool printed = !order.isEmpty() && printPages(printer, setup, m_document.info, chosen, order);
+    bool printed = false;
+    if (!order.isEmpty()) {
+        // To a PDF file (Print to file, Linux): as Save as PDF, never through
+        // a link at its name. (Qt's PDF engine would open the name for
+        // writing, following a link: QPdfEngine::begin.)
+        if (printer.outputFormat() == QPrinter::PdfFormat && !printer.outputFileName().isEmpty())
+            printed = printToPdfFile(printer, setup, chosen, order, error);
+        else
+            printed = printPages(printer, setup, m_document.info, chosen, order);
+    }
     if (printed)
         Q_EMIT pagesPrinted(order);
     refresh(); // Back to this window's paper, for the preview.
     if (printed)
         saveSettings();
     return printed;
+}
+
+bool PrintDialog::printToPdfFile(const QPrinter &printer, const PageSetup &setup, const PageSource &source,
+                                 const QList<int> &pages, QString *error) const
+{
+    ReplacingFile file(printer.outputFileName());
+    if (!file.open(error))
+        return false;
+    bool painted = false;
+    {
+        // As the printer would have written it.
+        QPdfWriter writer(file.device());
+        writer.setResolution(printer.resolution());
+        writer.setPdfVersion(printer.pdfVersion());
+        if (printer.colorMode() == QPrinter::GrayScale)
+            writer.setColorModel(QPdfWriter::ColorModel::Grayscale);
+        writer.setPageLayout(QPageLayout(setup.paper, setup.orientation, QMarginsF(), QPageLayout::Point));
+        writer.setTitle(printer.docName());
+        writer.setCreator(printer.creator());
+        painted = printPages(writer, setup, m_document.info, source, pages);
+    }
+    return painted && file.commit(error);
 }
 
 void PrintDialog::saveAsPdf()
@@ -2956,13 +2987,17 @@ void PrintDialog::next()
         if (!self || result != QDialog::Accepted)
             return;
     }
-    const bool printed = printWithSystemChoices(printer);
+    QString error;
+    const bool printed = printWithSystemChoices(printer, &error);
     if (!self)
         return;
     if (!printed) {
         if (m_cancelled)
             return; // While it waited for pictures.
-        QMessageBox::warning(this, tr("Print"), tr("Could not print “%1”.").arg(m_document.info.name));
+        QString text = tr("Could not print “%1”.").arg(m_document.info.name);
+        if (!error.isEmpty())
+            text = tr("Could not write “%1”.").arg(QDir::toNativeSeparators(printer.outputFileName())) + u' ' + error;
+        QMessageBox::warning(this, tr("Print"), text);
         return;
     }
     accept();

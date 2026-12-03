@@ -104,7 +104,9 @@ public:
     // orientation, its page range (the pages chosen here if it left them as
     // shown: see the .cpp), the page order and, when the printer does not
     // make copies itself, the copies. Waits for diagrams as writePdf does.
-    bool printWithSystemChoices(QPrinter &printer);
+    // To a PDF file (Print to file), written as writePdf writes one: never
+    // through a link; if it could not be, why in *error.
+    bool printWithSystemChoices(QPrinter &printer, QString *error = nullptr);
     // The path Save as PDF suggests: the file's own name with .pdf, beside it.
     QString suggestedPdfPath() const;
     // Save as PDF after the file window: to `chosen` (".pdf" added when it
@@ -223,6 +225,9 @@ private:
     void updateButtons();
     void showPage(int page);
     void stepPage(int delta);
+    // printWithSystemChoices to a PDF file: `pages` of `source`, in order.
+    bool printToPdfFile(const QPrinter &printer, const PageSetup &setup, const PageSource &source,
+                        const QList<int> &pages, QString *error) const;
     void saveAsPdf();
     void next();
     std::unique_ptr<PageSource> makeSource(const QString &text, int firstLineNumber) const;
