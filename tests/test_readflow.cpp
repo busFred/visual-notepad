@@ -235,6 +235,7 @@ private slots:
     void printPictureAtTheBottom();
     void printFootnotesAtTheFoot();
     void printFootnoteCarriesOver();
+    void printMovedPictureMakesRoomForNotes();
     void printFootnotesQueueInOrder();
     void pageForwardKeepsLines();
     void keptLinesSetting();
@@ -1573,6 +1574,44 @@ void TestReadFlow::printFootnotesQueueInOrder()
     }
     QCOMPARE(heights, QList<int>({120, 20}));
     QCOMPARE(order, QList<int>({0, 1}));
+}
+
+// A picture moved on to a column whose foot holds the rest of a footnote:
+// placed there only if it fits above it (at the foot, or at the top), else
+// the text fills the column and the picture waits for the next (it ran off
+// the column).
+void TestReadFlow::printMovedPictureMakesRoomForNotes()
+{
+    for (const Place place : {Place::Bottom, Place::InText}) {
+        PrintSource source;
+        source.para(2);     // 0: refers to note 0
+        source.picture(80); // 1: no room after the note
+        source.para(20);    // 2
+        source.refs = {{0, 0, 0}};
+        source.notes = {120};
+        source.places[1] = place;
+        ReadFlow flow(&source);
+        flow.setGeometry(geo(1, 100));
+        Position at{0, 0};
+        bool placed = false;
+        for (int screens = 0; screens < 10; ++screens) {
+            const Screen screen = flow.fill(at);
+            const Column &column = screen.columns[0];
+            int used = column.reserved();
+            for (const Segment &s : column.segments)
+                used += flow.drawnHeight(s);
+            QVERIFY2(used <= 100, qPrintable(QStringLiteral("%1: %2").arg(screens).arg(describe(screen, source))));
+            const auto hasPicture = [](const std::vector<Segment> &segments) {
+                return std::any_of(segments.begin(), segments.end(),
+                                   [](const Segment &s) { return s.row == 1 && s.part == Segment::Part::Row; });
+            };
+            placed = placed || hasPicture(column.segments) || hasPicture(column.bottom);
+            if (screen.atEnd)
+                break;
+            at = screen.end;
+        }
+        QVERIFY(placed);
+    }
 }
 
 // A footnote too long for the room left: cut after a line, the rest at the

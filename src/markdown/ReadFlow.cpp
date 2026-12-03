@@ -357,9 +357,12 @@ Screen ReadFlow::fill(Position start) const
         const bool last = c + 1 == int(screen.columns.size());
         placeCarriedNote(position, column);
         if (pending >= 0) {
+            const size_t placed = column.segments.size() + column.bottom.size();
             pending = placePictures(pending, column, c == 0, last);
-            if (pending >= 0)
+            if (pending >= 0 && column.segments.size() + column.bottom.size() > placed)
                 continue; // (The column is theirs.)
+            // (None fitted over the rest of a footnote: the text fills the
+            // column, and they wait for the next.)
         }
         if (position.row >= n)
             break;
@@ -426,12 +429,26 @@ int ReadFlow::placePictures(int row, Column &column, bool page, bool lastColumn)
     const int limit = qMax(1, m_geometry.height);
     const int note = m_source->noteHeight();
     const int last = pictureGroup(row).second;
+    // The room the rest of a footnote at the foot leaves: a picture that
+    // does not fit in it (and would in a column of its own) waits for the
+    // next column, placing nothing here. (It ran off the column.)
+    const int room = limit - column.used - column.reserved();
+    const auto waits = [&](int need) { return need > room && need <= limit; };
     if (last == row && m_source->place(row) == Place::Bottom) {
         // At the foot of this column, the text above it.
         const int h = m_source->height(row);
+        if (waits(h))
+            return row;
         column.bottom.push_back({row, 0, h});
         column.bottomUsed += h;
         return -1;
+    }
+    for (int r = row; r <= last; ++r) {
+        if (m_source->kind(r) == RowKind::Picture) {
+            if (waits(note + m_source->height(r) + (r < last ? note : 0)))
+                return row;
+            break;
+        }
     }
     column.segments.push_back({row, 0, 0, false, 0, Segment::Part::FromNote, page});
     column.used += note;
