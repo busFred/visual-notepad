@@ -629,6 +629,7 @@ std::unique_ptr<PageSource> PrintDialog::makeSource(const QString &text, int fir
 void PrintDialog::makeSources()
 {
     m_source = makeSource(m_document.text, 1);
+    m_documentItems.reset();
     m_selectionSource.reset();
     if (m_document.selectionEnd > m_document.selectionStart) {
         const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
@@ -640,7 +641,7 @@ void PrintDialog::makeSources()
                 m_selectionText = MarkdownSource::selectionText(m_document.text, start, end, &m_selectionAdded);
                 m_selectionMade = true;
             }
-            m_selectionSource = std::make_unique<MarkdownSource>(m_selectionText, markdownOptions(), m_selectionAdded);
+            m_selectionSource = std::make_unique<MarkdownSource>(m_selectionText, selectionOptions(), m_selectionAdded);
         } else {
             m_selectionSource = makeSource(m_document.text.mid(start, end - start), m_selectionFirstLine);
         }
@@ -693,6 +694,18 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     return options;
 }
 
+MarkdownSource::Options PrintDialog::selectionOptions() const
+{
+    MarkdownSource::Options options = markdownOptions();
+    if (!m_documentItems || m_documentItemsFrontMatter != options.frontMatter) {
+        m_documentItems = MarkdownSource::documentItems(m_document.text, options);
+        m_documentItemsFrontMatter = options.frontMatter;
+    }
+    options.documentLine = m_selectionFirstLine - 1;
+    options.documentItems = m_documentItems;
+    return options;
+}
+
 QList<MarkdownSource::Item> PrintDialog::items() const
 {
     const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get());
@@ -716,13 +729,10 @@ ItemChoices PrintDialog::itemChoices(const QString &id) const
 
 void PrintDialog::setItemChoices(const ItemChoices &choices)
 {
-    PrintSettings s;
-    s.items = m_items;
-    s.setItemChoices(choices);
-    if (s.items == m_items)
-        return;
-    m_items = s.items;
-    choicesChanged();
+    const QJsonArray before = m_items;
+    storeItemChoices(choices);
+    if (m_items != before)
+        choicesChanged();
 }
 
 void PrintDialog::beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const
@@ -730,7 +740,7 @@ void PrintDialog::beginPaginate(PageSource &source, int firstLine, const QSizeF 
     if (auto *text = dynamic_cast<PlainTextSource *>(&source))
         text->setOptions(textOptions(firstLine));
     else if (auto *markdown = dynamic_cast<MarkdownSource *>(&source))
-        markdown->setOptions(markdownOptions());
+        markdown->setOptions(&source == m_selectionSource.get() ? selectionOptions() : markdownOptions());
     source.beginPaginate(content);
 }
 
@@ -1914,44 +1924,44 @@ void PrintDialog::captionEdited()
 
 namespace {
 
-// Gives the choices of item `id` (else of the only item with its kind and
-// source) the id `to`, without their caption if `dropCaption`.
-void rekeyItem(QJsonArray &items, const QString &id, const QString &to, bool dropCaption)
+// Gives the choices under id `from` the id `to` (what else their object
+// holds is kept), unless choices have that id already.
+void rekeyItem(QJsonArray &items, const QString &from, const QString &to)
 {
-    const auto key = [](const QString &itemId) {
-        const QStringList parts = itemId.split(u'-');
-        return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
-    };
     int found = -1;
-    int sameKey = 0;
-    int keyed = -1;
     for (int i = 0; i < items.size(); ++i) {
-        const QString other = items.at(i).toObject().value(QStringLiteral("id")).toString();
-        if (other == id)
+        const QString id = items.at(i).toObject().value(QStringLiteral("id")).toString();
+        if (id == to)
+            return;
+        if (id == from)
             found = i;
-        else if (!key(id).isEmpty() && key(other) == key(id)) {
-            ++sameKey;
-            keyed = i;
-        }
     }
-    if (found < 0 && sameKey == 1)
-        found = keyed;
     if (found < 0)
         return;
     QJsonObject object = items.at(found).toObject();
-    ItemChoices c = ItemChoices::fromJson(object);
     object.insert(QStringLiteral("id"), to);
     items.replace(found, object);
-    c.id = to;
-    if (dropCaption)
-        c.caption.reset();
-    PrintSettings s;
-    s.items = items;
-    s.setItemChoices(c);
-    items = s.items;
 }
 
 } // namespace
+
+void PrintDialog::storeItemChoices(const ItemChoices &choices)
+{
+    // Found under another id (one from before, or of where it was): moved
+    // to its own, so that what is saved finds it as it is now.
+    if (const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get())) {
+        const QList<MarkdownSource::Item> &all = markdown->items();
+        for (int i = 0; i < all.size(); ++i) {
+            QString found;
+            if (all.at(i).id == choices.id && (markdown->choicesFor(i, &found), !found.isEmpty()) && found != choices.id)
+                rekeyItem(m_items, found, choices.id);
+        }
+    }
+    PrintSettings s;
+    s.items = m_items;
+    s.setItemChoices(choices);
+    m_items = s.items;
+}
 
 bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPrinting)
 {
@@ -2012,28 +2022,13 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     cursor.insertText(replacement->text);
     cursor.endEditBlock();
 
-    // Printed from the document as it is now; what was chosen for the item
-    // is kept under its new id (the window started from it so too: a
-    // caption written to the file is no change to the print settings).
-    QString changed = block;
-    changed.replace(replacement->from, replacement->to - replacement->from, replacement->text);
-    changed.remove(u'\r');
-    const QString id = MarkdownSource::idWithSource(item.id, changed);
-    rekeyItem(m_items, item.id, id, true);
-    rekeyItem(m_started.items, item.id, id, true);
-    if (keepForPrinting) {
-        PrintSettings s;
-        s.items = m_items;
-        ItemChoices c;
-        for (const ItemChoices &own : s.itemChoices()) {
-            if (own.id == id)
-                c = own;
-        }
-        c.id = id;
-        c.caption = caption;
-        s.setItemChoices(c);
-        m_items = s.items;
-    }
+    // Its choices stay under its id, which its description is not part of
+    // (a caption written to the file is no change to the print settings),
+    // without a caption of their own unless it is kept for printing too.
+    // Found under another id, they move to it: a change, asked about.
+    ItemChoices c = itemChoices(item.id);
+    c.caption = keepForPrinting ? std::optional<QString>(caption) : std::nullopt;
+    storeItemChoices(c);
     const int delta = int(replacement->text.size()) - (end - start);
     const auto shift = [&](int &position) {
         if (position >= end)
@@ -2047,9 +2042,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     shift(m_document.selectionStart);
     shift(m_document.selectionEnd);
     m_selectionMade = false;
-    if (m_itemIcons.contains(item.id))
-        m_itemIcons.insert(id, m_itemIcons.take(item.id));
-    m_selectedItem = id;
+    m_selectedItem = item.id;
     m_shownItem.clear();
     makeSources();
     refresh();

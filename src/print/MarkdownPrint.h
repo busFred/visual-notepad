@@ -49,6 +49,18 @@ namespace vn::print {
 class MarkdownSource : public PageSource
 {
 public:
+    // A figure or table of a whole document, for printing a selection of it
+    // (Options::documentItems).
+    struct DocumentItem
+    {
+        QString id;        // Item::id
+        QString earlierId; // A picture's id as it was made before (Item::id); else empty
+        int firstLine = 0; // Source lines (0-based)
+        int lastLine = 0;
+        QString sourceHash; // Of its block's source
+        bool operator==(const DocumentItem &) const = default;
+    };
+
     struct Options
     {
         int columns = 1;            // 1 or 2
@@ -109,6 +121,14 @@ public:
         // A paragraph is not cut so that a line of it is alone at the foot
         // or the top of a column.
         bool avoidSingleLines = true;
+        // Printing a selection of a document (see selectionText): the line of
+        // the document its text starts on (0-based) and the document's items
+        // (documentItems()). An item of the selection that is one of them,
+        // with the same lines and source, takes its ids, so that it prints
+        // with its choices; choices are matched by kind and source alone as
+        // in the whole document.
+        int documentLine = 0;
+        std::optional<QList<DocumentItem>> documentItems;
         bool operator==(const Options &) const = default;
     };
     // Between a figure and the text beside it, and the most of the column a
@@ -185,9 +205,14 @@ public:
         enum class Kind { Picture, Diagram, Table };
         Kind kind = Kind::Picture;
         // "figure-2-1a2b3c4d": the kind, its place among the figures (or
-        // tables) from 1, and the start of the SHA-1 of the block's source.
-        // The same for the same text in any session; choices whose id is
-        // not found are matched by kind and source alone if one item has it.
+        // tables) from 1, and the start of a SHA-1: of a picture's address
+        // and which of the pictures with that address it is (so that its
+        // description, which a caption written to the document changes, is
+        // not part of it), else of the block's source. The same for the same
+        // text in any session; choices whose id is not found are matched by
+        // a picture's id as it was made before (from its block's source, as
+        // print settings files may have it), else by kind and hash alone if
+        // one item has them.
         QString id;
         int number = 0; // Figure (Table) number; 0: not numbered
         // The picture's file name, the diagram's title (else "Diagram"),
@@ -223,9 +248,9 @@ public:
     // The picture an item shows (a picture's, a diagram's), at the size it
     // is drawn; null for a table, or before it is rendered.
     QImage itemPicture(int item) const;
-    // An item's id for the same kind and place with `source` as its block's
-    // source (Item::id).
-    static QString idWithSource(const QString &id, const QString &source);
+    // The items of `text` (not laid out) as a selection of it needs them
+    // (Options::documentItems).
+    static QList<DocumentItem> documentItems(const QString &text, const Options &options);
     // A picture's description (alt text) in Markdown `text`: of the first
     // picture starting in characters from..to (to -1: the end) as the parser
     // reads the whole text (not one in code, in an HTML comment or in an
@@ -242,8 +267,9 @@ public:
     };
     static std::optional<Replacement> describePicture(const QString &text, const QString &description, int from = 0,
                                                       int to = -1);
-    // The choices applying to an item (its own, else the defaults).
-    ItemChoices choicesFor(int item) const;
+    // The choices applying to an item (its own, else the defaults), with
+    // its id; the id they were found under goes to *foundId (empty: none).
+    ItemChoices choicesFor(int item, QString *foundId = nullptr) const;
     // A page of its own turned sideways (a wide table or equation): its
     // content area's size, in points (and PageSource::sidewaysMargins).
     bool isSideways(int index) const;
@@ -344,7 +370,10 @@ private:
     std::vector<Spot> m_spots;
     QList<Item> m_items;
     std::vector<int> m_itemRows; // Row of each item
-    QHash<QString, int> m_itemKeys; // How many items have each kind and source
+    QStringList m_earlierIds;    // Of each item (DocumentItem::earlierId)
+    // How many items have each kind and hash (of the whole document's, when
+    // printing a selection), earlier ids' too.
+    QHash<QString, int> m_itemKeys;
     std::vector<Note> m_notes;   // Footnotes at the foot of columns, by first reference
     QHash<QString, int> m_noteIndex; // By name (fn-NAME)
     QHash<QString, int> m_linkNumbers; // Address -> footnote number (Options::linkFootnotes)

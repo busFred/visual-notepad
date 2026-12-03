@@ -232,6 +232,12 @@ private:
     // A Markdown file printed as the Visual view shows it.
     bool printsRendered() const;
     MarkdownSource::Options markdownOptions() const;
+    // The selection's: its figures and tables as the whole document's
+    // (MarkdownSource::Options::documentItems).
+    MarkdownSource::Options selectionOptions() const;
+    // Keeps an item's choices under its id (they may have been found under
+    // another: see MarkdownSource::choicesFor).
+    void storeItemChoices(const ItemChoices &choices);
     // Sets a source's options from the choices, and starts laying it out for
     // `content` (see PageSource::beginPaginate).
     void beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const;
@@ -272,6 +278,10 @@ private:
     QString m_selectionText;
     int m_selectionAdded = -1;
     bool m_selectionMade = false;
+    // The whole document's items for the selection, and the front matter
+    // choice they were read with (made when first needed).
+    mutable std::optional<QList<MarkdownSource::DocumentItem>> m_documentItems;
+    mutable FrontMatter m_documentItemsFrontMatter = FrontMatter::Visual;
 #ifdef Q_OS_MACOS
     bool m_systemGivesSelection = false;
 #else

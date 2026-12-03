@@ -639,9 +639,26 @@ static QString sourceHash(const QString &source)
     return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
 }
 
-QString MarkdownSource::idWithSource(const QString &id, const QString &source)
+QList<MarkdownSource::DocumentItem> MarkdownSource::documentItems(const QString &text, const Options &options)
 {
-    return id.section(u'-', 0, 1) + u'-' + sourceHash(source);
+    Options own = options;
+    own.documentItems.reset();
+    own.documentLine = 0;
+    MarkdownSource source(text, own);
+    source.parse();
+    QList<DocumentItem> result;
+    result.reserve(source.m_items.size());
+    for (int i = 0; i < source.m_items.size(); ++i) {
+        const Item &item = source.m_items.at(i);
+        DocumentItem d;
+        d.id = item.id;
+        d.earlierId = source.m_earlierIds.value(i);
+        d.firstLine = item.firstLine;
+        d.lastLine = item.lastLine;
+        d.sourceHash = sourceHash(source.sourceOf(source.m_rows[size_t(source.m_itemRows[size_t(i)])]));
+        result.append(d);
+    }
+    return result;
 }
 
 QImage MarkdownSource::itemPicture(int index) const
@@ -726,8 +743,10 @@ static QString itemKey(const QString &id)
     return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
 }
 
-ItemChoices MarkdownSource::choicesFor(int index) const
+ItemChoices MarkdownSource::choicesFor(int index, QString *foundId) const
 {
+    if (foundId)
+        foundId->clear();
     ItemChoices none;
     if (index < 0 || index >= m_items.size())
         return none;
@@ -735,28 +754,39 @@ ItemChoices MarkdownSource::choicesFor(int index) const
     none.id = id;
     if (m_options.items.isEmpty())
         return none;
-    for (const ItemChoices &c : m_options.items) {
-        if (c.id == id)
-            return c;
-    }
-    // The document changed before it: the same kind and source, if only one
-    // item and one set of choices have them.
-    const QString mine = itemKey(id);
-    if (mine.isEmpty())
-        return none;
-    const int sameItems = m_itemKeys.value(mine);
-    const ItemChoices *found = nullptr;
-    int count = 0;
-    for (const ItemChoices &c : m_options.items) {
-        if (itemKey(c.id) == mine) {
-            found = &c;
-            ++count;
-        }
-    }
-    if (sameItems == 1 && count == 1) {
-        ItemChoices c = *found;
+    const auto found = [&](ItemChoices c) {
+        if (foundId)
+            *foundId = c.id;
         c.id = id;
         return c;
+    };
+    for (const ItemChoices &c : m_options.items) {
+        if (c.id == id)
+            return found(c);
+    }
+    // A picture's id as it was made before.
+    const QString earlier = m_earlierIds.value(index);
+    if (!earlier.isEmpty()) {
+        for (const ItemChoices &c : m_options.items) {
+            if (c.id == earlier)
+                return found(c);
+        }
+    }
+    // The document changed before it: the same kind and hash, if only one
+    // item and one set of choices have them.
+    for (const QString &mine : {itemKey(id), itemKey(earlier)}) {
+        if (mine.isEmpty() || m_itemKeys.value(mine) != 1)
+            continue;
+        const ItemChoices *match = nullptr;
+        int count = 0;
+        for (const ItemChoices &c : m_options.items) {
+            if (itemKey(c.id) == mine) {
+                match = &c;
+                ++count;
+            }
+        }
+        if (count == 1)
+            return found(*match);
     }
     return none;
 }
@@ -1427,6 +1457,7 @@ void MarkdownSource::parse()
     m_rows.clear();
     m_items.clear();
     m_itemRows.clear();
+    m_earlierIds.clear();
     m_notes.clear();
     m_noteIndex.clear();
     m_linkNumbers.clear();
@@ -1455,6 +1486,7 @@ void MarkdownSource::parse()
     int line = 0;
     int figures = 0;
     int tables = 0;
+    QHash<QString, int> addresses; // How many pictures so far show each
     m_rows.reserve(blocks.size() * 2);
     for (const core::Block &block : blocks) {
         const int first = qBound(0, int(block.first_line), lines - 1);
@@ -1495,6 +1527,7 @@ void MarkdownSource::parse()
                                && html.starts_with("<table");
             if (fold == folding::FoldKind::Figure || table) {
                 Item item;
+                QString earlier;
                 const QString source = sourceOf(row);
                 const QString hash = sourceHash(source);
                 item.firstLine = first;
@@ -1514,12 +1547,17 @@ void MarkdownSource::parse()
                     item.name = item.documentCaption.isEmpty() ? tr("Diagram") : item.documentCaption;
                 } else {
                     item.kind = Item::Kind::Picture;
-                    item.id = QStringLiteral("figure-%1-%2").arg(++figures).arg(hash);
                     static const QRegularExpression img(QStringLiteral("<img\\s[^>]*>"));
                     static const QRegularExpression src(QStringLiteral("\\ssrc=\"([^\"]*)\""));
                     static const QRegularExpression alt(QStringLiteral("\\salt=\"([^\"]*)\""));
                     const QString tag = img.match(text).captured(0);
                     const QString address = plainOf(src.match(tag).captured(1));
+                    // By what it shows, not how it is described.
+                    const int nth = ++addresses[address];
+                    item.id = QStringLiteral("figure-%1-%2")
+                                  .arg(++figures)
+                                  .arg(sourceHash(QStringLiteral("picture\n%1\n%2").arg(address).arg(nth)));
+                    earlier = QStringLiteral("figure-%1-%2").arg(figures).arg(hash);
                     item.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
                     item.documentCaption = plainOf(alt.match(tag).captured(1));
                     if (item.name.isEmpty())
@@ -1527,6 +1565,7 @@ void MarkdownSource::parse()
                 }
                 row.item = int(m_items.size());
                 m_items.append(item);
+                m_earlierIds.append(earlier);
                 m_itemRows.push_back(int(m_rows.size()));
             }
         }
@@ -1539,8 +1578,39 @@ void MarkdownSource::parse()
     for (; line < lines; ++line)
         m_lineToRow[size_t(line)] = qMax(0, int(m_rows.size()) - 1);
     m_itemKeys.clear();
-    for (const Item &item : std::as_const(m_items))
-        ++m_itemKeys[itemKey(item.id)];
+    if (m_options.documentItems) {
+        // A selection: its items as the document's, where they are those.
+        const QList<DocumentItem> &document = *m_options.documentItems;
+        for (int i = 0; i < m_items.size(); ++i) {
+            Item &item = m_items[i];
+            const QString kind = item.id.section(u'-', 0, 0);
+            const QString hash = sourceHash(sourceOf(m_rows[size_t(m_itemRows[size_t(i)])]));
+            const auto it = std::find_if(document.cbegin(), document.cend(), [&](const DocumentItem &d) {
+                return d.firstLine == item.firstLine + m_options.documentLine
+                       && d.lastLine == item.lastLine + m_options.documentLine && d.sourceHash == hash
+                       && d.id.section(u'-', 0, 0) == kind;
+            });
+            if (it != document.cend()) {
+                item.id = it->id;
+                m_earlierIds[i] = it->earlierId;
+            } else {
+                // (Not a place the document's ids have.)
+                item.id = kind + QStringLiteral("-s") + item.id.section(u'-', 1);
+                m_earlierIds[i].clear();
+            }
+        }
+        for (const DocumentItem &d : document) {
+            ++m_itemKeys[itemKey(d.id)];
+            if (!d.earlierId.isEmpty())
+                ++m_itemKeys[itemKey(d.earlierId)];
+        }
+    } else {
+        for (int i = 0; i < m_items.size(); ++i) {
+            ++m_itemKeys[itemKey(m_items.at(i).id)];
+            if (!m_earlierIds.at(i).isEmpty())
+                ++m_itemKeys[itemKey(m_earlierIds.at(i))];
+        }
+    }
 
     // Footnotes: the document's (their numbers as written), then links'
     // addresses (numbered after them, the same for the same address).
@@ -1681,7 +1751,8 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     if (m_parsed
         && (m_laidOut.frontMatter != m_options.frontMatter
             || m_laidOut.footnotesAtPageBottom != m_options.footnotesAtPageBottom
-            || m_laidOut.linkFootnotes != m_options.linkFootnotes))
+            || m_laidOut.linkFootnotes != m_options.linkFootnotes || m_laidOut.documentLine != m_options.documentLine
+            || m_laidOut.documentItems != m_options.documentItems))
         m_parsed = false;
     Options linked = m_laidOut;
     linked.linkAddresses = m_options.linkAddresses;

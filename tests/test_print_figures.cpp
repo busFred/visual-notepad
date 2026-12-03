@@ -241,7 +241,9 @@ void TestPrintFigures::itemsAndIds()
     const QList<MarkdownSource::Item> items = source.items();
     QCOMPARE(items.size(), 4); // (Not the picture in the text.)
     QCOMPARE(items[0].kind, MarkdownSource::Item::Kind::Picture);
-    QCOMPARE(items[0].id, QStringLiteral("figure-1-") + shaStart(picture));
+    // A picture's: of its address and which picture with it it is (the
+    // inline one is not a figure), not of its description.
+    QCOMPARE(items[0].id, QStringLiteral("figure-1-") + shaStart(QStringLiteral("picture\nsmall.png\n1")));
     QCOMPARE(items[0].name, QStringLiteral("small.png"));
     QCOMPARE(items[0].documentCaption, QStringLiteral("Profile of the climb"));
     QCOMPARE(items[1].kind, MarkdownSource::Item::Kind::Diagram);

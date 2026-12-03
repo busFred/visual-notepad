@@ -17,6 +17,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QHeaderView>
@@ -202,6 +203,8 @@ private Q_SLOTS:
     void captionDontAskAgain();
     void captionPictureGone();
     void settingsChangedDetection();
+    void captionKeepsSavedChoices();
+    void selectionUsesItsOwnChoices();
     void screenshots();
 
 private:
@@ -874,7 +877,7 @@ void TestPrintItems::captionToFile()
     const MarkdownSource::Item item = dialog->items()[0];
     QCOMPARE(item.documentCaption, QStringLiteral("New [x] \\ y*"));
     QCOMPARE(item.caption, QStringLiteral("New [x] \\ y*"));
-    QVERIFY(item.id != id);
+    QCOMPARE(item.id, id); // (Its description is not part of it.)
     QCOMPARE(dialog->selectedItem(), item.id);
     // No caption of its own; its width kept.
     QCOMPARE(dialog->itemChoices(item.id).caption, std::nullopt);
@@ -1162,6 +1165,107 @@ void TestPrintItems::settingsChangedDetection()
     QVERIFY(dialog->saveSettingsIfChanged());
     QCOMPARE(asked.size(), 2);
     QCOMPARE(asked.constLast(), QStringLiteral("Save these print settings?"));
+}
+
+// A caption written to the document keeps the picture's id: the choices
+// in the print settings file the window started from still apply when it
+// opens again. Choices found under an id from before ids left out a
+// picture's description move to its id, and saving them is asked.
+void TestPrintItems::captionKeepsSavedChoices()
+{
+    for (const bool before : {false, true}) {
+        folder();
+        const QString block = QStringLiteral("![Old](profile.png)");
+        const QString text = QStringLiteral("Before.\n\n") + block + QStringLiteral("\n\nAfter.\n");
+        MarkdownSource probe(text, MarkdownSource::Options());
+        probe.paginate(QSizeF(468, 648));
+        PrintSettings v0;
+        v0.paper = QPageSize::key(QPageSize::Letter);
+        ItemChoices c;
+        c.id = before ? QStringLiteral("figure-1-")
+                            + QString::fromLatin1(QCryptographicHash::hash(block.toUtf8(), QCryptographicHash::Sha1).toHex().left(8))
+                      : probe.items().constFirst().id;
+        c.width = FigureWidth::Percent;
+        c.widthPercent = 30;
+        v0.setItemChoices(c);
+        const QString path = QDir(m_folder).filePath(QStringLiteral("notes.md"));
+        QVERIFY(writeSettingsFile(settingsFilePath(path, 0), v0));
+        QTextDocument document;
+        setText(document, text);
+        PrintDialog *dialog = open(text, &document);
+        QVERIFY(settle(dialog));
+        QCOMPARE(dialog->itemChoices(dialog->items()[0].id).widthPercent, 30);
+        QStringList asked;
+        answerBoxes(dialog, [&](QMessageBox *box) {
+            asked.append(box->text());
+            for (const QString &answer : {QStringLiteral("Save to File"), QStringLiteral("Save"), QStringLiteral("Replace")}) {
+                if (QAbstractButton *button = buttonNamed(box, answer)) {
+                    button->click();
+                    return true;
+                }
+            }
+            box->reject();
+            return true;
+        });
+        auto *caption = child<QLineEdit>(dialog, "itemCaption");
+        caption->setText(QStringLiteral("New"));
+        Q_EMIT caption->editingFinished();
+        QVERIFY(settle(dialog));
+        const QString written = QStringLiteral("Before.\n\n![New](profile.png)\n\nAfter.\n");
+        QCOMPARE(document.toPlainText(), written);
+        QCOMPARE(dialog->itemChoices(dialog->selectedItem()).widthPercent, 30);
+        QVERIFY(dialog->saveSettingsIfChanged());
+        QCOMPARE(asked.size(), before ? 3 : 1);
+        delete dialog;
+        // Opened again on the document as it is now: still 30%.
+        dialog = open(written, &document);
+        QVERIFY(settle(dialog));
+        QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 0));
+        QCOMPARE(dialog->itemChoices(dialog->items()[0].id).widthPercent, 30);
+        QCOMPARE(dialog->items()[0].caption, QStringLiteral("New"));
+        delete dialog;
+    }
+}
+
+// A selection prints each figure with its own choices, as the whole
+// document's: not with those of another figure of the same source that has
+// the place in the document that it has in the selection.
+void TestPrintItems::selectionUsesItsOwnChoices()
+{
+    folder();
+    const QString block = QStringLiteral("![Same](profile.png)\n");
+    const QString text = block + QStringLiteral("\nBetween.\n\n") + block;
+    PrintDocument d;
+    d.text = text;
+    d.markdown = true;
+    d.info.name = QStringLiteral("notes.md");
+    d.info.path = QDir(m_folder).filePath(QStringLiteral("notes.md"));
+    d.selectionStart = int(text.lastIndexOf(block));
+    d.selectionEnd = int(text.size());
+    auto *dialog = new PrintDialog(d);
+    QVERIFY(settle(dialog));
+    const QList<MarkdownSource::Item> all = dialog->items();
+    QCOMPARE(all.size(), 2);
+    for (int i = 0; i < 2; ++i) {
+        ItemChoices c = dialog->itemChoices(all[i].id);
+        c.caption = i == 0 ? QStringLiteral("First's") : QStringLiteral("Second's");
+        dialog->setItemChoices(c);
+    }
+    auto *range = child<QComboBox>(dialog, "pages");
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
+    QVERIFY(dialog->selectionSource() && &dialog->source() == dialog->selectionSource());
+    QVERIFY(settle(dialog));
+    const auto *selection = dynamic_cast<const MarkdownSource *>(dialog->selectionSource());
+    QVERIFY(selection);
+    QCOMPARE(selection->items().size(), 1);
+    QCOMPARE(selection->items()[0].caption, QStringLiteral("Second's"));
+    // Only the second has choices: the selection's has none of the first's.
+    ItemChoices second = dialog->itemChoices(all[1].id);
+    second.caption.reset();
+    dialog->setItemChoices(second);
+    QVERIFY(settle(dialog));
+    QCOMPARE(selection->items()[0].caption, QStringLiteral("Same"));
+    delete dialog;
 }
 
 void TestPrintItems::screenshots()
