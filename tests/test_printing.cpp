@@ -524,6 +524,8 @@ private Q_SLOTS:
     void newerSettingsFilesAreKept();
     void settingsVersionsRunOut();
     void pdfNotWrittenThroughLink();
+    void pdfNotWrittenThroughLinkMadeWhileWaiting();
+    void pdfKeepsPermissions();
     void printWaitWindowGone();
     void printWindowScreenshots();
 
@@ -3958,6 +3960,90 @@ void TestPrinting::pdfNotWrittenThroughLink()
     // Another name still saves.
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("report2.pdf"))));
     delete dialog;
+}
+
+// Nor through a link put there while printing waited for a picture from
+// the web (seconds to minutes after the PDF's name was chosen).
+void TestPrinting::pdfNotWrittenThroughLinkMadeWhileWaiting()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    const QString notes = m_dir.filePath(QStringLiteral("others.md"));
+    {
+        QFile file(notes);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("their notes");
+    }
+    const QString pdf = m_dir.filePath(QStringLiteral("trip-link.pdf"));
+    if (!makeSymLink(notes, m_dir.filePath(QStringLiteral("probe-link"))))
+        QSKIP("No symbolic links here (Windows without the right to make them).");
+    PictureServer server;
+    PrintDocument document;
+    document.text = QStringLiteral("# Trip\n\n![Summit](%1)\n\n").arg(server.url(QStringLiteral("/hang/summit.jpg")))
+                    + sections(2);
+    document.info.name = QStringLiteral("trip.md");
+    document.markdown = true;
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->setDownloadWait(300);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QTRY_VERIFY(markdown->isComplete() && !markdown->downloading().isEmpty());
+    bool linked = false;
+    answerBoxes(this, [&](QMessageBox *box) {
+        // The link appears while the question waits.
+        linked = makeSymLink(notes, pdf);
+        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        return false;
+    });
+    QString error;
+    const bool written = dialog->writePdf(pdf, &error);
+    QVERIFY(linked);
+    QCOMPARE(fileBytes(notes), QByteArray("their notes"));
+    QVERIFY(!written);
+    QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
+    QVERIFY(QFileInfo(pdf).isSymbolicLink());
+    // No stray temporary file is left beside it.
+    QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("trip-link*")}, QDir::System | QDir::Files),
+             QStringList{QStringLiteral("trip-link.pdf")});
+    delete dialog;
+}
+
+// A PDF written over an old one keeps its permissions; a new one gets those
+// any new file gets (not the owner-only ones of a temporary file).
+void TestPrinting::pdfKeepsPermissions()
+{
+#ifndef Q_OS_UNIX
+    QSKIP("Permissions as on Unix.");
+#else
+    PrintDocument document;
+    document.text = numberedLines(10);
+    document.info.name = QStringLiteral("perms.txt");
+    PrintDialog *dialog = openDialog(document);
+    const QString old = m_dir.filePath(QStringLiteral("perms-old.pdf"));
+    {
+        QFile file(old);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("old");
+    }
+    const QFile::Permissions shared = QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther;
+    QVERIFY(QFile::setPermissions(old, shared));
+    QVERIFY(dialog->writePdf(old));
+    QVERIFY(fileBytes(old).startsWith("%PDF"));
+    QCOMPARE(QFileInfo(old).permissions() & ~QFile::Permissions(0x0700), shared); // (Less the "user" ones.)
+    const QString probe = m_dir.filePath(QStringLiteral("perms-probe"));
+    QFile made(probe);
+    QVERIFY(made.open(QIODevice::WriteOnly));
+    made.close();
+    const QString fresh = m_dir.filePath(QStringLiteral("perms-new.pdf"));
+    QVERIFY(dialog->writePdf(fresh));
+    QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(probe).permissions());
+    delete dialog;
+#endif
 }
 
 // The window's parent deletes it while printing waits for a diagram (the
