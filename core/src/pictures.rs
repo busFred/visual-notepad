@@ -4,7 +4,7 @@
 //! that only looks like a picture (in code, in an HTML comment, in another
 //! tag's attribute) is not one.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use comrak::nodes::NodeValue;
 use comrak::{Arena, parse_document};
@@ -22,51 +22,109 @@ struct Span {
     dest: String,
 }
 
-/// Index of the `]` that closes the bracket at `open`: brackets inside
-/// escaped, balanced or in code spans do not count.
-fn closing_bracket(src: &[u8], open: usize, limit: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = open;
-    while i < limit {
-        match src[i] {
-            b'\\' => i += 1,
-            b'`' => {
-                let mut run = 1;
-                while i + run < limit && src[i + run] == b'`' {
-                    run += 1;
+/// Finds the `]` that closes a picture's description, as its brackets and
+/// code spans pair up. Both are remembered, so that the whole of a source
+/// takes time in proportion to its length: a run of backticks that closes
+/// no code span is not followed by a read to the end of the picture, and a
+/// picture inside another (whose brackets were paired while reading the
+/// outer one) is not read again.
+struct Brackets {
+    /// The starts of the runs of backticks of the source (each as long as
+    /// it goes), by their length, in order.
+    runs: HashMap<usize, Vec<usize>>,
+    /// The runs as (start, length), in order.
+    all_runs: Vec<(usize, usize)>,
+    /// For a `[` already paired: its `]`, and the end of the picture read.
+    paired: HashMap<usize, (usize, usize)>,
+    /// How many bytes were read (for the tests).
+    read: usize,
+}
+
+impl Brackets {
+    fn new(src: &[u8]) -> Self {
+        let mut runs: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut all_runs = Vec::new();
+        let mut i = 0;
+        while i < src.len() {
+            if src[i] == b'`' {
+                let length = src[i..].iter().take_while(|&&c| c == b'`').count();
+                runs.entry(length).or_default().push(i);
+                all_runs.push((i, length));
+                i += length;
+            } else {
+                i += 1;
+            }
+        }
+        Brackets { runs, all_runs, paired: HashMap::new(), read: src.len() }
+    }
+
+    /// The end of the first run of exactly `length` backticks from `from`
+    /// on, as read up to `limit` (where a run is cut off); `from` is not in
+    /// a run, or is `limit`.
+    fn closing_run(&self, from: usize, length: usize, limit: usize) -> Option<usize> {
+        let whole = self.runs.get(&length).and_then(|starts| {
+            let start = *starts.get(starts.partition_point(|&s| s < from))?;
+            (start + length <= limit).then_some(start + length)
+        });
+        // A longer run cut off by `limit` to `length`: the last before it.
+        let cut = {
+            let k = self.all_runs.partition_point(|&(s, _)| s < limit);
+            k.checked_sub(1)
+                .map(|k| self.all_runs[k])
+                .filter(|&(s, l)| s >= from && s + l > limit && limit - s == length)
+                .map(|_| limit)
+        };
+        match (whole, cut) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Index of the `]` that closes the bracket at `open`, reading no
+    /// further than `limit`: brackets inside escaped, balanced or in code
+    /// spans do not count.
+    fn closing(&mut self, src: &[u8], open: usize, limit: usize) -> Option<usize> {
+        // Paired while reading a picture around this one, that read to
+        // `read_to`: the same as reading it again, if the `]` is before
+        // `limit` and no run of backticks is cut off at `limit` (as one
+        // ending a picture, at its `)` or `]`, is not). Code spans that
+        // close beyond `limit` would have closed past the `]`; ones that
+        // did not close by `read_to` do not close by `limit` either.
+        if let Some(&(close, read_to)) = self.paired.get(&open) {
+            let cut = src.get(limit.wrapping_sub(1)) == Some(&b'`') && src.get(limit) == Some(&b'`');
+            if close < limit && limit <= read_to && !cut {
+                return Some(close);
+            }
+        }
+        let mut open_brackets: Vec<usize> = Vec::new();
+        let mut i = open;
+        while i < limit {
+            self.read += 1;
+            match src[i] {
+                b'\\' => i += 1,
+                b'`' => {
+                    let mut run = 1;
+                    while i + run < limit && src[i + run] == b'`' {
+                        run += 1;
+                    }
+                    self.read += run;
+                    // The same run of backticks closes the code span.
+                    i = self.closing_run(i + run, run, limit).unwrap_or(i + run) - 1;
                 }
-                // The same run of backticks closes the code span.
-                let mut j = i + run;
-                let mut end = None;
-                while j < limit {
-                    if src[j] == b'`' {
-                        let mut k = 1;
-                        while j + k < limit && src[j + k] == b'`' {
-                            k += 1;
-                        }
-                        if k == run {
-                            end = Some(j + k);
-                            break;
-                        }
-                        j += k;
-                    } else {
-                        j += 1;
+                b'[' => open_brackets.push(i),
+                b']' => {
+                    let inner = open_brackets.pop()?;
+                    self.paired.insert(inner, (i, limit));
+                    if open_brackets.is_empty() {
+                        return Some(i);
                     }
                 }
-                i = end.map_or(i + run, |e| e) - 1;
+                _ => {}
             }
-            b'[' => depth += 1,
-            b']' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
+            i += 1;
         }
-        i += 1;
+        None
     }
-    None
 }
 
 fn is_space(c: u8) -> bool {
@@ -329,11 +387,18 @@ fn block_end(starts: &[usize], len: usize, last_line: usize) -> usize {
 }
 
 pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
+    spans_counted(markdown, options, &mut 0)
+}
+
+/// `spans`, adding to `read` how many bytes finding the end of pictures'
+/// descriptions took reading.
+fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> Vec<PictureSpan> {
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, &md::options(options.math, options.linkify));
     let starts = md::line_starts(markdown);
     let src = markdown.as_bytes();
     let mut found = Vec::new();
+    let mut brackets: Option<Brackets> = None;
     // Each top-level block on its own, as each is rendered on its own.
     for block in root.children() {
         let mut raw: Option<Vec<u8>> = None;
@@ -354,7 +419,7 @@ pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
                     if src.get(start) != Some(&b'!') || src.get(start + 1) != Some(&b'[') {
                         continue;
                     }
-                    let Some(close) = closing_bracket(src, start + 1, end) else {
+                    let Some(close) = brackets.get_or_insert_with(|| Brackets::new(src)).closing(src, start + 1, end) else {
                         continue;
                     };
                     found.push(Span {
@@ -395,6 +460,7 @@ pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
                 .iter()
                 .all(|&b| markdown.is_char_boundary(b))
     });
+    *read += brackets.map_or(0, |b| b.read);
     found.sort_by_key(|s| s.start);
     found.dedup_by_key(|s| s.start);
 
@@ -566,6 +632,124 @@ mod tests {
         // And still read as before: a tag in a broken one's quote is one.
         assert_eq!(found("<a x=\"<img src=p.png>").len(), 1);
         assert_eq!(found("<a x=\"<a y='<img src=p.png>").len(), 1);
+    }
+
+    /// Pictures inside pictures, and descriptions with many runs of
+    /// backticks that close no code span, are read in linear time: each
+    /// byte a few times, not once for every picture around it or every run
+    /// before it (a 384 KB nest of pictures took 9.2 s, 8 MB of runs 11.5 s
+    /// on the GUI thread, twice whenever a caption was saved).
+    #[test]
+    fn nested_pictures_and_backtick_runs_are_read_in_linear_time() {
+        let nested = |n: usize| format!("{}x{}\n", "![".repeat(n), "](u)".repeat(n));
+        let runs = |n: usize| {
+            let alt: String = (1..=n).map(|i| format!("{} ", "`".repeat(i))).collect();
+            format!("![{alt}](u)\n")
+        };
+        let mut slow = Vec::new();
+        let mixed = |n: usize| format!("{}x `` y{}\n", "![a ` ".repeat(n), "](u)".repeat(n));
+        for (name, doc, pictures) in [
+            ("nested", nested(20_000), 20_000),
+            ("runs", runs(1_500), 1),
+            ("nested with code", mixed(5_000), 2_500),
+        ] {
+            let mut read = 0;
+            let start = crate::cpu_time::Instant::now();
+            let found = spans_counted(&doc, &options(), &mut read);
+            let took = start.elapsed();
+            eprintln!("{name}: {} bytes, {} pictures, read {read} in {took:?}", doc.len(), found.len());
+            assert_eq!(found.len(), pictures, "{name}");
+            if read > 4 * doc.len() {
+                slow.push(format!("{name}: read {read} bytes of {}", doc.len()));
+            }
+        }
+        assert!(slow.is_empty(), "{slow:?}");
+        // The nest's descriptions are still found as before.
+        let doc = "![a ![b ![c](u) `]` d](u) e](u)";
+        assert_eq!(
+            found(doc),
+            vec![
+                md(doc, "a ![b ![c](u) `]` d](u) e"),
+                md("![b ![c](u) `]` d](u)", "b ![c](u) `]` d"),
+                md("![c](u)", "c"),
+            ]
+        );
+    }
+
+    /// The `]` closing the bracket at `open`, read plainly (as before
+    /// pairings and runs were remembered).
+    fn plain_closing(src: &[u8], open: usize, limit: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut i = open;
+        while i < limit {
+            match src[i] {
+                b'\\' => i += 1,
+                b'`' => {
+                    let mut run = 1;
+                    while i + run < limit && src[i + run] == b'`' {
+                        run += 1;
+                    }
+                    let mut j = i + run;
+                    let mut end = None;
+                    while j < limit {
+                        if src[j] == b'`' {
+                            let mut k = 1;
+                            while j + k < limit && src[j + k] == b'`' {
+                                k += 1;
+                            }
+                            if k == run {
+                                end = Some(j + k);
+                                break;
+                            }
+                            j += k;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    i = end.map_or(i + run, |e| e) - 1;
+                }
+                b'[' => depth += 1,
+                b']' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(i);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Descriptions end where reading each picture plainly ends them, in
+    /// documents of brackets, backticks, escapes and nested pictures.
+    #[test]
+    fn descriptions_end_as_a_plain_reading_ends_them() {
+        let pieces = ["![", "[", "]", "](u)", "`", "``", "\\", "x", " ", "![a](u)", "\n"];
+        let mut seed = 12345u64;
+        let mut checked = 0;
+        for _ in 0..3000 {
+            let mut doc = String::new();
+            for _ in 0..40 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                doc.push_str(pieces[(seed >> 33) as usize % pieces.len()]);
+            }
+            let src = doc.as_bytes();
+            for span in spans(&doc, &options()).into_iter().filter(|s| !s.html) {
+                let expected = plain_closing(src, span.start + 1, span.end);
+                assert_eq!(Some(span.alt_end), expected, "{doc:?} at {}", span.start);
+                checked += 1;
+            }
+            // And each bracket read on its own, to any end.
+            let mut brackets = Brackets::new(src);
+            for open in (0..src.len()).filter(|&i| src[i] == b'[') {
+                for limit in [src.len(), (open + 7).min(src.len())] {
+                    assert_eq!(brackets.closing(src, open, limit), plain_closing(src, open, limit), "{doc:?} {open}..{limit}");
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
     }
 
     #[test]
