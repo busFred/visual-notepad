@@ -1,5 +1,7 @@
 ; Inno Setup script for Visual Notepad. Build with:
 ;   iscc /DAppVersion=0.0.20 /DSourceDir=<deployed folder> /DOutputDir=<dir> visnotepad.iss
+; Add /DUserOnly for the user setup: it installs for the current user only
+; and never asks for administrator rights.
 #ifndef AppVersion
   #define AppVersion "0.0.20"
 #endif
@@ -25,14 +27,23 @@ SetupIconFile=visnotepad.ico
 UninstallDisplayIcon={app}\visnotepad.exe
 UninstallDisplayName=Visual Notepad
 OutputDir={#OutputDir}
+#ifdef UserOnly
+OutputBaseFilename=visnotepad-{#AppVersion}-windows-x64-user-setup
+#else
 OutputBaseFilename=visnotepad-{#AppVersion}-windows-x64-setup
+#endif
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Per-user by default; the wizard offers an all-users install.
+; Per-user by default; the wizard offers an all-users install. The user
+; setup has no such choice, so it never asks for administrator rights (as
+; VS Code's User Installer). Both share the AppId: the full setup then finds
+; a per-user install and updates it.
 PrivilegesRequired=lowest
+#ifndef UserOnly
 PrivilegesRequiredOverridesAllowed=dialog
+#endif
 WizardStyle=modern
 ; Explorer reads the file types again after install and uninstall.
 ChangesAssociations=yes

@@ -303,8 +303,12 @@ jobs:
               $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
             }
           }
-          & $iscc "/DAppVersion=$env:VN_VERSION" "/DSourceDir=$env:GITHUB_WORKSPACE\dist\visnotepad" `
-            "/DOutputDir=$env:GITHUB_WORKSPACE\dist\out" packaging\windows\visnotepad.iss
+          $common = @("/DAppVersion=$env:VN_VERSION", "/DSourceDir=$env:GITHUB_WORKSPACE\dist\visnotepad",
+                      "/DOutputDir=$env:GITHUB_WORKSPACE\dist\out")
+          & $iscc @common packaging\windows\visnotepad.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # The user setup: current user only, never asks for admin rights.
+          & $iscc @common /DUserOnly packaging\windows\visnotepad.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-ChildItem dist\out | Format-Table Name, Length
 
