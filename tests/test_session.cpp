@@ -56,7 +56,8 @@ private Q_SLOTS:
     void unchangedBackupIsNotRewritten();
     void restoredTabsAreReadWhenShown();
     void neverShownTabsKeepTheirSession();
-    void viewOnlyTabComesBackInTheStartLayout();
+    void viewOnlyTabComesBackAsItWasLeft();
+    void viewOnlyTabOfAnOldSessionStartsAsANewOne();
     void needingATabsTextReadsIt();
     void deferredTabsMoveAndCopy();
     void fileGoneBeforeItsTabIsShown();
@@ -756,37 +757,113 @@ void TestSession::neverShownTabsKeepTheirSession()
     QCOMPARE(tabs.at(2)->viewMode(), Mode::Source);
 }
 
-// The session keeps no Scroll or columns choice, so a View Only tab comes back
-// as a new one starts (Preferences > Read mode > Start in).
-void TestSession::viewOnlyTabComesBackInTheStartLayout()
+// A View Only tab comes back in Scroll or columns, with the count and width,
+// as it was left: Preferences > Read mode > Start in is for new tabs.
+void TestSession::viewOnlyTabComesBackAsItWasLeft()
 {
     Settings::instance().setValue(key::restoreSession, true);
     const auto restore = qScopeGuard([] { Settings::instance().reset(key::readStart); });
     const QString a = write("a.md", "# a\n\ntext\n");
     const QString b = write("b.md", "# b\n\ntext\n");
+    const QString c = write("c.md", "# c\n\ntext\n");
+    Settings::instance().setValue(key::readStart, QStringLiteral("scroll"));
     MainWindow *w = makeWindow();
     QVERIFY(w->openFile(a));
     QVERIFY(w->openFile(b));
-    w->tabs().at(0)->setViewMode(Mode::Visual);
-    w->tabs().at(0)->setVisualLocked(true);
-    w->tabs().at(1)->setViewMode(Mode::Visual); // Not locked: for writing.
+    QVERIFY(w->openFile(c));
+    DocumentTab *columns = w->tabs().at(0);
+    columns->setViewMode(Mode::Visual);
+    columns->setVisualLocked(true);
+    columns->setReadColumns(2);
+    columns->setReadChars(60);
+    columns->setColumns(true);
+    DocumentTab *scroll = w->tabs().at(1);
+    scroll->setViewMode(Mode::Visual);
+    scroll->setVisualLocked(true);
+    scroll->setReadColumns(3);
+    scroll->setReadChars(90);
+    QVERIFY(!scroll->wantsColumns());
+    w->tabs().at(2)->setViewMode(Mode::Visual); // Not locked: for writing.
     QVERIFY(SessionManager::instance().quit());
     closeWindows();
 
-    for (const bool columns : {false, true}) {
-        Settings::instance().setValue(key::readStart, columns ? QStringLiteral("columns") : QStringLiteral("scroll"));
+    // Whatever Start in says now, each tab is as it was left.
+    for (const bool startInColumns : {false, true}) {
+        Settings::instance().setValue(key::readStart, startInColumns ? QStringLiteral("columns") : QStringLiteral("scroll"));
         QVERIFY(SessionManager::instance().restore());
         MainWindow *restored = SessionManager::instance().windows().at(0);
         const QList<DocumentTab *> tabs = restored->tabs();
-        QCOMPARE(tabs.size(), 2);
-        restored->setCurrentTabIndex(1); // (A tab not shown yet is read, and set up, when it is.)
-        restored->setCurrentTabIndex(0);
+        QCOMPARE(tabs.size(), 3);
+        for (int i : {2, 1, 0}) // (A tab not shown yet is read, and set up, when it is.)
+            restored->setCurrentTabIndex(i);
         QVERIFY(tabs.at(0)->isVisualLocked());
-        QCOMPARE(tabs.at(0)->wantsColumns(), columns);
-        QVERIFY(!tabs.at(1)->isVisualLocked());
+        QVERIFY(tabs.at(0)->wantsColumns());
+        QCOMPARE(tabs.at(0)->readColumns(), 2);
+        QCOMPARE(tabs.at(0)->readChars(), 60);
+        QVERIFY(tabs.at(1)->isVisualLocked());
         QVERIFY(!tabs.at(1)->wantsColumns());
+        QCOMPARE(tabs.at(1)->readColumns(), 3);
+        QCOMPARE(tabs.at(1)->readChars(), 90);
+        QVERIFY(!tabs.at(2)->isVisualLocked());
+        QVERIFY(!tabs.at(2)->wantsColumns());
         QVERIFY(SessionManager::instance().quit());
         closeWindows();
+    }
+}
+
+// A session saved before tabs kept their layout has none: its View Only tabs
+// start as new ones do (Start in), with the preferences' count and width.
+void TestSession::viewOnlyTabOfAnOldSessionStartsAsANewOne()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const auto restore = qScopeGuard([] {
+        Settings::instance().reset(key::readStart);
+        Settings::instance().reset(key::readColumns);
+    });
+    const QString a = write("a.md", "# a\n\ntext\n");
+    MainWindow *w = makeWindow();
+    QVERIFY(w->openFile(a));
+    w->tabs().at(0)->setViewMode(Mode::Visual);
+    w->tabs().at(0)->setVisualLocked(true);
+    w->tabs().at(0)->setReadColumns(2);
+    w->tabs().at(0)->setColumns(false);
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    // The file as an older version wrote it: no layout fields.
+    const QString file = SessionManager::dataDir() + QStringLiteral("/session.json");
+    QJsonObject root = QJsonDocument::fromJson(read(file)).object();
+    QJsonArray windows = root.value(QStringLiteral("windows")).toArray();
+    QJsonObject window = windows.at(0).toObject();
+    QJsonArray tabs = window.value(QStringLiteral("tabs")).toArray();
+    QJsonObject entry = tabs.at(0).toObject();
+    QVERIFY(entry.contains(QStringLiteral("readLayout"))); // (Saved now.)
+    QCOMPARE(entry.value(QStringLiteral("mode")).toString(), QStringLiteral("view"));
+    for (const char *name : {"readLayout", "readColumns", "readChars"})
+        entry.remove(QLatin1String(name));
+    tabs[0] = entry;
+    window[QStringLiteral("tabs")] = tabs;
+    windows[0] = window;
+    root[QStringLiteral("windows")] = windows;
+    QFile out(file);
+    QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    out.write(QJsonDocument(root).toJson());
+    out.close();
+
+    for (const bool startInColumns : {false, true}) {
+        Settings::instance().setValue(key::readStart, startInColumns ? QStringLiteral("columns") : QStringLiteral("scroll"));
+        Settings::instance().setValue(key::readColumns, 4);
+        QVERIFY(SessionManager::instance().restore());
+        DocumentTab *tab = SessionManager::instance().windows().at(0)->tabs().at(0);
+        QVERIFY(tab->isVisualLocked());
+        QCOMPARE(tab->wantsColumns(), startInColumns);
+        QCOMPARE(tab->readColumns(), 4);
+        QVERIFY(SessionManager::instance().quit());
+        closeWindows();
+        // (The quit saved the new form: put the old one back for the next round.)
+        QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        out.write(QJsonDocument(root).toJson());
+        out.close();
     }
 }
 
