@@ -13,6 +13,7 @@ use crate::ffi::{Block, BlockKind, RenderOptions};
 use crate::{links, md};
 
 mod incremental;
+pub(crate) mod pseudocode;
 mod qt_html;
 
 pub use incremental::{Document, reparse};
@@ -99,6 +100,28 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
         blocks,
         meta,
         front_matter_end,
+    }
+}
+
+/// Whether a block is an algorithm: a top-level fenced `pseudocode` block
+/// (see `pseudocode`). It stays a code block (`lang` and `text`), with the
+/// typeset algorithm in `html` and `inline_math`; `html` is empty when it
+/// cannot be typeset (see `pseudocode_error`).
+pub(crate) fn is_algorithm(block: &Block) -> bool {
+    block.kind == BlockKind::Code && pseudocode::is_pseudocode(&block.lang)
+}
+
+/// Typesets an algorithm block from its text as "Algorithm `number`".
+pub(crate) fn typeset_algorithm(block: &mut Block, number: usize, math: bool) {
+    match pseudocode::render(&block.text, number, math) {
+        Ok(algorithm) => {
+            block.html = algorithm.html;
+            block.inline_math = algorithm.math;
+        }
+        Err(_) => {
+            block.html.clear();
+            block.inline_math.clear();
+        }
     }
 }
 
@@ -277,6 +300,9 @@ struct Html<'a> {
     heading_slugs: Vec<String>,
     /// Offsets in `out` of the task line numbers, see `Meta`.
     tasks: Vec<usize>,
+    /// Algorithms (pseudocode blocks) rendered so far, counting those before
+    /// the part of the document being parsed: the next is one more.
+    algorithms: usize,
 }
 
 impl<'r> Html<'r> {
@@ -298,6 +324,7 @@ impl<'r> Html<'r> {
             line_offset,
             heading_slugs: Vec::new(),
             tasks: Vec::new(),
+            algorithms: 0,
         }
     }
 
@@ -332,6 +359,10 @@ impl<'r> Html<'r> {
                     .unwrap_or_default()
                     .to_string();
                 block.text = strip_newline(&code.literal).to_string();
+                if pseudocode::is_pseudocode(&block.lang) {
+                    self.algorithms += 1;
+                    typeset_algorithm(&mut block, self.algorithms, self.options.math);
+                }
             }
             NodeValue::FrontMatter(raw) => {
                 front_matter(&mut block, &front_matter_body(raw), self.options)
@@ -743,6 +774,35 @@ mod tests {
         assert_eq!(b[2].lang, "python");
         assert_eq!(b[2].text, "x = 1");
         assert_eq!(b[3].text, "a^2");
+    }
+
+    #[test]
+    fn algorithms_are_numbered_code_blocks() {
+        let doc = "```pseudocode\n\\caption{One}\n\\STATE $x$\n```\n\n```python\nx\n```\n\n```Algorithm extra\n\\STATE y\n```\n\n- ```pseudocode\n  \\STATE z\n  ```\n\n```pseudocode\n```\n\n```algorithm\n\\STATE w\n```\n";
+        let b = blocks(doc, &opts());
+        assert_eq!(b.len(), 6);
+        // Still code (the source and its language), with the algorithm in html.
+        assert_eq!(b[0].kind, BlockKind::Code);
+        assert_eq!(b[0].lang, "pseudocode");
+        assert_eq!(b[0].text, "\\caption{One}\n\\STATE $x$");
+        assert!(b[0].html.contains("<b>Algorithm 1</b> One"));
+        assert_eq!(b[0].inline_math, vec!["x".to_string()]);
+        assert!(is_algorithm(&b[0]));
+        // Other code is left alone.
+        assert!(b[1].html.is_empty() && !is_algorithm(&b[1]));
+        // Numbered in order, whatever the case of the language.
+        assert!(b[2].html.contains("<b>Algorithm 2</b>"));
+        // In a list it is code, as Mermaid is: only top-level blocks are typeset.
+        assert!(b[3].html.contains("<pre"));
+        assert!(!b[3].html.contains("Algorithm"));
+        // One that cannot be typeset has no html, and counts all the same.
+        assert!(is_algorithm(&b[4]));
+        assert!(b[4].html.is_empty());
+        assert!(b[5].html.contains("<b>Algorithm 4</b>"));
+        // With math off, dollars are text.
+        let off = blocks("```pseudocode\n\\STATE $x$\n```\n", &RenderOptions { math: false, ..opts() });
+        assert!(off[0].inline_math.is_empty());
+        assert!(off[0].html.contains("$x$"));
     }
 
     #[test]

@@ -342,6 +342,7 @@ const NASTY: &[&str] = &[
     "Text\n\n~~~\n```\n~~~\n\n````\n```\n````\n\nEnd\n",
     "\tTab\n\n\t- tab list\n\nText\n\n<table><tr><td>\n\n| x |\n|---|\n\n</td></tr></table>\n",
     "é中文\n\n# Ünïcödé\n\n中文段落\n\n- 項目\n",
+    "```pseudocode\n\\IF{a}\n\n\\STATE b\n```\n\nText\n\n```algorithm\n\\STATE $x$\n```\n\n- ```pseudocode\n  \\STATE c\n  ```\n\n```pseudocode\n\\FOR{i}\\ENDFOR\n```\n",
     "text\n| a | b |\n|---|---|\n| 1 | 2 |\n\nPara\n# Heading right after\ntext\n- list right after\n\n> q\n| x |\n|---|\n",
     "---\ntext\n\n# H\n\nmore\n\n# Again\n\n---\n\nlast\n",
 ];
@@ -627,6 +628,61 @@ fn heading_anchors_count_across_the_window() {
     check(&doc, &renamed, &opts(), &mut stats, "rename");
     let typed = base.replace("More", "More text");
     assert!(check(&doc, &typed, &opts(), &mut stats, "typing").spliced());
+}
+
+#[test]
+fn algorithms_number_through_the_document() {
+    let algorithm = |caption: &str| format!("```pseudocode\n\\caption{{{caption}}}\n\\STATE x\n```\n\n");
+    let base = format!(
+        "{}Text\n\n{}More\n\n{}End\n",
+        algorithm("A"),
+        algorithm("B"),
+        algorithm("C")
+    );
+    let titles = |doc: &Document| -> Vec<String> {
+        doc.blocks
+            .iter()
+            .filter(|b| is_algorithm(b))
+            .map(|b| {
+                let start = b.html.find("<b>").unwrap();
+                b.html[start..b.html.find("</p>").unwrap()].to_string()
+            })
+            .collect()
+    };
+    let doc = Document::parse(&base, &opts());
+    assert_eq!(
+        titles(&doc),
+        ["<b>Algorithm 1</b> A", "<b>Algorithm 2</b> B", "<b>Algorithm 3</b> C"]
+    );
+    let mut stats = Stats::default();
+    // A new one between them numbers those after it on.
+    let added = base.replacen("Text\n", &format!("Text\n\n{}", algorithm("New")), 1);
+    let more = check(&doc, &added, &opts(), &mut stats, "added");
+    assert!(more.spliced());
+    assert_eq!(
+        titles(&more),
+        [
+            "<b>Algorithm 1</b> A",
+            "<b>Algorithm 2</b> New",
+            "<b>Algorithm 3</b> B",
+            "<b>Algorithm 4</b> C"
+        ]
+    );
+    // Taking it out numbers them back.
+    let back = check(&more, &base, &opts(), &mut stats, "removed");
+    assert!(back.spliced());
+    assert_eq!(titles(&back), titles(&doc));
+    // An edit inside one keeps the numbers; one that makes it plain code
+    // numbers the next ones down.
+    let typed = base.replace("{B}\n\\STATE x", "{B}\n\\STATE xy");
+    assert!(check(&doc, &typed, &opts(), &mut stats, "typed").spliced());
+    let plain = base.replacen("```pseudocode\n\\caption{B}", "```text\n\\caption{B}", 1);
+    assert_eq!(
+        titles(&check(&doc, &plain, &opts(), &mut stats, "plain")),
+        ["<b>Algorithm 1</b> A", "<b>Algorithm 2</b> C"]
+    );
+    // In windows, numbered on from window to window.
+    assert!(check_windowed(&added, &opts(), 1, "windows"));
 }
 
 #[test]
