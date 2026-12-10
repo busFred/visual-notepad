@@ -369,6 +369,8 @@ private:
     // The rows of the blocks and blank lines, not rendered yet.
     void parse();
     QString sourceOf(const Row &row) const;
+    // How high a gap row is: the space between blocks if it carries it, else 0.
+    int spaceOf(const Row &row) const;
     // Renders the row if it was not, or is out of date.
     Row &rendered(int row);
     void render(Row &row, const RenderContext &context);
@@ -469,6 +471,8 @@ private:
     QSizeF m_sidewaysSize;
     QMarginsF m_sidewaysMargins;
     QMarginsF m_overhang;
+    // The space between two blocks (spacing::betweenBlocks), in units: what
+    // a gap row that carries it is high (see Row::spacing).
     int m_gapHeight = 0;
 
     // Layout: units of the rendering (about a 96th of an inch, so that the

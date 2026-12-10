@@ -95,6 +95,7 @@ add_library(vn_app STATIC
     src/editor/TextView.h
     src/markdown/BlockRenderer.cpp
     src/markdown/BlockRenderer.h
+    src/markdown/BlockSpacing.h
     src/markdown/BlockViewer.cpp
     src/markdown/BlockViewer.h
     src/markdown/DiagramDrawing.cpp

@@ -481,6 +481,7 @@ private Q_SLOTS:
     void saveAsPdfAsksBeforeReplacing();
     void failedPdfKeepsOldFile();
     void systemPrintKeepsGappedRange();
+    void blankLinesAddNothingOnPaper();
     void systemPrintCurrentPageAfterRelayout();
     void systemPrintWaitsForLayout();
     void systemPrintSelectionIsTheJob();
@@ -2081,6 +2082,35 @@ QList<int> printedPages(PrintDialog *dialog, QPrinter &printer, const QString &f
 }
 
 } // namespace
+
+// As in the Visual view: the space between two blocks is the blocks', not
+// the blank lines' between them in the source.
+void TestPrinting::blankLinesAddNothingOnPaper()
+{
+    // The tops of the blocks printed on the first page, in order.
+    const auto tops = [](const QString &text) {
+        MarkdownSource source(text, markdownOptions());
+        source.paginate(letter().contentRect().size());
+        QList<qreal> list;
+        for (const MarkdownSource::Placed &p : source.pageContents(0)) {
+            if (p.kind != md::RowKind::Gap)
+                list.append(p.top);
+        }
+        return list;
+    };
+    const auto document = [](int around, int between) {
+        const QString blank(around, u'\n');
+        const QString math = QStringLiteral("$$\nG_t=\\sum_k r_k\n$$\n");
+        return QString(around, u'\n') + QStringLiteral("# Title\n") + blank + QStringLiteral("Some text.\n")
+               + QString(between, u'\n') + math + QString(between, u'\n') + math + QString(between, u'\n')
+               + QStringLiteral("- one\n- two\n") + blank;
+    };
+    const QList<qreal> one = tops(document(1, 1));
+    QCOMPARE(one.size(), 5);
+    QCOMPARE(tops(document(0, 1)), one);
+    QCOMPARE(tops(document(3, 2)), one);
+    QCOMPARE(tops(document(2, 3)), one);
+}
 
 void TestPrinting::systemPrintKeepsGappedRange()
 {

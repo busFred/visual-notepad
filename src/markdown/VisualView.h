@@ -394,6 +394,16 @@ private:
     // The render kept for a row at the current width, or null; makes none.
     const Render *memoized(const Row &row) const;
     int spanForRow(const Row &row) const;
+    // The height of a rendered row's own content (a gap row: none).
+    qreal ownRowHeight(const Row &row, int index);
+    // The space between blocks a rendered row carries under its content
+    // (see spaceUnderRow in VisualView.cpp).
+    qreal spaceUnderRow(int index);
+    // A row that shows nothing of its own: a blank line not open for
+    // editing, or a block that renders as nothing (link definitions).
+    bool isSpacerRow(int index) const;
+    // Rows of one block (its parts, the items of a long list).
+    bool sameBlock(int a, int b) const;
     LongBox &longBox(int blockIndex);
     bool mayBeLongList(int blockIndex);
     // Whether a span shows as a code box in parts.

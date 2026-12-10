@@ -139,6 +139,13 @@ no bevels. Values live in `src/Theme.h`.
 The hybrid editor shows every block rendered and is typed into like a word
 processor (`VisualView`, "Rendered editing").
 
+- As in VS Code's preview, the space between two blocks is the blocks' own
+  (`spacing::betweenBlocks`, 0.6 of the body line height), never the blank
+  lines': none, one or several between two blocks look the same, and those
+  before the first block or after the last show nothing. A blank line the
+  caret or a selection is on opens as a line of source to type on, and
+  closes again when the caret leaves. Printing "As shown in Visual" spaces
+  blocks the same way.
 - A click puts the caret where it lands in the rendered text; the block
   stays rendered. Links and task boxes act on the click. A double click
   opens the block as Markdown source, the caret at the clicked spot (in
