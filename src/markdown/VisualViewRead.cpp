@@ -19,6 +19,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QScopedValueRollback>
 #include <QScreen>
 #include <QTextBlock>
@@ -1324,10 +1325,17 @@ void VisualView::openMovedPictures(int row)
     const auto [first, last] = m_readFlow->pictureGroup(row);
     std::vector<ImageViewer::Entry> pictures;
     int index = 0;
+    int firstLine = -1;
+    int lastLine = -1;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     for (int r = first; r <= last; ++r) {
         if (m_readRows->kind(r) != md::RowKind::Picture)
             continue;
+        if (const int span = spanForRow(m_rows[r].row); span >= 0 && span < int(m_model->spans().size())) {
+            if (firstLine < 0)
+                firstLine = m_model->spans()[span].first;
+            lastLine = m_model->spans()[span].last;
+        }
         const RenderedBlock *block = m_rows[r].row.rendered ? renderedForRow(m_rows[r].row) : nullptr;
         const auto picture = block ? block->firstPicture() : std::nullopt;
         if (!picture)
@@ -1344,8 +1352,21 @@ void VisualView::openMovedPictures(int row)
     QApplication::restoreOverrideCursor();
     if (pictures.empty())
         return;
-    // Closes itself; the window is the parent so it stays on top of this tab.
-    (new ImageViewer(std::move(pictures), index, window()))->show();
+    ItemRequest request;
+    request.firstLine = qMax(0, firstLine);
+    request.lastLine = qMax(request.firstLine, lastLine);
+    request.set = true;
+    request.index = index;
+    // (Shared: make() is copied about.)
+    auto entries = std::make_shared<std::vector<ImageViewer::Entry>>(std::move(pictures));
+    request.make = [entries, index](QWidget *parent) -> QDialog * {
+        return new ImageViewer(*entries, index, parent);
+    };
+    request.refresh = [self = QPointer<VisualView>(this)](QDialog *viewer, int first, int last) {
+        return self ? self->refreshItem(viewer, ItemRequest::Kind::Figure, QString(), true, first, last)
+                    : std::optional<std::pair<int, int>>();
+    };
+    showItem(request);
 }
 
 // ---------------------------------------------------------------------------

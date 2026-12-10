@@ -27,11 +27,38 @@
 #include <vector>
 
 class QAbstractButton;
+class QDialog;
 class QFrame;
 class QLabel;
 class QMenu;
 
 namespace vn {
+
+// A picture, diagram, table or equation of a document to show on its own,
+// in its viewer (ImageViewer, BlockViewer): see VisualView::setItemHandler.
+struct ItemRequest
+{
+    enum class Kind { Figure, Diagram, Table, Equation };
+    Kind kind = Kind::Figure;
+    // The source lines (0-based, both included) of the block it is in, or of
+    // the blocks of a set of pictures.
+    int firstLine = 0;
+    int lastLine = 0;
+    // Which picture of the block: its file or address; empty for a block's
+    // own picture (a diagram or an equation), a table and a set.
+    QString picture;
+    // A set of pictures (read mode's moved pictures), and the one to show.
+    bool set = false;
+    int index = 0;
+    // Makes the viewer showing it, as a window of `parent`'s when there is
+    // one (an ImageViewer or a BlockViewer).
+    std::function<QDialog *(QWidget *parent)> make;
+    // Shows the item again in `viewer` (one make() made) from the document
+    // as it is now, its block or set at lines `firstLine` to `lastLine`
+    // (where it was last). Returns the lines it takes now, or none if no such
+    // item is there any more (the viewer is left as it was).
+    std::function<std::optional<std::pair<int, int>>(QDialog *viewer, int firstLine, int lastLine)> refresh;
+};
 
 class MarkdownModel;
 class TableCellEditor;
@@ -74,6 +101,10 @@ public:
     // closing shows everything rendered again (as Esc does).
     void openBlockAtCaret();
     void closeBlocks();
+    // Where a picture, diagram, table or equation the user asks to see on its
+    // own goes (a tab beside the document); true if it took it. Without one,
+    // or when it declines, it opens in a window of its own over this one's.
+    void setItemHandler(std::function<bool(const ItemRequest &)> handler) { m_itemHandler = std::move(handler); }
     // For tests: renders kept in hand besides the cache.
     int memoizedRenderCount() const { return int(m_renders.size()); }
     // For tests: whether a diagram is still being drawn; its picture, when it
@@ -377,6 +408,12 @@ private:
     QRectF openRect(const RenderedBlock *block, const QRectF &rect);
     // Shows the whole of a wide block in the picture viewer.
     bool openWideBlock(const Row &row);
+    // Hands `request` to the item handler, or opens its window.
+    void showItem(const ItemRequest &request);
+    // ItemRequest::refresh, from the parse (not the rows, which may not be
+    // rendered): `viewer` shows the item of `kind` at `first` to `last` again.
+    std::optional<std::pair<int, int>> refreshItem(QDialog *viewer, ItemRequest::Kind kind, const QString &picture,
+                                                   bool set, int first, int last);
     // The title of the heading the block that starts on `line` is under.
     QString headingBefore(int line);
     void paintStrip(QPainter &painter, const RenderedBlock *block, const Render *render, const QRectF &rect);
@@ -420,7 +457,7 @@ private:
     void noteEdit(int from, int removed, int added);
     void toggleTask(int line);
     bool zoomClick(const QMouseEvent *event) const;
-    bool openPicture(const RenderedBlock *block, const QPointF &point, const QMouseEvent *event);
+    bool openPicture(const Row &row, const RenderedBlock *block, const QPointF &point, const QMouseEvent *event);
     RenderedSelection selectionForRow(const Row &row, const RenderedBlock *block, const QString &source) const;
     void clearRenderCache();
     // Diagrams or downloads finished: blocks that waited for them render again.
@@ -670,6 +707,7 @@ private:
     bool m_hasFocus = false; // Not counting the toolbar's menu taking it.
 
     MarkdownModel *m_model;
+    std::function<bool(const ItemRequest &)> m_itemHandler;
     QString m_baseDirectory;
     bool m_highlightActiveBlock = true;
     std::vector<RowInfo> m_rows;

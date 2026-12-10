@@ -24,6 +24,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -2598,7 +2599,7 @@ bool VisualView::openWideBlock(const Row &r)
     const RenderedBlock *shown = readActive() && r.rendered ? renderedForRow(r) : nullptr;
     if (!shown || shown->contentWidth() <= textWidth())
         return false;
-    // The block again, at its natural width, for a window of its own (which
+    // The block again, at its natural width, for a viewer of its own (which
     // outlives this render, and the view's cache of them).
     const int index = spanForRow(r);
     const auto &spans = m_model->spans();
@@ -2609,15 +2610,106 @@ bool VisualView::openWideBlock(const Row &r)
     ctx.overflow = true;
     ctx.width = std::ceil(shown->contentWidth());
     ctx.picturesLater = false; // (Never rendered again.)
-    std::unique_ptr<RenderedBlock> own =
-        RenderedBlock::create(m_model->parsedBlock(span.block), m_model->sourceText(span.first, span.last), ctx);
-    if (own->contentSize().isEmpty())
+    // (A shared hold: make() is copied about, and takes it once.)
+    auto own = std::make_shared<std::unique_ptr<RenderedBlock>>(
+        RenderedBlock::create(m_model->parsedBlock(span.block), m_model->sourceText(span.first, span.last), ctx));
+    if ((*own)->contentSize().isEmpty())
         return false;
-    const QString what = shown->kind() == RenderedBlock::Kind::Image ? tr("equation") : tr("table");
+    const bool equation = shown->kind() == RenderedBlock::Kind::Image;
+    const QString what = equation ? tr("equation") : tr("table");
     const QString heading = headingBefore(r.firstLine);
-    // Closes itself; the window is the parent so it stays on top of this tab.
-    (new BlockViewer(std::move(own), heading.isEmpty() ? what : tr("%1 \u2014 %2").arg(heading, what), window()))->show();
+    const QString title = heading.isEmpty() ? what : tr("%1 \u2014 %2").arg(heading, what);
+    ItemRequest request;
+    request.kind = equation ? ItemRequest::Kind::Equation : ItemRequest::Kind::Table;
+    request.firstLine = span.first;
+    request.lastLine = span.last;
+    request.make = [own, title](QWidget *parent) -> QDialog * {
+        return *own ? new BlockViewer(std::move(*own), title, parent) : nullptr;
+    };
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, int first, int last) {
+        return self ? self->refreshItem(viewer, kind, QString(), false, first, last)
+                    : std::optional<std::pair<int, int>>();
+    };
+    showItem(request);
     return true;
+}
+
+void VisualView::showItem(const ItemRequest &request)
+{
+    if (m_itemHandler && m_itemHandler(request))
+        return;
+    // Closes itself; the window is the parent so it stays on top of this tab.
+    if (QDialog *viewer = request.make(window()))
+        viewer->show();
+}
+
+std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind,
+                                                           const QString &picture, bool set, int first, int last)
+{
+    const int from = m_model->spanAt(first);
+    const int to = set ? m_model->spanAt(last) : from;
+    const auto &spans = m_model->spans();
+    if (from < 0 || to < from || to >= int(spans.size()))
+        return std::nullopt;
+    RenderContext ctx = context();
+    ctx.picturesLater = false;
+    ctx.drawDiagramsNow = true; // (Not drawn again later: the viewer is not a row.)
+    const auto render = [&](const MarkdownModel::Span &span) -> std::unique_ptr<RenderedBlock> {
+        if (span.block < 0)
+            return nullptr;
+        return RenderedBlock::create(m_model->parsedBlock(span.block), m_model->sourceText(span.first, span.last), ctx);
+    };
+    const std::pair<int, int> lines(spans[from].first, spans[to].last);
+
+    if (auto *blockViewer = qobject_cast<BlockViewer *>(viewer)) {
+        // A table or an equation, at its natural width (as openWideBlock).
+        ctx.overflow = true;
+        std::unique_ptr<RenderedBlock> shown = render(spans[from]);
+        if (!shown || (shown->kind() == RenderedBlock::Kind::Image) != (kind == ItemRequest::Kind::Equation))
+            return std::nullopt;
+        ctx.width = std::ceil(shown->contentWidth());
+        std::unique_ptr<RenderedBlock> own = render(spans[from]);
+        if (own->contentSize().isEmpty())
+            return std::nullopt;
+        blockViewer->setBlock(std::move(own));
+        return lines;
+    }
+    auto *imageViewer = qobject_cast<ImageViewer *>(viewer);
+    if (!imageViewer)
+        return std::nullopt;
+    const auto keyOf = [](const RenderedBlock::Picture &p) { return p.path.isEmpty() ? p.url : p.path; };
+    std::vector<ImageViewer::Entry> entries;
+    for (int s = from; s <= to; ++s) {
+        const std::unique_ptr<RenderedBlock> block = render(spans[s]);
+        if (!block)
+            continue;
+        std::vector<RenderedBlock::Picture> pictures = block->pictures();
+        if (!set) {
+            // The block's own picture (a diagram or an equation, as before);
+            // else the picture asked for by its file or address, or the only
+            // one there (its file was renamed).
+            const bool own = block->kind() == RenderedBlock::Kind::Image;
+            const bool diagram = block->pictureDrawing() != nullptr;
+            if (own != (kind != ItemRequest::Kind::Figure) || (own && diagram != (kind == ItemRequest::Kind::Diagram)))
+                return std::nullopt;
+            const auto match = std::find_if(pictures.begin(), pictures.end(),
+                                            [&](const RenderedBlock::Picture &p) { return keyOf(p) == picture; });
+            if (match != pictures.end())
+                pictures = {*match};
+            else if (pictures.size() != 1)
+                return std::nullopt;
+        }
+        for (const RenderedBlock::Picture &p : pictures) {
+            ImageViewer::Entry entry{block->pictureImage(p), p.title, drawInto(block->pictureDrawing()),
+                                     block->pictureDrawingSize()};
+            if (!entry.image.isNull())
+                entries.push_back(std::move(entry));
+        }
+    }
+    if (entries.empty())
+        return std::nullopt;
+    imageViewer->setPictures(std::move(entries), imageViewer->index());
+    return lines;
 }
 
 void VisualView::paintHeadingMarks(QPainter &painter, const RowInfo &info, const RenderedBlock *block,
@@ -3680,7 +3772,7 @@ bool VisualView::renderedRowPressed(const Row &r, const QPointF &point, QMouseEv
         && (block->kind() == RenderedBlock::Kind::Image || !block->textAt(point)) && openWideBlock(r))
         return true;
     if (anchor.isEmpty())
-        return openPicture(block, point, event) || tableCellPressed(r, point, event);
+        return openPicture(r, block, point, event) || tableCellPressed(r, point, event);
     if (anchor.startsWith(QLatin1String("vn-task:"))) {
         // A list item's boxes count from its first line.
         const int line = anchor.section(u':', 1).toInt();
@@ -3699,7 +3791,8 @@ bool VisualView::zoomClick(const QMouseEvent *event) const
     return isReadOnly() ? mods == Qt::NoModifier : mods == linkModifier();
 }
 
-bool VisualView::openPicture(const RenderedBlock *block, const QPointF &point, const QMouseEvent *event)
+bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPointF &point,
+                             const QMouseEvent *event)
 {
     if (!zoomClick(event))
         return false;
@@ -3708,14 +3801,29 @@ bool VisualView::openPicture(const RenderedBlock *block, const QPointF &point, c
         return false;
     QApplication::setOverrideCursor(Qt::WaitCursor);
     // A diagram is drawn as shapes, sharp at any zoom.
-    std::vector<ImageViewer::Entry> pictures;
-    pictures.push_back({block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
-                        block->pictureDrawingSize()});
+    const ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
+                                   block->pictureDrawingSize()};
     QApplication::restoreOverrideCursor();
-    if (pictures.front().image.isNull())
+    if (entry.image.isNull())
         return false;
-    // Closes itself; the window is the parent so it stays on top of this tab.
-    (new ImageViewer(std::move(pictures), 0, window()))->show();
+    ItemRequest request;
+    request.kind = block->kind() != RenderedBlock::Kind::Image ? ItemRequest::Kind::Figure
+                   : block->pictureDrawing()                  ? ItemRequest::Kind::Diagram
+                                                              : ItemRequest::Kind::Equation;
+    const int index = spanForRow(r);
+    const auto &spans = m_model->spans();
+    const bool spanned = index >= 0 && index < int(spans.size());
+    request.firstLine = spanned ? spans[index].first : r.firstLine;
+    request.lastLine = spanned ? spans[index].last : r.lastLine;
+    request.picture = picture->path.isEmpty() ? picture->url : picture->path;
+    request.make = [entry](QWidget *parent) -> QDialog * {
+        return new ImageViewer(std::vector<ImageViewer::Entry>{entry}, 0, parent);
+    };
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind,
+                       key = request.picture](QDialog *viewer, int first, int last) {
+        return self ? self->refreshItem(viewer, kind, key, false, first, last) : std::optional<std::pair<int, int>>();
+    };
+    showItem(request);
     return true;
 }
 
