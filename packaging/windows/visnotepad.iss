@@ -1,9 +1,9 @@
 ; Inno Setup script for Visual Notepad. Build with:
-;   iscc /DAppVersion=0.0.20 /DSourceDir=<deployed folder> /DOutputDir=<dir> visnotepad.iss
+;   iscc /DAppVersion=0.0.21 /DSourceDir=<deployed folder> /DOutputDir=<dir> visnotepad.iss
 ; Add /DUserOnly for the user setup: it installs for the current user only
 ; and never asks for administrator rights.
 #ifndef AppVersion
-  #define AppVersion "0.0.20"
+  #define AppVersion "0.0.21"
 #endif
 #ifndef SourceDir
   #error SourceDir must point at the deployed application folder
