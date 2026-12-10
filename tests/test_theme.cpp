@@ -395,11 +395,17 @@ void TestTheme::editorFontIsBundledWithAnotherInconsolataInstalled()
         font.setHintingPreference(QFont::PreferNoHinting);
         return qRound(QFontMetricsF(font).horizontalAdvance(u'M'));
     };
-    // Asked for no width, Qt takes the installed one (as on Windows and
-    // macOS before).
+    // Asked for no width, Qt takes the installed one on Windows and Linux
+    // (what editorFont() must not do). Core Text matched the bundled cut
+    // even so on GitHub's macOS runners, where the installed copy cannot
+    // win this way; the checks below hold either way.
     QFont any;
     any.setFamilies({QStringLiteral("Inconsolata")});
+#ifdef Q_OS_MACOS
+    QVERIFY(advance(any) == 50 || advance(any) == 55);
+#else
     QCOMPARE(advance(any), 50);
+#endif
     QFont font = theme::editorFont();
     QCOMPARE(QFontInfo(font).family(), QStringLiteral("Inconsolata"));
     QCOMPARE(advance(font), 55);
