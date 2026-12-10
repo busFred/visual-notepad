@@ -3319,6 +3319,24 @@ QList<std::pair<int, int>> inkRuns(const QImage &image, const QRect &rect)
     return runs;
 }
 
+// The y ranges (in pixels) of the rows of `rect` with ink in them: its lines
+// of text.
+QList<std::pair<int, int>> inkLines(const QImage &image, const QRect &rect)
+{
+    QList<std::pair<int, int>> lines;
+    int start = -1;
+    for (int y = rect.top(); y <= rect.bottom() + 1; ++y) {
+        const bool ink = y <= rect.bottom() && hasInk(image, QRect(rect.left(), y, rect.width(), 1));
+        if (ink && start < 0)
+            start = y;
+        if (!ink && start >= 0) {
+            lines.append({start, y - 1});
+            start = -1;
+        }
+    }
+    return lines;
+}
+
 // A row of a page, in pixels of an image `scale` pixels a point.
 QRect placedRect(const MarkdownSource::Placed &placed, const PageSetup &setup, qreal scale)
 {
@@ -3571,10 +3589,16 @@ void TestPrinting::codeLineNumbers()
         source.paginate(setup.contentRect().size());
         const auto code = firstOf(source, 0, [](const MarkdownSource::Placed &p) { return p.firstLine == 2; });
         const QImage page = renderPage(setup, DocumentInfo(), source, 0, qRound(612 * scale));
-        // The lines of x's (not the fences): the middle of the box.
+        // The lines of x's: between the fences, the first and last lines
+        // drawn. (Not a share of the block's height: the block also holds
+        // its padding and the gap under it, and where the lines fall in it
+        // depends on the font.)
         QRect box = placedRect(*code, setup, scale);
-        box.setTop(box.top() + box.height() * 2 / 5);
-        box.setBottom(box.bottom() - box.height() * 2 / 5);
+        const QList<std::pair<int, int>> lines = inkLines(page, box);
+        if (lines.size() < 3)
+            return QList<std::pair<int, int>>();
+        box.setTop(lines.constFirst().second + 1);
+        box.setBottom(lines.constLast().first - 1);
         return inkRuns(page, box);
     };
     // Without: the x's, one under the other.
