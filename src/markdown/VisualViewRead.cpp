@@ -1438,7 +1438,7 @@ void VisualView::openMovedPictures(int row)
     request.make = [entries, index](QWidget *parent) -> QDialog * {
         return new ImageViewer(*entries, index, parent);
     };
-    request.refresh = [self = QPointer<VisualView>(this)](QDialog *viewer, int first, int last) {
+    request.refresh = [self = QPointer<VisualView>(this)](QDialog *viewer, const QString &, int first, int last) {
         return self ? self->refreshItem(viewer, ItemRequest::Kind::Figure, QString(), true, first, last)
                     : ItemRefresh();
     };

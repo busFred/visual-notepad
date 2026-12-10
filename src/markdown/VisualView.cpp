@@ -2728,7 +2728,8 @@ bool VisualView::openWideBlock(const Row &r)
     request.make = [own, title](QWidget *parent) -> QDialog * {
         return *own ? new BlockViewer(std::move(*own), title, parent) : nullptr;
     };
-    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, int first, int last) {
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, const QString &,
+                                                                              int first, int last) {
         return self ? self->refreshItem(viewer, kind, QString(), false, first, last) : ItemRefresh();
     };
     showItem(request);
@@ -2801,6 +2802,7 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
     // or an equation's own); else the only one of its kind there (its file
     // was renamed).
     std::optional<ImageViewer::Entry> only;
+    QString onlyKey;
     int candidates = 0;
     for (int s = from; s <= to; ++s) {
         const std::unique_ptr<RenderedBlock> block = render(spans[s]);
@@ -2826,17 +2828,24 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
                 continue;
             if (keyOf(p) == picture) {
                 imageViewer->setPictures({std::move(entry)}, 0);
-                return shownAt(spans[s].first, spans[s].last);
+                ItemRefresh shown = shownAt(spans[s].first, spans[s].last);
+                shown.picture = picture;
+                return shown;
             }
             if (++candidates == 1) {
                 only = std::move(entry);
+                onlyKey = keyOf(p);
                 lines = std::pair(spans[s].first, spans[s].last);
             }
         }
     }
     if (!set && candidates == 1) {
         imageViewer->setPictures({std::move(*only)}, 0);
-        return shownLines();
+        // It is that picture now: asked for again by its new name, it is
+        // this item (ItemTab::find).
+        ItemRefresh shown = shownLines();
+        shown.picture = onlyKey;
+        return shown;
     }
     if (entries.empty())
         return {};
@@ -4038,8 +4047,8 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     request.make = [entry](QWidget *parent) -> QDialog * {
         return new ImageViewer(std::vector<ImageViewer::Entry>{entry}, 0, parent);
     };
-    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind,
-                       key = request.picture](QDialog *viewer, int first, int last) {
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, const QString &key,
+                                                                              int first, int last) {
         return self ? self->refreshItem(viewer, kind, key, false, first, last) : ItemRefresh();
     };
     showItem(request);

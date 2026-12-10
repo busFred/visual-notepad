@@ -64,6 +64,7 @@ private Q_SLOTS:
     void documentCommandsWithAnItemTabCurrent();
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
+    void pictureWithANewAddressKeepsItsTab();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -671,6 +672,31 @@ void TestItemTabs::diagramTabRedrawsOnAWorkerAndOnlyWhenShown()
     side->setCurrentIndex(side->indexOfPage(item));
     QTRY_COMPARE_WITH_TIMEOUT(item->image().size(), first, 60000);
     QVERIFY(!item->isOrphaned());
+}
+
+// The picture's address changed to another picture: the tab shows that one,
+// and opening it again brings this tab forward, not a second one.
+void TestItemTabs::pictureWithANewAddressKeepsItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    settle();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(200, 500));
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(onlyItem(), item.data());
+    QCOMPARE(item->image().size(), QSize(200, 500));
 }
 
 void TestItemTabs::sessionLeavesItemTabsOut()

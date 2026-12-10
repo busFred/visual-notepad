@@ -53,6 +53,9 @@ struct ItemRefresh
     Status status = Status::Gone;
     int firstLine = 0;
     int lastLine = 0;
+    // Shown: which picture it is now (ItemRequest::picture), which changes
+    // when its file or address was changed in the source.
+    QString picture;
 };
 
 struct ItemRequest
@@ -74,8 +77,9 @@ struct ItemRequest
     std::function<QDialog *(QWidget *parent)> make;
     // Shows the item again in `viewer` (one make() made) from the document
     // as it is now, its block or set at lines `firstLine` to `lastLine`
-    // (where it was last). See ItemRefresh.
-    std::function<ItemRefresh(QDialog *viewer, int firstLine, int lastLine)> refresh;
+    // (where it was last), the picture `picture` (as `picture` above, as it
+    // was last). See ItemRefresh.
+    std::function<ItemRefresh(QDialog *viewer, const QString &picture, int firstLine, int lastLine)> refresh;
 };
 
 class MarkdownModel;

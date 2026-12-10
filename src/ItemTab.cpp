@@ -226,15 +226,17 @@ void ItemTab::refresh()
         return;
     }
     const auto [first, last] = lines();
-    const ItemRefresh shown = m_request.refresh(m_viewer, first, last);
+    const ItemRefresh shown = m_request.refresh(m_viewer, m_request.picture, first, last);
     if (shown.status == ItemRefresh::Status::Pending) {
         // Drawn on a worker: the viewer keeps the last picture until then.
         m_waiting = true;
         return;
     }
     setOrphaned(shown.status == ItemRefresh::Status::Gone);
-    if (shown.status == ItemRefresh::Status::Shown)
+    if (shown.status == ItemRefresh::Status::Shown) {
         setLines(shown.firstLine, shown.lastLine);
+        m_request.picture = shown.picture;
+    }
 }
 
 void ItemTab::showEvent(QShowEvent *event)
