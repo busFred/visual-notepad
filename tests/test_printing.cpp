@@ -3856,6 +3856,7 @@ void TestPrinting::settingsFileRoundTrip()
     s.breakBeforeTopHeading = true;
     s.breakAtRules = true;
     s.avoidSingleLines = false;
+    s.fitPages = false;
     s.footnotes = FootnotePlace::PageBottom;
     s.frontMatter = FrontMatter::Hide;
     s.taskBoxes = false;

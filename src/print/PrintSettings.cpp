@@ -333,7 +333,8 @@ QJsonObject PrintSettings::toJson() const
                                                          {QStringLiteral("tooWide"), idOf(wideNames, wideEquations)}});
     json.insert(QStringLiteral("pageBreaks"), QJsonObject{{QStringLiteral("beforeTopHeading"), breakBeforeTopHeading},
                                                           {QStringLiteral("atRules"), breakAtRules},
-                                                          {QStringLiteral("avoidSingleLines"), avoidSingleLines}});
+                                                          {QStringLiteral("avoidSingleLines"), avoidSingleLines},
+                                                          {QStringLiteral("fitPages"), fitPages}});
     json.insert(QStringLiteral("footnotes"), QJsonObject{{QStringLiteral("place"), idOf(footnoteNames, footnotes)}});
     json.insert(QStringLiteral("other"),
                 QJsonObject{{QStringLiteral("frontMatter"), idOf(frontMatterNames, frontMatter)},
@@ -406,6 +407,7 @@ std::optional<PrintSettings> PrintSettings::fromJson(const QJsonObject &json, QS
     s.breakBeforeTopHeading = readFlag(breaks, "beforeTopHeading", d.breakBeforeTopHeading);
     s.breakAtRules = readFlag(breaks, "atRules", d.breakAtRules);
     s.avoidSingleLines = readFlag(breaks, "avoidSingleLines", d.avoidSingleLines);
+    s.fitPages = readFlag(breaks, "fitPages", d.fitPages);
     s.footnotes = read(group(json, "footnotes"), "place", footnoteNames, d.footnotes);
     const QJsonObject other = group(json, "other");
     s.frontMatter = read(other, "frontMatter", frontMatterNames, d.frontMatter);

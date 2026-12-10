@@ -7,15 +7,23 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "print/MarkdownPrint.h"
+#include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
+#include "print/PrintSettings.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDir>
+#include <QFrame>
 #include <QImage>
+#include <QJsonObject>
+#include <QLabel>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QScrollArea>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 
 #include <algorithm>
 
@@ -178,6 +186,7 @@ private Q_SLOTS:
     void twoColumnsEachFitted();
     void figuresAndMentionsStayRight();
     void footnotesStayAtTheFoot();
+    void windowSwitch();
 
 private:
     QTemporaryDir m_dir;
@@ -442,6 +451,75 @@ void TestPrintFitting::footnotesStayAtTheFoot()
     }
     QCOMPARE(notes, 2);
     savePage(source, 0, QStringLiteral("footnotes-on"));
+}
+
+// The Print window: "Fit pages like LaTeX" under the text size, on by
+// default, with an ⓘ that says what it does; it reaches the layout, and is
+// kept with the other print settings (a settings file, the last used).
+void TestPrintFitting::windowSwitch()
+{
+    PrintDocument document;
+    document.markdown = true;
+    document.text = lines(0, 3) + lines(1, 3);
+    PrintDialog dialog(document);
+    auto *fit = dialog.findChild<QAbstractButton *>(QStringLiteral("fitPages"));
+    QVERIFY(fit);
+    QVERIFY(fit->isChecked());
+    QVERIFY(dialog.settings().fitPages);
+    QWidget *sizes = dialog.findChild<QWidget *>(QStringLiteral("sizesSection"));
+    QVERIFY(sizes && sizes->isAncestorOf(fit));
+    QWidget *row = fit->parentWidget();
+    auto *label = row->findChild<QLabel *>();
+    QCOMPARE(label->text().remove(u'&'), QStringLiteral("Fit pages like LaTeX"));
+    // Right after "Scale the other sizes with it".
+    auto *scale = dialog.findChild<QAbstractButton *>(QStringLiteral("scaleSizes"));
+    QVERIFY(scale->mapTo(sizes, QPoint()).y() < fit->mapTo(sizes, QPoint()).y());
+    auto *info = row->findChild<QToolButton *>(QStringLiteral("PrefInfo"));
+    QVERIFY(info);
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    info->click();
+    QFrame *popup = nullptr;
+    QTRY_VERIFY((popup = dialog.findChild<QFrame *>(QStringLiteral("PrefInfoPopup"))));
+    QVERIFY(popup->findChild<QLabel *>()->text().contains(QStringLiteral("pages end level")));
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        QDir().mkpath(dir);
+        popup->grab().save(QDir(dir).filePath(QStringLiteral("dialog-info.png")));
+        popup->close();
+        dialog.resize(1100, 820);
+        // The row in view, as the mock-up shows it.
+        auto *scroll = qobject_cast<QScrollArea *>(sizes->parentWidget()->parentWidget()->parentWidget());
+        if (scroll)
+            scroll->ensureWidgetVisible(fit, 0, 120);
+        QTest::qWait(300);
+        dialog.grab().save(QDir(dir).filePath(QStringLiteral("dialog.png")));
+    }
+    popup->close();
+    // It reaches the layout.
+    QTRY_VERIFY(dialog.source().isComplete());
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog.source());
+    QVERIFY(markdown && markdown->options().fitPages);
+    fit->click();
+    QVERIFY(!dialog.settings().fitPages);
+    QTRY_VERIFY(dialog.source().isComplete());
+    markdown = dynamic_cast<const MarkdownSource *>(&dialog.source());
+    QVERIFY(markdown && !markdown->options().fitPages);
+    // Kept: a settings file, and the last used.
+    PrintSettings s = dialog.settings();
+    QCOMPARE(PrintSettings::fromJson(s.toJson()), std::optional<PrintSettings>(s));
+    QVERIFY(!PrintSettings::fromJson(s.toJson())->fitPages);
+    s.remember(true);
+    QVERIFY(!PrintSettings::lastUsed(true).fitPages);
+    s.fitPages = true;
+    s.remember(true);
+    QVERIFY(PrintSettings::lastUsed(true).fitPages);
+    // A file from before it: on.
+    QJsonObject old = s.toJson();
+    QJsonObject breaks = old.value(QStringLiteral("pageBreaks")).toObject();
+    breaks.remove(QStringLiteral("fitPages"));
+    old.insert(QStringLiteral("pageBreaks"), breaks);
+    QVERIFY(PrintSettings::fromJson(old)->fitPages);
+    dialog.close();
 }
 
 QTEST_MAIN(TestPrintFitting)

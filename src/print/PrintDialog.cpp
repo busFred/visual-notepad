@@ -709,6 +709,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.sidewaysEquations = s.wideEquations == WideEquations::Sideways;
     options.footnotesAtPageBottom = s.footnotes == FootnotePlace::PageBottom;
     options.avoidSingleLines = s.avoidSingleLines;
+    options.fitPages = s.fitPages;
     return options;
 }
 
@@ -1318,6 +1319,12 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_scaleSizes->setToolTip(tr("Headings, code, tables, footnotes and the header and footer follow the body text"));
         sizes->addWidget(withReset(pref::row(tr("Scale the other sizes with it"), m_scaleSizes), m_scaleSizes,
         [](const PrintSettings &d) { return d.sizes.scale; }));
+        m_fitPages = toggle(QStringLiteral("fitPages"));
+        QWidget *fitPagesRow = pref::row(tr("Fit pages like LaTeX"), m_fitPages);
+        pref::addInfo(fitPagesRow, tr("The space between paragraphs and headings stretches or shrinks a little, so a "
+                                      "paragraph can stay on a page instead of moving to the next one, and pages "
+                                      "end level."));
+        sizes->addWidget(withReset(fitPagesRow, m_fitPages, [](const PrintSettings &d) { return d.fitPages; }));
         // Other sizes: shown on demand.
         auto *toggleRow = new QWidget;
         toggleRow->setObjectName(QStringLiteral("PrefRow"));
@@ -2349,6 +2356,7 @@ PrintSettings PrintDialog::settings() const
     s.wrapNarrow = m_wrapNarrow->isChecked();
     s.sizes.body = m_bodySize->currentData().toDouble();
     s.sizes.scale = m_scaleSizes->isChecked();
+    s.fitPages = m_fitPages->isChecked();
     s.sizes.smallestTable = m_smallestTable->currentData().toDouble();
     if (!s.sizes.scale) {
         for (const SizeRow &row : m_sizeRows)
@@ -2435,6 +2443,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
             else
                 m_bodySize->setCurrentIndex(0);
             m_scaleSizes->setChecked(s.sizes.scale);
+            m_fitPages->setChecked(s.fitPages);
             const TextSizes resolved = s.sizes.resolved();
             for (const SizeRow &row : std::as_const(m_sizeRows))
                 selectPoints(row.combo, resolved.*row.size);
