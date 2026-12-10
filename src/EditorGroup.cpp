@@ -566,11 +566,11 @@ bool EditorGroup::eventFilter(QObject *watched, QEvent *event)
             if (watched == m_tabBar && mouse->button() == Qt::LeftButton) {
                 const int index = m_tabBar->tabAt(mouse->position().toPoint());
                 m_pressedTab = page(index);
-                // An item tab is dragged alone and only ever made current.
-                if (!tab(index) && m_pressedTab)
+                if (m_pressedTab)
                     m_pressPos = mouse->position().toPoint();
+                // An item tab is not selected with others: the bar only
+                // makes it current (and it is dragged alone).
                 if (tab(index)) {
-                    m_pressPos = mouse->position().toPoint();
                     clickTab(index, mouse->modifiers());
                     // The bar would make the clicked tab current; the
                     // selection already decided which tab is.
