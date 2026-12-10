@@ -114,12 +114,27 @@ QList<ItemTab *> ItemTab::all()
 
 ItemTab *ItemTab::find(const DocumentTab *document, const ItemRequest &request)
 {
+    // (One whose block is gone is no longer that item.)
+    const auto ofItem = [&](const ItemTab *item) {
+        return item->m_document == document && !item->m_orphaned && item->m_request.kind == request.kind
+               && item->m_request.set == request.set;
+    };
+    const auto isIt = [&](const ItemTab *item) {
+        return item->m_request.picture == request.picture && item->lines().first == request.firstLine;
+    };
     for (ItemTab *item : std::as_const(registry())) {
-        // (One whose block is gone is no longer that item.)
-        if (item->m_document == document && !item->m_orphaned && item->m_request.kind == request.kind
-            && item->m_request.set == request.set && item->m_request.picture == request.picture
-            && item->lines().first == request.firstLine)
+        if (ofItem(item) && isIt(item))
             return item;
+    }
+    // Behind another tab nothing is looked at after an edit, so a picture
+    // whose address changed there still has its old one. Such a tab looks now
+    // (it is about to be shown anyway) before it is told it is another item.
+    for (ItemTab *item : std::as_const(registry())) {
+        if (ofItem(item) && item->m_stale) {
+            item->look();
+            if (ofItem(item) && isIt(item))
+                return item;
+        }
     }
     return nullptr;
 }
@@ -227,6 +242,11 @@ void ItemTab::refresh()
         m_stale = true;
         return;
     }
+    look();
+}
+
+void ItemTab::look()
+{
     m_stale = false;
     const QString now = source();
     if (now == m_source && !m_waiting)

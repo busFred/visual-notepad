@@ -67,6 +67,7 @@ private Q_SLOTS:
     void typingBesideAPictureKeepsItsFile();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void pictureWithANewAddressKeepsItsTab();
+    void hiddenPictureTabWithANewAddressKeepsItsTab();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -787,6 +788,34 @@ void TestItemTabs::pictureWithANewAddressKeepsItsTab()
     settle();
     QCOMPARE(ItemTab::all().size(), 1);
     QCOMPARE(onlyItem(), item.data());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// The same while the tab is behind another one: it draws nothing then, but
+// it is still the item the picture's new address names.
+void TestItemTabs::hiddenPictureTabWithANewAddressKeepsItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    EditorGroup *side = window->groupOfPage(item);
+    window->activateGroup(side);
+    window->newFile();
+    QVERIFY(!item->isVisible());
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    settle();
+    window->activateGroup(window->mainGroup());
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(onlyItem(), item.data());
+    QCOMPARE(side->currentPage(), item.data());
     QCOMPARE(item->image().size(), QSize(200, 500));
 }
 

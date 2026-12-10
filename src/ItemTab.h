@@ -79,6 +79,8 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
+    // refresh() whether shown or not.
+    void look();
     void setLines(int first, int last);
     // The text between m_start and m_end.
     QString source() const;
