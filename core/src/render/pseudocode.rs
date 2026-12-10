@@ -32,8 +32,8 @@
 //! `layOutAlgorithm` in BlockRenderer.cpp): the first paragraph is the title,
 //! marked `-qt-user-state:0`; each other paragraph is one line, its nesting
 //! in `-qt-block-indent` and its number, if it has one, in `-qt-user-state`
-//! (lines without one are `Require:` and the like, which pseudocode.js leaves
-//! unnumbered). The app draws the rules and the numbers and turns the
+//! (0 for a statement after `\LinesNotNumbered`; none for `Require:` and the
+//! like, which pseudocode.js leaves unnumbered and does not nest). The app draws the rules and the numbers and turns the
 //! nesting into margins, all from the body font's size.
 
 use std::collections::HashMap;
@@ -347,6 +347,9 @@ const SMALL_CAPS: &str = "<span style=\"font-variant:small-caps\">";
 
 struct Line {
     level: usize,
+    /// A statement, nested at `level` (not `Require:` and the like).
+    statement: bool,
+    /// A statement with a number (not after `\LinesNotNumbered`).
     numbered: bool,
     /// 0-based line of the code it starts on.
     source_line: usize,
@@ -991,6 +994,7 @@ impl<'a> Parser<'a> {
         let source_line = self.source_line(at);
         self.lines.push(Line {
             level,
+            statement: numbered,
             numbered: numbered && self.numbering,
             source_line,
             html,
@@ -1353,6 +1357,10 @@ impl<'a> Parser<'a> {
                     "<p style=\"-qt-user-state:{n}; -qt-block-indent:{}\">",
                     line.level
                 );
+            } else if line.statement {
+                // Nested as the others, without a number (user state 0,
+                // which only the title also has).
+                let _ = write!(html, "<p style=\"-qt-user-state:0; -qt-block-indent:{}\">", line.level);
             } else {
                 html.push_str("<p>");
             }

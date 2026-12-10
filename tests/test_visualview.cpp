@@ -510,6 +510,7 @@ private Q_SLOTS:
     void diagramsFitTheBox();
     void pseudocodeRendersAsAlgorithms();
     void algorithm2eRendersAsAlgorithms();
+    void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
     void wideDiagramsScrollSideways();
@@ -3967,6 +3968,29 @@ void TestVisualView::algorithm2eRendersAsAlgorithms()
     // Input: at the left edge, unnumbered; the statements after the numbers.
     QCOMPARE(xOfLine(1), 0.0);
     QVERIFY(xOfLine(2) > 10);
+}
+
+void TestVisualView::unnumberedAlgorithmLinesKeepTheirNesting()
+{
+    // \LinesNotNumbered drops the numbers, not the nesting; Input: still
+    // starts at the left edge.
+    const QString text = QStringLiteral("```pseudocode\n\\LinesNotNumbered\n\\KwIn{n}\n\\If{a}{b\\;}\n```\n\nEnd\n");
+    setDocument(text, int(text.size()));
+    const QStringList shown = {QStringLiteral("Algorithm 1"), QStringLiteral("Input: n"), QStringLiteral("if a then"),
+                               QStringLiteral("b"), QStringLiteral("end if")};
+    QCOMPARE(m_view->renderedTextAt(0), shown.join(u'\n'));
+    const RenderedBlock *block = m_view->renderedBlockOfLine(0);
+    QVERIFY(block);
+    const auto xOfLine = [&](int k) {
+        int at = 0;
+        for (int i = 0; i < k; ++i)
+            at += int(shown[i].size()) + 1;
+        return block->caretRect(at)->left();
+    };
+    QCOMPARE(xOfLine(1), 0.0);
+    QCOMPARE(xOfLine(2), 0.0); // No numbers, no gutter for them.
+    QVERIFY(xOfLine(3) > xOfLine(2) + 10);
+    QCOMPARE(xOfLine(4), xOfLine(2));
 }
 
 void TestVisualView::diagramsFitTheBox()
