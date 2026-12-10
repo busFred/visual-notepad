@@ -9,6 +9,20 @@
 //! `\begin{algorithmic}` or without them. Inline math (`$...$`, `\(...\)`)
 //! becomes `vn-math:N` pictures, as in paragraphs.
 //!
+//! algorithm2e's syntax is read too, with the same look: statements end with
+//! `\;`, blocks hold their lines in braces (`\If{cond}{lines}`, `\eIf`,
+//! `\uIf`, `\ForEach`, ...), `\KwIn{...}` and the like are unnumbered lines,
+//! `\tcp`/`\tcc` are comments, and `\SetKwFunction`, `\SetKwProg`,
+//! `\SetKwInOut`, `\SetKw`, `\SetKwData` and `\SetKwBlock` define commands.
+//! There is no switch between the two: what only algorithm2e has always
+//! works, and the names both have (`\If`, `\For`, `\While`, `\Else`,
+//! `\Repeat`, `\Return`) take algorithm2e's meaning when its braces follow
+//! (`\If{cond}{` is a block in braces, `\If{cond}` then lines up to `\EndIf`
+//! is algpseudocode's), so a block may mix them. Layout settings
+//! (`\SetAlgoLined`, `\DontPrintSemicolon`, ...) are read and change
+//! nothing, except `\LinesNotNumbered`/`\LinesNumbered`, `\SetAlgoNoEnd`
+//! and `\Indp`/`\Indm`. Semicolons are not printed (pseudocode.js has none).
+//!
 //! The text is a stranger's: its size and nesting are bounded, a command not
 //! known here is shown as it is written, and blocks left open or closed twice
 //! are laid out as well as can be. Only a block over the limits, or with
@@ -22,6 +36,7 @@
 //! unnumbered). The app draws the rules and the numbers and turns the
 //! nesting into margins, all from the body font's size.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::{escape_into, write_line_marker};
@@ -35,6 +50,11 @@ pub const MAX_DEPTH: usize = 32;
 /// Braces nested deeper than this in a line show their text as written; the
 /// text is rendered by recursion, once per level.
 const MAX_GROUP_DEPTH: usize = 32;
+/// The typeset HTML may not be longer (commands the text defines can repeat
+/// their text): longer is an error.
+pub const MAX_HTML: usize = 4 * 1024 * 1024;
+/// A defined command's text longer than this leaves it undefined.
+const MAX_MACRO: usize = 1024;
 
 /// Whether a fenced block with this language (the first word of its info
 /// string) is an algorithm.
@@ -67,13 +87,102 @@ pub fn render(code: &str, number: usize, math: bool) -> Result<Algorithm, String
         stack: Vec::new(),
         level: 0,
         counted: (0, 0),
+        open: false,
+        bodies: 0,
+        numbering: true,
+        no_end: false,
+        macros: HashMap::new(),
+        expanded: 0,
     };
     parser.run()?;
     if parser.lines.is_empty() && parser.caption.is_none() {
         return Err("no algorithm lines (\\STATE, \\IF, ...)".to_string());
     }
-    Ok(parser.finish(number))
+    if parser.expanded > MAX_HTML {
+        return Err(format!(
+            "longer than {} MiB typeset",
+            MAX_HTML / 1024 / 1024
+        ));
+    }
+    let algorithm = parser.finish(number);
+    if algorithm.html.len() > MAX_HTML {
+        return Err(format!(
+            "longer than {} MiB typeset",
+            MAX_HTML / 1024 / 1024
+        ));
+    }
+    Ok(algorithm)
 }
+
+/// A command the text defines with algorithm2e's `\SetKw...`: its text,
+/// rendered.
+#[derive(Clone, Debug)]
+enum Macro {
+    /// `\SetKwFunction`: the name in small capitals, then `(arguments)`.
+    Function(String),
+    /// `\SetKw`: a bold word.
+    Keyword(String),
+    /// `\SetKwData`: a word.
+    Data(String),
+    /// `\SetKwInOut`, `\SetKwInput`: an unnumbered line, `Text: ...`.
+    InOut(String),
+    /// `\SetKwProg`: a block, `Text name after`, its lines, `end`.
+    Prog {
+        text: String,
+        after: String,
+        end: String,
+    },
+    /// `\SetKwBlock`: a block, `begin`, its lines, `end`.
+    Block { begin: String, end: String },
+}
+
+/// algorithm2e's settings: read with their arguments and dropped. The number
+/// is how many arguments in braces each takes.
+const SETTINGS: &[(&str, usize)] = &[
+    ("SetAlgoLined", 0),
+    ("SetAlgoVlined", 0),
+    ("SetAlgoNoLine", 0),
+    ("SetAlgoLongEnd", 0),
+    ("SetAlgoShortEnd", 0),
+    ("DontPrintSemicolon", 0),
+    ("PrintSemicolon", 0),
+    ("LinesNumberedHidden", 0),
+    ("SetNoFillComment", 0),
+    ("SetFillComment", 0),
+    ("SetSideCommentLeft", 0),
+    ("SetSideCommentRight", 0),
+    ("nl", 0),
+    ("BlankLine", 0),
+    ("centering", 0),
+    ("IncMargin", 1),
+    ("DecMargin", 1),
+    ("SetAlgoNlRelativeSize", 1),
+    ("SetAlgoCaptionSeparator", 1),
+    ("SetAlgoHangIndent", 1),
+    ("SetAlgoSkip", 1),
+    ("SetAlgoInsideSkip", 1),
+    ("SetVlineSkip", 1),
+    ("SetAlCapFnt", 1),
+    ("SetAlCapNameFnt", 1),
+    ("SetAlTitleFnt", 1),
+    ("SetAlFnt", 1),
+    ("SetAlCapSty", 1),
+    ("SetAlCapNameSty", 1),
+    ("SetAlgoRefName", 1),
+    ("RestyleAlgo", 1),
+    ("SetCommentSty", 1),
+    ("SetFuncSty", 1),
+    ("SetFuncArgSty", 1),
+    ("SetKwSty", 1),
+    ("SetArgSty", 1),
+    ("SetDataSty", 1),
+    ("SetProcNameSty", 1),
+    ("SetProcArgSty", 1),
+    ("SetInd", 2),
+    ("SetKwComment", 3),
+    ("SetNlSty", 3),
+    ("SetAlgorithmName", 3),
+];
 
 /// The blocks that close with their own end command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +225,37 @@ enum Cmd {
     EndFunction,
     Break,
     Continue,
+    // algorithm2e's own.
+    Semicolon,
+    KwIn,
+    KwOut,
+    KwData,
+    KwResult,
+    EIf,
+    UIf,
+    ElseIf,
+    UElseIf,
+    UElse,
+    ForEach,
+    Switch,
+    Case,
+    UCase,
+    Other,
+    BlockBegin,
+    OneLine(&'static str),
+    Tcp,
+    Tcc,
+    SetKwFunction,
+    SetKwProg,
+    SetKwInOut,
+    SetKw,
+    SetKwData,
+    SetKwBlock,
+    LinesNumbered,
+    LinesNotNumbered,
+    NoEnd,
+    Indp,
+    Indm,
 }
 
 /// The commands that make lines, in pseudocode.js's spellings and
@@ -150,6 +290,45 @@ fn line_command(name: &str) -> Option<Cmd> {
         "ENDFUNCTION" | "EndFunction" => Cmd::EndFunction,
         "BREAK" => Cmd::Break,
         "CONTINUE" => Cmd::Continue,
+        ";" => Cmd::Semicolon,
+        "KwIn" => Cmd::KwIn,
+        "KwOut" => Cmd::KwOut,
+        "KwData" => Cmd::KwData,
+        "KwResult" => Cmd::KwResult,
+        "KwRet" => Cmd::Return,
+        "eIf" => Cmd::EIf,
+        "uIf" => Cmd::UIf,
+        "ElseIf" => Cmd::ElseIf,
+        "uElseIf" => Cmd::UElseIf,
+        "uElse" => Cmd::UElse,
+        "ForEach" => Cmd::ForEach,
+        "Switch" => Cmd::Switch,
+        "Case" => Cmd::Case,
+        "uCase" => Cmd::UCase,
+        "Other" => Cmd::Other,
+        "Begin" => Cmd::BlockBegin,
+        "lIf" => Cmd::OneLine("if"),
+        "lElseIf" => Cmd::OneLine("else if"),
+        "lElse" => Cmd::OneLine("else"),
+        "lFor" => Cmd::OneLine("for"),
+        "lForEach" => Cmd::OneLine("for each"),
+        "lForAll" => Cmd::OneLine("for all"),
+        "lWhile" => Cmd::OneLine("while"),
+        "lCase" => Cmd::OneLine("case"),
+        "lOther" => Cmd::OneLine("otherwise"),
+        "tcp" => Cmd::Tcp,
+        "tcc" => Cmd::Tcc,
+        "SetKwFunction" => Cmd::SetKwFunction,
+        "SetKwProg" => Cmd::SetKwProg,
+        "SetKwInOut" | "SetKwInput" => Cmd::SetKwInOut,
+        "SetKw" => Cmd::SetKw,
+        "SetKwData" => Cmd::SetKwData,
+        "SetKwBlock" => Cmd::SetKwBlock,
+        "LinesNumbered" => Cmd::LinesNumbered,
+        "LinesNotNumbered" => Cmd::LinesNotNumbered,
+        "SetAlgoNoEnd" => Cmd::NoEnd,
+        "Indp" => Cmd::Indp,
+        "Indm" => Cmd::Indm,
         _ => return None,
     })
 }
@@ -208,6 +387,19 @@ struct Parser<'a> {
     level: usize,
     /// A byte offset and its line (see `source_line`).
     counted: (usize, usize),
+    /// The last line takes the text that follows (algorithm2e's `\;` and
+    /// blocks in braces end it: text after them starts a line).
+    open: bool,
+    /// Blocks in braces being read, one inside the other.
+    bodies: usize,
+    /// Lines made now get numbers (`\LinesNotNumbered` turns them off).
+    numbering: bool,
+    /// `\SetAlgoNoEnd`: blocks in braces have no `end` line.
+    no_end: bool,
+    macros: HashMap<String, Macro>,
+    /// Bytes of defined commands' text put in so far: past `MAX_HTML` no
+    /// more is, and the block is an error.
+    expanded: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -414,6 +606,38 @@ impl<'a> Parser<'a> {
         let keyword = |out: &mut String, word: &str| {
             let _ = write!(out, "<b>{word}</b>");
         };
+        if let Some(m) = self.macros.get(name).cloned() {
+            self.expanded += match &m {
+                Macro::Function(t) | Macro::Keyword(t) | Macro::Data(t) | Macro::InOut(t) => {
+                    t.len()
+                }
+                Macro::Prog { text, .. } => text.len(),
+                Macro::Block { begin, .. } => begin.len(),
+            };
+            if self.expanded > MAX_HTML {
+                return;
+            }
+            match m {
+                Macro::Function(text) => {
+                    let _ = write!(out, "{SMALL_CAPS}{text}</span>");
+                    if let Some((a, b)) = self.group() {
+                        let args = self.inline(a, b, depth + 1);
+                        let _ = write!(out, "({args})");
+                    }
+                }
+                Macro::Keyword(text) => keyword(out, &text),
+                Macro::Data(text) => out.push_str(&text),
+                Macro::InOut(text) => {
+                    let _ = write!(out, "<b>{text}:</b> ");
+                }
+                Macro::Prog { text, .. } => keyword(out, &text),
+                Macro::Block { begin, .. } => keyword(out, &begin),
+            }
+            return;
+        }
+        if self.setting(name) {
+            return;
+        }
         match name {
             "" => out.push('\\'),
             "\\" => out.push_str("<br />"),
@@ -431,6 +655,18 @@ impl<'a> Parser<'a> {
             "DOWNTO" => keyword(out, "downto"),
             "TRUE" => keyword(out, "true"),
             "FALSE" => keyword(out, "false"),
+            "KwTo" => keyword(out, "to"),
+            "KwDownto" => keyword(out, "downto"),
+            "KwTrue" => keyword(out, "true"),
+            "KwFalse" => keyword(out, "false"),
+            "KwAnd" => keyword(out, "and"),
+            "KwOr" => keyword(out, "or"),
+            "KwNot" => keyword(out, "not"),
+            "tcp" | "tcc" => {
+                let text = self.comment(name == "tcc", depth + 1);
+                space(out);
+                out.push_str(&text);
+            }
             "COMMENT" | "Comment" => {
                 let text = self.argument(depth + 1);
                 space(out);
@@ -445,7 +681,13 @@ impl<'a> Parser<'a> {
             "textbf" => self.wrap(out, "<b>", "</b>", depth),
             "textit" | "emph" | "textsl" => self.wrap(out, "<i>", "</i>", depth),
             "texttt" => self.wrap(out, "<code>", "</code>", depth),
-            "textsc" => self.wrap(out, SMALL_CAPS, "</span>", depth),
+            "textsc" | "FuncSty" | "FuncSf" | "FuncSF" | "ProcNameSty" => {
+                self.wrap(out, SMALL_CAPS, "</span>", depth)
+            }
+            "KwSty" => self.wrap(out, "<b>", "</b>", depth),
+            "DataSty" | "ArgSty" | "FuncArgSty" | "ProcArgSty" | "CommentSty" | "TitleSty" => {
+                self.wrap(out, "", "", depth)
+            }
             "textrm" | "textsf" | "textnormal" | "textup" | "textmd" | "textlf" | "uppercase"
             | "lowercase" | "mbox" | "text" => self.wrap(out, "", "", depth),
             "label" => {
@@ -465,6 +707,197 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// An algorithm2e setting (see `SETTINGS`): read with its arguments.
+    fn setting(&mut self, name: &str) -> bool {
+        let Some(&(_, args)) = SETTINGS.iter().find(|(n, _)| *n == name) else {
+            return false;
+        };
+        self.star_and_options();
+        for _ in 0..args {
+            self.group();
+        }
+        true
+    }
+
+    /// Skips the `*` and `[...]` that may follow an algorithm2e command.
+    fn star_and_options(&mut self) {
+        if self.peek() == Some('*') {
+            self.pos += 1;
+        }
+        self.skip_options();
+    }
+
+    /// After `\tcp` or `\tcc`: its text as a comment (`// text`, or
+    /// `/* text */` for `\tcc`).
+    fn comment(&mut self, c_style: bool, depth: usize) -> String {
+        self.star_and_options();
+        let text = self.argument(depth);
+        if c_style {
+            format!("/* {text} */")
+        } else {
+            format!("// {text}")
+        }
+    }
+
+    /// Whether a `{` follows (after spaces); nothing is read.
+    fn brace_follows(&mut self) -> bool {
+        let back = self.pos;
+        self.skip_spaces();
+        let found = self.peek() == Some('{');
+        self.pos = back;
+        found
+    }
+
+    /// algorithm2e's side comment, `(...)` right after a block's command:
+    /// its text, rendered (it is usually a `\tcp*`).
+    fn side_comment(&mut self) -> String {
+        if self.peek() != Some('(') {
+            return String::new();
+        }
+        let text = self.side_comment_text();
+        if text.is_empty() {
+            text
+        } else {
+            format!(" {text}")
+        }
+    }
+
+    fn side_comment_text(&mut self) -> String {
+        let bytes = self.src.as_bytes();
+        let start = self.pos + 1;
+        let (mut parens, mut braces) = (1usize, 0usize);
+        let mut i = start;
+        while i < self.end {
+            match bytes[i] {
+                b'\\' => i += 1,
+                b'{' => braces += 1,
+                b'}' => braces = braces.saturating_sub(1),
+                b'(' if braces == 0 => parens += 1,
+                b')' if braces == 0 => {
+                    parens -= 1;
+                    if parens == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let close = i.min(self.end);
+        self.pos = (close + 1).min(self.end);
+        self.inline(start, close, 1)
+    }
+
+    /// The raw text of the argument that follows (a defined command's name).
+    fn raw_argument(&mut self) -> &'a str {
+        match self.group() {
+            Some((a, b)) => self.src[a..b].trim().trim_start_matches('\\'),
+            None => "",
+        }
+    }
+
+    /// The argument that follows, rendered, with a space before it if it
+    /// starts with one (`\SetKwProg`'s ` is`).
+    fn spaced_argument(&mut self) -> String {
+        match self.group() {
+            Some((a, b)) => {
+                let text = self.inline(a, b, 1);
+                if self.src[a..b].starts_with(char::is_whitespace) && !text.is_empty() {
+                    format!(" {text}")
+                } else {
+                    text
+                }
+            }
+            None => String::new(),
+        }
+    }
+
+    fn define(&mut self, name: &str, value: Macro) {
+        let size = match &value {
+            Macro::Function(t) | Macro::Keyword(t) | Macro::Data(t) | Macro::InOut(t) => t.len(),
+            Macro::Prog { text, after, end } => text.len() + after.len() + end.len(),
+            Macro::Block { begin, end } => begin.len() + end.len(),
+        };
+        if !name.is_empty() && size <= MAX_MACRO {
+            self.macros.insert(name.to_string(), value);
+        }
+    }
+
+    /// The lines in the braces at `body`, one level deeper than the line
+    /// before them; blocks opened in them and not closed end with them.
+    fn body(&mut self, (a, b): (usize, usize)) -> Result<(), String> {
+        if self.bodies + self.stack.len() >= MAX_DEPTH {
+            return Err(format!("blocks nested more than {MAX_DEPTH} deep"));
+        }
+        let (pos, end, level, frames) = (self.pos, self.end, self.level, self.stack.len());
+        self.bodies += 1;
+        self.pos = a;
+        self.end = b;
+        self.level = level + 1;
+        self.open = false;
+        let result = self.run();
+        self.bodies -= 1;
+        self.pos = pos;
+        self.end = end;
+        self.level = level;
+        self.stack.truncate(frames);
+        self.open = false;
+        result
+    }
+
+    /// An algorithm2e block: `head`, the lines of the braces that follow (if
+    /// any), and `end` (none: no end line).
+    fn braced(&mut self, at: usize, head: String, end: Option<String>) -> Result<(), String> {
+        let level = self.level;
+        self.new_line(at, level, true, head)?;
+        let close = match self.group() {
+            Some(body) => {
+                self.body(body)?;
+                body.1
+            }
+            None => self.pos,
+        };
+        if let Some(end) = end.filter(|_| !self.no_end) {
+            self.new_line(close, level, true, end)?;
+        }
+        self.open = false;
+        Ok(())
+    }
+
+    /// A line of algorithm2e's own made by a defined command, `name` read.
+    fn macro_line(&mut self, m: Macro, at: usize) -> Result<(), String> {
+        let k = |word: &str| format!("<b>{word}</b>");
+        match m {
+            Macro::InOut(text) => {
+                let rest = self.argument(0);
+                self.new_line(at, 0, false, format!("{} {rest}", k(&format!("{text}:"))))?;
+                self.open = false;
+            }
+            Macro::Prog { text, after, end } => {
+                let comment = self.side_comment();
+                let name = self.argument(0);
+                let head = format!(
+                    "{} {name}{}{comment}",
+                    k(&text),
+                    if after.is_empty() {
+                        String::new()
+                    } else {
+                        k(&after)
+                    }
+                );
+                let end = (!end.is_empty()).then(|| k(&end));
+                self.braced(at, head, end)?;
+            }
+            Macro::Block { begin, end } => {
+                let comment = self.side_comment();
+                let end = (!end.is_empty()).then(|| k(&end));
+                self.braced(at, format!("{}{comment}", k(&begin)), end)?;
+            }
+            Macro::Function(_) | Macro::Keyword(_) | Macro::Data(_) => unreachable!(),
+        }
+        Ok(())
+    }
+
     fn wrap(&mut self, out: &mut String, open: &str, close: &str, depth: usize) {
         let text = self.argument(depth + 1);
         out.push_str(open);
@@ -479,9 +912,16 @@ impl<'a> Parser<'a> {
                     let start = self.pos;
                     self.pos += 1;
                     let name = self.command_name();
-                    match line_command(name) {
-                        Some(cmd) => self.line_command(cmd, start)?,
-                        None => {
+                    let defined = self.macros.get(name).cloned();
+                    match (defined, line_command(name)) {
+                        (
+                            Some(m @ (Macro::InOut(_) | Macro::Prog { .. } | Macro::Block { .. })),
+                            _,
+                        ) => self.macro_line(m, start)?,
+                        (None, Some(cmd)) => self.line_command(cmd, name, start)?,
+                        // Settings make no line.
+                        (None, None) if IGNORED.contains(&name) || self.setting(name) => {}
+                        _ => {
                             self.pos = start;
                             self.text_onto_line()?;
                         }
@@ -490,7 +930,7 @@ impl<'a> Parser<'a> {
                 Some('%') => self.skip_comment(),
                 Some(c) if c.is_whitespace() => {
                     self.pos += c.len_utf8();
-                    if let Some(line) = self.lines.last_mut() {
+                    if let Some(line) = self.lines.last_mut().filter(|_| self.open) {
                         space(&mut line.html);
                     }
                 }
@@ -500,10 +940,10 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Text outside any command goes on the last line (a first line if there
-    /// is none yet).
+    /// Text outside any command goes on the last line, or starts one if
+    /// there is none or it is ended (`\;`).
     fn text_onto_line(&mut self) -> Result<(), String> {
-        if self.lines.is_empty() {
+        if self.lines.is_empty() || !self.open {
             self.new_line(self.pos, self.level, true, String::new())?;
         }
         let mut html = std::mem::take(&mut self.lines.last_mut().unwrap().html);
@@ -529,17 +969,18 @@ impl<'a> Parser<'a> {
         let source_line = self.source_line(at);
         self.lines.push(Line {
             level,
-            numbered,
+            numbered: numbered && self.numbering,
             source_line,
             html,
             bare_state: false,
         });
+        self.open = true;
         Ok(())
     }
 
     /// A line that opens a block: the lines after it go one level deeper.
     fn open(&mut self, at: usize, frame: Frame, html: String) -> Result<(), String> {
-        if self.stack.len() >= MAX_DEPTH {
+        if self.bodies + self.stack.len() >= MAX_DEPTH {
             return Err(format!("blocks nested more than {MAX_DEPTH} deep"));
         }
         self.new_line(at, self.level, true, html)?;
@@ -569,8 +1010,12 @@ impl<'a> Parser<'a> {
         self.new_line(at, self.level, true, html)
     }
 
-    fn line_command(&mut self, cmd: Cmd, at: usize) -> Result<(), String> {
+    /// A command that makes lines, `name` (its spelling) read.
+    fn line_command(&mut self, cmd: Cmd, name: &str, at: usize) -> Result<(), String> {
         let k = |word: &str| format!("<b>{word}</b>");
+        // algorithm2e spells its commands in mixed case: those may hold
+        // their lines in braces (pseudocode.js's capitals never do).
+        let mixed = name.bytes().skip(1).any(|c| c.is_ascii_lowercase());
         match cmd {
             Cmd::Begin => {
                 self.group();
@@ -591,11 +1036,16 @@ impl<'a> Parser<'a> {
                 self.lines.last_mut().unwrap().bare_state = true;
             }
             Cmd::Return | Cmd::Print => {
-                let word = k(if cmd == Cmd::Return {
+                let mut word = k(if cmd == Cmd::Return {
                     "return"
                 } else {
                     "print"
                 });
+                // algorithm2e's \Return{x}, \KwRet{x}.
+                if self.brace_follows() {
+                    let value = self.argument(0);
+                    word = format!("{word} {value}");
+                }
                 match self.lines.last_mut() {
                     Some(line) if line.bare_state => {
                         line.html = word;
@@ -613,31 +1063,212 @@ impl<'a> Parser<'a> {
                 };
                 self.new_line(at, 0, false, k(word))?;
             }
-            Cmd::If => {
+            Cmd::KwIn | Cmd::KwOut | Cmd::KwData | Cmd::KwResult => {
+                let word = match cmd {
+                    Cmd::KwIn => "Input:",
+                    Cmd::KwOut => "Output:",
+                    Cmd::KwData => "Data:",
+                    _ => "Result:",
+                };
+                let text = self.argument(0);
+                self.new_line(at, 0, false, format!("{} {text}", k(word)))?;
+                self.open = false;
+            }
+            Cmd::If | Cmd::ElseIf | Cmd::UIf | Cmd::UElseIf => {
+                let comment = if mixed {
+                    self.side_comment()
+                } else {
+                    String::new()
+                };
                 let cond = self.argument(0);
-                self.open(at, Frame::If, format!("{} {cond} {}", k("if"), k("then")))?;
+                let word = if matches!(cmd, Cmd::If | Cmd::UIf) {
+                    "if"
+                } else {
+                    "else if"
+                };
+                let head = format!("{} {cond} {}{comment}", k(word), k("then"));
+                if matches!(cmd, Cmd::UIf | Cmd::UElseIf) {
+                    self.braced(at, head, None)?;
+                } else if mixed && self.brace_follows() {
+                    self.braced(at, head, Some(k("end if")))?;
+                } else if cmd == Cmd::If {
+                    self.open(at, Frame::If, head)?;
+                } else {
+                    self.middle(at, head)?;
+                }
             }
             Cmd::ElsIf => {
                 let cond = self.argument(0);
                 self.middle(at, format!("{} {cond} {}", k("else if"), k("then")))?;
             }
-            Cmd::Else => self.middle(at, k("else"))?,
+            Cmd::Else | Cmd::UElse => {
+                let comment = if mixed {
+                    self.side_comment()
+                } else {
+                    String::new()
+                };
+                let head = format!("{}{comment}", k("else"));
+                if cmd == Cmd::UElse {
+                    self.braced(at, head, None)?;
+                } else if mixed && self.brace_follows() {
+                    self.braced(at, head, Some(k("end if")))?;
+                } else {
+                    self.middle(at, head)?;
+                }
+            }
+            Cmd::EIf => {
+                let comment = self.side_comment();
+                let cond = self.argument(0);
+                let level = self.level;
+                self.braced(
+                    at,
+                    format!("{} {cond} {}{comment}", k("if"), k("then")),
+                    None,
+                )?;
+                let at_else = self.pos;
+                self.braced(at_else, k("else"), Some(k("end if")))?;
+                self.level = level;
+            }
+            Cmd::ForEach => {
+                let comment = self.side_comment();
+                let cond = self.argument(0);
+                let head = format!("{} {cond} {}{comment}", k("for each"), k("do"));
+                if self.brace_follows() {
+                    self.braced(at, head, Some(k("end for")))?;
+                } else {
+                    self.open(at, Frame::For, head)?;
+                }
+            }
+            Cmd::Switch | Cmd::Case | Cmd::UCase => {
+                let comment = self.side_comment();
+                let value = self.argument(0);
+                let (word, end) = match cmd {
+                    Cmd::Switch => ("switch", Some(k("end switch"))),
+                    Cmd::Case => ("case", Some(k("end case"))),
+                    _ => ("case", None),
+                };
+                self.braced(at, format!("{} {value} {}{comment}", k(word), k("do")), end)?;
+            }
+            Cmd::Other => {
+                let comment = self.side_comment();
+                self.braced(at, format!("{}{comment}", k("otherwise")), Some(k("end")))?;
+            }
+            Cmd::BlockBegin => {
+                let comment = self.side_comment();
+                self.braced(at, format!("{}{comment}", k("begin")), Some(k("end")))?;
+            }
+            Cmd::OneLine(word) => {
+                // \lIf{cond}{statement}: one line; \lElse{statement}.
+                let cond = if matches!(word, "else" | "otherwise") {
+                    None
+                } else {
+                    Some(self.argument(0))
+                };
+                let statement = self.argument(0);
+                let after = match word {
+                    "if" | "else if" => " <b>then</b>",
+                    "else" | "otherwise" => "",
+                    _ => " <b>do</b>",
+                };
+                let head = match cond {
+                    Some(cond) => format!("{} {cond}{after} {statement}", k(word)),
+                    None => format!("{} {statement}", k(word)),
+                };
+                self.new_line(at, self.level, true, head)?;
+                self.open = false;
+            }
+            Cmd::Semicolon => self.open = false,
+            Cmd::Tcp | Cmd::Tcc => {
+                let side = self.peek() == Some('*');
+                let text = self.comment(cmd == Cmd::Tcc, 1);
+                // A side comment (\tcp*) ends the statement before it, also
+                // one already ended with \; as papers write it.
+                match self.lines.last_mut() {
+                    Some(line) if side => {
+                        space(&mut line.html);
+                        line.html.push_str(&text);
+                    }
+                    _ => self.new_line(at, self.level, true, text)?,
+                }
+                self.open = false;
+            }
+            Cmd::SetKwFunction | Cmd::SetKw | Cmd::SetKwData | Cmd::SetKwInOut => {
+                let name = self.raw_argument();
+                let text = self.argument(1);
+                let value = match cmd {
+                    Cmd::SetKwFunction => Macro::Function(text),
+                    Cmd::SetKw => Macro::Keyword(text),
+                    Cmd::SetKwData => Macro::Data(text),
+                    _ => Macro::InOut(text),
+                };
+                self.define(name, value);
+            }
+            Cmd::SetKwProg => {
+                let name = self.raw_argument();
+                let text = self.argument(1);
+                let after = self.spaced_argument();
+                let end = self.argument(1);
+                self.define(name, Macro::Prog { text, after, end });
+            }
+            Cmd::SetKwBlock => {
+                let name = self.raw_argument();
+                let begin = self.argument(1);
+                let end = self.argument(1);
+                self.define(name, Macro::Block { begin, end });
+            }
+            Cmd::LinesNumbered => self.numbering = true,
+            Cmd::LinesNotNumbered => self.numbering = false,
+            Cmd::NoEnd => self.no_end = true,
+            Cmd::Indp => self.level = (self.level + 1).min(2 * MAX_DEPTH),
+            Cmd::Indm => self.level = self.level.saturating_sub(1),
             Cmd::EndIf => self.close(at, Frame::If, k("end if"))?,
             Cmd::For | Cmd::ForAll => {
+                let comment = if mixed {
+                    self.side_comment()
+                } else {
+                    String::new()
+                };
                 let cond = self.argument(0);
                 let word = if cmd == Cmd::For { "for" } else { "for all" };
-                self.open(at, Frame::For, format!("{} {cond} {}", k(word), k("do")))?;
+                let head = format!("{} {cond} {}{comment}", k(word), k("do"));
+                if mixed && self.brace_follows() {
+                    self.braced(at, head, Some(k("end for")))?;
+                } else {
+                    self.open(at, Frame::For, head)?;
+                }
             }
             Cmd::EndFor => self.close(at, Frame::For, k("end for"))?,
             Cmd::While => {
+                let comment = if mixed {
+                    self.side_comment()
+                } else {
+                    String::new()
+                };
                 let cond = self.argument(0);
-                self.open(
-                    at,
-                    Frame::While,
-                    format!("{} {cond} {}", k("while"), k("do")),
-                )?;
+                let head = format!("{} {cond} {}{comment}", k("while"), k("do"));
+                if mixed && self.brace_follows() {
+                    self.braced(at, head, Some(k("end while")))?;
+                } else {
+                    self.open(at, Frame::While, head)?;
+                }
             }
             Cmd::EndWhile => self.close(at, Frame::While, k("end while"))?,
+            // algorithm2e's \Repeat{until}{lines}, right after the name.
+            Cmd::Repeat if mixed && matches!(self.peek(), Some('{' | '(')) => {
+                let comment = self.side_comment();
+                let until = self.argument(0);
+                let level = self.level;
+                self.new_line(at, level, true, format!("{}{comment}", k("repeat")))?;
+                let close = match self.group() {
+                    Some(body) => {
+                        self.body(body)?;
+                        body.1
+                    }
+                    None => self.pos,
+                };
+                self.new_line(close, level, true, format!("{} {until}", k("until")))?;
+                self.open = false;
+            }
             Cmd::Repeat => self.open(at, Frame::Repeat, k("repeat"))?,
             Cmd::Until => {
                 let cond = self.argument(0);
