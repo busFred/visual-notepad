@@ -86,6 +86,15 @@ fonts they are drawn in are bundled with the app, not taken from the system:
 - The sizes are fixed, not derived from the system's UI font: they are what
   Windows gave before (its UI font, Segoe UI 9 pt at 96 dpi, 15% larger for
   text; Qt's Windows theme takes the fixed-pitch font at the UI font's size).
+- On screen, documents have the same pixels everywhere: Qt's macOS screens
+  take a point as a pixel (72 dpi), so there the document views (source,
+  Visual view, Read mode, and the item tabs made from them) draw a point
+  96/72 times larger, as large as Windows and Linux at 96 dpi
+  (`theme::screenPointScale`, used where the tab sets the views' zoomed font
+  and for the diagram text size setting). Sizes stay in points in
+  Preferences, the zoom percentage and printing; menus and dialogs are not
+  scaled. `tests/test_screen_points.cpp` runs on a 96 dpi screen and on an
+  offscreen one set up as macOS's (`tests/offscreen-72dpi.json`).
 - Preferences > Markdown > Text font and Preferences > Editor > Font still
   override family and size; their reset goes back to the bundled font.
 - Both bundled fonts cover Latin-script languages only. Greek, Cyrillic, CJK,

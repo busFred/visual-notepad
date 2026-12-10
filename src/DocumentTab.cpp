@@ -836,10 +836,13 @@ void DocumentTab::onStyleChanged(TextView *view)
         view->setFont(font);
 }
 
+// The views' font: the editor font zoomed, and drawn as large as at 96 dpi
+// where the screen takes a point as a pixel (macOS: screenPointScale). The
+// Visual view sizes its text, code and diagrams from it.
 QFont DocumentTab::zoomedEditorFont(const TextView *view) const
 {
     QFont font = theme::editorFont();
-    font.setPointSizeF(font.pointSizeF() * zoom(view) / 100.0);
+    font.setPointSizeF(font.pointSizeF() * zoom(view) / 100.0 * theme::screenPointScale());
     return font;
 }
 

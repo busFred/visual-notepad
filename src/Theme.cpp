@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QPalette>
 #include <QProxyStyle>
+#include <QScreen>
 #include <QStyleFactory>
 #include <QTabBar>
 #include <QTimer>
@@ -709,6 +710,14 @@ QFont textFont()
     if (const int size = settings.number(key::textFontSize); size > 0)
         font.setPointSize(size);
     return font;
+}
+
+qreal screenPointScale()
+{
+    // (Only exactly 72: a Linux screen set to another font dpi on purpose
+    // keeps the size it gives.)
+    const QScreen *screen = QGuiApplication::primaryScreen();
+    return screen && qRound(screen->logicalDotsPerInchY()) == 72 ? 96.0 / 72 : 1.0;
 }
 
 KSyntaxHighlighting::Repository &syntaxRepository()

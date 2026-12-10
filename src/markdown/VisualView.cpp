@@ -2967,11 +2967,13 @@ qreal VisualView::bodyLineHeight() const
 }
 
 // How many pixels Qt makes of a point of text in `font` (a 72 pt copy has as
-// many pixels as the screen has to a point, whole: 96 dpi gives 96).
+// many pixels as the screen has to a point, whole: 96 dpi gives 96), drawn
+// as large as at 96 dpi where the screen takes a point as a pixel, as the
+// view's own text is (theme::screenPointScale).
 static qreal pixelsPerPoint(QFont font)
 {
     font.setPointSizeF(72);
-    return QFontInfo(font).pixelSize() / 72.0;
+    return QFontInfo(font).pixelSize() / 72.0 * theme::screenPointScale();
 }
 
 RenderContext VisualView::context() const

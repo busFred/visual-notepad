@@ -115,6 +115,13 @@ QFont textFont();
 // What each is with no font or size chosen in Preferences.
 QFont defaultEditorFont();
 QFont defaultTextFont();
+// How many times larger than this screen's points a document view draws a
+// point of text: 96/72 where the screen takes 72 points to the inch, as Qt's
+// macOS screens do (a point is a pixel there), else 1. With it a document is
+// as many pixels on screen, with the same line breaks, as on Windows and
+// Linux at 96 dpi. Fonts and sizes stay in points (Preferences, zoom, print);
+// only the document views' fonts are drawn this much larger.
+qreal screenPointScale();
 
 // Shared syntax definitions, including the app's own highlighting theme.
 KSyntaxHighlighting::Repository &syntaxRepository();
