@@ -299,8 +299,10 @@ mod ffi {
         /// Whether `reparse` parsed only the blocks around the edits.
         fn spliced(self: &Document) -> bool;
         /// A Mermaid diagram as shapes; throws with the parse error, or
-        /// "diagram too large".
-        fn mermaid_drawing(code: &str, theme: &str) -> Result<DiagramDrawing>;
+        /// "diagram too large". `font_size` is the text size in the
+        /// diagram's units (pixels at 100 %); 0 is the theme's own. The
+        /// diagram's own `%%{init: …}%%` line overrides it.
+        fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<DiagramDrawing>;
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
         /// Canonical CommonMark form of a document (GFM, front matter, math).
@@ -374,8 +376,8 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
     )
 }
 
-fn mermaid_drawing(code: &str, theme: &str) -> Result<ffi::DiagramDrawing, String> {
-    guarded(|| mermaid::drawing(code, theme), || Err("The diagram renderer failed.".to_owned()))
+fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| mermaid::drawing(code, theme, font_size), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn heading_slug(text: &str) -> String {

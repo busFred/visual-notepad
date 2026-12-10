@@ -84,6 +84,10 @@ struct RenderContext
     qreal width = 600;
     qreal devicePixelRatio = 1;
     QString mermaidTheme;
+    // The text size of diagrams, in the diagram's units (pixels at 100 %): what
+    // the user's setting is in the units this context lays out in, 0 for the
+    // diagram theme's own size. A diagram's own init line overrides it.
+    qreal diagramFontSize = 0;
     // The user agreed to download the pictures this block names with http(s)
     // addresses; otherwise they show as missing and nothing is requested.
     bool allowRemoteImages = false;

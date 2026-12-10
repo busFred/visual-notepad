@@ -691,6 +691,7 @@ void PreferencesDialog::buildMarkdownPage()
               {tr("Forest"), QStringLiteral("forest")},
               {tr("Neutral"), QStringLiteral("neutral")},
               {tr("Dark"), QStringLiteral("dark")}});
+    addDiagramTextRow();
     addHeading(tr("Images"));
     addCombo(tr("Remote images"), key::remoteImages,
              {{tr("Ask before loading"), QStringLiteral("ask")}, {tr("Never load"), QStringLiteral("never")}});
@@ -699,6 +700,29 @@ void PreferencesDialog::buildMarkdownPage()
     addSwitch(tr("Update links when pasting Markdown"), key::updateLinksOnPaste);
     addSwitch(tr("Check links for errors"), key::validateLinks);
     endPage(tr("Markdown"), QStringLiteral("markdown"));
+}
+
+// How big the text in diagrams is: points, as body text of that size, or the
+// diagram theme's own. A diagram can set its own size, which wins.
+void PreferencesDialog::addDiagramTextRow()
+{
+    auto *size = new QSpinBox;
+    size->setObjectName(QString::fromLatin1(key::diagramFontSize));
+    size->setRange(0, 40);
+    size->setSpecialValueText(tr("Automatic"));
+    size->setSuffix(tr(" pt"));
+    size->setKeyboardTracking(false); // one change when typing is done, not one per digit
+    size->setFixedHeight(26);
+    size->setMinimumWidth(110);
+    QWidget *row = addRow(tr("Diagram text size"), size);
+    addReset(row, size, key::diagramFontSize);
+    addInfo(row, tr("A diagram can set its own size with a %%{init: {'themeVariables': {'fontSize': '18px'}}}%% line."));
+    connect(size, &QSpinBox::valueChanged, this,
+            [](int points) { Settings::instance().setValue(key::diagramFontSize, points); });
+    track(key::diagramFontSize, [size] {
+        const QSignalBlocker blocker(size);
+        size->setValue(Settings::instance().number(key::diagramFontSize));
+    });
 }
 
 // Where a tab in read mode (Visual mode, locked) starts; the bar over it

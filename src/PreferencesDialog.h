@@ -78,6 +78,7 @@ private:
     void addColorsRow();
     void addPictureCacheRow();
     void addReadModeRows();
+    void addDiagramTextRow();
     void addMacroTable();
     void addMacroRow(const QString &command, const QString &expansion);
     QVariantMap collectMacros() const;

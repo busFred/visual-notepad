@@ -484,6 +484,8 @@ private Q_SLOTS:
     void patchedRowsAfterTyping();
     void caretMovesDontReparse();
     void diagramsRenderInBackground();
+    void diagramTextSize();
+    void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
     void largeDocumentsParseInBackground();
@@ -2999,6 +3001,67 @@ void TestVisualView::diagramsRenderInBackground()
     QTRY_VERIFY(spy.count() > 0);
     QTRY_VERIFY(m_view->grab().toImage() != narrower);
     Settings::instance().setValue(key::mermaidTheme, theme);
+}
+
+// The width of the one diagram in `source`, as a context makes it.
+static qreal diagramWidth(RenderContext ctx, const core::Block &block, const QString &source)
+{
+    ctx.drawDiagramsNow = true;
+    const auto figures = RenderedBlock::create(block, source, ctx)->figures();
+    return figures.size() == 1 ? figures[0].rect.width() : 0;
+}
+
+void TestVisualView::diagramTextSize()
+{
+    const QString code = QStringLiteral("flowchart LR\n  A[Start here] --> B[And then this]\n");
+    setDocument(QStringLiteral("```mermaid\n") + code + QStringLiteral("```\n"), 0);
+    const core::Block &block = m_model->blocks()[0];
+    const QString source = m_model->sourceText(0, 3);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+
+    // Bigger text makes bigger boxes, so a bigger diagram; none (0) is as
+    // before there was a setting.
+    const qreal automatic = diagramWidth(ctx, block, source);
+    QVERIFY(automatic > 100);
+    ctx.diagramFontSize = 14; // The modern theme's own size, in units.
+    QCOMPARE(diagramWidth(ctx, block, source), automatic);
+    ctx.diagramFontSize = 28;
+    const qreal big = diagramWidth(ctx, block, source);
+    QVERIFY2(big > 1.3 * automatic, qPrintable(QStringLiteral("%1 vs %2").arg(big).arg(automatic)));
+    ctx.diagramFontSize = 0;
+    QCOMPARE(diagramWidth(ctx, block, source), automatic); // Cached apart.
+
+    // A diagram that says its own size ignores the setting.
+    const QString own = QStringLiteral("```mermaid\n%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n") + code
+                        + QStringLiteral("```\n");
+    setDocument(own, 0);
+    const core::Block &sized = m_model->blocks()[0];
+    const QString sizedSource = m_model->sourceText(0, 4);
+    for (const qreal setting : {0.0, 10.0, 40.0}) {
+        ctx.diagramFontSize = setting;
+        QCOMPARE(diagramWidth(ctx, sized, sizedSource), big);
+    }
+}
+
+void TestVisualView::diagramTextSizeSettingRedrawsDiagrams()
+{
+    // A new size in the preferences redraws the diagrams on screen.
+    setDocument(QStringLiteral("```mermaid\nflowchart LR\n  Q[Redrawn by size] --> W[Setting]\n```\n"), 0);
+    m_view->clearFocus();
+    QSignalSpy spy(&DiagramNotifier::instance(), &DiagramNotifier::ready);
+    m_view->grab(); // Starts drawing it.
+    QTRY_VERIFY(spy.count() > 0);
+    const QImage before = m_view->grab().toImage();
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::diagramFontSize); });
+    spy.clear();
+    Settings::instance().setValue(key::diagramFontSize, 30);
+    m_view->grab();
+    QTRY_VERIFY(spy.count() > 0);
+    QTRY_VERIFY(m_view->grab().toImage() != before);
 }
 
 void TestVisualView::oversizedDiagramsRenderOnce()

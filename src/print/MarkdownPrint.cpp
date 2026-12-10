@@ -698,6 +698,8 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     // A dark diagram on white paper would waste ink: the light one instead.
     const QString mermaid = Settings::instance().text(key::mermaidTheme);
     ctx.mermaidTheme = mermaid == QLatin1String("dark") ? QStringLiteral("default") : mermaid;
+    // As on screen: N pt of diagram text is as big as N pt of body text.
+    ctx.diagramFontSize = Settings::instance().number(key::diagramFontSize) * *scale;
     // The web pictures of a document the user agreed to, as the Visual view
     // shows them: those not in yet are downloaded, and waited for.
     ctx.allowRemoteImages = options.remoteImages;

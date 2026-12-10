@@ -956,8 +956,8 @@ QImage fullSizeImage(const QString &path)
     return readImage(path);
 }
 
-// Mermaid diagrams by theme and code, as shapes (for every zoom, screen and
-// printing alike); filled by worker threads.
+// Mermaid diagrams by theme, text size and code, as shapes (for every zoom,
+// screen and printing alike); filled by worker threads.
 struct Diagram
 {
     std::shared_ptr<const DiagramDrawing> drawing;
@@ -974,7 +974,7 @@ QCache<QString, Diagram> &diagramCache()
 std::atomic<int> diagramRenders{0};
 
 // A diagram drawn (any thread).
-Diagram drawDiagram(const QByteArray &utf8, const QByteArray &themeName)
+Diagram drawDiagram(const QByteArray &utf8, const QByteArray &themeName, qreal fontSize)
 {
     // mermaid_drawing is plain Rust (no Qt); its shapes become Qt's off
     // the GUI thread too.
@@ -982,7 +982,8 @@ Diagram drawDiagram(const QByteArray &utf8, const QByteArray &themeName)
     ++diagramRenders;
     try {
         const core::DiagramDrawing drawing = core::mermaid_drawing(
-            rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()));
+            rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()),
+            float(fontSize));
         diagram.drawing = DiagramDrawing::make(drawing);
         if (!diagram.drawing)
             diagram.error = QObject::tr("diagram too large");
@@ -1013,14 +1014,15 @@ Diagram cacheDiagram(const QString &key, Diagram diagram)
 bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *result)
 {
     static QSet<QString> pending;
-    const QString key = context.mermaidTheme + u'|' + code;
+    // (The size to the hundredth of a unit: no setting or screen needs more.)
+    const QString key = context.mermaidTheme + u'|' + QString::number(context.diagramFontSize, 'f', 2) + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
         return true;
     }
     if (context.drawDiagramsNow) {
         // (One being drawn on a worker meanwhile replaces this one, the same.)
-        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), context.mermaidTheme.toUtf8()));
+        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), context.mermaidTheme.toUtf8(), context.diagramFontSize));
         return true;
     }
     if (pending.contains(key))
@@ -1029,8 +1031,9 @@ bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *
     // Made here, on the GUI thread, so the result is delivered there.
     DiagramNotifier *notifier = &DiagramNotifier::instance();
     QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(),
-                                          themeName = context.mermaidTheme.toUtf8()] {
-        const Diagram diagram = drawDiagram(utf8, themeName);
+                                          themeName = context.mermaidTheme.toUtf8(),
+                                          fontSize = context.diagramFontSize] {
+        const Diagram diagram = drawDiagram(utf8, themeName, fontSize);
         QMetaObject::invokeMethod(notifier, [key, diagram]() mutable {
             cacheDiagram(key, diagram);
             pending.remove(key);

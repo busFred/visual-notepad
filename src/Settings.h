@@ -58,6 +58,9 @@ inline constexpr char legacyTextLineHeight[] = "markdown/textLineHeight"; // old
 inline constexpr char renderMath[] = "markdown/renderMath";
 inline constexpr char mathMacros[] = "markdown/mathMacros"; // QVariantMap command -> expansion
 inline constexpr char mermaidTheme[] = "markdown/mermaidTheme"; // "auto" | "base" | "default" | ...
+// Text size in diagrams, points as body text of that size has; 0 = the diagram
+// theme's own (about 10.5 pt). A diagram's own %%{init}%% line overrides it.
+inline constexpr char diagramFontSize[] = "markdown/diagramFontSize";
 inline constexpr char remoteImages[] = "markdown/remoteImages"; // "ask" | "never"
 inline constexpr char pasteImageFolder[] = "markdown/pasteImageFolder";
 inline constexpr char updateLinksOnPaste[] = "markdown/updateLinksOnPaste";

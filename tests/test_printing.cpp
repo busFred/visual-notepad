@@ -507,6 +507,8 @@ private Q_SLOTS:
     void diagramPreviewKeepsThinLines();
     void photoPreviewKeepsThinLines();
     void darkDiagramsPrintLight();
+    void diagramTextSizeIsInPoints();
+    void diagramTextSizeChangesThePrintedDiagram();
 
     // The tabbed window (stage A).
     void tabsOnlyInThePrintWindow();
@@ -3168,6 +3170,49 @@ void TestPrinting::darkDiagramsPrintLight()
     QVERIFY2(darkest < 120, qPrintable(QString::number(darkest))); // The diagram is there,
     QVERIFY2(mean > 200, qPrintable(QString::number(mean)));      // on white.
     settings.setValue(key::mermaidTheme, mermaid);
+}
+
+// A page of `markdown` printed with the body text `bodyPoints` big, and the
+// diagram text size setting at `diagramPoints`.
+static QImage pageWithDiagramText(const QString &markdown, qreal bodyPoints, int diagramPoints)
+{
+    Settings::instance().setValue(key::diagramFontSize, diagramPoints);
+    MarkdownSource::Options options = markdownOptions();
+    options.sizes.body = bodyPoints;
+    MarkdownSource source(markdown, options);
+    const PageSetup setup = letter();
+    if (!paginateWithDiagrams(source, setup.contentRect().size()))
+        return {};
+    return renderPage(setup, DocumentInfo(), source, 0, 612);
+}
+
+void TestPrinting::diagramTextSizeIsInPoints()
+{
+    // N points of diagram text is as big as N points of body text: a page is
+    // laid out in units of 1/96 inch (as a 96 dpi screen's pixels), so 12 pt
+    // of diagram text is a font size of 16.
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::diagramFontSize); });
+    QString own = hutDiagram;
+    own.replace(QStringLiteral("```mermaid\n"),
+                QStringLiteral("```mermaid\n%%{init: {'themeVariables': {'fontSize': '16px'}}}%%\n"));
+    const QImage set = pageWithDiagramText(hutDiagram, 12, 12);
+    const QImage said = pageWithDiagramText(own, 12, 0);
+    const QImage automatic = pageWithDiagramText(hutDiagram, 12, 0);
+    QVERIFY(!set.isNull() && !said.isNull() && !automatic.isNull());
+    QVERIFY(set == said);
+    QVERIFY(set != automatic);
+    // Points are points whatever the body text: 12 pt is 16 units on a page
+    // with 24 pt body text too.
+    QVERIFY(pageWithDiagramText(hutDiagram, 24, 12) == pageWithDiagramText(own, 24, 0));
+}
+
+void TestPrinting::diagramTextSizeChangesThePrintedDiagram()
+{
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::diagramFontSize); });
+    const QImage automatic = pageWithDiagramText(hutDiagram, 0, 0);
+    const QImage large = pageWithDiagramText(hutDiagram, 0, 30);
+    QVERIFY(!automatic.isNull() && !large.isNull());
+    QVERIFY(automatic != large);
 }
 
 // The tabbed Print window ------------------------------------------------------

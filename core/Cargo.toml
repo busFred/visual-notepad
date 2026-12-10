@@ -18,6 +18,8 @@ flate2 = "1.1"
 imagesize = "0.14"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 resvg = "0.47"
+# Already built for mermaid-rs-renderer; reads a diagram's %%{init: …}%% line.
+serde_json = "1"
 # Already built for usvg; reads marker references exactly as usvg does.
 svgtypes = "0.16"
 # Already built for usvg; reads arcs exactly as usvg draws them.
@@ -32,3 +34,9 @@ opt-level = 3
 [profile.release]
 lto = true
 codegen-units = 1
+
+# A copy of the mermaid renderer with its flowchart ranking fixed; see
+# vendor/mermaid-rs-renderer/README.md. Drop this when the fix is released
+# upstream.
+[patch.crates-io]
+mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
