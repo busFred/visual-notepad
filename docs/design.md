@@ -95,6 +95,17 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   Preferences, the zoom percentage and printing; menus and dialogs are not
   scaled. `tests/test_screen_points.cpp` runs on a 96 dpi screen and on an
   offscreen one set up as macOS's (`tests/offscreen-72dpi.json`).
+- Document text hints only up and down (`PreferVerticalHinting`), so
+  characters keep their design widths: full hinting (Qt's FreeType default
+  on Windows, some Linux setups, DirectWrite at 100%) rounds each width to
+  whole pixels and lines break at other words. Printing (no hinting) and
+  diagrams (measured from the font file) use design widths too.
+- The bundled Inconsolata is asked for at the width the font database
+  read its SemiExpanded cut as (tried once: fontconfig 113, DirectWrite
+  and FreeType 112, Core Text 125 or 100), so that another Inconsolata the
+  user installed does not replace it and Qt does not stretch the glyphs.
+  A Selawik the user installed is the same design and may be used instead
+  of the bundled one; only a different version's widths would differ.
 - Preferences > Markdown > Text font and Preferences > Editor > Font still
   override family and size; their reset goes back to the bundled font.
 - Both bundled fonts cover Latin-script languages only. Greek, Cyrillic, CJK,
