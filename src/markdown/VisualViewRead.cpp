@@ -300,8 +300,8 @@ void VisualView::setReadMode(bool on, int startLine)
     m_readMode = on;
     updateScrollMargins(); // (Read mode has its own columns.)
     m_readWheel = 0;
-    m_readOffsets.clear();
-    m_readBarDrag = {};
+    m_wideOffsets.clear();
+    m_wideBarDrag = {};
     if (readActive()) {
         m_readLinePosition = position;
         m_readNeedsStart = true;
@@ -436,7 +436,7 @@ const md::Screen &VisualView::ensureReadScreen()
         m_readDirty = false;
         if (!(m_readFlow->geometry().key() == geometry.key())) {
             m_readFlow->setGeometry(geometry);
-            m_readOffsets.clear();
+            m_wideOffsets.clear();
         }
         // Where the line position is drawn, at the top of its visual line.
         const auto [row, y] = placeOfLinePosition(m_readLinePosition);
@@ -451,7 +451,7 @@ const md::Screen &VisualView::ensureReadScreen()
     } else if (!(m_readFlow->geometry().key() == geometry.key())) {
         m_readDirty = false;
         m_readFlow->setGeometry(geometry);
-        m_readOffsets.clear(); // (The layout changed: so did what is wide.)
+        m_wideOffsets.clear(); // (The layout changed: so did what is wide.)
     } else if (m_readDirty) {
         m_readDirty = false;
         m_readFlow->reflow();
@@ -667,7 +667,7 @@ QPointF VisualView::readOrigin(const ReadHit &hit)
     const ReadLayout &l = readLayout();
     const md::Segment &s = m_readFlow->screen().columns[hit.column].segments[hit.index];
     // (A wide table or equation is slid sideways.)
-    const qreal left = l.left + hit.column * (l.width + l.gap) - readOffset(s.row);
+    const qreal left = l.left + hit.column * (l.width + l.gap) - wideOffset(s.row);
     if (hit.header) {
         const RenderedBlock *block = renderedForRow(m_rows[s.row].row);
         return QPointF(left, hit.top - (block ? block->breaks().headerTop : 0));
@@ -676,29 +676,31 @@ QPointF VisualView::readOrigin(const ReadHit &hit)
     return QPointF(left, hit.top + header - s.yFrom);
 }
 
-qreal VisualView::readOffset(int rowIndex)
+qreal VisualView::wideOffset(int rowIndex)
 {
-    if (!readActive() || rowIndex < 0 || rowIndex >= int(m_rows.size()) || !m_rows[rowIndex].row.rendered)
+    if (rowIndex < 0 || rowIndex >= int(m_rows.size()) || !m_rows[rowIndex].row.rendered)
         return 0;
     const Row r = m_rows[rowIndex].row;
-    const RenderedBlock *block = renderedForRow(r);
-    const qreal range = block ? block->contentWidth() - readLayout().width : 0;
+    // (Kept renders only: the view never renders a block to find this.)
+    const Render *render = memoized(r);
+    const RenderedBlock *block = render ? render->block.get() : nullptr;
+    const qreal range = block ? block->contentWidth() - textWidth() : 0;
     if (range <= 0)
         return 0;
-    const auto it = m_readOffsets.find(r.firstLine);
-    return it == m_readOffsets.end() ? 0 : qBound<qreal>(0, it->second, range);
+    const auto it = m_wideOffsets.find(r.firstLine);
+    return it == m_wideOffsets.end() ? 0 : qBound<qreal>(0, it->second, range);
 }
 
-void VisualView::setReadOffset(int rowIndex, qreal offset)
+void VisualView::setWideOffset(int rowIndex, qreal offset)
 {
-    if (!readActive() || rowIndex < 0 || rowIndex >= int(m_rows.size()))
+    if (rowIndex < 0 || rowIndex >= int(m_rows.size()) || !m_rows[rowIndex].row.rendered)
         return;
     const RenderedBlock *block = renderedForRow(m_rows[rowIndex].row);
-    const qreal range = block ? block->contentWidth() - readLayout().width : 0;
+    const qreal range = block ? block->contentWidth() - textWidth() : 0;
     if (range <= 0)
         return;
     offset = qBound<qreal>(0, offset, range);
-    qreal &kept = m_readOffsets[m_rows[rowIndex].row.firstLine];
+    qreal &kept = m_wideOffsets[m_rows[rowIndex].row.firstLine];
     if (kept == offset)
         return;
     kept = offset;
@@ -714,12 +716,25 @@ const RenderedBlock *VisualView::renderedBlockOfLine(int line)
 
 qreal VisualView::readOffsetOfLine(int line)
 {
-    return readOffset(rowOfLine(line));
+    return wideOffset(rowOfLine(line));
 }
 
-bool VisualView::readScrollAt(const QPointF &point, qreal dx)
+bool VisualView::wideScrollAt(const QPointF &point, qreal dx)
 {
-    if (!readActive() || ensureReadScreen().empty())
+    if (!readActive()) {
+        QPointF origin;
+        const int index = rowAtPoint(point, &origin);
+        const RenderedBlock *block = index >= 0 && index < int(m_rows.size()) && m_rows[index].row.rendered
+                                         ? renderedForRow(m_rows[index].row)
+                                         : nullptr;
+        // (Not in the margins beside the column, where it is cut off.)
+        if (!block || block->contentWidth() <= textWidth() || point.x() < textLeft()
+            || point.x() > textLeft() + textWidth())
+            return false;
+        setWideOffset(index, wideOffset(index) + dx);
+        return true;
+    }
+    if (ensureReadScreen().empty())
         return false;
     const ReadHit hit = readHitAt(point, true);
     if (hit.index < 0)
@@ -731,7 +746,7 @@ bool VisualView::readScrollAt(const QPointF &point, qreal dx)
     const RenderedBlock *block = m_rows[index].row.rendered ? renderedForRow(m_rows[index].row) : nullptr;
     if (!block || block->contentWidth() <= readLayout().width)
         return false;
-    setReadOffset(index, readOffset(index) + dx);
+    setWideOffset(index, wideOffset(index) + dx);
     return true;
 }
 
@@ -775,6 +790,56 @@ QRect VisualView::readBarRect(int column, int index)
     return {};
 }
 
+QRectF VisualView::wideBarOf(int rowIndex, const QPointF &rowTopLeft)
+{
+    const Row r = rowIndex >= 0 && rowIndex < int(m_rows.size()) ? m_rows[rowIndex].row : Row();
+    const RenderedBlock *block = r.rendered ? renderedForRow(r) : nullptr;
+    if (!block || block->contentWidth() <= textWidth())
+        return {};
+    return block->scrollTrack(textWidth()).translated(rowTopLeft);
+}
+
+std::optional<int> VisualView::wideBarAt(const QPointF &point)
+{
+    if (readActive()) {
+        const std::optional<ReadHit> hit = readBarAt(point);
+        if (!hit)
+            return std::nullopt;
+        return m_readFlow->screen().columns[hit->column].segments[hit->index].row;
+    }
+    QPointF origin;
+    const int index = rowAtPoint(point, &origin);
+    if (index < 0 || !wideBarOf(index, origin + QPointF(wideOffset(index), 0)).contains(point))
+        return std::nullopt;
+    return index;
+}
+
+QRectF VisualView::wideBarOfLine(int line)
+{
+    if (!readActive()) {
+        const int index = rowOfLine(line);
+        const std::optional<QPointF> origin = rowOrigin(line);
+        return origin ? wideBarOf(index, *origin + QPointF(wideOffset(index), 0)) : QRectF();
+    }
+    // The part of the block's row that shows its bar.
+    const md::Screen &screen = ensureReadScreen();
+    for (int c = 0; c < int(screen.columns.size()); ++c) {
+        qreal y = readLayout().top;
+        const auto &segments = screen.columns[c].segments;
+        for (int i = 0; i < int(segments.size()); ++i) {
+            const md::Segment &s = segments[i];
+            const ReadHit hit{c, i, y, false};
+            y += m_readFlow->drawnHeight(s);
+            if (m_rows[s.row].row.firstLine != line)
+                continue;
+            const QRectF bar = readBarOf(hit);
+            if (!bar.isEmpty())
+                return bar;
+        }
+    }
+    return {};
+}
+
 std::optional<VisualView::ReadHit> VisualView::readBarAt(const QPointF &point)
 {
     if (!readActive() || ensureReadScreen().empty())
@@ -785,71 +850,63 @@ std::optional<VisualView::ReadHit> VisualView::readBarAt(const QPointF &point)
     return hit;
 }
 
-bool VisualView::readBarPressed(QMouseEvent *event)
+bool VisualView::wideBarPressed(QMouseEvent *event)
 {
     if (event->button() != Qt::LeftButton)
         return false;
-    const std::optional<ReadHit> hit = readBarAt(event->position());
-    if (!hit)
+    const std::optional<int> found = wideBarAt(event->position());
+    if (!found)
         return false;
-    const int index = m_readFlow->screen().columns[hit->column].segments[hit->index].row;
+    const int index = *found;
     const RenderedBlock *block = renderedForRow(m_rows[index].row);
-    const QRectF bar = readBarOf(*hit);
-    const QRectF thumb = RenderedBlock::scrollThumb(bar, block->contentWidth(), readOffset(index));
+    const QRectF bar = wideBarOfLine(m_rows[index].row.firstLine);
+    const QRectF thumb = RenderedBlock::scrollThumb(bar, block->contentWidth(), wideOffset(index));
     const qreal x = event->position().x();
     // A press on the thumb holds it where it is; elsewhere on the track the
     // thumb comes to the pointer.
     const bool onThumb = x >= thumb.left() && x < thumb.right();
-    m_readBarDrag = {true, m_rows[index].row.firstLine, onThumb ? x - thumb.left() : thumb.width() / 2};
+    m_wideBarDrag = {true, m_rows[index].row.firstLine, onThumb ? x - thumb.left() : thumb.width() / 2};
     setFocus(Qt::MouseFocusReason);
     event->accept();
     if (!onThumb)
-        readBarMoved(event);
+        wideBarMoved(event);
     viewport()->update();
     return true;
 }
 
-bool VisualView::readBarMoved(QMouseEvent *event)
+bool VisualView::wideBarMoved(QMouseEvent *event)
 {
-    if (!m_readBarDrag.active)
+    if (!m_wideBarDrag.active)
         return false;
     if (!(event->buttons() & Qt::LeftButton)) {
-        m_readBarDrag = {}; // (The release went elsewhere.)
+        m_wideBarDrag = {}; // (The release went elsewhere.)
         viewport()->update();
         return false;
     }
     // The bar of the block's row, where it shows now.
-    const md::Screen &screen = ensureReadScreen();
-    for (int c = 0; c < int(screen.columns.size()); ++c) {
-        qreal y = readLayout().top;
-        const auto &segments = screen.columns[c].segments;
-        for (int i = 0; i < int(segments.size()); ++i) {
-            const md::Segment &s = segments[i];
-            const ReadHit hit{c, i, y, false};
-            y += m_readFlow->drawnHeight(s);
-            if (m_rows[s.row].row.firstLine != m_readBarDrag.line)
-                continue;
-            const QRectF bar = readBarOf(hit);
-            if (bar.isEmpty())
-                continue;
-            const RenderedBlock *block = renderedForRow(m_rows[s.row].row);
-            const qreal thumbWidth = RenderedBlock::scrollThumb(bar, block->contentWidth(), 0).width();
-            const qreal room = bar.width() - thumbWidth;
-            if (room > 0) {
-                const qreal along = qBound<qreal>(0, event->position().x() - m_readBarDrag.grab - bar.left(), room);
-                setReadOffset(s.row, along / room * (block->contentWidth() - bar.width()));
-            }
-            event->accept();
-            return true;
-        }
+    const int index = rowOfLine(m_wideBarDrag.line);
+    const QRectF bar = wideBarOfLine(m_wideBarDrag.line);
+    const RenderedBlock *block = bar.isEmpty() ? nullptr : renderedForRow(m_rows[index].row);
+    if (!block)
+        return true;
+    const qreal thumbWidth = RenderedBlock::scrollThumb(bar, block->contentWidth(), 0).width();
+    const qreal room = bar.width() - thumbWidth;
+    if (room > 0) {
+        const qreal along = qBound<qreal>(0, event->position().x() - m_wideBarDrag.grab - bar.left(), room);
+        setWideOffset(index, along / room * (block->contentWidth() - bar.width()));
     }
+    event->accept();
     return true;
 }
 
 int VisualView::rowAtPoint(const QPointF &point, QPointF *origin)
 {
-    if (!readActive())
-        return TextView::rowAtPoint(point, origin);
+    if (!readActive()) {
+        // (A wide diagram is slid sideways.)
+        const int index = TextView::rowAtPoint(point, origin);
+        origin->rx() -= wideOffset(index);
+        return index;
+    }
     const ReadHit hit = readHitAt(point, true);
     if (hit.index < 0)
         return -1;
@@ -885,7 +942,8 @@ std::optional<QPointF> VisualView::rowOrigin(int line)
         qreal bottom = 0;
         if (!lineBounds(line, &top, &bottom))
             return std::nullopt;
-        return QPointF(textLeft(), top);
+        // (A wide diagram is slid sideways.)
+        return QPointF(textLeft() - wideOffset(rowOfLine(line)), top);
     }
     const md::Screen &screen = ensureReadScreen();
     const int index = rowOfLine(line);
@@ -945,7 +1003,7 @@ void VisualView::paintRead(QPaintEvent *event)
                 painter.setClipRect(QRectF(left - readMargin, y, l.width + 2 * readMargin, header));
                 if (block && block->contentWidth() > l.width)
                     painter.setClipRect(QRectF(left, y, l.width, header), Qt::IntersectClip);
-                const QScopedValueRollback<qreal> slide(m_readSlide, readOffset(s.row));
+                const QScopedValueRollback<qreal> slide(m_wideSlide, wideOffset(s.row));
                 paintRenderedRow(painter, r, QRectF(left, y - (block ? block->breaks().headerTop : 0), l.width, rowHeight));
                 painter.restore();
                 y += header;
@@ -962,14 +1020,14 @@ void VisualView::paintRead(QPaintEvent *event)
                         // edges and slides under its strip; its scrollbar stays.
                         painter.setClipRect(QRectF(left, y, l.width, h), Qt::IntersectClip);
                         {
-                            const QScopedValueRollback<qreal> slide(m_readSlide, readOffset(s.row));
+                            const QScopedValueRollback<qreal> slide(m_wideSlide, wideOffset(s.row));
                             paintRenderedRow(painter, r, rowRect);
                         }
                         const QRectF track = block->scrollTrack(l.width);
                         if (track.top() >= s.yFrom && track.bottom() <= s.yTo) {
                             RenderedBlock::paintScrollBar(painter, track.translated(rowRect.topLeft()),
-                                                          block->contentWidth(), readOffset(s.row),
-                                                          m_readBarDrag.active && m_readBarDrag.line == r.firstLine);
+                                                          block->contentWidth(), wideOffset(s.row),
+                                                          m_wideBarDrag.active && m_wideBarDrag.line == r.firstLine);
                         }
                     } else {
                         paintRenderedRow(painter, r, rowRect);
@@ -987,7 +1045,7 @@ void VisualView::paintRead(QPaintEvent *event)
                 const RenderedBlock *block = renderedForRow(r);
                 const RenderedBlock::TableGrid *grid = block ? block->tableGrid() : nullptr;
                 if (grid && block->breaks().table && block->breaks().lineColor.isValid()) {
-                    const qreal slide = readOffset(s.row);
+                    const qreal slide = wideOffset(s.row);
                     const qreal from = qMax<qreal>(left, left + grid->xs.front() - slide);
                     const qreal to = qMin<qreal>(left + l.width, left + grid->xs.back() - slide);
                     if (to > from)
@@ -1515,6 +1573,12 @@ bool VisualView::touchNudge(int lines)
     return m_readFlow->screen().start != before;
 }
 
+bool VisualView::touchSlide(const QPointF &point, qreal dx)
+{
+    // (Read mode turns the page on a sideways swipe.)
+    return !readActive() && wideScrollAt(point, dx);
+}
+
 bool VisualView::touchTapActivates(const QPointF &point)
 {
     // Picture chips handle each tap through the existing click handler.
@@ -1524,8 +1588,24 @@ bool VisualView::touchTapActivates(const QPointF &point)
 void VisualView::wheelEvent(QWheelEvent *event)
 {
     // Ctrl+wheel zooms as anywhere.
-    if (!readActive() || (event->modifiers() & Qt::ControlModifier))
+    if (event->modifiers() & Qt::ControlModifier)
         return TextView::wheelEvent(event);
+    if (!readActive()) {
+        // Sideways over a diagram wider than the column slides it, as in
+        // read mode; anything else scrolls the view.
+        const bool pixels = !event->pixelDelta().isNull();
+        const QPoint delta = pixels ? event->pixelDelta() : event->angleDelta();
+        const bool shift = event->modifiers() & Qt::ShiftModifier;
+        if (shift || qAbs(delta.x()) > qAbs(delta.y())) {
+            const int along = shift && delta.x() == 0 ? delta.y() : delta.x();
+            const qreal dx = pixels ? along : along / 120.0 * 3 * bodyLineHeight();
+            if (wideScrollAt(event->position(), -dx)) {
+                event->accept();
+                return;
+            }
+        }
+        return TextView::wheelEvent(event);
+    }
     event->accept();
     const bool pixels = !event->pixelDelta().isNull();
     const QPoint delta = pixels ? event->pixelDelta() : event->angleDelta();
@@ -1536,7 +1616,7 @@ void VisualView::wheelEvent(QWheelEvent *event)
         const int along = shift && delta.x() == 0 ? delta.y() : delta.x();
         // A notch is three lines of text, a touchpad's pixels are pixels.
         const qreal dx = pixels ? along : along / 120.0 * 3 * readLineHeight();
-        readScrollAt(event->position(), -dx);
+        wideScrollAt(event->position(), -dx);
         return;
     }
     // A line a notch; a touchpad's pixels add up to lines of body text.

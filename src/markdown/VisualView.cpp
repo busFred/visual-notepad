@@ -2483,7 +2483,8 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
     const RowInfo &info = m_rows[index];
     const MarkdownModel::Span &span = m_model->spans()[info.span];
     const int blockIndex = span.block >= 0 ? span.block : span.previous;
-    const qreal left = origin.x();
+    // (The strip of a wide block stays where it is when the block slides.)
+    const qreal left = origin.x() + wideOffset(index);
     const qreal top = origin.y();
     const Render *render = memoized(info.row);
     if (!render || !render->block)
@@ -2493,7 +2494,7 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
     spot.line = info.row.firstLine;
     spot.top = top;
     if (!info.chip && block->stripHeight() > 0 && info.row.firstLine == span.first
-        && openRect(block, QRectF(left + readOffset(index), top, textWidth(), block->stripHeight())).contains(point)) {
+        && openRect(block, QRectF(left, top, textWidth(), block->stripHeight())).contains(point)) {
         spot.where = FoldSpot::Open;
         return spot;
     }
@@ -2527,11 +2528,11 @@ QRect VisualView::foldSpotRect(int line)
     const std::optional<QPointF> origin = rowOrigin(line);
     if (!origin)
         return {};
-    const qreal left = origin->x();
-    const qreal top = origin->y();
     const int index = rowOfLine(line);
     if (index >= int(m_rows.size()))
         return {};
+    const qreal left = origin->x() + wideOffset(index);
+    const qreal top = origin->y();
     const RowInfo &info = m_rows[index];
     const Render *render = memoized(info.row);
     if (!render || !render->block)
@@ -2594,7 +2595,8 @@ void VisualView::paintStrip(QPainter &painter, const RenderedBlock *block, const
 
 QRectF VisualView::openRect(const RenderedBlock *block, const QRectF &rect)
 {
-    if (!readActive() || block->stripHeight() <= 0 || block->contentWidth() <= textWidth())
+    // (A wide diagram opens in the picture viewer, as any diagram does.)
+    if (!readActive() || block->stripHeight() <= 0 || block->contentWidth() <= textWidth() || block->pictureDrawing())
         return {};
     const qreal width = QFontMetricsF(renderContext().font).horizontalAdvance(tr("Open")) + 2 * openPad;
     return QRectF(rect.left() + textWidth() - width, rect.top() + 1, width, block->stripHeight() - 2);
@@ -2609,7 +2611,7 @@ QRect VisualView::readOpenRect(int line)
                                      : nullptr;
     if (!origin || !block)
         return {};
-    return openRect(block, QRectF(origin->x() + readOffset(index), origin->y(), textWidth(), block->stripHeight()))
+    return openRect(block, QRectF(origin->x() + wideOffset(index), origin->y(), textWidth(), block->stripHeight()))
         .toAlignedRect();
 }
 
@@ -2888,6 +2890,11 @@ RenderContext VisualView::context() const
     ctx.devicePixelRatio = devicePixelRatioF();
     ctx.mermaidTheme = Settings::instance().text(key::mermaidTheme);
     ctx.diagramFontSize = Settings::instance().number(key::diagramFontSize) * pixelsPerPoint(ctx.font);
+    // A diagram wider than the column is not shrunk past the point where its
+    // text is smaller than the text size the user set; or, automatic, than
+    // footnotes (0.9 of body text, as the renderer sizes them: the smallest
+    // text the view draws). It scrolls sideways instead.
+    ctx.diagramTextFloor = ctx.diagramFontSize > 0 ? ctx.diagramFontSize : 0.9 * QFontInfo(ctx.font).pixelSize();
     ctx.allowRemoteImages = remoteImagesAllowed();
     ctx.figureWidth = qMin(ctx.width, figureColumns * QFontMetricsF(ctx.font).averageCharWidth());
     ctx.figureHeight = figureBoxHeight();
@@ -3401,7 +3408,7 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
     // Only blocks with figures depend on the box they fit (the height of the
     // view) and on what the user made of them.
     if (RenderedBlock::mayHaveFigure(source)) {
-        key += QStringLiteral("|fig:%1:%2").arg(int(ctx.figureWidth)).arg(int(ctx.figureHeight));
+        key += QStringLiteral("|fig:%1:%2:%3").arg(int(ctx.figureWidth)).arg(int(ctx.figureHeight)).arg(ctx.diagramTextFloor);
         for (const qreal scale : ctx.figureScales.value(RenderedBlock::figureId(source)))
             key += u':' + QString::number(scale);
     }
@@ -3621,9 +3628,22 @@ void VisualView::paintRenderedRow(QPainter &painter, const Row &r, const QRectF 
         selection.caretOn = hasFocus() && std::any_of(carets.cbegin(), carets.cend(),
                                                       [start](const CaretRange &c) { return c.position == start; });
     }
-    // (A wide block of read mode is slid sideways; its strip stays.)
-    const QPointF origin = rect.topLeft() - QPointF(m_readSlide, 0);
+    // A wide block is slid sideways, cut at the column's edges (read mode
+    // does that around this); its strip stays.
+    const bool slides = !readActive() && block->contentWidth() > rect.width();
+    const qreal slide = slides ? wideOffset(rowIndex) : m_wideSlide;
+    const QPointF origin = rect.topLeft() - QPointF(slide, 0);
+    if (slides) {
+        painter.save();
+        painter.setClipRect(rect, Qt::IntersectClip);
+    }
     block->paint(painter, origin, rect.width(), selection);
+    if (slides) {
+        painter.restore();
+        RenderedBlock::paintScrollBar(painter, block->scrollTrack(rect.width()).translated(rect.topLeft()),
+                                      block->contentWidth(), slide,
+                                      m_wideBarDrag.active && m_wideBarDrag.line == r.firstLine);
+    }
     if (info && block->kind() != RenderedBlock::Kind::Chip) {
         // The pointer is over a block with a strip, or a heading.
         if (block->stripHeight() > 0 && r.firstLine == m_hoverLine)
@@ -3798,8 +3818,8 @@ void VisualView::mouseReleaseEvent(QMouseEvent *event)
 {
     // (In read mode the caret the pointer places is on screen: no page turns to it.)
     const QScopedValueRollback<bool> pointing(m_readPointing, m_readPointing || readActive());
-    if (m_readBarDrag.active && event->button() == Qt::LeftButton) {
-        m_readBarDrag = {};
+    if (m_wideBarDrag.active && event->button() == Qt::LeftButton) {
+        m_wideBarDrag = {};
         viewport()->update();
         event->accept();
         return;
@@ -3898,7 +3918,7 @@ bool VisualView::renderedRowPressed(const Row &r, const QPointF &point, QMouseEv
     const QString anchor = block->anchorAt(point);
     // A click on a wide table or equation that is not on text (where a click
     // would put the caret) shows all of it, as Open does.
-    if (anchor.isEmpty() && readActive() && block->contentWidth() > textWidth() && zoomClick(event)
+    if (anchor.isEmpty() && readActive() && block->contentWidth() > textWidth() && !block->pictureDrawing() && zoomClick(event)
         && (block->kind() == RenderedBlock::Kind::Image || !block->textAt(point)) && openWideBlock(r))
         return true;
     if (anchor.isEmpty())
@@ -4001,7 +4021,7 @@ void VisualView::mouseMoveEvent(QMouseEvent *event)
 {
     // (In read mode the caret the pointer places is on screen: no page turns to it.)
     const QScopedValueRollback<bool> pointing(m_readPointing, m_readPointing || readActive());
-    if (m_readBarDrag.active && readBarMoved(event))
+    if (m_wideBarDrag.active && wideBarMoved(event))
         return;
     if (m_tableDrag.active) {
         if (event->buttons() & Qt::LeftButton) {
@@ -4062,7 +4082,7 @@ void VisualView::mouseMoveEvent(QMouseEvent *event)
             QToolTip::hideText();
             return;
         }
-        if (readActive() && readBarAt(event->position())) {
+        if (wideBarAt(event->position())) {
             viewport()->setCursor(Qt::ArrowCursor);
             QToolTip::hideText();
             return;
@@ -4196,8 +4216,10 @@ void VisualView::placeFigureBar(int line, const RenderedBlock::Figure &figure, c
                            figure.factor < figure.maxFactor - eps, qAbs(figure.factor - 1) < eps);
     m_figureBar->adjustSize();
     const QSize size = m_figureBar->size();
-    // At the figure's top right corner, within the view.
-    const int x = int(rowOrigin.x() + figure.rect.right()) - size.width() - figureBarInset;
+    // At the figure's top right corner, within the view (a wide diagram's
+    // is cut off at the column's right edge).
+    const qreal columnRight = rowOrigin.x() + wideOffset(rowOfLine(line)) + textWidth();
+    const int x = int(qMin(rowOrigin.x() + figure.rect.right(), columnRight)) - size.width() - figureBarInset;
     const int y = int(rowOrigin.y() + figure.rect.top()) + figureBarInset;
     m_figureBar->move(qBound(0, x, qMax(0, viewport()->width() - size.width())),
                       qBound(2, y, qMax(2, viewport()->height() - size.height() - 2)));
@@ -4395,8 +4417,8 @@ void VisualView::mousePressEvent(QMouseEvent *event)
 {
     // (In read mode the caret the pointer places is on screen: no page turns to it.)
     const QScopedValueRollback<bool> pointing(m_readPointing, m_readPointing || readActive());
-    // The scrollbar under a wide table or equation.
-    if (readActive() && readBarPressed(event)) {
+    // The scrollbar under a wide table, equation or diagram.
+    if (wideBarPressed(event)) {
         clearReadChipPreview();
         return;
     }

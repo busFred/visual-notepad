@@ -512,6 +512,7 @@ private Q_SLOTS:
     void algorithm2eRendersAsAlgorithms();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
+    void wideDiagramsScrollSideways();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -4122,6 +4123,111 @@ void TestVisualView::wideDiagramsKeepTheirTextSize()
     QCOMPARE(made()->figures()[0].rect, before);
     QCOMPARE(made()->height(), height);
     QCOMPARE(made()->contentWidth(), 2000.0);
+}
+
+void TestVisualView::wideDiagramsScrollSideways()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->resize(700, 900);
+    setDocument(QStringLiteral("A paragraph above.\n\n") + lossDiagram + QStringLiteral("\nA paragraph below.\n"), 0);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    m_view->grab();
+    const int line = 2;
+    const RenderedBlock *block = view->blockOfLine(line);
+    QVERIFY(block && block->pictureDrawing());
+    // Automatic: no smaller than footnotes, 0.9 of body text.
+    const qreal floor = m_view->rendersDiagramTextFloor();
+    QCOMPARE(floor, 0.9 * QFontInfo(theme::textFont()).pixelSize()); // (At 100 %.)
+    QVERIFY2(drawnTextSize(*block) >= floor - 0.01, qPrintable(QStringLiteral("%1 < %2").arg(drawnTextSize(*block)).arg(floor)));
+    const qreal range = view->contentWidthOfLine(line) - view->columnWidth();
+    QVERIFY2(range > 50, qPrintable(QString::number(range)));
+    QCOMPARE(view->readOffsetOfLine(line), 0.0);
+
+    qreal top = 0;
+    qreal bottom = 0;
+    QVERIFY(view->boundsOfLine(line, &top, &bottom));
+    const QRectF figure = block->figures()[0].rect;
+    const QPoint over(int(view->textStart() + 200), int(top + figure.center().y()));
+    const auto wheel = [this](const QPoint &at, QPoint pixels, QPoint angle, Qt::KeyboardModifiers mods) {
+        QWheelEvent event(at, m_view->viewport()->mapToGlobal(at), pixels, angle, Qt::NoButton, mods,
+                          pixels.isNull() ? Qt::NoScrollPhase : Qt::ScrollUpdate, false);
+        QApplication::sendEvent(m_view->viewport(), &event);
+    };
+    const QImage before = m_view->viewport()->grab().toImage();
+    const int scrolled = m_view->verticalScrollBar()->value();
+    // Shift+wheel and a touchpad's sideways swipe slide it, not the page.
+    wheel(over, {}, QPoint(0, -120), Qt::ShiftModifier);
+    const qreal one = view->readOffsetOfLine(line);
+    QVERIFY(one > 20);
+    QCOMPARE(m_view->verticalScrollBar()->value(), scrolled);
+    wheel(over, QPoint(-30, 0), QPoint(-240, 0), Qt::NoModifier);
+    QCOMPARE(view->readOffsetOfLine(line), qMin(range, one + 30));
+    const QImage slid = m_view->viewport()->grab().toImage();
+    QVERIFY(slid != before);
+    // Only the diagram moved: the text above and below did not.
+    const int above = int(top) - 2;
+    QCOMPARE(slid.copy(0, 0, slid.width(), above), before.copy(0, 0, before.width(), above));
+    QVERIFY(view->boundsOfLine(line, &top, &bottom));
+    QCOMPARE(slid.copy(0, int(bottom) + 1, slid.width(), slid.height() - int(bottom) - 1),
+             before.copy(0, int(bottom) + 1, before.width(), before.height() - int(bottom) - 1));
+    // Not over the diagram, sideways does nothing to it (the view scrolls as before).
+    wheel(QPoint(over.x(), int(top) - 20), {}, QPoint(0, -120), Qt::ShiftModifier);
+    QCOMPARE(view->readOffsetOfLine(line), qMin(range, one + 30));
+    m_view->verticalScrollBar()->setValue(scrolled);
+    QVERIFY(view->boundsOfLine(line, &top, &bottom));
+    // To the end and no further.
+    for (int i = 0; i < 100; ++i)
+        wheel(over, {}, QPoint(0, -120), Qt::ShiftModifier);
+    QCOMPARE(view->readOffsetOfLine(line), range);
+
+    // The scrollbar under it: the style's, and its thumb dragged.
+    const QRectF track = block->scrollTrack(view->columnWidth()).translated(view->textStart(), top);
+    QVERIFY(!track.isNull());
+    const QRectF thumb = RenderedBlock::scrollThumb(track, block->contentWidth(), range);
+    const auto pixel = [this](const QPointF &p) { return QColor(m_view->viewport()->grab().toImage().pixel(p.toPoint())); };
+    QCOMPARE(pixel(thumb.center()), theme::color(theme::Role::panelTitle));
+    QTest::mousePress(m_view->viewport(), Qt::LeftButton, {}, thumb.center().toPoint());
+    QTest::mouseMove(m_view->viewport(), QPoint(int(track.left()) + 2, int(thumb.center().y())));
+    QTest::mouseRelease(m_view->viewport(), Qt::LeftButton, {}, QPoint(int(track.left()) + 2, int(thumb.center().y())));
+    QCOMPARE(view->readOffsetOfLine(line), 0.0);
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, QPoint(int(track.right()) - 2, int(thumb.center().y())));
+    QVERIFY(view->readOffsetOfLine(line) > 0);
+
+    // A finger dragged sideways over it slides it too.
+    wheel(over, {}, QPoint(0, 1200), Qt::ShiftModifier);
+    QCOMPARE(view->readOffsetOfLine(line), 0.0);
+    auto touch = QTest::touchEvent(m_view->viewport(), QTest::createTouchDevice(), false);
+    touch.press(0, over).commit();
+    touch.move(0, over - QPoint(40, 0)).commit();
+    touch.move(0, over - QPoint(100, 0)).commit();
+    touch.release(0, over - QPoint(100, 0)).commit();
+    QVERIFY2(qAbs(view->readOffsetOfLine(line) - 100) < 1, qPrintable(QString::number(view->readOffsetOfLine(line))));
+
+    // Its bar sits at the visible top right, and the picture under the
+    // pointer is the diagram's (a click opens it in the viewer).
+    QTest::mouseMove(m_view->viewport(), over);
+    auto *bar = m_view->viewport()->findChild<QWidget *>(QStringLiteral("FigureBar"));
+    QVERIFY(bar && bar->isVisible());
+    QVERIFY(bar->geometry().right() <= int(view->textStart() + view->columnWidth()));
+    QVERIFY(bar->geometry().left() >= int(view->textStart()));
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, over);
+    const auto viewers = m_view->window()->findChildren<ImageViewer *>();
+    QCOMPARE(viewers.size(), 1);
+    viewers.first()->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    // Read mode slides it the same way, its height within the column's.
+    m_view->resize(1000, 700);
+    m_view->setReadMode(true);
+    m_view->grab();
+    QVERIFY(view->contentWidthOfLine(line) > view->columnWidth());
+    QVERIFY(view->blockOfLine(line)->height() <= m_view->readColumnRect(0).height());
+    QVERIFY(m_view->readOpenRect(line).isNull()); // (No Open button: a click opens the viewer.)
+    const QRect segment = segmentOfLine(line);
+    wheel(segment.center(), {}, QPoint(0, -120), Qt::ShiftModifier);
+    QVERIFY(view->readOffsetOfLine(line) > 20);
 }
 
 namespace {
