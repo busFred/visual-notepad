@@ -383,4 +383,6 @@ unless the diagram is shrunk to fit its figure box. A diagram that says
 `px` or `pt` units) uses that instead; mermaid-rs-renderer parses the line
 but never applies it, so `core/src/mermaid.rs` does (`effective_font_size`).
 Sizes are kept between 4 and 128 units. Cached diagrams are keyed by the
-size, and printing uses the same setting.
+size, and printing uses the same setting. Graphviz diagrams take the same size
+(`core/src/graphviz.rs`); DOT has no init line, and a node's or edge's own
+`fontsize` wins, within the same bounds.

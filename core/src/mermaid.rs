@@ -462,8 +462,8 @@ fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
 /// Smallest and largest text size (diagram units: pixels at 100 %) a diagram
 /// is drawn with. A diagram's own `%%{init: …}%%` line is untrusted, and a
 /// huge size would only make a huge picture.
-const MIN_FONT_SIZE: f32 = 4.0;
-const MAX_FONT_SIZE: f32 = 128.0;
+pub(crate) const MIN_FONT_SIZE: f32 = 4.0;
+pub(crate) const MAX_FONT_SIZE: f32 = 128.0;
 
 /// A CSS-like length from a diagram's init line (`18`, `"18"`, `"18px"`,
 /// `"13.5pt"`) in diagram units, or `None` if it is not one.

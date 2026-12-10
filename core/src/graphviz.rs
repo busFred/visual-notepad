@@ -62,10 +62,8 @@ const MAX_NODES: usize = 2000;
 const MAX_EDGES: usize = 4000;
 const MAX_LABEL_CHARS: usize = 50_000;
 
-/// Font sizes (pixels at 100 %) a diagram may ask for, and the widest line
-/// it may draw with: the layout and the text grow with them.
-const MIN_FONT_SIZE: f32 = 4.0;
-const MAX_FONT_SIZE: f32 = 72.0;
+/// The widest line a diagram may draw with. (Text sizes, the setting's and a
+/// node's or edge's own `fontsize`, are kept within Mermaid's bounds.)
 const MAX_PEN_WIDTH: usize = 8;
 
 /// Line height of labels, in font sizes.
@@ -100,8 +98,9 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
     if code.len() > MAX_SOURCE_BYTES || nesting(code) > MAX_NESTING {
         return Err(too_large());
     }
-    let font_size = if font_size > 0.0 { font_size } else { theme.font_size };
-    let font_size = font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE).round() as usize;
+    // The user's size as for Mermaid (DOT has no init line; a graph's own
+    // `fontsize` is that of its label, which layout-rs does not draw).
+    let font_size = mermaid::effective_font_size(font_size, None, theme.font_size).round() as usize;
     // layout-rs asserts what it expects and indexes without checking; a
     // graph it cannot take is an error like any other (the bridge would
     // catch the panic too, but say less).
@@ -482,7 +481,7 @@ fn font_size_of(attributes: &Attributes, default: usize) -> usize {
         .get("fontsize")
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|v| v.is_finite())
-        .map_or(default, |v| v.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE).round() as usize)
+        .map_or(default, |v| v.clamp(mermaid::MIN_FONT_SIZE, mermaid::MAX_FONT_SIZE).round() as usize)
 }
 
 fn pen_width_of(attributes: &Attributes) -> usize {
@@ -908,11 +907,14 @@ mod tests {
         let code = "digraph { alpha -> beta }";
         assert!(svg(code, 0.0, &Theme::modern()).unwrap().contains("font-size=\"14\""));
         assert!(svg(code, 20.0, &Theme::modern()).unwrap().contains("font-size=\"20\""));
+        // Within the bounds Mermaid's sizes keep to.
+        assert!(svg(code, 1000.0, &Theme::modern()).unwrap().contains("font-size=\"128\""));
+        assert!(svg(code, 1.0, &Theme::modern()).unwrap().contains("font-size=\"4\""));
         let (small, large) = (drawing(code, 10.0).unwrap(), drawing(code, 28.0).unwrap());
         assert!(large.width > small.width && large.height > small.height);
         // A node's own size wins, within reason.
         let own = svg("digraph { a [fontsize=30]; a -> b [label=x, fontsize=900000000] }", 12.0, &Theme::modern()).unwrap();
-        for size in [30, 12, MAX_FONT_SIZE as i32] {
+        for size in [30, 12, mermaid::MAX_FONT_SIZE as i32] {
             assert!(own.contains(&format!("font-size=\"{size}\"")), "{size}: {own}");
         }
     }
