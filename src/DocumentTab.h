@@ -26,6 +26,7 @@ namespace vn {
 class FindBar;
 class TextView;
 class VisualView;
+struct ItemRequest;
 
 // A view onto a TextFile: the source view and, for Markdown, the visual
 // view, with the per-tab state (view mode, read-only lock, zoom, split,
@@ -135,6 +136,10 @@ public:
     TextView *editor() const;
     TextView *sourceView() const { return m_editor; }
     VisualView *visualView() const { return m_visual; }
+    // Where the visual view sends the pictures, diagrams, tables and
+    // equations asked for on their own (VisualView::setItemHandler): the
+    // main window holding the tab sets it.
+    void setItemHandler(std::function<bool(const ItemRequest &)> handler);
     bool isReadOnly() const;
     void goToLine(int line);
     // Created on first use.
@@ -278,6 +283,7 @@ private:
     bool m_deferred = false;
     QJsonObject m_sessionEntry;
     std::function<void(DocumentTab *)> m_afterLoad;
+    std::function<bool(const ItemRequest &)> m_itemHandler;
     // The source half's font, to skip a font change that is already applied.
     QFont m_appliedFont;
     ViewMode m_viewMode = ViewMode::Source;

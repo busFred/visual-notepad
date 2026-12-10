@@ -329,6 +329,7 @@ void DocumentTab::ensureVisualView()
         if (m_active == m_visual)
             Q_EMIT cursorPositionChanged();
     });
+    m_visual->setItemHandler(m_itemHandler);
     m_visual->setReadColumns(m_readColumns);
     m_visual->setReadChars(m_readChars);
     applyScrollChars();
@@ -342,6 +343,13 @@ void DocumentTab::ensureVisualView()
             m_editor->scrollToLine(first);
         Q_EMIT readStateChanged();
     });
+}
+
+void DocumentTab::setItemHandler(std::function<bool(const ItemRequest &)> handler)
+{
+    m_itemHandler = std::move(handler);
+    if (m_visual)
+        m_visual->setItemHandler(m_itemHandler);
 }
 
 void DocumentTab::syncScroll(TextView *from, TextView *to)

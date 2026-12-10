@@ -74,17 +74,24 @@ ImageViewer::ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent
         resizeToPicture();
     }
     m_pictures = std::move(pictures);
-    if (m_pictures.size() > 1) {
-        m_back = new columns::PageButton(columns::PageButton::Direction::Left, true, this);
-        m_back->setObjectName(QStringLiteral("ViewerBack"));
-        m_back->setToolTip(tr("Previous picture (Left)"));
-        connect(m_back, &QAbstractButton::clicked, this, [this] { step(-1); });
-        m_forward = new columns::PageButton(columns::PageButton::Direction::Right, true, this);
-        m_forward->setObjectName(QStringLiteral("ViewerForward"));
-        m_forward->setToolTip(tr("Next picture (Right)"));
-        connect(m_forward, &QAbstractButton::clicked, this, [this] { step(1); });
-    }
+    makeSteps();
     showIndex(qBound(0, index, qMax(0, count() - 1)));
+}
+
+void ImageViewer::makeSteps()
+{
+    if (m_pictures.size() < 2 || m_back)
+        return;
+    m_back = new columns::PageButton(columns::PageButton::Direction::Left, true, this);
+    m_back->setObjectName(QStringLiteral("ViewerBack"));
+    m_back->setToolTip(tr("Previous picture (Left)"));
+    connect(m_back, &QAbstractButton::clicked, this, [this] { step(-1); });
+    m_forward = new columns::PageButton(columns::PageButton::Direction::Right, true, this);
+    m_forward->setObjectName(QStringLiteral("ViewerForward"));
+    m_forward->setToolTip(tr("Next picture (Right)"));
+    connect(m_forward, &QAbstractButton::clicked, this, [this] { step(1); });
+    m_back->show();
+    m_forward->show();
 }
 
 void ImageViewer::step(int by)
@@ -93,7 +100,43 @@ void ImageViewer::step(int by)
         showIndex(qBound(0, m_index + by, count() - 1));
 }
 
-void ImageViewer::showIndex(int index)
+void ImageViewer::showPicture(int index)
+{
+    if (count() > 0)
+        showIndex(qBound(0, index, count() - 1));
+}
+
+void ImageViewer::setPictures(std::vector<Entry> pictures, int index)
+{
+    if (pictures.empty())
+        return;
+    m_pictures = std::move(pictures);
+    makeSteps();
+    // A set that became one picture keeps no steps to take.
+    if (m_back) {
+        m_back->setVisible(count() > 1);
+        m_forward->setVisible(count() > 1);
+    }
+    showIndex(qBound(0, index, count() - 1), true);
+}
+
+QImage ImageViewer::image() const
+{
+    if (!m_draw)
+        return m_image;
+    // The shapes at 100 %, at most 4096 pixels on the longer side.
+    QSizeF size = m_size;
+    if (size.width() > 4096 || size.height() > 4096)
+        size.scale(4096, 4096, Qt::KeepAspectRatio);
+    QImage drawn(size.toSize().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
+    drawn.fill(palette().color(QPalette::Base));
+    QPainter painter(&drawn);
+    painter.setRenderHint(QPainter::Antialiasing);
+    m_draw(painter, QRectF(QPointF(0, 0), size));
+    return drawn;
+}
+
+void ImageViewer::showIndex(int index, bool keepZoom)
 {
     if (m_pictures.empty())
         return;
@@ -106,6 +149,11 @@ void ImageViewer::showIndex(int index)
     if (m_back) {
         m_back->setEnabled(index > 0);
         m_forward->setEnabled(index + 1 < count());
+    }
+    if (keepZoom && !m_fitted) {
+        clampOffset();
+        refresh();
+        return;
     }
     fit();
 }
@@ -329,7 +377,11 @@ void ImageViewer::keyPressEvent(QKeyEvent *event)
         QDialog::keyPressEvent(event);
         break;
     default:
-        QDialog::keyPressEvent(event); // Escape closes.
+        // Escape closes a window of its own; shown in a tab, the key is the tab's.
+        if (isWindow())
+            QDialog::keyPressEvent(event);
+        else
+            QWidget::keyPressEvent(event);
     }
 }
 

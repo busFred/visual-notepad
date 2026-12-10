@@ -4269,6 +4269,27 @@ std::optional<RenderedBlock::Picture> RenderedBlock::firstPicture() const
     return std::nullopt;
 }
 
+std::vector<RenderedBlock::Picture> RenderedBlock::pictures() const
+{
+    std::vector<Picture> result;
+    if (m_kind == Kind::Image) {
+        result.push_back(*firstPicture());
+        return result;
+    }
+    if (m_kind != Kind::Rich || !m_doc)
+        return result;
+    for (QTextBlock block = m_doc->begin(); block.isValid(); block = block.next()) {
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const QTextCharFormat format = it.fragment().charFormat();
+            if (format.isImageFormat()) {
+                if (auto picture = pictureOfSource(format.toImageFormat().name()))
+                    result.push_back(std::move(*picture));
+            }
+        }
+    }
+    return result;
+}
+
 std::optional<RenderedBlock::Picture> RenderedBlock::pictureOfSource(const QString &source) const
 {
     if (source.isEmpty())

@@ -50,8 +50,15 @@ public:
     void selectAll();
     void copy() const; // The selection, to the clipboard.
     const RenderedBlock &block() const { return *m_block; }
+    // Shows `block` (made as for the constructor) in place of the one shown:
+    // the document changed. A zoom the user chose stays; the selection goes.
+    void setBlock(std::unique_ptr<RenderedBlock> block);
+    // The block at its natural size, painted as shown (at the screen's pixel
+    // ratio, at least twice), e.g. to copy it.
+    QImage image() const;
 
 protected:
+    bool event(QEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 

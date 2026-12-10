@@ -2,6 +2,7 @@
 
 #include "Commands.h"
 #include "EditorGroup.h"
+#include "ItemTab.h"
 #include "PlainText.h"
 #include "PreferencesDialog.h"
 #include "Session.h"
@@ -719,7 +720,11 @@ void MainWindow::createActions()
     makeAction(QStringLiteral("view.focusNextGroup"), [this] { focusNextGroup(1); });
     makeAction(QStringLiteral("view.focusPreviousGroup"), [this] { focusNextGroup(-1); });
     makeAction(QStringLiteral("view.moveToNewWindow"), [this] {
-        if (m_activeGroup)
+        if (!m_activeGroup)
+            return;
+        if (auto *item = qobject_cast<ItemTab *>(m_activeGroup->currentPage()))
+            moveItemToNewWindow(item);
+        else
             moveTabsToNewWindow(m_activeGroup->selectedTabs());
     });
     makeAction(QStringLiteral("view.copyToNewWindow"), [this] {
@@ -972,6 +977,21 @@ void MainWindow::wireGroup(EditorGroup *group)
             [this](const QList<DocumentTab *> &tabs, const QPoint &pos, bool copy) {
                 moveTabsToNewWindow(tabs, pos, !copy, copy);
             });
+    connect(group, &EditorGroup::itemDropped, this, [this, group](QWidget *page, int index, SplitDirection split) {
+        auto *item = qobject_cast<ItemTab *>(page);
+        auto *source = item ? qobject_cast<MainWindow *>(item->window()) : nullptr;
+        EditorGroup *from = source ? source->groupOfPage(item) : nullptr;
+        if (!from)
+            return;
+        // As for documents: onto its own group's body nothing happens.
+        if (split == SplitDirection::None && index < 0 && from == group)
+            return;
+        receiveItem(item, split == SplitDirection::None ? group : addGroup(group, split), index);
+    });
+    connect(group, &EditorGroup::itemDroppedOutside, this, [this](QWidget *page, const QPoint &pos) {
+        if (auto *item = qobject_cast<ItemTab *>(page))
+            moveItemToNewWindow(item, pos);
+    });
 }
 
 void MainWindow::createOutline()
@@ -1137,6 +1157,27 @@ EditorGroup *MainWindow::groupOf(DocumentTab *tab) const
             return group;
     }
     return nullptr;
+}
+
+EditorGroup *MainWindow::groupOfPage(const QWidget *page) const
+{
+    for (EditorGroup *group : groups()) {
+        if (page && group->indexOfPage(page) >= 0)
+            return group;
+    }
+    return nullptr;
+}
+
+QList<ItemTab *> MainWindow::itemTabs() const
+{
+    QList<ItemTab *> result;
+    for (EditorGroup *group : groups()) {
+        for (int i = 0; i < group->count(); ++i) {
+            if (auto *item = qobject_cast<ItemTab *>(group->page(i)))
+                result.append(item);
+        }
+    }
+    return result;
 }
 
 void MainWindow::activateGroup(EditorGroup *group)
@@ -1308,8 +1349,14 @@ void MainWindow::collapse(EvenSplitter *splitter)
 
 void MainWindow::splitEditor(SplitDirection direction)
 {
-    if (m_activeGroup)
-        splitTabs(m_activeGroup, m_activeGroup->selectedTabs(), direction);
+    if (!m_activeGroup)
+        return;
+    // An item is open once: splitting moves it (as its tab menu's Split does).
+    if (auto *item = qobject_cast<ItemTab *>(m_activeGroup->currentPage())) {
+        receiveItem(item, addGroup(m_activeGroup, direction), -1);
+        return;
+    }
+    splitTabs(m_activeGroup, m_activeGroup->selectedTabs(), direction);
 }
 
 EditorGroup *MainWindow::splitTabs(EditorGroup *group, const QList<DocumentTab *> &tabs, SplitDirection direction)
@@ -1324,7 +1371,7 @@ EditorGroup *MainWindow::splitTabs(EditorGroup *group, const QList<DocumentTab *
     }
     // The copy of the current tab is the new group's current one.
     for (int i = 0; current && i < created->count(); ++i) {
-        if (created->tab(i)->file() == current->file())
+        if (created->tab(i) && created->tab(i)->file() == current->file())
             created->setCurrentIndex(i);
     }
     activateGroup(created);
@@ -1500,6 +1547,14 @@ void MainWindow::restoreGrid(const QJsonObject &grid, const QMap<int, DocumentTa
     // Forced: the active group may have been removed above.
     m_activeGroup = nullptr;
     activateGroup(active);
+    // A group that held only item tabs (not restored) is left out, unless
+    // a tab still loading goes there.
+    for (EditorGroup *group : groups()) {
+        const bool awaited = std::any_of(m_pendingOpens.cbegin(), m_pendingOpens.cend(),
+                                         [group](const auto &entry) { return entry->group == group; });
+        if (!awaited)
+            removeGroupIfEmpty(group);
+    }
 }
 
 void MainWindow::focusNextGroup(int step)
@@ -1529,7 +1584,7 @@ bool MainWindow::openFile(const QString &path, std::function<void(DocumentTab *)
     if (file && !QFileInfo(path).canonicalFilePath().isEmpty()) {
         for (EditorGroup *group : groups()) {
             for (int i = 0; i < group->count(); ++i) {
-                if (group->tab(i)->file() == file.get()) {
+                if (group->tab(i) && group->tab(i)->file() == file.get()) {
                     activateGroup(group);
                     group->setCurrentIndex(i);
                     if (opened)
@@ -1753,6 +1808,10 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
             saveTimer->start();
     });
     connect(tab, &DocumentTab::linkActivated, this, [this, tab](const QString &url) { openLink(tab, url); });
+    // Pictures, tables and the like asked for on their own open beside it.
+    tab->setItemHandler([this, guard = QPointer<DocumentTab>(tab)](const ItemRequest &request) {
+        return guard && openItem(guard, request) != nullptr;
+    });
     connect(tab, &DocumentTab::filesDropped, this, [this](const QStringList &files) {
         for (const QString &file : files)
             openFile(file);
@@ -1992,11 +2051,22 @@ bool MainWindow::confirmDiscard(DocumentTab *tab)
 
 bool MainWindow::closeTab(EditorGroup *group, int index, bool closingAfterDrag)
 {
+    if (auto *item = qobject_cast<ItemTab *>(group->page(index))) {
+        const bool hadFocus = item->isAncestorOf(QApplication::focusWidget());
+        detachItem(item);
+        item->deleteLater();
+        if (hadFocus && groups().contains(group) && group == m_activeGroup && group->currentTab())
+            group->currentTab()->editor()->setFocus();
+        closeIfNoTabs(closingAfterDrag);
+        return true;
+    }
     DocumentTab *tab = group->tab(index);
     // Only the last tab of a document asks; the others just go.
     if (!tab || (tab->otherViews().isEmpty() && !confirmDiscard(tab)))
         return false;
     tab->setClosing();
+    // Its pictures and tables shown on their own go with it.
+    closeItemsOf(tab);
     const bool hadFocus = tab->isAncestorOf(QApplication::focusWidget());
     {
         const QScopedValueRollback<bool> removing(m_removingTab, true);
@@ -2015,8 +2085,11 @@ bool MainWindow::closeTab(EditorGroup *group, int index, bool closingAfterDrag)
 
 bool MainWindow::closeIfNoTabs(bool closingAfterDrag)
 {
+    // Item tabs (of documents in other windows) count as tabs here.
+    const QList<EditorGroup *> all = groups();
+    const bool hasTabs = std::any_of(all.cbegin(), all.cend(), [](EditorGroup *group) { return group->count() > 0; });
     // Dragging the last tab out keeps its existing close behavior.
-    if (tabCount() != 0
+    if (hasTabs
         || (!closingAfterDrag && Settings::instance().text(key::lastTabClosed) != QLatin1String("close")))
         return false;
     // Files loading in the background still need their window: decide again
@@ -2030,18 +2103,17 @@ bool MainWindow::closeIfNoTabs(bool closingAfterDrag)
 
 int MainWindow::tabCount() const
 {
-    int count = 0;
-    for (EditorGroup *group : groups())
-        count += group->count();
-    return count;
+    return int(tabs().size());
 }
 
 QList<DocumentTab *> MainWindow::tabs() const
 {
     QList<DocumentTab *> result;
     for (EditorGroup *group : groups()) {
-        for (int i = 0; i < group->count(); ++i)
-            result.append(group->tab(i));
+        for (int i = 0; i < group->count(); ++i) {
+            if (DocumentTab *tab = group->tab(i))
+                result.append(tab);
+        }
     }
     return result;
 }
@@ -2068,22 +2140,24 @@ bool MainWindow::closeTabs(int index, CloseScope scope)
 
 bool MainWindow::closeTabs(EditorGroup *group, int index, CloseScope scope)
 {
-    DocumentTab *anchor = group->tab(index);
-    if (!anchor)
+    if (!group->page(index))
         return false;
-    QList<DocumentTab *> victims;
+    // Guarded: closing a document closes its item tabs, which may be among them.
+    QList<QPointer<QWidget>> victims;
     for (int i = 0; i < group->count(); ++i) {
-        DocumentTab *tab = group->tab(i);
+        const DocumentTab *tab = group->tab(i);
         const bool hit = scope == CloseScope::All || (scope == CloseScope::This && i == index)
                          || (scope == CloseScope::Others && i != index) || (scope == CloseScope::Right && i > index)
-                         || (scope == CloseScope::Saved && !tab->isModified());
+                         || (scope == CloseScope::Saved && !(tab && tab->isModified()));
         if (hit)
-            victims.append(tab);
+            victims.append(group->page(i));
     }
     // One session write for all of them, not one per tab.
     const SessionManager::SyncBatch batch;
-    for (DocumentTab *tab : victims) {
-        if (!closeTab(group, group->indexOf(tab)))
+    for (const QPointer<QWidget> &page : std::as_const(victims)) {
+        if (!page || group->indexOfPage(page) < 0)
+            continue;
+        if (!closeTab(group, group->indexOfPage(page)))
             return false;
     }
     return true;
@@ -2091,6 +2165,10 @@ bool MainWindow::closeTabs(EditorGroup *group, int index, CloseScope scope)
 
 void MainWindow::showTabContextMenu(EditorGroup *group, int index, const QPoint &globalPos)
 {
+    if (auto *item = qobject_cast<ItemTab *>(group->page(index))) {
+        showItemContextMenu(group, item, globalPos);
+        return;
+    }
     DocumentTab *tab = group->tab(index);
     if (!tab)
         return;
@@ -2131,6 +2209,235 @@ void MainWindow::showTabContextMenu(EditorGroup *group, int index, const QPoint 
     menu.addAction(tr("Copy to New Window"), this,
                    [this, selected] { moveTabsToNewWindow(selected, std::nullopt, false, true); });
     menu.exec(globalPos);
+}
+
+void MainWindow::showItemContextMenu(EditorGroup *group, ItemTab *item, const QPoint &globalPos)
+{
+    // The document tab's menu without what is about a file (Copy Path,
+    // Reveal, Close Saved) or would show the item twice (Copy to New Window).
+    const int index = group->indexOfPage(item);
+    QMenu menu(this);
+    const QPointer<ItemTab> guard(item);
+    const auto close = [this, group, guard](CloseScope scope) {
+        return [this, group, guard, scope] {
+            if (guard && groups().contains(group) && group->indexOfPage(guard) >= 0)
+                closeTabs(group, group->indexOfPage(guard), scope);
+        };
+    };
+    menu.addAction(tr("Close"), this, close(CloseScope::This));
+    menu.addAction(tr("Close Others"), this, close(CloseScope::Others))->setEnabled(group->count() > 1);
+    menu.addAction(tr("Close to the Right"), this, close(CloseScope::Right))->setEnabled(index < group->count() - 1);
+    menu.addAction(tr("Close All"), this, close(CloseScope::All));
+    menu.addSeparator();
+    menu.addAction(tr("Show in Document"), this, [this, guard] {
+        if (guard)
+            showInDocument(guard);
+    })->setEnabled(item->document() != nullptr);
+    menu.addAction(tr("Copy Image"), this, [guard] {
+        if (guard)
+            QGuiApplication::clipboard()->setImage(guard->image());
+    });
+    // Split moves it: an item is shown once.
+    const auto split = [this, group, guard](SplitDirection direction) {
+        return [this, group, guard, direction] {
+            if (guard && groups().contains(group) && group->indexOfPage(guard) >= 0)
+                receiveItem(guard, addGroup(group, direction), -1);
+        };
+    };
+    menu.addSeparator();
+    menu.addAction(tr("Split Up"), this, split(SplitDirection::Up));
+    menu.addAction(tr("Split Down"), this, split(SplitDirection::Down));
+    menu.addAction(tr("Split Left"), this, split(SplitDirection::Left));
+    menu.addAction(tr("Split Right"), this, split(SplitDirection::Right));
+    menu.addSeparator();
+    menu.addAction(tr("Move to New Window"), this, [this, guard] {
+        if (guard)
+            moveItemToNewWindow(guard);
+    });
+    menu.exec(globalPos);
+}
+
+ItemTab *MainWindow::openItem(DocumentTab *document, const ItemRequest &request)
+{
+    EditorGroup *home = groupOf(document);
+    if (!home)
+        return nullptr;
+    if (ItemTab *open = ItemTab::find(document, request)) {
+        if (request.set)
+            open->showPicture(request.index);
+        revealItem(open);
+        return open;
+    }
+    QDialog *viewer = request.make ? request.make(nullptr) : nullptr;
+    if (!viewer)
+        return nullptr;
+    auto *item = new ItemTab(document, request, viewer);
+    // Like an editor opened to the side: the group on the right, or a new one.
+    EditorGroup *target = rightNeighbour(home);
+    if (!target)
+        target = addGroup(home, SplitDirection::Right);
+    addItem(item, target, -1);
+    target->setCurrentIndex(target->indexOfPage(item));
+    return item;
+}
+
+EditorGroup *MainWindow::rightNeighbour(EditorGroup *group) const
+{
+    // Up the grid to the first row (a horizontal splitter) with a pane after
+    // the group's; in that pane, the group nearest the group's top.
+    for (QWidget *node = group; EvenSplitter *parent = splitterOf(node); node = parent) {
+        const int at = parent->indexOf(node);
+        if (parent->orientation() == Qt::Horizontal && at + 1 < parent->count()) {
+            QList<EditorGroup *> candidates;
+            collectGroups(parent->widget(at + 1), candidates);
+            EditorGroup *best = candidates.value(0);
+            const int top = group->mapTo(this, QPoint(0, 0)).y();
+            for (EditorGroup *candidate : std::as_const(candidates)) {
+                if (std::abs(candidate->mapTo(this, QPoint(0, 0)).y() - top)
+                    < std::abs(best->mapTo(this, QPoint(0, 0)).y() - top))
+                    best = candidate;
+            }
+            return best;
+        }
+        if (parent == m_root)
+            break;
+    }
+    return nullptr;
+}
+
+void MainWindow::addItem(ItemTab *item, EditorGroup *group, int index)
+{
+    const int at = group->addPage(item, item->title(), index);
+    group->setTabToolTip(at, plainToolTip(item->description(), 4096));
+    connect(item, &ItemTab::titleChanged, this, [this, item] {
+        EditorGroup *its = groupOfPage(item);
+        if (!its)
+            return;
+        const int i = its->indexOfPage(item);
+        its->setTabText(i, item->title());
+        its->setTabToolTip(i, plainToolTip(item->description(), 4096));
+        if (m_activeGroup && m_activeGroup->currentPage() == item)
+            setWindowTitle(tr("%1 — %2").arg(item->title(), productName()));
+    });
+    connect(item, &ItemTab::closeRequested, this, [this, item] {
+        if (EditorGroup *its = groupOfPage(item))
+            closeTab(its, its->indexOfPage(item));
+    });
+}
+
+void MainWindow::detachItem(ItemTab *item)
+{
+    EditorGroup *group = groupOfPage(item);
+    if (!group)
+        return;
+    item->disconnect(this);
+    {
+        const QScopedValueRollback<bool> removing(m_removingTab, true);
+        group->removeTab(group->indexOfPage(item));
+    }
+    removeGroupIfEmpty(group);
+}
+
+void MainWindow::closeItemsOf(const DocumentTab *tab)
+{
+    const QList<ItemTab *> items = ItemTab::all();
+    for (ItemTab *item : items) {
+        if (item->document() != tab)
+            continue;
+        if (item->isWindow()) {
+            item->close();
+            continue;
+        }
+        auto *owner = qobject_cast<MainWindow *>(item->window());
+        if (EditorGroup *group = owner ? owner->groupOfPage(item) : nullptr)
+            owner->closeTab(group, group->indexOfPage(item));
+        else
+            item->deleteLater();
+    }
+}
+
+void MainWindow::revealItem(ItemTab *item)
+{
+    if (item->isWindow()) {
+        item->setWindowState(item->windowState() & ~Qt::WindowMinimized);
+        item->show();
+        item->raise();
+        item->activateWindow();
+        return;
+    }
+    auto *owner = qobject_cast<MainWindow *>(item->window());
+    EditorGroup *group = owner ? owner->groupOfPage(item) : nullptr;
+    if (!group)
+        return;
+    group->setCurrentIndex(group->indexOfPage(item));
+    if (!owner->isActiveWindow()) {
+        owner->setWindowState(owner->windowState() & ~Qt::WindowMinimized);
+        owner->raise();
+    }
+}
+
+void MainWindow::showInDocument(ItemTab *item)
+{
+    DocumentTab *tab = item->document();
+    auto *owner = tab ? qobject_cast<MainWindow *>(tab->window()) : nullptr;
+    EditorGroup *group = owner ? owner->groupOf(tab) : nullptr;
+    if (!group)
+        return;
+    owner->activateGroup(group);
+    group->setCurrentIndex(group->indexOf(tab));
+    if (!owner->isActiveWindow()) {
+        owner->setWindowState(owner->windowState() & ~Qt::WindowMinimized);
+        owner->raise();
+        owner->activateWindow();
+    }
+    const auto [first, last] = item->lines();
+    QTextDocument *doc = tab->document();
+    if (first < 0 || first >= doc->blockCount())
+        return;
+    // Selected from its end back to its start, so that its top is what is
+    // brought into view.
+    const QTextBlock end = doc->findBlockByNumber(qMin(last, doc->blockCount() - 1));
+    QTextCursor cursor(end);
+    cursor.setPosition(end.position() + end.length() - 1);
+    cursor.setPosition(doc->findBlockByNumber(first).position(), QTextCursor::KeepAnchor);
+    TextView *view = tab->editor();
+    view->setTextCursor(cursor);
+    view->centerCursor();
+    view->setFocus();
+}
+
+void MainWindow::moveItemToNewWindow(ItemTab *item, std::optional<QPoint> globalPos)
+{
+    if (!item || item->isWindow())
+        return;
+    // Where the tab's page was, as big; or under the pointer for a drag.
+    const QPoint at = globalPos ? *globalPos - QPoint(60, 14) : item->mapToGlobal(QPoint(0, 0));
+    const QSize size = item->isVisible() ? item->size() : QSize(800, 600);
+    if (auto *owner = qobject_cast<MainWindow *>(item->window()))
+        owner->detachItem(item);
+    item->makeWindow(at, size);
+}
+
+void MainWindow::receiveItem(ItemTab *item, EditorGroup *group, int index)
+{
+    if (!item || !group || !groups().contains(group))
+        return;
+    auto *source = qobject_cast<MainWindow *>(item->window());
+    EditorGroup *from = source ? source->groupOfPage(item) : nullptr;
+    if (!from)
+        return;
+    if (from == group) {
+        const int old = group->indexOfPage(item);
+        const int to = index < 0 ? group->count() - 1 : (index > old ? index - 1 : index);
+        if (to != old)
+            group->moveTab(old, to);
+    } else {
+        source->detachItem(item);
+        addItem(item, group, index);
+    }
+    activateGroup(group);
+    group->setCurrentIndex(group->indexOfPage(item));
+    item->setFocus();
 }
 
 void MainWindow::revealInFileManager(const QString &path)
@@ -2381,6 +2688,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
             sync = true;
         }
     }
+    // Pictures and tables of its documents shown in windows of their own or
+    // in other windows go with them (those in this window go with it).
+    const QList<DocumentTab *> going = tabs();
+    const QList<ItemTab *> items = ItemTab::all();
+    for (ItemTab *item : items) {
+        if (going.contains(item->document()) && item->window() != this) {
+            if (auto *owner = qobject_cast<MainWindow *>(item->window()); owner && owner->groupOfPage(item))
+                owner->closeTab(owner->groupOfPage(item), owner->groupOfPage(item)->indexOfPage(item));
+            else
+                item->close();
+        }
+    }
     session.unregisterWindow(this);
     // The other windows' session, without this one's discarded backups. Not
     // for the last window: prepareQuit() already wrote the final session.
@@ -2452,6 +2771,7 @@ void MainWindow::detachTab(DocumentTab *tab)
         return;
     tab->disconnect(this);
     tab->disconnect(&SessionManager::instance());
+    tab->setItemHandler({});
     if (QTimer *timer = autoSaveTimer(tab))
         timer->disconnect(this);
     {
@@ -2494,7 +2814,7 @@ DocumentTab *MainWindow::copyTab(DocumentTab *tab, EditorGroup *group, int index
     // A group shows a file once (editorGroupView.ts doOpenEditor() finds the
     // existing editor): copying there only brings it forward.
     for (int i = 0; i < group->count(); ++i) {
-        if (group->tab(i)->file() == tab->file()) {
+        if (group->tab(i) && group->tab(i)->file() == tab->file()) {
             activateGroup(group);
             group->setCurrentIndex(i);
             return group->tab(i);
@@ -2535,7 +2855,7 @@ void MainWindow::dropTabs(const QList<DocumentTab *> &tabs, EditorGroup *target,
             last = copyTab(tab, group, index);
         } else if (DocumentTab *existing = [&]() -> DocumentTab * {
                        for (int i = 0; i < group->count(); ++i) {
-                           if (group->tab(i) != tab && group->tab(i)->file() == tab->file())
+                           if (group->tab(i) && group->tab(i) != tab && group->tab(i)->file() == tab->file())
                                return group->tab(i);
                        }
                        return nullptr;
@@ -2696,6 +3016,8 @@ void MainWindow::onCurrentTabChanged()
     m_previousTab = tab;
     if (tab)
         updateTabTitle(tab);
+    else if (auto *item = m_activeGroup ? qobject_cast<ItemTab *>(m_activeGroup->currentPage()) : nullptr)
+        setWindowTitle(tr("%1 — %2").arg(item->title(), productName()));
     else
         setWindowTitle(productName());
     updateStatus();
@@ -3151,6 +3473,10 @@ void MainWindow::updateModeControls()
     DocumentTab *tab = currentTab();
     const bool markdown = tab && tab->isMarkdown();
     action(QStringLiteral("file.print"))->setEnabled(tab != nullptr);
+    // What only a document can do (an item tab, or no tab, is current).
+    for (const char *id : {"file.save", "file.saveAs", "edit.find", "edit.replace", "edit.findNext", "edit.findPrevious",
+                           "edit.findNextSelection", "edit.findPreviousSelection", "edit.goToLine", "edit.changeLanguage"})
+        action(QLatin1String(id))->setEnabled(tab != nullptr);
     action(QStringLiteral("edit.format"))->setEnabled(markdown);
     for (auto it = m_actions.cbegin(); it != m_actions.cend(); ++it) {
         if (it.key().startsWith(QLatin1String("format.")))

@@ -80,6 +80,21 @@ no bevels. Values live in `src/Theme.h`.
 - Find bar: VS Code style, docked top-right of the editor.
 - Tabs can be dragged out into a new window; also a tab menu item
   "Move to New Window" (Ctrl+K O).
+- A picture, diagram, table or equation opened on its own (a click in View
+  Only, Ctrl+click when editing, read mode's Open and picture chips) shows
+  in a tab beside its document (`ItemTab`): in the group to the right of
+  the document's, or a new one split off to the right; the document keeps
+  the focus. The tab, "Diagram – notes.md" and the like, holds the zoom
+  viewer (Fit, −, slider, +, 1:1, per cent; ‹ › for a set of pictures).
+  Opening the same item again brings its tab (or window) forward. Its menu:
+  Close, Close Others, Close to the Right, Close All | Show in Document
+  (selects its lines), Copy Image | Split Up/Down/Left/Right (moving it) |
+  Move to New Window, an ordinary window of no parent (it can go behind the
+  main window). It can be dragged like a document tab (alone, never
+  copied). It closes with its document tab, follows edits of its block
+  (once parsed) and, when the block is deleted, keeps the last picture with
+  a note. Item tabs are not part of the session. While one is current, the
+  document commands (Save, Find, Go to Line, modes, formatting) are off.
 - Status bar, Notepad-style right-aligned columns: position, selections,
   zoom, line ending, encoding, language (clickable), sizing grip. Zoom is
   per tab and, in Source / Visual, per half: the half last clicked has a 2 px

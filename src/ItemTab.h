@@ -1,0 +1,97 @@
+// A tab showing one picture, diagram, table or equation of a Markdown
+// document on its own, beside the document (like an editor dragged to the
+// side): the viewer that used to open as a window over the main one
+// (ImageViewer, BlockViewer), with its zoom strip. It belongs to the document
+// tab it came from: it closes with it, follows edits of its block, and keeps
+// the last picture with a note when the block is gone. Move to New Window
+// makes it an ordinary window of its own, not owned by the main window.
+// Item tabs are not part of the session.
+#pragma once
+
+#include "markdown/VisualView.h"
+
+#include <QImage>
+#include <QPointer>
+#include <QTextCursor>
+#include <QWidget>
+
+#include <optional>
+#include <utility>
+
+class QDialog;
+class QFrame;
+
+namespace vn {
+
+class DocumentTab;
+
+class ItemTab : public QWidget
+{
+    Q_OBJECT
+
+public:
+    // Shows `viewer` (made by request.make) for `document`'s item.
+    ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *viewer);
+    ~ItemTab() override;
+
+    // Every item tab and item window, in any window.
+    static QList<ItemTab *> all();
+    // The one of `document` showing what `request` asks for, if any.
+    static ItemTab *find(const DocumentTab *document, const ItemRequest &request);
+
+    DocumentTab *document() const { return m_document; }
+    ItemRequest::Kind kind() const { return m_request.kind; }
+    QDialog *viewer() const { return m_viewer; }
+    // What its tab (or window) is called: "Diagram – notes.md".
+    QString title() const;
+    // What the viewer calls it: the picture's file, or the heading a table
+    // is under (with its place in a set).
+    QString description() const;
+    // The source lines (0-based, both included) it is at now.
+    std::pair<int, int> lines() const;
+    // Its block is gone: it shows how it last looked, with a note.
+    bool isOrphaned() const { return m_orphaned; }
+    // The picture, diagram, table or equation as shown, for the clipboard.
+    QImage image() const;
+    // A set of pictures: shows picture `index`.
+    void showPicture(int index);
+    // Makes it an ordinary window of its own (no parent: it can go behind
+    // the main window and be minimized), `size` big at `globalPos`. The
+    // caller takes it off its tab strip first.
+    void makeWindow(const QPoint &globalPos, const QSize &size);
+    // Looks at the document again (an edit was parsed): the viewer shows the
+    // block as it is now, or the note if it is gone.
+    void refresh();
+
+Q_SIGNALS:
+    // title() or description() changed.
+    void titleChanged();
+    // The document is gone: whatever holds the tab closes it (a window of its
+    // own closes itself).
+    void closeRequested();
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override;
+
+private:
+    void setLines(int first, int last);
+    // The text between m_start and m_end.
+    QString source() const;
+    void setOrphaned(bool orphaned);
+    void documentGone();
+
+    QPointer<DocumentTab> m_document;
+    ItemRequest m_request;
+    QDialog *m_viewer;
+    QFrame *m_note;
+    // The start of its first line and the end of its last, following edits
+    // around them; text typed at either end counts as its own, so that text
+    // typed over all of it is its new text. m_source is the text between
+    // them when last shown.
+    QTextCursor m_start;
+    QTextCursor m_end;
+    QString m_source;
+    bool m_orphaned = false;
+};
+
+} // namespace vn
