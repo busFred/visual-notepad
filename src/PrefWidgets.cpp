@@ -5,15 +5,18 @@
 
 #include <QAbstractItemView>
 #include <QComboBox>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QScreen>
 #include <QStyle>
 #include <QTextDocument>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 namespace vn::pref {
 
@@ -103,6 +106,39 @@ QWidget *row(const QString &label, QWidget *control)
         text->setBuddy(control);
     }
     return row;
+}
+
+QToolButton *addInfo(QWidget *row, const QString &text)
+{
+    auto *layout = qobject_cast<QHBoxLayout *>(row->layout());
+    layout->setStretch(0, 0);
+    auto *info = new QToolButton(row);
+    info->setObjectName(QStringLiteral("PrefInfo"));
+    info->setText(QStringLiteral("ⓘ"));
+    info->setAccessibleName(QObject::tr("More information"));
+    info->setAutoRaise(true);
+    layout->insertWidget(1, info);
+    layout->insertStretch(2, 1);
+    QObject::connect(info, &QToolButton::clicked, info, [info, text] {
+        auto *popup = new QFrame(info->window(), Qt::Popup);
+        popup->setObjectName(QStringLiteral("PrefInfoPopup"));
+        popup->setAttribute(Qt::WA_DeleteOnClose);
+        // A click on the ⓘ that closes it doesn't open it again.
+        popup->setAttribute(Qt::WA_NoMouseReplay);
+        auto *box = new QVBoxLayout(popup);
+        auto *message = new QLabel(text, popup);
+        message->setWordWrap(true);
+        message->setMaximumWidth(300);
+        box->addWidget(message);
+        popup->adjustSize();
+        const QRect screen = info->screen()->availableGeometry();
+        QPoint at = info->mapToGlobal(QPoint(0, info->height()));
+        at.setX(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - popup->width() + 1)));
+        at.setY(qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - popup->height() + 1)));
+        popup->move(at);
+        popup->show();
+    });
+    return info;
 }
 
 QComboBox *comboBox(int minimumWidth)

@@ -40,6 +40,9 @@ QLabel *heading(const QString &text);
 // A row (#PrefRow): the label on the left (the control's buddy), the control
 // on the right. The label is the row layout's first item.
 QWidget *row(const QString &label, QWidget *control);
+// An ⓘ button after a row's label (#PrefInfo) that shows `text` in a small
+// popup (#PrefInfoPopup) under it.
+QToolButton *addInfo(QWidget *row, const QString &text);
 // A drop-down list 26 px high, as every Preferences list.
 QComboBox *comboBox(int minimumWidth = 140);
 // A 26 x 26 button (prefSmall) and a push button that takes focus.

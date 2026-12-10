@@ -386,6 +386,7 @@ private:
     QWidget *m_sizesSection = nullptr;
     QComboBox *m_bodySize = nullptr;
     pref::Switch *m_scaleSizes = nullptr;
+    pref::Switch *m_fitPages = nullptr;
     QToolButton *m_otherSizesButton = nullptr;
     QWidget *m_otherSizes = nullptr;
     struct SizeRow

@@ -162,6 +162,9 @@ struct PrintSettings
     bool breakBeforeTopHeading = false;
     bool breakAtRules = false;
     bool avoidSingleLines = true;
+    // The space between blocks stretches and shrinks a little to fill pages
+    // (MarkdownSource::Options::fitPages).
+    bool fitPages = true;
     FootnotePlace footnotes = FootnotePlace::End;
     // Other.
     FrontMatter frontMatter = FrontMatter::Visual;

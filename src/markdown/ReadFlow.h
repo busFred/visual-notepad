@@ -43,6 +43,15 @@ enum class RowKind {
 // room above.
 enum class Place { InText, Top, Bottom };
 
+// Flexible space, as TeX's glue: how much a gap row may grow (stretch) or
+// give up (shrink) so that a column is filled to its foot or takes one more
+// block (printing: RowSource::gapGlue). In pixels; read mode has none.
+struct Glue
+{
+    int stretch = 0;
+    int shrink = 0;
+};
+
 // Where a screen starts, or ends: a row and a place in it, in pixels from the
 // row's top, normally the top of a visual line. {count, 0} is the end of the
 // document.
@@ -109,6 +118,13 @@ public:
     // its other columns left empty, unless nothing is on the screen yet.
     // Then the row starts the next screen. Read mode has none.
     virtual bool breaksPageBefore(int row) { Q_UNUSED(row); return false; }
+    // The glue of a gap row (asked of Gap rows only): the space between two
+    // blocks may give up some of itself so that what follows stays in the
+    // column (at most `shrink`, never more than the row's height), and, in
+    // a column that ends because what follows does not fit, grow to bring
+    // the column's last line to its foot (at most `stretch`, else it stays
+    // short). None: the rows are as high as they are (read mode).
+    virtual Glue gapGlue(int row) { Q_UNUSED(row); return {}; }
 
     // Printing's figures. Whether a picture that does not fit the room left
     // moves on to the top of the next column while the text after it fills
@@ -205,6 +221,9 @@ struct Segment
     // A picture drawn smaller to stay in its place (RowSource::shrunkHeight):
     // the height it takes (yFrom and yTo are the whole row). 0: as it is.
     int scaledTo = 0;
+    // A gap row's part: the space added to it (taken from it, if negative)
+    // to fit the column (RowSource::gapGlue), in drawnHeight.
+    int glue = 0;
 };
 
 struct Column
@@ -365,6 +384,12 @@ private:
     // Whether some of a note is on the pages before or on `screen`.
     bool notePlaced(int note, const Screen &screen) const;
     void trimColumn(Column &column, int &row, int &y) const;
+    // What the gaps in a column may give up (RowSource::gapGlue), and the
+    // glue that fits the column: its gaps tightened if it holds more than
+    // its height, else (if `stretch`) spread to bring its last line to the
+    // foot when they can.
+    int columnShrink(const Column &column) const;
+    void fitColumn(Column &column, bool stretch) const;
     Position startingBefore(Position end, std::optional<Position> limit) const;
     Position backwardStart(Position end) const;
     void markKept(Screen &screen, Position until) const;
