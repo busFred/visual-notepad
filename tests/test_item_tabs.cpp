@@ -62,10 +62,15 @@ private Q_SLOTS:
     void splitAndDragMoveTheTab();
     void closingTheDocumentClosesItsItems();
     void documentCommandsWithAnItemTabCurrent();
+    void zoomKeysZoomTheItem();
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
+    void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
+    void pictureWithANewAddressKeepsItsTab();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
+    void closingTheViewerKeepsIt();
     void tableTabTakesCopyAndSelectAll();
+    void copyImageOfAWideTableIsCapped();
     void screenshots();
 
 private:
@@ -574,6 +579,57 @@ void TestItemTabs::documentCommandsWithAnItemTabCurrent()
     QCOMPARE(window->tabCount(), 1);
 }
 
+// With an item tab current, View > Zoom In, Zoom Out and Reset Zoom (and
+// their keys) zoom its viewer as its + and − do; Reset Zoom fits it again,
+// as it opened.
+void TestItemTabs::zoomKeysZoomTheItem()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    ItemTab *item = onlyItem();
+    QVERIFY(item);
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    QVERIFY(viewer);
+    QTest::mouseClick(viewer, Qt::LeftButton, {}, viewer->rect().center());
+    settle();
+    QCOMPARE(window->currentTab(), nullptr);
+    const auto action = [window](const char *id) -> QAction * {
+        const Command *cmd = command(QLatin1String(id));
+        for (QAction *a : window->actions()) {
+            if (cmd && a->text() == cmd->menuText)
+                return a;
+        }
+        return nullptr;
+    };
+    const qreal fitted = viewer->scale();
+    QVERIFY(action("view.zoomIn"));
+    action("view.zoomIn")->trigger();
+    QVERIFY(viewer->scale() > fitted * 1.2);
+    action("view.zoomIn")->trigger();
+    const qreal twice = viewer->scale();
+    QVERIFY(twice > fitted * 1.5);
+    action("view.zoomOut")->trigger();
+    QVERIFY(viewer->scale() < twice * 0.9);
+    QVERIFY(viewer->scale() > fitted * 1.1);
+    action("view.zoomReset")->trigger();
+    QCOMPARE(viewer->scale(), fitted);
+    // The keys reach the actions (the viewer is not left to take them).
+    const QKeySequence in = action("view.zoomIn")->shortcut();
+    QVERIFY(!in.isEmpty());
+    QWidget *focus = QApplication::focusWidget();
+    QVERIFY(focus && item->isAncestorOf(focus));
+    QTest::keySequence(focus, in);
+    QVERIFY(viewer->scale() > fitted * 1.2);
+    QTest::keySequence(focus, action("view.zoomReset")->shortcut());
+    QCOMPARE(viewer->scale(), fitted);
+    // (QTest's last Ctrl release leaves Ctrl down for later mouse events.)
+    QTest::keyClick(focus, Qt::Key_Escape);
+    QCOMPARE(window->tabCount(), 1);
+    QVERIFY(ItemTab::all().contains(item));
+}
+
 void TestItemTabs::editsUpdateTheTabAndDeletionKeepsTheLastPicture()
 {
     MainWindow *window = pictureWindow();
@@ -619,6 +675,82 @@ void TestItemTabs::editsUpdateTheTabAndDeletionKeepsTheLastPicture()
     QCOMPARE(item->image().size(), QSize(200, 500));
 }
 
+// An edited diagram shown in a tab is drawn on a worker, as the view's
+// diagrams are, never at once on the GUI thread: the tab keeps the last
+// picture until it is in. Behind another tab nothing is drawn for it until it
+// shows again.
+void TestItemTabs::diagramTabRedrawsOnAWorkerAndOnlyWhenShown()
+{
+    MainWindow *window =
+        makeWindow(write(QStringLiteral("flow.md"), "# Flow\n\n```mermaid\ngraph TD\n  Hut-->Ridge\n```\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Diagram);
+    const QSize first = item->image().size();
+    QVERIFY(!first.isEmpty());
+    QTextDocument *doc = notes->document();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const auto replaceLine = [doc](int line, const QString &text) {
+        QTextCursor edit(doc->findBlockByNumber(line));
+        edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        edit.insertText(text);
+    };
+
+    // The parse refreshes the tab at once; the new drawing is not there yet.
+    replaceLine(4, QStringLiteral("  Hut-->Ridge-->Col-->Summit-->Cairn"));
+    model->flush();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), first);
+    QTRY_VERIFY_WITH_TIMEOUT(item->image().size() != first, 60000);
+    QVERIFY(!item->isOrphaned());
+    const QSize second = item->image().size();
+
+    // Another tab in front of it: the edit draws nothing for it...
+    EditorGroup *side = window->groupOfPage(item);
+    window->activateGroup(side);
+    window->newFile();
+    QVERIFY(!item->isVisible());
+    replaceLine(4, QStringLiteral("  Hut-->Ridge"));
+    model->flush();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QCOMPARE(item->image().size(), second);
+    // ...until it shows again.
+    side->setCurrentIndex(side->indexOfPage(item));
+    QTRY_COMPARE_WITH_TIMEOUT(item->image().size(), first, 60000);
+    QVERIFY(!item->isOrphaned());
+}
+
+// The picture's address changed to another picture: the tab shows that one,
+// and opening it again brings this tab forward, not a second one.
+void TestItemTabs::pictureWithANewAddressKeepsItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    settle();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(200, 500));
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(onlyItem(), item.data());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
 void TestItemTabs::sessionLeavesItemTabsOut()
 {
     MainWindow *window = pictureWindow();
@@ -648,6 +780,26 @@ void TestItemTabs::escapeInATabDoesNotCloseIt()
     QVERIFY(item);
     QVERIFY(item->viewer()->isVisible());
     QCOMPARE(window->groupOfPage(item), window->groups().value(1));
+}
+
+// The viewer, made as a window that deletes itself when closed, belongs to
+// the tab once in it: a close does not delete it under the tab.
+void TestItemTabs::closingTheViewerKeepsIt()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QPointer<QDialog> viewer = item->viewer();
+    QVERIFY(viewer);
+    QVERIFY(!viewer->testAttribute(Qt::WA_DeleteOnClose));
+    viewer->close();
+    settle();
+    QVERIFY(item);
+    QVERIFY(viewer);
+    QCOMPARE(item->viewer(), viewer.data());
+    QVERIFY(!item->image().isNull());
 }
 
 void TestItemTabs::tableTabTakesCopyAndSelectAll()
@@ -697,6 +849,39 @@ void TestItemTabs::tableTabTakesCopyAndSelectAll()
     QVERIFY(item->isVisible());
     // Its picture, for Copy Image.
     QVERIFY(!item->image().isNull());
+}
+
+// Copy Image of a very wide table: at most 4096 pixels on the longer side,
+// as for pictures, not the table at twice its size (gigabytes for some).
+void TestItemTabs::copyImageOfAWideTableIsCapped()
+{
+    QByteArray header = "|";
+    QByteArray rule = "|";
+    QByteArray row = "|";
+    for (int i = 0; i < 400; ++i) {
+        header += " Heading" + QByteArray::number(i) + " |";
+        rule += "---|";
+        row += " value" + QByteArray::number(i) + " |";
+    }
+    MainWindow *window = makeWindow(write(QStringLiteral("wide.md"), "Intro.\n\n" + header + "\n" + rule + "\n" + row + "\n"));
+    DocumentTab *notes = window->currentTab();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const int index = model->blockAt(2);
+    QVERIFY(index >= 0);
+    const core::Block &block = model->parsedBlock(index);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.overflow = true;
+    std::unique_ptr<RenderedBlock> rendered = RenderedBlock::create(block, model->sourceText(2, 4), ctx);
+    const QSizeF natural = rendered->contentSize();
+    QVERIFY2(natural.width() > 4096, qPrintable(QString::number(natural.width())));
+    BlockViewer viewer(std::move(rendered), QStringLiteral("table"));
+    const QImage image = viewer.image();
+    QVERIFY(!image.isNull());
+    QVERIFY2(qMax(image.width(), image.height()) <= 4096, qPrintable(QStringLiteral("%1 x %2").arg(image.width()).arg(image.height())));
+    // The longer side uses the room it has.
+    QVERIFY(image.width() >= 4000);
 }
 
 void TestItemTabs::screenshots()

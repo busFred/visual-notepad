@@ -166,6 +166,7 @@ private Q_SLOTS:
     void modeButtonsAndMenuStayInSync();
     void viewOnlyDefaultLocksOpenedFiles();
     void viewOnlyStartsInScrollOrColumns();
+    void startInColumnsIsForMarkdownOnly();
     void viewOnlyScrollWidthIsLive();
     void splitFromVisualTypesInTheSource();
     void languageChangeInReadModeKeepsTheTab();
@@ -1958,6 +1959,40 @@ void TestMainWindow::viewOnlyStartsInScrollOrColumns()
     QVERIFY(!window.currentTab()->isVisualLocked());
     QVERIFY(!window.currentTab()->wantsColumns());
     QVERIFY(!window.currentTab()->showsColumns());
+}
+
+// Start in = Columns is for Markdown opened in View Only: a plain-text file
+// opened with View Only as the default mode shows its source in Scroll, also
+// once it is made Markdown (it was not opened as Markdown to read).
+void TestMainWindow::startInColumnsIsForMarkdownOnly()
+{
+    vn::Settings &settings = vn::Settings::instance();
+    settings.setValue(vn::key::defaultMode, QStringLiteral("view"));
+    settings.setValue(vn::key::readStart, QStringLiteral("columns"));
+    const auto restore = qScopeGuard([&settings] {
+        settings.reset(vn::key::defaultMode);
+        settings.reset(vn::key::readStart);
+    });
+    vn::MainWindow window;
+    window.resize(1200, 700);
+    window.show();
+    QVERIFY(window.openFile(write(QStringLiteral("startplain.txt"), "One line.\nAnother line.\n")));
+    vn::DocumentTab *plain = window.currentTab();
+    QVERIFY(!plain->isMarkdown());
+    QVERIFY(!plain->wantsColumns());
+    QVERIFY(!plain->showsColumns());
+
+    plain->setLanguage(QStringLiteral("Markdown"));
+    QVERIFY(plain->isMarkdown());
+    QVERIFY(plain->isVisualLocked());
+    QVERIFY(!plain->wantsColumns());
+    QVERIFY(!plain->showsColumns());
+
+    // A Markdown file still starts in columns.
+    QVERIFY(window.openFile(write(QStringLiteral("startmd.md"), "# One\n\nText.\n")));
+    QVERIFY(window.currentTab() != plain);
+    QVERIFY(window.currentTab()->wantsColumns());
+    QVERIFY(window.currentTab()->showsColumns());
 }
 
 // Preferences > Read mode > Characters per line in Scroll: View Only in

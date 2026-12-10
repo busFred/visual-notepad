@@ -2728,9 +2728,9 @@ bool VisualView::openWideBlock(const Row &r)
     request.make = [own, title](QWidget *parent) -> QDialog * {
         return *own ? new BlockViewer(std::move(*own), title, parent) : nullptr;
     };
-    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, int first, int last) {
-        return self ? self->refreshItem(viewer, kind, QString(), false, first, last)
-                    : std::optional<std::pair<int, int>>();
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, const QString &,
+                                                                              int first, int last) {
+        return self ? self->refreshItem(viewer, kind, QString(), false, first, last) : ItemRefresh();
     };
     showItem(request);
     return true;
@@ -2745,19 +2745,22 @@ void VisualView::showItem(const ItemRequest &request)
         viewer->show();
 }
 
-std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind,
-                                                           const QString &picture, bool set, int first, int last)
+ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, const QString &picture, bool set,
+                                    int first, int last)
 {
+    const auto shownAt = [](int from, int to) { return ItemRefresh{ItemRefresh::Status::Shown, from, to}; };
     // The item's lines may hold more blocks than the item's now (text typed
     // just before it): its block is looked for among them.
     const int from = m_model->spanAt(first);
     const int to = m_model->spanAt(last);
     const auto &spans = m_model->spans();
     if (from < 0 || to < from || to >= int(spans.size()))
-        return std::nullopt;
+        return {};
     RenderContext ctx = context();
     ctx.picturesLater = false;
-    ctx.drawDiagramsNow = true; // (Not drawn again later: the viewer is not a row.)
+    // A diagram not drawn yet is drawn on a worker, as for the rows, never
+    // here on the GUI thread: the block is pending meanwhile, and the
+    // viewer keeps what it shows until it is in (ItemRefresh::Pending).
     const auto render = [&](const MarkdownModel::Span &span) -> std::unique_ptr<RenderedBlock> {
         if (span.block < 0)
             return nullptr;
@@ -2778,15 +2781,15 @@ std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, Item
             ctx.width = std::ceil(shown->contentWidth());
             std::unique_ptr<RenderedBlock> own = render(spans[s]);
             if (own->contentSize().isEmpty())
-                return std::nullopt;
+                return {};
             blockViewer->setBlock(std::move(own));
-            return std::pair(spans[s].first, spans[s].last);
+            return shownAt(spans[s].first, spans[s].last);
         }
-        return std::nullopt;
+        return {};
     }
     auto *imageViewer = qobject_cast<ImageViewer *>(viewer);
     if (!imageViewer)
-        return std::nullopt;
+        return {};
     const auto keyOf = [](const RenderedBlock::Picture &p) { return p.path.isEmpty() ? p.url : p.path; };
     const auto entryOf = [](const RenderedBlock &block, const RenderedBlock::Picture &p) {
         return ImageViewer::Entry{block.pictureImage(p), p.title, drawInto(block.pictureDrawing()),
@@ -2794,15 +2797,19 @@ std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, Item
     };
     std::vector<ImageViewer::Entry> entries;
     std::optional<std::pair<int, int>> lines;
+    const auto shownLines = [&lines] { return ItemRefresh{ItemRefresh::Status::Shown, lines->first, lines->second}; };
     // One picture: the one asked for by its file or address (or a diagram's
     // or an equation's own); else the only one of its kind there (its file
     // was renamed).
     std::optional<ImageViewer::Entry> only;
+    QString onlyKey;
     int candidates = 0;
     for (int s = from; s <= to; ++s) {
         const std::unique_ptr<RenderedBlock> block = render(spans[s]);
         if (!block)
             continue;
+        if (block->isPending())
+            return {ItemRefresh::Status::Pending};
         if (set) {
             for (const RenderedBlock::Picture &p : block->pictures()) {
                 if (ImageViewer::Entry entry = entryOf(*block, p); !entry.image.isNull())
@@ -2821,22 +2828,29 @@ std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, Item
                 continue;
             if (keyOf(p) == picture) {
                 imageViewer->setPictures({std::move(entry)}, 0);
-                return std::pair(spans[s].first, spans[s].last);
+                ItemRefresh shown = shownAt(spans[s].first, spans[s].last);
+                shown.picture = picture;
+                return shown;
             }
             if (++candidates == 1) {
                 only = std::move(entry);
+                onlyKey = keyOf(p);
                 lines = std::pair(spans[s].first, spans[s].last);
             }
         }
     }
     if (!set && candidates == 1) {
         imageViewer->setPictures({std::move(*only)}, 0);
-        return lines;
+        // It is that picture now: asked for again by its new name, it is
+        // this item (ItemTab::find).
+        ItemRefresh shown = shownLines();
+        shown.picture = onlyKey;
+        return shown;
     }
     if (entries.empty())
-        return std::nullopt;
+        return {};
     imageViewer->setPictures(std::move(entries), imageViewer->index());
-    return lines;
+    return lines ? shownLines() : ItemRefresh();
 }
 
 void VisualView::paintHeadingMarks(QPainter &painter, const RowInfo &info, const RenderedBlock *block,
@@ -4033,9 +4047,9 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     request.make = [entry](QWidget *parent) -> QDialog * {
         return new ImageViewer(std::vector<ImageViewer::Entry>{entry}, 0, parent);
     };
-    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind,
-                       key = request.picture](QDialog *viewer, int first, int last) {
-        return self ? self->refreshItem(viewer, kind, key, false, first, last) : std::optional<std::pair<int, int>>();
+    request.refresh = [self = QPointer<VisualView>(this), kind = request.kind](QDialog *viewer, const QString &key,
+                                                                              int first, int last) {
+        return self ? self->refreshItem(viewer, kind, key, false, first, last) : ItemRefresh();
     };
     showItem(request);
     return true;

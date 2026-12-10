@@ -103,8 +103,10 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     // Only for a file from disk: a new document (or one that becomes
     // Markdown later) is for writing.
     m_visualLocked = defaultMode == QLatin1String("view") && !m_file->path().isEmpty();
-    // A tab opened in View Only starts in Scroll or in columns, as chosen.
-    m_wantsColumns = m_visualLocked && startsInColumns();
+    // A tab opened in View Only starts in Scroll or in columns, as chosen;
+    // only Markdown is opened to read (other files show their source, and
+    // one made Markdown later starts in Scroll).
+    m_wantsColumns = m_visualLocked && isMarkdown() && startsInColumns();
     m_sourceZoom = m_visualZoom = Settings::instance().number(key::zoom);
     m_readColumns = qBound(0, Settings::instance().number(key::readColumns), 99);
     setReadChars(Settings::instance().number(key::readChars));

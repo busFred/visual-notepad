@@ -1,9 +1,11 @@
 #include "ItemTab.h"
 
 #include "DocumentTab.h"
+#include "markdown/BlockRenderer.h"
 #include "markdown/BlockViewer.h"
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/RemoteImages.h"
 #include "markdown/ZoomBar.h"
 
 #include <QAbstractScrollArea>
@@ -58,6 +60,9 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
     // The viewer as a part of this tab, not a window: no title bar, and
     // Escape no longer closes it (see the viewers' keyPressEvent).
     viewer->setParent(this, Qt::Widget);
+    // Made as a window that deletes itself when closed; this tab owns it now
+    // (a close, say from the window system, must not leave it dangling).
+    viewer->setAttribute(Qt::WA_DeleteOnClose, false);
     viewer->setMinimumSize(0, 0);
     layout->addWidget(viewer, 1);
     if (auto *canvas = viewer->findChild<QAbstractScrollArea *>())
@@ -84,6 +89,13 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
             });
         }
     }
+    // What it waits for (ItemRefresh::Pending) is in.
+    const auto arrived = [this] {
+        if (m_waiting)
+            refresh();
+    };
+    connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
+    connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
     connect(this, &ItemTab::titleChanged, this, [this] {
         if (isWindow())
             setWindowTitle(title());
@@ -130,7 +142,7 @@ QString ItemTab::title() const
 
 QString ItemTab::description() const
 {
-    return m_viewer->windowTitle();
+    return m_viewer ? m_viewer->windowTitle() : QString();
 }
 
 std::pair<int, int> ItemTab::lines() const
@@ -164,6 +176,19 @@ void ItemTab::showPicture(int index)
         pictures->showPicture(index);
 }
 
+void ItemTab::zoom(int steps)
+{
+    ZoomBar *bar = m_viewer ? m_viewer->findChild<ZoomBar *>() : nullptr;
+    if (!bar)
+        return;
+    if (steps == 0)
+        Q_EMIT bar->fitRequested();
+    for (int i = 0; i < steps; ++i)
+        Q_EMIT bar->zoomInRequested();
+    for (int i = 0; i > steps; --i)
+        Q_EMIT bar->zoomOutRequested();
+}
+
 void ItemTab::makeWindow(const QPoint &globalPos, const QSize &size)
 {
     // No parent: an ordinary window, not one kept in front of the main window.
@@ -194,22 +219,44 @@ void ItemTab::setLines(int first, int last)
 
 void ItemTab::refresh()
 {
-    if (!m_document || m_start.isNull() || !m_request.refresh)
+    if (!m_document || !m_viewer || m_start.isNull() || !m_request.refresh)
         return;
+    // Behind another tab nothing is drawn for it: it looks again when shown
+    // (showEvent). Its lines follow the edits meanwhile.
+    if (!isVisible()) {
+        m_stale = true;
+        return;
+    }
+    m_stale = false;
     const QString now = source();
-    if (now == m_source)
+    if (now == m_source && !m_waiting)
         return;
     m_source = now;
+    m_waiting = false;
     // Its whole text was deleted.
     if (m_end.position() <= m_start.position()) {
         setOrphaned(true);
         return;
     }
     const auto [first, last] = lines();
-    const auto shown = m_request.refresh(m_viewer, first, last);
-    setOrphaned(!shown);
-    if (shown)
-        setLines(shown->first, shown->second);
+    const ItemRefresh shown = m_request.refresh(m_viewer, m_request.picture, first, last);
+    if (shown.status == ItemRefresh::Status::Pending) {
+        // Drawn on a worker: the viewer keeps the last picture until then.
+        m_waiting = true;
+        return;
+    }
+    setOrphaned(shown.status == ItemRefresh::Status::Gone);
+    if (shown.status == ItemRefresh::Status::Shown) {
+        setLines(shown.firstLine, shown.lastLine);
+        m_request.picture = shown.picture;
+    }
+}
+
+void ItemTab::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (m_stale)
+        refresh();
 }
 
 void ItemTab::setOrphaned(bool orphaned)

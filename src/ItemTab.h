@@ -55,12 +55,16 @@ public:
     QImage image() const;
     // A set of pictures: shows picture `index`.
     void showPicture(int index);
+    // View > Zoom In, Zoom Out (`steps` of the viewer's − and +) and Reset
+    // Zoom (0: Fit, how the viewer opens).
+    void zoom(int steps);
     // Makes it an ordinary window of its own (no parent: it can go behind
     // the main window and be minimized), `size` big at `globalPos`. The
     // caller takes it off its tab strip first.
     void makeWindow(const QPoint &globalPos, const QSize &size);
     // Looks at the document again (an edit was parsed): the viewer shows the
-    // block as it is now, or the note if it is gone.
+    // block as it is now, or the note if it is gone; a diagram not drawn yet
+    // once a worker has drawn it. Not shown, it waits until it is.
     void refresh();
 
 Q_SIGNALS:
@@ -72,6 +76,7 @@ Q_SIGNALS:
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     void setLines(int first, int last);
@@ -82,7 +87,9 @@ private:
 
     QPointer<DocumentTab> m_document;
     ItemRequest m_request;
-    QDialog *m_viewer;
+    // A child of this tab, so it lives as long as the tab; guarded all the
+    // same.
+    QPointer<QDialog> m_viewer;
     QFrame *m_note;
     // The start of its first line and the end of its last, following edits
     // around them; text typed at either end counts as its own, so that text
@@ -92,6 +99,10 @@ private:
     QTextCursor m_end;
     QString m_source;
     bool m_orphaned = false;
+    // Its block changed while it was not shown: refresh() when it is.
+    bool m_stale = false;
+    // Its block is being drawn on a worker (ItemRefresh::Pending).
+    bool m_waiting = false;
 };
 
 } // namespace vn

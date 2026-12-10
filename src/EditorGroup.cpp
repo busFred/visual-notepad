@@ -616,17 +616,26 @@ bool EditorGroup::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
+QList<QWidget *> EditorGroup::pagesToDrag(QWidget *page) const
+{
+    auto *tab = qobject_cast<DocumentTab *>(page);
+    // A selected tab takes the whole selection along
+    // (multiEditorTabsControl.ts onDragStart); an item tab goes alone.
+    if (!tab)
+        return {page};
+    if (!isSelected(tab))
+        return {tab};
+    // One copy: the ends of two different lists make no range.
+    const QList<DocumentTab *> selected = selectedTabs();
+    return QList<QWidget *>(selected.cbegin(), selected.cend());
+}
+
 void EditorGroup::startDrag(QWidget *page)
 {
     const int index = indexOfPage(page);
     if (index < 0)
         return;
-    auto *tab = qobject_cast<DocumentTab *>(page);
-    // A selected tab takes the whole selection along
-    // (multiEditorTabsControl.ts onDragStart); an item tab goes alone.
-    const QList<QWidget *> dragged = !tab               ? QList<QWidget *>{page}
-                                     : isSelected(tab) ? QList<QWidget *>(selectedTabs().cbegin(), selectedTabs().cend())
-                                                       : QList<QWidget *>{tab};
+    const QList<QWidget *> dragged = pagesToDrag(page);
     m_clearSelectionOnRelease = false;
     // End QTabBar's own tab move first; the drag takes over from here.
     const QPoint local = m_tabBar->mapFromGlobal(QCursor::pos());

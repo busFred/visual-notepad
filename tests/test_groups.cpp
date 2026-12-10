@@ -43,6 +43,7 @@ private Q_SLOTS:
     void touchHoldOpensTabMenu();
     void touchDoubleTapSelectsAWordInATextField();
     void dropMovesTabBetweenGroups();
+    void dragOfSelectionMovesAllItsTabs();
     void dropIsIgnoredForOtherMime();
     void moveToOtherWindow();
     void closingLastTab_data();
@@ -237,6 +238,47 @@ void TestGroups::dropMovesTabBetweenGroups()
     QCOMPARE(window.currentTab(), first);
     QCOMPARE(main->insertIndexAt(stripPos(main, main->tabBar()->tabRect(0).left() + 1)), 0);
     QCOMPARE(main->insertIndexAt(stripPos(main, main->tabBar()->tabRect(0).right() - 1)), 1);
+}
+
+// A drag from a selected tab takes the whole selection, in strip order
+// (the list was once built from two different copies of the selection).
+void TestGroups::dragOfSelectionMovesAllItsTabs()
+{
+    MainWindow window;
+    for (int i = 0; i < 4; ++i)
+        window.newFile();
+    split(window);
+    show(window);
+    EditorGroup *main = window.mainGroup();
+    EditorGroup *side = window.groups().value(1);
+    window.activateGroup(main);
+    DocumentTab *first = main->tab(0);
+    DocumentTab *third = main->tab(2);
+    DocumentTab *fourth = main->tab(3);
+    main->clickTab(0, Qt::NoModifier);
+    main->clickTab(2, Qt::ControlModifier);
+    main->clickTab(3, Qt::ControlModifier);
+    main->releaseTab();
+    QCOMPARE(main->selectedTabs(), (QList<DocumentTab *>{first, third, fourth}));
+    const QList<QWidget *> dragged = main->pagesToDrag(third);
+    QCOMPARE(dragged, (QList<QWidget *>{first, third, fourth}));
+    // A tab not selected goes alone.
+    QCOMPARE(main->pagesToDrag(main->tab(1)), QList<QWidget *>{main->tab(1)});
+
+    // Dropped on the other group's body, all three move there.
+    std::unique_ptr<QMimeData> mime(EditorGroup::mimeForPages(dragged));
+    const QPoint pos = bodyPos(side);
+    QDragEnterEvent enter(QPointF(pos), Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(side, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent event(QPointF(pos), Qt::MoveAction, mime.get(), Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(side, &event);
+    QVERIFY(event.isAccepted());
+    QCOMPARE(main->count(), 1);
+    QCOMPARE(side->count(), 3);
+    QCOMPARE(side->tab(0), first);
+    QCOMPARE(side->tab(1), third);
+    QCOMPARE(side->tab(2), fourth);
 }
 
 void TestGroups::dropIsIgnoredForOtherMime()

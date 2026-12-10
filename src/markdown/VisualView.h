@@ -36,6 +36,28 @@ namespace vn {
 
 // A picture, diagram, table or equation of a document to show on its own,
 // in its viewer (ImageViewer, BlockViewer): see VisualView::setItemHandler.
+// What ItemRequest::refresh found.
+struct ItemRefresh
+{
+    enum class Status {
+        // The viewer shows the item as it is now, at firstLine to lastLine.
+        Shown,
+        // No such item is there any more; the viewer is left as it was.
+        Gone,
+        // Something there is still being drawn or read on a worker (a
+        // diagram, a remote picture): the viewer is left as it was, and
+        // DiagramNotifier::ready or RemoteImages::ready says when to ask
+        // again. (Diagrams are never drawn on the GUI thread for a viewer.)
+        Pending,
+    };
+    Status status = Status::Gone;
+    int firstLine = 0;
+    int lastLine = 0;
+    // Shown: which picture it is now (ItemRequest::picture), which changes
+    // when its file or address was changed in the source.
+    QString picture;
+};
+
 struct ItemRequest
 {
     enum class Kind { Figure, Diagram, Table, Equation };
@@ -55,9 +77,9 @@ struct ItemRequest
     std::function<QDialog *(QWidget *parent)> make;
     // Shows the item again in `viewer` (one make() made) from the document
     // as it is now, its block or set at lines `firstLine` to `lastLine`
-    // (where it was last). Returns the lines it takes now, or none if no such
-    // item is there any more (the viewer is left as it was).
-    std::function<std::optional<std::pair<int, int>>(QDialog *viewer, int firstLine, int lastLine)> refresh;
+    // (where it was last), the picture `picture` (as `picture` above, as it
+    // was last). See ItemRefresh.
+    std::function<ItemRefresh(QDialog *viewer, const QString &picture, int firstLine, int lastLine)> refresh;
 };
 
 class MarkdownModel;
@@ -420,8 +442,8 @@ private:
     void showItem(const ItemRequest &request);
     // ItemRequest::refresh, from the parse (not the rows, which may not be
     // rendered): `viewer` shows the item of `kind` at `first` to `last` again.
-    std::optional<std::pair<int, int>> refreshItem(QDialog *viewer, ItemRequest::Kind kind, const QString &picture,
-                                                   bool set, int first, int last);
+    ItemRefresh refreshItem(QDialog *viewer, ItemRequest::Kind kind, const QString &picture, bool set, int first,
+                            int last);
     // The title of the heading the block that starts on `line` is under.
     QString headingBefore(int line);
     // The strip of a table, figure, equation or code box (shown while the
