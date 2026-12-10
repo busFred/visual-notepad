@@ -2819,7 +2819,14 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
         const std::unique_ptr<RenderedBlock> block = render(spans[s]);
         if (!block)
             continue;
-        if (block->isPending())
+        // Only what the item is made of holds it up: a diagram or remote
+        // picture still coming, next to it, does not. (A diagram not drawn
+        // yet is no picture of its own kind yet: known by its source.)
+        const bool drawing = spans[s].block >= 0
+                             && folding::diagramLanguage(m_model->parsedBlock(spans[s].block))
+                                    != folding::DiagramLanguage::None;
+        if (block->isPending() && (set || (kind == ItemRequest::Kind::Diagram) == drawing)
+            && (kind == ItemRequest::Kind::Figure || kind == ItemRequest::Kind::Diagram))
             return {ItemRefresh::Status::Pending};
         if (set) {
             for (const RenderedBlock::Picture &p : block->pictures()) {

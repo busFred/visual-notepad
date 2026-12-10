@@ -15,6 +15,7 @@
 #include "markdown/BlockViewer.h"
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/RemoteImages.h"
 #include "markdown/VisualView.h"
 
 #include <QAction>
@@ -42,6 +43,8 @@
 #include <QTextCursor>
 #include <QTimer>
 
+#include <memory>
+
 using namespace vn;
 
 class TestItemTabs : public QObject
@@ -67,6 +70,9 @@ private Q_SLOTS:
     void typingBesideAPictureKeepsItsFile();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void pictureWithANewAddressKeepsItsTab();
+    void hiddenPictureTabWithANewAddressKeepsItsTab();
+    void aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab();
+    void hiddenWaitingTabDoesNotLookWhenSomethingArrives();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -788,6 +794,107 @@ void TestItemTabs::pictureWithANewAddressKeepsItsTab()
     QCOMPARE(ItemTab::all().size(), 1);
     QCOMPARE(onlyItem(), item.data());
     QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// The same while the tab is behind another one: it draws nothing then, but
+// it is still the item the picture's new address names.
+void TestItemTabs::hiddenPictureTabWithANewAddressKeepsItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    EditorGroup *side = window->groupOfPage(item);
+    window->activateGroup(side);
+    window->newFile();
+    QVERIFY(!item->isVisible());
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    settle();
+    window->activateGroup(window->mainGroup());
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(onlyItem(), item.data());
+    QCOMPARE(side->currentPage(), item.data());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// A diagram still being drawn near the picture is not the picture: the tab
+// shows the picture's new look at once, not when the diagram is in.
+void TestItemTabs::aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    // Typed over the picture's line: a diagram not drawn before (unlike
+    // others in this process), then the picture with a new address.
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("```mermaid\nflowchart LR\n  Pending1 --> Pending2 --> Pending3\n```\n\n"
+                                   "![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    // (The parse refreshed the tab at once; the worker has not answered.)
+    QVERIFY(notes->visualView()->hasPendingDiagrams());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// A tab waiting for a diagram or picture to arrive looks again when one does
+// (any one: the signal does not say whose), but only while it is shown; behind
+// another tab it looks when shown.
+void TestItemTabs::hiddenWaitingTabDoesNotLookWhenSomethingArrives()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    auto looks = std::make_shared<int>(0);
+    ItemRequest request;
+    request.kind = ItemRequest::Kind::Figure;
+    request.firstLine = request.lastLine = 4;
+    request.picture = QStringLiteral("red.png");
+    request.make = [](QWidget *parent) -> QDialog * {
+        QImage image(40, 30, QImage::Format_RGB32);
+        image.fill(Qt::red);
+        return new ImageViewer(std::vector<ImageViewer::Entry>{{image, QString(), {}, {}, {}}}, 0, parent);
+    };
+    // Always still being drawn.
+    request.refresh = [looks](QDialog *, const QString &, int, int) {
+        ++*looks;
+        return ItemRefresh{ItemRefresh::Status::Pending};
+    };
+    ItemTab *item = window->openItem(notes, request);
+    QVERIFY(item);
+    settle();
+    const auto touch = [notes] {
+        QTextCursor edit(notes->document()->findBlockByNumber(4));
+        edit.movePosition(QTextCursor::EndOfBlock);
+        edit.insertText(QStringLiteral(" "));
+        notes->file()->markdownModel()->flush();
+    };
+    // An edit of it: it looks, and waits.
+    touch();
+    QCOMPARE(*looks, 1);
+    // Arrivals while it waits in view: it looks each time.
+    Q_EMIT DiagramNotifier::instance().ready();
+    QCOMPARE(*looks, 2);
+    // Behind another tab: it does not.
+    window->activateGroup(window->groupOfPage(item));
+    window->newFile();
+    QVERIFY(!item->isVisible());
+    Q_EMIT DiagramNotifier::instance().ready();
+    Q_EMIT RemoteImages::instance().ready();
+    QCOMPARE(*looks, 2);
+    // Shown again, it looks once.
+    EditorGroup *side = window->groupOfPage(item);
+    side->setCurrentIndex(side->indexOfPage(item));
+    QCOMPARE(*looks, 3);
 }
 
 void TestItemTabs::sessionLeavesItemTabsOut()
