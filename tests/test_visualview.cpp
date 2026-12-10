@@ -4122,6 +4122,27 @@ void TestVisualView::wideDiagramsKeepTheirTextSize()
     QCOMPARE(made()->figures()[0].rect, before);
     QCOMPARE(made()->height(), height);
     QCOMPARE(made()->contentWidth(), 2000.0);
+
+    // Any diagram: a Graphviz one keeps its text as a Mermaid one does.
+    setDocument(QStringLiteral("```dot\ndigraph { rankdir=LR; \"First step\" -> \"Second step\" -> \"Third step\" -> "
+                               "\"Fourth step\" -> \"Fifth step\" -> \"Sixth step\" }\n```\n"),
+                0);
+    const core::Block dot = m_model->blocks()[0];
+    const QString dotText = m_model->sourceText(int(dot.first_line), int(dot.last_line));
+    const auto madeDot = [&] { return RenderedBlock::create(dot, dotText, ctx); };
+    ctx.width = 400;
+    ctx.diagramTextFloor = 0;
+    QTRY_VERIFY(!madeDot()->isPending());
+    QVERIFY(madeDot()->pictureDrawing());
+    QCOMPARE(madeDot()->pictureDrawing()->textSize(), 14.0);
+    QVERIFY2(madeDot()->pictureDrawing()->size().width() > 600,
+             qPrintable(QString::number(madeDot()->pictureDrawing()->size().width())));
+    QCOMPARE(madeDot()->contentWidth(), 400.0); // Fitted without a floor.
+    ctx.diagramTextFloor = 12;
+    const auto wideDot = madeDot();
+    QVERIFY(qAbs(drawnTextSize(*wideDot) - 12) < 0.01);
+    QVERIFY(wideDot->contentWidth() > 400);
+    QVERIFY(!wideDot->scrollTrack(400).isNull());
 }
 
 void TestVisualView::wideDiagramsScrollSideways()
