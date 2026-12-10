@@ -401,6 +401,9 @@ public:
     // of its shapes no larger than diagramPreviewSide on its longer side
     // (the viewer draws the shapes, pictureDrawingSize() big at 100 %).
     QImage pictureImage(const Picture &picture) const;
+    // A picture file's version (its time and size), for pictureImage() to be
+    // read again only when it changes; empty for other pictures.
+    static QString pictureVersion(const Picture &picture);
     static constexpr qreal diagramViewerScale = 3;
     static constexpr int diagramPreviewSide = 1024;
     // A diagram's shapes (null for other blocks), for the viewer to draw at

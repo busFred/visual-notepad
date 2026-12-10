@@ -1119,7 +1119,7 @@ void TextView::ensureShownMeasured(bool bottom)
     QScopedValueRollback settling(m_settling, true);
     if (m_columnsOn) { columnsScreen(); return; }
     qreal y = firstRowY();
-    for (int r = m_topRow; r < rowCount() && y < viewport()->height(); ++r) {
+    for (int r = m_topRow; r < rowCount() && y < viewport()->height(); r = nextRowWithHeight(r + 1)) {
         const Row info = row(r);
         if (info.rendered) { y += rowHeight(r); continue; }
         LineLayout *layout = layoutForLine(info.firstLine);
@@ -1396,14 +1396,14 @@ void TextView::normalizeScroll()
     const int rows = rowCount();
     m_topRow = qBound(0, m_topRow, rows - 1);
     while (m_topOffset < 0 && m_topRow > 0) {
-        --m_topRow;
+        m_topRow = previousRowWithHeight(m_topRow - 1);
         m_topOffset += rowHeight(m_topRow);
     }
     if (m_topOffset < 0)
         m_topOffset = 0;
     while (m_topRow < rows - 1 && m_topOffset >= rowHeight(m_topRow)) {
         m_topOffset -= rowHeight(m_topRow);
-        ++m_topRow;
+        m_topRow = qMin(nextRowWithHeight(m_topRow + 1), rows - 1);
     }
     if (m_topRow >= rows - 1)
         m_topOffset = qMin(m_topOffset, maxLastRowOffset());
@@ -1432,7 +1432,7 @@ qreal TextView::middleLinePosition()
     const qreal middle = viewport()->height() / 2.0;
     qreal rowY = -m_topOffset;
     const int rows = rowCount();
-    for (int r = m_topRow; r < rows; ++r) {
+    for (int r = m_topRow; r < rows; r = nextRowWithHeight(r + 1)) {
         const qreal h = rowHeight(r);
         if (middle < rowY + h)
             return linePositionAt(r, middle - rowY);
@@ -1464,7 +1464,7 @@ void TextView::followScroll(TextView &leader, bool atMiddle)
 qreal TextView::scrollPixels()
 {
     qreal y = m_topOffset;
-    for (int r = 0; r < m_topRow; ++r)
+    for (int r = 0; r < m_topRow; r = nextRowWithHeight(r + 1))
         y += rowHeight(r);
     return y;
 }
@@ -1484,7 +1484,7 @@ int TextView::rowAt(qreal y, qreal *top)
     ensureShownMeasured();
     qreal rowY = firstRowY();
     const int rows = rowCount();
-    for (int r = m_topRow; r < rows; ++r) {
+    for (int r = m_topRow; r < rows; r = nextRowWithHeight(r + 1)) {
         const qreal h = rowHeight(r);
         if (y < rowY + h) {
             *top = rowY;
@@ -1635,7 +1635,7 @@ void TextView::updateScrollBars()
     // Rows differ in height in the rendered view, so measure until full.
     bool fits = true;
     qreal contentHeight = m_topMargin;
-    for (int i = 0; i < rows && fits; ++i) {
+    for (int i = 0; i < rows && fits; i = nextRowWithHeight(i + 1)) {
         contentHeight += rowHeight(i);
         fits = contentHeight <= viewport()->height();
     }
@@ -1736,7 +1736,7 @@ bool TextView::rowTop(int index, qreal *top)
         return false;
     qreal y = firstRowY();
     const int height = viewport()->height();
-    for (int r = m_topRow; r < index; ++r) {
+    for (int r = m_topRow; r < index; r = qMin(nextRowWithHeight(r + 1), index)) {
         y += rowHeight(r);
         if (y > height)
             return false;
@@ -1810,7 +1810,7 @@ int TextView::positionAt(const QPointF &point)
             if (point.y() < y + h)
                 break;
             y += h;
-            ++r;
+            r = nextRowWithHeight(r + 1);
         }
     }
     if (r >= rows)
@@ -1880,7 +1880,7 @@ void TextView::ensureCursorVisible()
             int topRow = rowIndex;
             qreal offset = tall ? caretTop : caretBottom - height;
             while (offset < 0 && topRow > 0) {
-                --topRow;
+                topRow = previousRowWithHeight(topRow - 1);
                 offset += rowHeight(topRow);
             }
             m_topRow = topRow;
@@ -1911,6 +1911,10 @@ void TextView::centerCursor()
     qreal remaining = viewport()->height() / 2.0;
     int topRow = rowIndex;
     while (topRow > 0 && remaining > 0) {
+        if (const int above = previousRowWithHeight(topRow - 1); above < topRow - 1) {
+            topRow = above + 1; // Over rows of no height at once.
+            continue;
+        }
         remaining -= rowHeight(topRow - 1);
         if (remaining < 0)
             break;
@@ -2127,7 +2131,7 @@ void TextView::paintEvent(QPaintEvent *event)
     painter.save();
     painter.setClipRect(QRectF(gutter, 0, viewport()->width() - gutter, height));
     qreal y = firstRowY();
-    for (int r = m_topRow; r < rows && y < height; ++r) {
+    for (int r = m_topRow; r < rows && y < height; r = nextRowWithHeight(r + 1)) {
         // Rows below what is being painted (a caret blinking is a strip of the
         // view) change nothing in it, and a table or a picture takes a while to draw.
         if (y > area.bottom())
@@ -2602,7 +2606,7 @@ bool TextView::sourceLineAt(const QPointF &point, int *block, int *subLine)
             if (point.y() < y + h)
                 break;
             y += h;
-            ++r;
+            r = nextRowWithHeight(r + 1);
         }
     }
     if (r >= rows) {

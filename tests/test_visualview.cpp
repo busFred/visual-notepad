@@ -286,6 +286,14 @@ public:
     using VisualView::lineHeight;
     using VisualView::isFoldSpot;
     qreal columnWidth() const { return textWidth(); }
+    // Rows measured so far: what walking the rows costs.
+    int measured = 0;
+    qreal renderedRowHeight(const Row &row, qreal width) override
+    {
+        ++measured;
+        return VisualView::renderedRowHeight(row, width);
+    }
+    using VisualView::positionAt;
     using VisualView::hasTableSelection;
     using VisualView::populateSelectionMenu;
 
@@ -509,11 +517,13 @@ private Q_SLOTS:
     void formulasAreNotFigures();
     void diagramsFitTheBox();
     void pseudocodeRendersAsAlgorithms();
+    void longAlgorithmWithFormulasIsFast();
     void algorithm2eRendersAsAlgorithms();
     void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
     void wideDiagramsScrollSideways();
+    void wideDiagramPreviewIsCapped();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -588,6 +598,7 @@ private Q_SLOTS:
     void gapsFollowTheMarkdownLineHeight();
     void blankLinesAddNoSpace();
     void blankLinesOpenForTheCaret();
+    void longBlankRunsAreNotWalked();
     void smallFormulasKeepTheLineInEveryFont();
     void aCellOfAFormulaAloneSitsOnTheTextsBaseline();
     void ordinaryBlocksIgnoreTheLayoutLimits();
@@ -3941,6 +3952,33 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     QVERIFY(!m_view->grab().isNull());
 }
 
+// A long algorithm with a formula on every line is laid out about as fast
+// as one without: its lines' margins are set in one change, none recorded
+// to be undone. (A change a line took 17 times as long, 11 s for 4900
+// lines, at every width.)
+void TestVisualView::longAlgorithmWithFormulasIsFast()
+{
+    const auto algorithm = [](int lines, bool math) {
+        QString text = QStringLiteral("Intro\n\n```pseudocode\n");
+        for (int i = 0; i < lines; ++i)
+            text += math ? QStringLiteral("\\STATE $a$\n") : QStringLiteral("\\STATE a\n");
+        return text + QStringLiteral("```\n\nEnd\n");
+    };
+    const auto shown = [&](int lines, bool math) {
+        ThreadCpuTimer timer; // (Time worked, not time a busy machine kept it waiting.)
+        setDocument(algorithm(lines, math), 0);
+        m_view->grab();
+        return timer.elapsed();
+    };
+    shown(3, true); // (The formula typeset once.)
+    const int lines = 1500;
+    const qint64 plain = shown(lines, false);
+    const qint64 math = shown(lines, true);
+    QVERIFY(m_view->renderedTextAt(2).startsWith(QStringLiteral("Algorithm 1")));
+    QCOMPARE(m_view->renderedTextAt(2).count(QChar::ObjectReplacementCharacter), lines);
+    QVERIFY2(math < 3 * plain + 300, qPrintable(QStringLiteral("%1 ms with formulas, %2 without").arg(math).arg(plain)));
+}
+
 void TestVisualView::algorithm2eRendersAsAlgorithms()
 {
     // algorithm2e's syntax, as written in papers: the same look.
@@ -4168,6 +4206,39 @@ void TestVisualView::wideDiagramsKeepTheirTextSize()
     QVERIFY(qAbs(drawnTextSize(*wideDot) - 12) < 0.01);
     QVERIFY(wideDot->contentWidth() > 400);
     QVERIFY(!wideDot->scrollTrack(400).isNull());
+}
+
+// The small picture read mode shows of a diagram carried on to the next
+// page (and the print dialog's thumbnail) is no larger than
+// diagramPreviewSide pixels: a wide diagram keeps its natural width, which
+// for a fan of many nodes is a picture of hundreds of MiB.
+void TestVisualView::wideDiagramPreviewIsCapped()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->resize(700, 900);
+    QString fan = QStringLiteral("```dot\ndigraph {\n");
+    for (int i = 0; i < 200; ++i)
+        fan += QStringLiteral("  hub -> node%1\n").arg(i);
+    fan += QStringLiteral("}\n```\n");
+    setDocument(QStringLiteral("A paragraph above.\n\n") + fan + QStringLiteral("\nA paragraph below.\n"), 0);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    m_view->grab();
+    const RenderedBlock *block = view->blockOfLine(2);
+    QVERIFY(block && block->pictureDrawing());
+    const qreal ratio = m_view->devicePixelRatioF();
+    // Wider than the cap, as drawn.
+    QVERIFY2(block->contentWidth() * ratio > 2 * RenderedBlock::diagramPreviewSide,
+             qPrintable(QString::number(block->contentWidth())));
+    const QList<QImage> previews = block->picturePreviews();
+    QCOMPARE(previews.size(), 1);
+    const QSize pixels = previews.first().size();
+    QVERIFY(!pixels.isEmpty());
+    QVERIFY2(qMax(pixels.width(), pixels.height()) <= RenderedBlock::diagramPreviewSide,
+             qPrintable(QStringLiteral("%1 x %2").arg(pixels.width()).arg(pixels.height())));
+    // Its longer side (the width) at the cap: as sharp as allowed.
+    QVERIFY(pixels.width() >= RenderedBlock::diagramPreviewSide - 1);
 }
 
 void TestVisualView::wideDiagramsScrollSideways()
@@ -5500,6 +5571,63 @@ void TestVisualView::blankLinesOpenForTheCaret()
     QVERIFY(view->rowsConsistent());
     const int newLine = m_doc->find(QStringLiteral("New")).blockNumber();
     QCOMPARE(m_view->renderedTextAt(newLine), QStringLiteral("New"));
+}
+
+// A run of blank lines between two blocks takes no room, however long it
+// is; a paint, a mouse move or a scroll step does not measure it line by
+// line (a million blank lines made each mouse move take 0.2 s). A blank
+// line in it with the caret still opens as a line to type on.
+void TestVisualView::longBlankRunsAreNotWalked()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    const int blanks = 100000;
+    const int last = blanks + 1;
+    setDocument(QStringLiteral("first\n") + QString(blanks, u'\n') + QStringLiteral("last\n"), 0);
+    m_view->clearFocus();
+    m_view->grab();
+    qreal firstTop = 0, firstBottom = 0, lastTop = 0, lastBottom = 0;
+    QVERIFY(view->boundsOfLine(0, &firstTop, &firstBottom));
+    QVERIFY(view->boundsOfLine(last, &lastTop, &lastBottom));
+    QVERIFY2(lastTop > firstBottom && lastTop - firstBottom < 2 * view->lineHeight(),
+             qPrintable(QStringLiteral("%1 %2").arg(firstBottom).arg(lastTop)));
+
+    QWidget *viewport = m_view->viewport();
+    const auto moveMouse = [&](qreal y) {
+        const QPointF point(view->textStart() + 20, y);
+        QMouseEvent move(QEvent::MouseMove, point, viewport->mapToGlobal(point), Qt::NoButton, {}, {});
+        QApplication::sendEvent(viewport, &move);
+    };
+    view->measured = 0;
+    m_view->grab();
+    for (const qreal y : {firstTop + 2, (firstBottom + lastTop) / 2, lastTop + 2, lastBottom + 50})
+        moveMouse(y);
+    QScrollBar *bar = m_view->verticalScrollBar();
+    bar->setValue(1);
+    m_view->grab();
+    bar->setValue(0);
+    m_view->grab();
+    QVERIFY2(view->measured < 2000, qPrintable(QString::number(view->measured)));
+    QCOMPARE(m_doc->findBlock(view->positionAt(QPointF(view->textStart() + 2, lastTop + 2))).blockNumber(), last);
+
+    // The caret on a blank line in the middle of the run opens that line.
+    m_view->setFocus();
+    const int middle = blanks / 2;
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(middle)));
+    m_view->grab();
+    QVERIFY(!view->lineIsRendered(middle));
+    QVERIFY(view->lineIsRendered(middle - 1));
+    QVERIFY(view->lineIsRendered(middle + 1));
+    QVERIFY(view->rowsConsistent());
+    qreal top = 0, bottom = 0;
+    QVERIFY(view->boundsOfLine(middle, &top, &bottom));
+    QVERIFY2(bottom - top >= view->lineHeight() - 0.5, qPrintable(QString::number(bottom - top)));
+    QCOMPARE(m_doc->findBlock(view->positionAt(QPointF(view->textStart() + 2, (top + bottom) / 2))).blockNumber(),
+             middle);
+    view->measured = 0;
+    m_view->grab();
+    for (const qreal y : {top + 2, bottom + 2, bottom + 200})
+        moveMouse(y);
+    QVERIFY2(view->measured < 2000, qPrintable(QString::number(view->measured)));
 }
 
 void TestVisualView::smallFormulasKeepTheLineInEveryFont()

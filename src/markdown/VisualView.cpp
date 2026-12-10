@@ -1680,6 +1680,7 @@ void VisualView::rebuildRows()
             m_lineToRow[line] = line;
             m_rows.push_back({{line, line, false}, -1});
         }
+        m_flatRuns.clear();
         m_expandedBlocks.clear();
         m_partSpans.clear();
         m_itemSpans.clear();
@@ -1975,6 +1976,8 @@ void VisualView::rebuildRows()
         }
         build(0, lines - 1, 0);
     }
+    // (Runs looked up meanwhile, as place() does, were of the old rows.)
+    m_flatRuns.clear();
     // Folds whose block is gone, or is not what it was, are dropped.
     if (std::count(keepFold.begin(), keepFold.end(), false) > 0) {
         std::vector<Fold> kept;
@@ -2791,9 +2794,17 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
     if (!imageViewer)
         return {};
     const auto keyOf = [](const RenderedBlock::Picture &p) { return p.path.isEmpty() ? p.url : p.path; };
-    const auto entryOf = [](const RenderedBlock &block, const RenderedBlock::Picture &p) {
-        return ImageViewer::Entry{block.pictureImage(p), p.title, drawInto(block.pictureDrawing()),
-                                  block.pictureDrawingSize()};
+    // A file the viewer shows as it is now is not read again: every reparse
+    // of the paragraph (each key typed in it) comes here, and reading a large
+    // picture takes a tenth of a second.
+    const std::vector<ImageViewer::Entry> &shown = imageViewer->pictures();
+    const auto entryOf = [&shown](const RenderedBlock &block, const RenderedBlock::Picture &p) {
+        const QString version = RenderedBlock::pictureVersion(p);
+        const auto same = std::find_if(shown.begin(), shown.end(), [&version](const ImageViewer::Entry &e) {
+            return !version.isEmpty() && e.version == version;
+        });
+        return ImageViewer::Entry{same != shown.end() ? same->image : block.pictureImage(p), p.title,
+                                  drawInto(block.pictureDrawing()), block.pictureDrawingSize(), version};
     };
     std::vector<ImageViewer::Entry> entries;
     std::optional<std::pair<int, int>> lines;
@@ -3638,7 +3649,7 @@ qreal VisualView::spaceUnderRow(int index)
     if (isSpacerRow(index)) {
         if (index == 0 || isSpacerRow(index - 1) || openBlank(index - 1))
             return 0;
-        int next = index + 1;
+        int next = nextRowWithHeight(index + 1);
         while (next < count && isSpacerRow(next))
             ++next;
         if (next >= count || openBlank(next))
@@ -3649,6 +3660,46 @@ qreal VisualView::spaceUnderRow(int index)
     if (next >= count || isSpacerRow(next) || openBlank(next) || sameBlock(index, next))
         return 0;
     return spacing::betweenBlocks(bodyLineHeight());
+}
+
+// A blank line after another: a gap row has no content, and spaceUnderRow
+// gives it no space. (One after a block that renders as nothing takes no
+// room either; it is left out, which costs a walk over that one row.)
+bool VisualView::isFlatRow(int index) const
+{
+    const auto gap = [this](int i) { return m_rows[i].span < 0 && m_rows[i].row.rendered; };
+    return index > 0 && index < int(m_rows.size()) && gap(index) && gap(index - 1);
+}
+
+std::pair<int, int> VisualView::flatRun(int index)
+{
+    const std::pair<int, size_t> version(m_readRevision, m_rows.size());
+    if (m_flatRunsOf != version) {
+        m_flatRuns.clear();
+        m_flatRunsOf = version;
+    }
+    auto it = m_flatRuns.upper_bound(index);
+    if (it != m_flatRuns.begin() && std::prev(it)->second > index)
+        return *std::prev(it);
+    // Walked once; later asks for any row of it are a lookup.
+    int first = index;
+    while (isFlatRow(first - 1))
+        --first;
+    int end = index + 1;
+    while (isFlatRow(end))
+        ++end;
+    m_flatRuns.emplace(first, end);
+    return {first, end};
+}
+
+int VisualView::nextRowWithHeight(int index)
+{
+    return isFlatRow(index) ? flatRun(index).second : index;
+}
+
+int VisualView::previousRowWithHeight(int index)
+{
+    return isFlatRow(index) ? flatRun(index).first - 1 : index;
 }
 
 qreal VisualView::ownRowHeight(const Row &r, const int index)
@@ -4030,7 +4081,7 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     QApplication::setOverrideCursor(Qt::WaitCursor);
     // A diagram is drawn as shapes, sharp at any zoom.
     const ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
-                                   block->pictureDrawingSize()};
+                                   block->pictureDrawingSize(), RenderedBlock::pictureVersion(*picture)};
     QApplication::restoreOverrideCursor();
     if (entry.image.isNull())
         return false;

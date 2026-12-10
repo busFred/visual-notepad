@@ -328,6 +328,14 @@ protected:
     virtual int rowCount() const;
     virtual Row row(int index) const;
     virtual int rowOfLine(int line) const;
+    // Rows known to take no height (the Visual view's blank lines after the
+    // first between two blocks): the first row from `index` on, or the last
+    // one up to it, that may have some (rowCount() when none after it does).
+    // Loops that add up row heights jump over such a run, which may be a
+    // million blank lines long, instead of walking it at every paint and
+    // mouse move. The default: every row may have height.
+    virtual int nextRowWithHeight(int index) { return index; }
+    virtual int previousRowWithHeight(int index) { return index; }
     // Rendered rows only.
     virtual qreal renderedRowHeight(const Row &row, qreal width);
     virtual void paintRenderedRow(QPainter &painter, const Row &row, const QRectF &rect);

@@ -3705,6 +3705,12 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
     QTextFrameFormat frame = doc->rootFrame()->frameFormat();
     frame.setTopMargin(a.heavy + a.pad);
     doc->rootFrame()->setFrameFormat(frame);
+    // One change, and none to undo (as placeMath's): a change a line, each
+    // recorded to be undone, took 11 s for 4900 lines of formulas.
+    const bool undo = doc->isUndoRedoEnabled();
+    doc->setUndoRedoEnabled(false);
+    QTextCursor cursor(doc);
+    cursor.beginEditBlock();
     for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
         QTextBlockFormat format = b.blockFormat();
         if (b == doc->begin()) {
@@ -3720,8 +3726,11 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
         }
         if (b == doc->lastBlock())
             format.setBottomMargin(format.bottomMargin() + a.pad + a.light);
-        QTextCursor(b).setBlockFormat(format);
+        cursor.setPosition(b.position());
+        cursor.setBlockFormat(format);
     }
+    cursor.endEditBlock();
+    doc->setUndoRedoEnabled(undo);
 }
 
 void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
@@ -4389,8 +4398,14 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
 
 QList<QImage> RenderedBlock::picturePreviews() const
 {
-    if (m_kind == Kind::Image && m_diagram)
-        return {m_diagram->toImage(m_diagramScale, m_diagramRatio)};
+    if (m_kind == Kind::Image && m_diagram) {
+        // No larger than diagramPreviewSide pixels on its longer side, as
+        // pictureImage()'s: a wide diagram keeps its natural width, and a
+        // picture of all of it at once could take hundreds of MiB.
+        const qreal longer = qMax(m_diagram->size().width(), m_diagram->size().height()) * m_diagramScale * m_diagramRatio;
+        const qreal scale = longer > diagramPreviewSide ? m_diagramScale * diagramPreviewSide / longer : m_diagramScale;
+        return {m_diagram->toImage(scale, m_diagramRatio)};
+    }
     if (m_kind == Kind::Rich)
         return static_cast<const ResourceDocument *>(m_doc.get())->figureImages();
     return {};
@@ -4419,6 +4434,11 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
         return math::toImage(*m_formula, style);
     }
     return {};
+}
+
+QString RenderedBlock::pictureVersion(const Picture &picture)
+{
+    return picture.path.isEmpty() ? QString() : fileVersion(picture.path);
 }
 
 std::shared_ptr<const DiagramDrawing> RenderedBlock::pictureDrawing() const

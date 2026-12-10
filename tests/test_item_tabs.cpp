@@ -64,6 +64,7 @@ private Q_SLOTS:
     void documentCommandsWithAnItemTabCurrent();
     void zoomKeysZoomTheItem();
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
+    void typingBesideAPictureKeepsItsFile();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void pictureWithANewAddressKeepsItsTab();
     void sessionLeavesItemTabsOut();
@@ -673,6 +674,44 @@ void TestItemTabs::editsUpdateTheTabAndDeletionKeepsTheLastPicture()
     QVERIFY(item->isOrphaned());
     QVERIFY(note->isVisible());
     QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// Each key typed in the paragraph of a picture shown in a tab refreshes the
+// tab; its file, the same as before, is not read again (a large one takes a
+// tenth of a second to read, on the GUI thread). A new version of it is.
+void TestItemTabs::typingBesideAPictureKeepsItsFile()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QTextDocument *doc = notes->document();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const int reads = RenderedBlock::pictureFileReads();
+    for (const QString &word : {QStringLiteral(" and"), QStringLiteral(" some"), QStringLiteral(" words")}) {
+        QTextCursor edit(doc->findBlockByNumber(4));
+        edit.movePosition(QTextCursor::EndOfBlock);
+        edit.insertText(word);
+        model->flush();
+        settle();
+    }
+    QVERIFY(item);
+    QVERIFY(!item->isOrphaned());
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QCOMPARE(RenderedBlock::pictureFileReads(), reads);
+
+    // The file changes: the next refresh shows the new one.
+    QVERIFY(!writePicture(QStringLiteral("red.png"), QSize(240, 120), Qt::red).isEmpty());
+    QTextCursor edit(doc->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock);
+    edit.insertText(QStringLiteral("!"));
+    model->flush();
+    settle();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(240, 120));
 }
 
 // An edited diagram shown in a tab is drawn on a worker, as the view's

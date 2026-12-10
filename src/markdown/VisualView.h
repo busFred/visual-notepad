@@ -20,6 +20,7 @@
 
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -282,6 +283,8 @@ protected:
     int rowCount() const override;
     Row row(int index) const override;
     int rowOfLine(int line) const override;
+    int nextRowWithHeight(int index) override;
+    int previousRowWithHeight(int index) override;
     qreal renderedRowHeight(const Row &row, qreal width) override;
     void paintRenderedRow(QPainter &painter, const Row &row, const QRectF &rect) override;
     int hitTestRenderedRow(const Row &row, const QPointF &point) override;
@@ -489,6 +492,12 @@ private:
     // A row that shows nothing of its own: a blank line not open for
     // editing, or a block that renders as nothing (link definitions).
     bool isSpacerRow(int index) const;
+    // A blank line not open for editing right after another: it takes no
+    // room at all (see spaceUnderRow).
+    bool isFlatRow(int index) const;
+    // The run of flat rows `index` is in, as [first, end), found once for
+    // each version of the rows (see nextRowWithHeight).
+    std::pair<int, int> flatRun(int index);
     // Rows of one block (its parts, the items of a long list).
     bool sameBlock(int a, int b) const;
     LongBox &longBox(int blockIndex);
@@ -1034,6 +1043,10 @@ private:
     std::unique_ptr<md::RowSource> m_readRows; // A ReadRows.
     std::unique_ptr<md::ReadFlow> m_readFlow;
     int m_readRevision = 0;     // Of m_rows, for md::Geometry.
+    // Runs of flat rows found so far, by their first row, and the version
+    // of the rows they were found in (m_readRevision and the count).
+    std::map<int, int> m_flatRuns;
+    std::pair<int, size_t> m_flatRunsOf{-1, 0};
     bool m_readDirty = true;    // Rows or heights may have changed since the last fill.
     bool m_readNeedsStart = true; // The flow starts at m_readLinePosition.
     qreal m_readLinePosition = 0; // Where the screen starts, as a line position.
