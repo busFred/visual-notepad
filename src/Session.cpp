@@ -109,16 +109,39 @@ QString modeToString(const DocumentTab *tab)
                                             : QStringLiteral("visual");
 }
 
-void applyMode(DocumentTab *tab, const QString &text)
+// A View Only tab's own reading layout: Scroll or columns, how many and how
+// wide. (Only for View Only; Source keeps its own, as before.)
+void saveReadLayout(const DocumentTab *tab, QJsonObject &entry)
 {
+    if (tab->viewMode() != ViewMode::Visual || !tab->isVisualLocked())
+        return;
+    entry[QStringLiteral("readLayout")] = tab->wantsColumns() ? QStringLiteral("columns") : QStringLiteral("scroll");
+    entry[QStringLiteral("readColumns")] = tab->readColumns();
+    entry[QStringLiteral("readChars")] = tab->readChars();
+}
+
+void applyMode(DocumentTab *tab, const QJsonObject &entry)
+{
+    const QString text = entry.value(QStringLiteral("mode")).toString();
     const ViewMode mode = text == QLatin1String("source")  ? ViewMode::Source
                           : text == QLatin1String("split") ? ViewMode::SourceVisual
                                                            : ViewMode::Visual;
     if (mode == ViewMode::Visual) {
         tab->setVisualLocked(text == QLatin1String("view"));
-        // The session keeps no layout: a View Only tab comes back as a new one starts.
-        if (text == QLatin1String("view"))
-            tab->setColumns(DocumentTab::startsInColumns());
+        if (text == QLatin1String("view")) {
+            // As the tab was left; a session from before the layout was kept
+            // has none, and the tab starts as a new one does.
+            const QString layout = entry.value(QStringLiteral("readLayout")).toString();
+            if (layout.isEmpty()) {
+                tab->setColumns(DocumentTab::startsInColumns());
+            } else {
+                if (entry.contains(QStringLiteral("readColumns")))
+                    tab->setReadColumns(qBound(0, entry.value(QStringLiteral("readColumns")).toInt(), 99));
+                if (entry.contains(QStringLiteral("readChars")))
+                    tab->setReadChars(entry.value(QStringLiteral("readChars")).toInt());
+                tab->setColumns(layout == QLatin1String("columns"));
+            }
+        }
     }
     tab->setViewMode(mode);
 }
@@ -604,6 +627,7 @@ QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &sk
             entry[QStringLiteral("encoding")] = tab->encoding();
             entry[QStringLiteral("crlf")] = tab->lineEnding() == DocumentTab::LineEnding::CRLF;
             entry[QStringLiteral("mode")] = modeToString(tab);
+            saveReadLayout(tab, entry);
             if (tab->languageOverridden())
                 entry[QStringLiteral("language")] = tab->definitionName();
             if (tab->indentationOverridden()) {
@@ -783,7 +807,7 @@ bool SessionManager::restore()
                     window->restoreLater(id, file, path, entry, [entry, second](DocumentTab *tab) {
                         if (!second)
                             applyFileSettings(tab, entry);
-                        applyMode(tab, entry.value(QStringLiteral("mode")).toString());
+                        applyMode(tab, entry);
                         restoreView(tab, entry);
                     });
                     continue;
@@ -805,7 +829,7 @@ bool SessionManager::restore()
                 tab->setDeferred(entry, [entry, createdHere](DocumentTab *loaded) {
                     if (createdHere)
                         applyFileSettings(loaded, entry);
-                    applyMode(loaded, entry.value(QStringLiteral("mode")).toString());
+                    applyMode(loaded, entry);
                     restoreView(loaded, entry);
                 });
                 restored.insert(id, tab);
@@ -845,7 +869,7 @@ bool SessionManager::restore()
                 }
                 applyFileSettings(tab, entry);
             }
-            applyMode(tab, entry.value(QStringLiteral("mode")).toString());
+            applyMode(tab, entry);
             restored.insert(id, tab);
             entries.insert(tab, entry);
         }
