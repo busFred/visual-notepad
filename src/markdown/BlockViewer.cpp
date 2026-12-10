@@ -316,7 +316,11 @@ void BlockViewer::setBlock(std::unique_ptr<RenderedBlock> block)
 QImage BlockViewer::image() const
 {
     const QSizeF size = m_block->contentSize();
-    const qreal ratio = qMax<qreal>(2, devicePixelRatioF());
+    // Sharp (at least twice the pixels), but at most 4096 pixels on the
+    // longer side, as ImageViewer::image(): a very wide table would
+    // otherwise ask for an image of gigabytes.
+    const qreal longer = qMax<qreal>(1, qMax(size.width(), size.height()));
+    const qreal ratio = qMin(qMax<qreal>(2, devicePixelRatioF()), 4096 / longer);
     QImage image((size * ratio).toSize().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
     image.setDevicePixelRatio(ratio);
     image.fill(theme::color(theme::Role::editor));

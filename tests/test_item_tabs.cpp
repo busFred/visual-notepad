@@ -66,6 +66,7 @@ private Q_SLOTS:
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void tableTabTakesCopyAndSelectAll();
+    void copyImageOfAWideTableIsCapped();
     void screenshots();
 
 private:
@@ -697,6 +698,39 @@ void TestItemTabs::tableTabTakesCopyAndSelectAll()
     QVERIFY(item->isVisible());
     // Its picture, for Copy Image.
     QVERIFY(!item->image().isNull());
+}
+
+// Copy Image of a very wide table: at most 4096 pixels on the longer side,
+// as for pictures, not the table at twice its size (gigabytes for some).
+void TestItemTabs::copyImageOfAWideTableIsCapped()
+{
+    QByteArray header = "|";
+    QByteArray rule = "|";
+    QByteArray row = "|";
+    for (int i = 0; i < 400; ++i) {
+        header += " Heading" + QByteArray::number(i) + " |";
+        rule += "---|";
+        row += " value" + QByteArray::number(i) + " |";
+    }
+    MainWindow *window = makeWindow(write(QStringLiteral("wide.md"), "Intro.\n\n" + header + "\n" + rule + "\n" + row + "\n"));
+    DocumentTab *notes = window->currentTab();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const int index = model->blockAt(2);
+    QVERIFY(index >= 0);
+    const core::Block &block = model->parsedBlock(index);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.overflow = true;
+    std::unique_ptr<RenderedBlock> rendered = RenderedBlock::create(block, model->sourceText(2, 4), ctx);
+    const QSizeF natural = rendered->contentSize();
+    QVERIFY2(natural.width() > 4096, qPrintable(QString::number(natural.width())));
+    BlockViewer viewer(std::move(rendered), QStringLiteral("table"));
+    const QImage image = viewer.image();
+    QVERIFY(!image.isNull());
+    QVERIFY2(qMax(image.width(), image.height()) <= 4096, qPrintable(QStringLiteral("%1 x %2").arg(image.width()).arg(image.height())));
+    // The longer side uses the room it has.
+    QVERIFY(image.width() >= 4000);
 }
 
 void TestItemTabs::screenshots()
