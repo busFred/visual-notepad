@@ -119,6 +119,7 @@ pub use parser::{ParseOutput, parse_mermaid};
 #[cfg(feature = "png")]
 pub use render::write_output_png;
 pub use render::{SvgDimensions, measure_svg_dimensions, render_svg, write_output_svg};
+pub use text_metrics::{measure_text_width, set_font_database};
 pub use theme::Theme;
 
 /// Options for the high-level `render` function.

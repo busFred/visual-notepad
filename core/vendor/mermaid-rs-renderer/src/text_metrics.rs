@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use ttf_parser::{Face, GlyphId};
 
 use crate::unicode_width::{Cluster, consume_cluster, is_cjk_wide_char};
@@ -20,6 +20,20 @@ pub fn measure_text_width(text: &str, font_size: f32, font_family: &str) -> Opti
     guard.measure(text, font_size, font_family)
 }
 
+/// Measure text with the fonts in `db` from now on, instead of the system's
+/// fonts, and without the on-disk cache of faces (a face cached by family
+/// name would outlive the fonts it came from). For an embedding app that
+/// ships its own fonts: they must be measured with, not whatever the system
+/// has under the first family name it can find. (Visual Notepad patch.)
+pub fn set_font_database(db: Arc<Database>) {
+    if let Ok(mut guard) = TEXT_MEASURER.lock() {
+        guard.db = db;
+        guard.loaded_system_fonts = true;
+        guard.use_disk_cache = false;
+        guard.cache.clear();
+    }
+}
+
 pub fn average_char_width(font_family: &str, font_size: f32) -> Option<f32> {
     if font_size <= 0.0 {
         return None;
@@ -31,17 +45,19 @@ pub fn average_char_width(font_family: &str, font_size: f32) -> Option<f32> {
 }
 
 struct TextMeasurer {
-    db: Database,
+    db: Arc<Database>,
     loaded_system_fonts: bool,
+    use_disk_cache: bool,
     cache: HashMap<String, Option<FontFace>>,
 }
 
 impl TextMeasurer {
     fn new() -> Self {
-        let db = Database::new();
+        let db = Arc::new(Database::new());
         Self {
             db,
             loaded_system_fonts: false,
+            use_disk_cache: true,
             cache: HashMap::new(),
         }
     }
@@ -65,11 +81,13 @@ impl TextMeasurer {
 
     fn load_face(&mut self, font_family: &str) -> Option<FontFace> {
         let family_key = normalize_family_key(font_family);
-        if let Some(face) = load_cached_face(&family_key) {
+        if self.use_disk_cache
+            && let Some(face) = load_cached_face(&family_key)
+        {
             return Some(face);
         }
         if !self.loaded_system_fonts {
-            self.db.load_system_fonts();
+            Arc::make_mut(&mut self.db).load_system_fonts();
             self.loaded_system_fonts = true;
         }
         #[derive(Clone, Copy)]
@@ -129,7 +147,8 @@ impl TextMeasurer {
             let bytes = data.to_vec();
             if let Ok(face) = Face::parse(&bytes, index) {
                 let units_per_em = face.units_per_em().max(1);
-                if let Some((font_path, meta_path)) = cache_paths(&family_key)
+                if self.use_disk_cache
+                    && let Some((font_path, meta_path)) = cache_paths(&family_key)
                     && !font_path.exists()
                 {
                     if let Some(parent) = font_path.parent() {

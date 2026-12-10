@@ -45,5 +45,20 @@ declared empty so `lib.rs` still compiles; do not enable it.
    Setting `flowchart.source_ranks = false` gives the original ranking; the
    tests use that to show what stays the same.
 
-When a release fixes this, delete this folder and the `[patch.crates-io]`
+2. **Text can be measured with the app's own fonts**
+   (`src/text_metrics.rs`, `set_font_database`; exported with
+   `measure_text_width` from `src/lib.rs`).
+
+   The crate measures text with a font database of its own, filled from the
+   system's fonts, and caches the face found for each family list on disk
+   (`~/.cache/mmdr/font-cache`). The app draws diagram text in its bundled
+   Selawik on every system, so layout must measure with that font too, not
+   with whatever the system has: `set_font_database` hands the crate the
+   app's database (bundled fonts first, system fonts behind them) and turns
+   the disk cache off, since a face cached by family name would outlive the
+   fonts it came from. Without the call nothing changes. `measure_text_width`
+   is exported so that Graphviz labels (`core/src/graphviz.rs`) are measured
+   the same way.
+
+When a release fixes these, delete this folder and the `[patch.crates-io]`
 section.
