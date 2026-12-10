@@ -382,6 +382,8 @@ public:
     std::optional<Picture> pictureAt(const QPointF &point) const;
     // The first picture it shows (a diagram's or an equation's own), if any.
     std::optional<Picture> firstPicture() const;
+    // All the pictures it shows, in order (a diagram or equation: its own).
+    std::vector<Picture> pictures() const;
     // It at full size; null if it cannot be read. A diagram's is a picture
     // of its shapes no larger than diagramPreviewSide on its longer side
     // (the viewer draws the shapes, pictureDrawingSize() big at 100 %).
