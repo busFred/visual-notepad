@@ -68,6 +68,7 @@ private Q_SLOTS:
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void pictureWithANewAddressKeepsItsTab();
     void hiddenPictureTabWithANewAddressKeepsItsTab();
+    void aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -816,6 +817,29 @@ void TestItemTabs::hiddenPictureTabWithANewAddressKeepsItsTab()
     QCOMPARE(ItemTab::all().size(), 1);
     QCOMPARE(onlyItem(), item.data());
     QCOMPARE(side->currentPage(), item.data());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// A diagram still being drawn near the picture is not the picture: the tab
+// shows the picture's new look at once, not when the diagram is in.
+void TestItemTabs::aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    // Typed over the picture's line: a diagram not drawn before (unlike
+    // others in this process), then the picture with a new address.
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("```mermaid\nflowchart LR\n  Pending1 --> Pending2 --> Pending3\n```\n\n"
+                                   "![A blue bar](blue.png)"));
+    notes->file()->markdownModel()->flush();
+    // (The parse refreshed the tab at once; the worker has not answered.)
+    QVERIFY(notes->visualView()->hasPendingDiagrams());
     QCOMPARE(item->image().size(), QSize(200, 500));
 }
 
