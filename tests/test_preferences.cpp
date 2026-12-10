@@ -90,6 +90,7 @@ private Q_SLOTS:
     void resetButtonAndResetAll();
     void codeFontRow();
     void textFontPickerWritesKeys();
+    void textFontPickerOkKeepsTheDefault();
     void textFontResetRestoresDefault();
     void lineSpacingWritesKey();
     void lineSpacingChangesRenderedHeight();
@@ -787,6 +788,36 @@ void TestPreferences::textFontPickerWritesKeys()
     QCOMPARE(Settings::instance().number(key::textFontSize), 14);
     QVERIFY(input->text().endsWith(QStringLiteral(" 14")));
     QCOMPARE(theme::textFont().pointSize(), 14);
+}
+
+// OK without a change writes nothing: the default stays the bundled font at
+// 10.35 pt (the dialog shows and gives back 10), with its fallback families.
+void TestPreferences::textFontPickerOkKeepsTheDefault()
+{
+    PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
+    auto *input = find<QLineEdit>(QStringLiteral("textFont"));
+    QVERIFY(input);
+    QTest::mouseClick(input, Qt::LeftButton);
+    auto *picker = prefsWindow()->findChild<QFontDialog *>();
+    QVERIFY(picker);
+    QCOMPARE(picker->currentFont().pointSize(), 10);
+    picker->accept();
+    QCOMPARE(Settings::instance().text(key::textFontFamily), QString());
+    QCOMPARE(Settings::instance().value(key::textFontSize).toDouble(), 0.0);
+    QCOMPARE(theme::textFont().pointSizeF(), 9 * 1.15);
+    QCOMPARE(theme::textFont().families(), theme::defaultTextFont().families());
+
+    // A size changed alone is written as chosen, the family left alone.
+    QTest::mouseClick(input, Qt::LeftButton);
+    picker = prefsWindow()->findChild<QFontDialog *>();
+    QVERIFY(picker);
+    QFont bigger = picker->currentFont();
+    bigger.setPointSize(13);
+    picker->setCurrentFont(bigger);
+    picker->accept();
+    QCOMPARE(Settings::instance().text(key::textFontFamily), QString());
+    QCOMPARE(Settings::instance().value(key::textFontSize).toDouble(), 13.0);
+    QCOMPARE(theme::textFont().pointSizeF(), 13.0);
 }
 
 void TestPreferences::textFontResetRestoresDefault()

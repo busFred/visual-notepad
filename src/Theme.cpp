@@ -706,8 +706,8 @@ QFont defaultEditorFont()
 QFont editorFont()
 {
     QFont font = builtInEditorFont(Settings::instance().text(key::fontFamily));
-    if (const int size = Settings::instance().number(key::fontSize); size > 0)
-        font.setPointSize(size);
+    if (const qreal size = Settings::instance().value(key::fontSize).toDouble(); size > 0)
+        font.setPointSizeF(size);
     return font;
 }
 
@@ -736,8 +736,8 @@ QFont textFont()
     QFont font = defaultTextFont();
     if (const QString family = settings.text(key::textFontFamily); !family.isEmpty())
         font.setFamily(family);
-    if (const int size = settings.number(key::textFontSize); size > 0)
-        font.setPointSize(size);
+    if (const qreal size = settings.value(key::textFontSize).toDouble(); size > 0)
+        font.setPointSizeF(size);
     return font;
 }
 

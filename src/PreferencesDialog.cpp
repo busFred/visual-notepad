@@ -606,10 +606,19 @@ void PreferencesDialog::chooseFont(const char *familyKey, const char *sizeKey, Q
     picker->setObjectName(QStringLiteral("fontDialog"));
     picker->setOption(QFontDialog::MonospacedFonts, monospaced);
     picker->setAttribute(Qt::WA_DeleteOnClose);
-    connect(picker, &QFontDialog::fontSelected, this, [familyKey, sizeKey](const QFont &font) {
+    connect(picker, &QFontDialog::fontSelected, this, [familyKey, sizeKey, currentFont](const QFont &font) {
+        // Only what was changed: OK on the default keeps the default (its
+        // fallback families for other scripts, its size). Qt's dialog lists
+        // whole sizes, so one showing the current size rounded (10 for the
+        // default 10.35) has not changed it.
+        const QFont current = currentFont();
+        const qreal size = font.pointSizeF();
+        const bool sameSize = qFuzzyCompare(size, current.pointSizeF()) || size == qRound(current.pointSizeF());
         const Settings::ChangeBatch batch; // one re-layout for family and size together
-        Settings::instance().setValue(familyKey, font.family());
-        Settings::instance().setValue(sizeKey, font.pointSize());
+        if (font.family() != QFontInfo(current).family())
+            Settings::instance().setValue(familyKey, font.family());
+        if (!sameSize)
+            Settings::instance().setValue(sizeKey, size);
     });
     picker->open();
 }
