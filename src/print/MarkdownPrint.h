@@ -16,7 +16,8 @@
 // takes its width with each cell on one line: as it is if it fits the line,
 // else wider into the side margins, else smaller, else on a sideways page
 // of its own, else its columns split over pages. Footnotes go at the end or
-// at the foot of the column that first refers to them.
+// at the foot of the column that first refers to them. The space between
+// blocks may stretch or shrink a little to fill columns (Options::fitPages).
 #pragma once
 
 #include "markdown/ReadFlow.h"
@@ -123,6 +124,12 @@ public:
         // A paragraph is not cut so that a line of it is alone at the foot
         // or the top of a column.
         bool avoidSingleLines = true;
+        // Fit pages like LaTeX: the space between blocks is a little
+        // flexible (md::Glue): a column's gaps tighten so that what follows
+        // stays in it, and spread so that a column that ends because what
+        // follows does not fit ends at its foot (not where the text ends,
+        // nor at a forced break).
+        bool fitPages = false;
         // Printing a selection of a document (see selectionText): the line of
         // the document its text starts on (0-based) and the document's items
         // (documentItems()). An item of the selection that is one of them,

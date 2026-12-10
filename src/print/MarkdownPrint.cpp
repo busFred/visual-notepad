@@ -38,6 +38,26 @@ constexpr qreal unitsPerInch = 96;
 // Pictures and diagrams are kept at this many pixels a unit: 384 an inch.
 constexpr qreal pictureRatio = 4;
 
+// Fitting pages like LaTeX (Options::fitPages): the space between two blocks
+// (spacing::betweenBlocks, on its gap row: Row::spacing) is glue, as TeX's,
+// a share of its height that it may grow or give up.
+// The shares are those of LaTeX's own skips (article class), whatever their
+// size, so that they scale with ours:
+// - Between blocks, \medskip: 6pt plus 2pt minus 2pt (\smallskip and
+//   \bigskip have the same shares). Our space is about as high (0.6 of a
+//   body line; \medskip is half of LaTeX's 12pt line at 10pt). LaTeX's
+//   \parskip (0pt plus 1pt) has no height to shrink; \medskip is what TeX
+//   would tighten between paragraphs. A third either way.
+// - Before a heading, \section's 3.5ex plus 1ex minus .2ex: a heading
+//   keeps its distance from what is before it; it grows by 2/7 and gives
+//   up 2/35 (less than a unit at most sizes, so nothing).
+// - After a heading, 2.3ex plus .2ex: it stays with what it heads, growing
+//   by 2/23 and never shrinking.
+// A gap between a heading and a heading is one before a heading.
+constexpr qreal blockStretch = 1.0 / 3, blockShrink = 1.0 / 3;
+constexpr qreal beforeHeadingStretch = 1.0 / 3.5, beforeHeadingShrink = 0.2 / 3.5;
+constexpr qreal afterHeadingStretch = 0.2 / 2.3, afterHeadingShrink = 0;
+
 // As VisualView's proportionBase: the height Qt takes a proportional line
 // height of.
 qreal proportionBase(const QFont &font)
@@ -106,6 +126,11 @@ struct MarkdownSource::Row : Kept
     bool addresses = false; // Has a link withLinkAddresses() adds an address to
     bool tasks = false;     // Has task list boxes
     bool topHeading = false; // A heading of level 1
+    bool heading = false;    // A heading of any level
+    // A gap row: between what and what (its glue, Options::fitPages), the
+    // blocks either side of the gap rows it is one of.
+    bool beforeHeading = false;
+    bool afterHeading = false;
     bool rule = false;       // A thematic break
     int equation = 0;        // A display equation: its number (from 1)
 
@@ -235,6 +260,17 @@ public:
         const Row &r = at(row);
         const Options &options = m_source->m_options;
         return (options.breakBeforeTopHeading && r.topHeading) || (options.breakAtRules && r.rule);
+    }
+    md::Glue gapGlue(int row) override
+    {
+        const Row &r = at(row);
+        if (!m_source->m_options.fitPages || !r.gap || !r.spacing || r.height <= 0)
+            return {};
+        const auto [stretch, shrink] = r.beforeHeading  ? std::pair(beforeHeadingStretch, beforeHeadingShrink)
+                                       : r.afterHeading ? std::pair(afterHeadingStretch, afterHeadingShrink)
+                                                        : std::pair(blockStretch, blockShrink);
+        // (Down to whole units: never past the limits.)
+        return {qFloor(r.height * stretch), qFloor(r.height * shrink)};
     }
     bool movesPictures(int row) override { return rendered(row).floats; }
     bool groupsPictures() override { return false; }
@@ -1901,6 +1937,7 @@ void MarkdownSource::parse()
                 }
                 row.tasks = html.find("<a class=\"task\"") != std::string_view::npos;
                 row.topHeading = html.starts_with("<h1>") || html.starts_with("<h1 ");
+                row.heading = html.size() > 2 && html.starts_with("<h") && html[2] >= '1' && html[2] <= '6';
                 row.rule = html.starts_with("<hr");
                 row.mentionable = fold != folding::FoldKind::Figure
                                   && (html.starts_with("<p") || html.starts_with("<ul") || html.starts_with("<ol")
@@ -2086,6 +2123,25 @@ void MarkdownSource::parse()
             row.block = htmlBlock(html);
             m_rows.push_back(std::move(row));
         }
+    }
+    // Each gap row's neighbours (not counting gap rows, nor what prints
+    // nothing in the text), for its glue.
+    const auto block = [](const Row &r) {
+        return !r.gap && !r.noteDefinition && r.block.kind != core::BlockKind::Hidden;
+    };
+    bool heading = false;
+    for (Row &r : m_rows) {
+        if (block(r))
+            heading = r.heading;
+        else if (r.gap)
+            r.afterHeading = heading;
+    }
+    heading = false;
+    for (auto it = m_rows.rbegin(); it != m_rows.rend(); ++it) {
+        if (block(*it))
+            heading = it->heading;
+        else if (it->gap)
+            it->beforeHeading = heading;
     }
 }
 
@@ -2345,9 +2401,10 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     linked.breakBeforeTopHeading = m_options.breakBeforeTopHeading;
     linked.breakAtRules = m_options.breakAtRules;
     linked.mentionMoved = m_options.mentionMoved;
+    linked.fitPages = m_options.fitPages;
     const bool all = !m_parsed || !(linked == m_options) || m_renderedWidth != width;
     bool changed = all || m_laidOut.breakBeforeTopHeading != m_options.breakBeforeTopHeading
-                   || m_laidOut.mentionMoved != m_options.mentionMoved;
+                   || m_laidOut.mentionMoved != m_options.mentionMoved || m_laidOut.fitPages != m_options.fitPages;
     if (!m_parsed)
         parse();
     if (!all && m_laidOut.breakAtRules != m_options.breakAtRules) {
@@ -2959,6 +3016,7 @@ void MarkdownSource::paintColumn(QPainter &painter, const md::Column &column, qr
         if (s.part != md::Segment::Part::Row)
             continue;
         const Row &row = m_rows[size_t(s.row)];
+        y += s.glue; // (A gap's, which draws nothing.)
         if (!row.made) {
             y += s.yTo - s.yFrom;
             continue;
@@ -3288,7 +3346,7 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
                     result.append(beside);
                 }
             }
-            y += h + header;
+            y += h + header + s.glue;
         }
         y = m_columnHeight - column.reserved();
         for (const md::Segment &s : column.bottom) {
