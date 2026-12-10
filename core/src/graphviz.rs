@@ -149,21 +149,51 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
 /// `code` with each `\r` in a quoted string written `\n`. Graphviz ends a
 /// line of a label at `\n`, `\l` and `\r` (centred, left and right); the
 /// parser turns the first two into line ends but `\r` into an `r`. (Lines
-/// are all centred here.)
+/// are all centred here.) Comments (`//`, `/* */`, and a `#` first on its
+/// line) are left as they are: a quote in one starts no string.
 fn line_ends(code: &str) -> std::borrow::Cow<'_, str> {
     if !code.contains("\\r") {
         return code.into();
     }
     let mut out = String::with_capacity(code.len());
-    let (mut quoted, mut chars) = (false, code.chars());
+    let (mut quoted, mut line_start) = (false, true);
+    let mut chars = code.chars().peekable();
     while let Some(c) = chars.next() {
         out.push(c);
+        let at_start = std::mem::replace(&mut line_start, c == '\n');
         match c {
             '"' => quoted = !quoted,
             '\\' if quoted => match chars.next() {
                 Some('r') => out.push('n'),
                 Some(next) => out.push(next),
                 None => {}
+            },
+            // To the end of the line (as the parser ends one, at any control
+            // character).
+            '#' if !quoted && at_start => {
+                while let Some(next) = chars.next_if(|next| !next.is_ascii_control()) {
+                    out.push(next);
+                }
+            }
+            '/' if !quoted => match chars.peek() {
+                Some('/') => {
+                    while let Some(next) = chars.next_if(|next| !next.is_ascii_control()) {
+                        out.push(next);
+                    }
+                }
+                Some('*') => {
+                    // (`/*/` is not closed.)
+                    out.extend(chars.next());
+                    let mut before = ' ';
+                    for next in chars.by_ref() {
+                        out.push(next);
+                        if before == '*' && next == '/' {
+                            break;
+                        }
+                        before = next;
+                    }
+                }
+                _ => {}
             },
             _ => {}
         }
@@ -1185,6 +1215,23 @@ mod tests {
     fn label_lines_end_as_in_graphviz() {
         let code = r#"digraph { a [label="one\ntwo\lthree\rfour"]; b [label="x\\r"] }"#;
         assert_eq!(texts(&svg_of(code)), ["one", "two", "three", "four", "x\\r"]);
+    }
+
+    #[test]
+    fn a_quote_in_a_comment_does_not_change_which_text_is_quoted() {
+        // The label's `\r` is a line end whatever comments hold before it.
+        for comment in ["// it's a \" here\n", "/* a lone \" */", "/* \n \" \n */"] {
+            let code = format!("digraph {{ {comment} a [label=\"one\\rtwo\"] }}");
+            assert_eq!(texts(&svg_of(&code)), ["one", "two"], "{code}");
+        }
+        // `#` at the start of a line is a comment too (the parser does not
+        // read those, but the quotes in one are not strings).
+        assert_eq!(line_ends("# a \" here\n\"x\\ry\""), "# a \" here\n\"x\\ny\"");
+        // Not inside a quoted string: there `//`, `/*` and `#` are text.
+        assert_eq!(line_ends("\"a//b\\rc\" \"d/*\\re\" \"#\\rf\""), "\"a//b\\nc\" \"d/*\\ne\" \"#\\nf\"");
+        assert_eq!(line_ends("/*/ \" */ \"x\\ry\""), "/*/ \" */ \"x\\ny\"");
+        // Nor is a `#` that is not first on its line a comment.
+        assert_eq!(line_ends("a # \"x\\ry\""), "a # \"x\\ny\"");
     }
 
     #[test]
