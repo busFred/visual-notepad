@@ -534,20 +534,49 @@ fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32
 
 /// The deepest nesting of braces and brackets in any line the parser reads
 /// as a directive (one starting `%%{`, in front matter too: its checks
-/// read them all), quoted text included, counting an unclosed one to the
-/// end of its line.
+/// read them all), counting an unclosed one to the end of its line. Text in
+/// quotes and in comments is skipped as json5 skips it: a `{` in a font
+/// name is no nesting, and a quote inside a comment starts no string.
 fn directive_nesting(code: &str) -> usize {
     code.lines()
         .filter(|line| line.trim_start().starts_with("%%{"))
         .map(|line| {
             let (mut depth, mut deepest) = (0usize, 0usize);
-            for c in line.chars() {
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
                 match c {
                     '{' | '[' => {
                         depth += 1;
                         deepest = deepest.max(depth);
                     }
                     '}' | ']' => depth = depth.saturating_sub(1),
+                    // A string, to its closing quote; `\` takes the next
+                    // character (an escaped quote) with it.
+                    '"' | '\'' => {
+                        while let Some(s) = chars.next() {
+                            if s == '\\' {
+                                chars.next();
+                            } else if s == c {
+                                break;
+                            }
+                        }
+                    }
+                    '/' => match chars.peek() {
+                        // A comment to the end of the line.
+                        Some('/') => break,
+                        // A comment to its `*/`.
+                        Some('*') => {
+                            chars.next();
+                            let mut before = ' ';
+                            for s in chars.by_ref() {
+                                if before == '*' && s == '/' {
+                                    break;
+                                }
+                                before = s;
+                            }
+                        }
+                        _ => {}
+                    },
                     _ => {}
                 }
             }
@@ -890,6 +919,26 @@ mod tests {
         assert_eq!(directive_nesting(&nested), MAX_DIRECTIVE_NESTING - 1);
         assert!(super::drawing(&nested, "auto", 0.0).is_ok());
         assert!(super::drawing("%%{init: {'themeVariables': {'fontSize': '18px'}}}%%\nflowchart TD\n a-->b", "auto", 0.0).is_ok());
+    }
+
+    #[test]
+    fn braces_inside_quoted_text_do_not_count_as_nesting() {
+        // Text in a string is not nesting: a long run of `{` in a font name
+        // is no reason to refuse the diagram, and `}` in one must not hide
+        // the real nesting after it.
+        let braces = "{".repeat(100);
+        let quoted = format!("%%{{init: {{'themeVariables': {{'fontFamily': \"{braces}\"}}}}}}%%\nflowchart TD\n a-->b");
+        assert_eq!(directive_nesting(&quoted), 3);
+        assert!(super::drawing(&quoted, "auto", 0.0).is_ok());
+        let single = format!("%%{{init: {{'fontFamily': '{braces}\\'{braces}'}}}}%%");
+        assert_eq!(directive_nesting(&single), 2);
+        let closers = format!("%%{{init: {{a: '}}}}}}}}', b: {}1{} }}}}%%", "[".repeat(100), "]".repeat(100));
+        assert_eq!(directive_nesting(&closers), 102);
+        // A quote in a comment is no string: the nesting after it still counts.
+        let commented = format!("%%{{init: /* ' */ {}1{} }}%%", "[".repeat(3000), "]".repeat(3000));
+        assert_eq!(directive_nesting(&commented), 3001);
+        let line_comment = format!("%%{{init: {{a: 1, // it's\n}} }}%%\n%%{{init: {}1 }}%%", "[".repeat(80));
+        assert_eq!(directive_nesting(&line_comment), 81);
     }
 
     /// A diagram at the theme's own text size, as before there was a setting.
