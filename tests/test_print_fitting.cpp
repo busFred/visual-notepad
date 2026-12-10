@@ -290,10 +290,22 @@ void TestPrintFitting::stretchEndsPagesAtTheFoot()
             ++short_;
             QCOMPARE(gaps, natural); // More than they can take: as it is.
         }
-        // The last page: as it is.
+        // The last page: never spread, as the text ends there. Its gaps may
+        // give up room, as any page's, to keep what would start a page of
+        // its own (shrinkKeepsTheLastParagraph): then it held more than its
+        // height without that, and ends by its foot.
         const int last = on.pageCount() - 1;
-        for (const qreal g : gapsOf(textOf(on, last)))
-            QVERIFY(qAbs(g - gap) < 0.01);
+        const QList<MarkdownSource::Placed> end = textOf(on, last);
+        qreal givenUp = 0;
+        for (const qreal g : gapsOf(end)) {
+            QVERIFY2(g <= gap + 0.01, qPrintable(QString::number(g)));
+            givenUp += gap - g;
+        }
+        if (givenUp > 0.01) {
+            const qreal bottom = end.constLast().top + end.constLast().height;
+            QVERIFY2(bottom + givenUp > content.height() && bottom <= content.height(),
+                     qPrintable(QStringLiteral("%1 + %2").arg(bottom).arg(givenUp)));
+        }
     }
     QVERIFY(stretched > 0);
     Q_UNUSED(short_);
