@@ -127,7 +127,7 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
         if !layout_cost(&builder).affordable() {
             return Err(too_large());
         }
-        let mut canvas = Canvas::new(theme);
+        let mut canvas = Canvas::new(theme, builder.mirrored());
         visual.do_it(false, false, false, &mut canvas);
         Ok(canvas.finish())
     }))
@@ -299,6 +299,13 @@ impl Builder {
         self.index.insert(name.to_owned(), self.nodes.len());
         self.nodes.push((name.to_owned(), self.node.flatten()));
         Ok(self.nodes.len() - 1)
+    }
+
+    /// Whether the drawing is mirrored across (`rankdir=RL`) and up and down
+    /// (`BT`): layout-rs lays out only left to right and top to bottom.
+    fn mirrored(&self) -> (bool, bool) {
+        let dir = self.root.get("rankdir").map(|v| v.trim().to_ascii_uppercase());
+        (dir.as_deref() == Some("RL"), dir.as_deref() == Some("BT"))
     }
 
     /// The graph for layout-rs: nodes in the look of `theme`, text
@@ -744,6 +751,8 @@ fn escape(text: &str) -> String {
 /// (mermaid.rs accepts no others), every value written here, text escaped.
 struct Canvas {
     body: String,
+    /// x and y negated as drawn (see `Builder::mirrored`).
+    mirror: (bool, bool),
     font_family: String,
     text_color: String,
     /// Rounded rectangles that boxes are clipped to (a rounded record's).
@@ -754,15 +763,27 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(theme: &Theme) -> Self {
+    fn new(theme: &Theme, mirror: (bool, bool)) -> Self {
         Canvas {
             body: String::new(),
+            mirror,
             font_family: escape(&theme.font_family),
             text_color: escape(&theme.primary_text_color),
             clips: Vec::new(),
             min: (f64::INFINITY, f64::INFINITY),
             max: (f64::NEG_INFINITY, f64::NEG_INFINITY),
         }
+    }
+
+    /// A point as drawn.
+    fn at(&self, p: Point) -> Point {
+        Point::new(if self.mirror.0 { -p.x } else { p.x }, if self.mirror.1 { -p.y } else { p.y })
+    }
+
+    /// A box at `xy` of `size` as drawn: its top left corner and size.
+    fn rect_at(&self, xy: Point, size: Point) -> (Point, Point) {
+        let (a, b) = (self.at(xy), self.at(Point::new(xy.x + size.x, xy.y + size.y)));
+        (Point::new(a.x.min(b.x), a.y.min(b.y)), size)
     }
 
     fn grow(&mut self, x: f64, y: f64) {
@@ -852,6 +873,7 @@ fn arrowhead(tip: Point, from: Point) -> Option<[(f64, f64); 3]> {
 
 impl RenderBackend for Canvas {
     fn draw_rect(&mut self, xy: Point, size: Point, look: &StyleAttr, _: Option<String>, clip: Option<ClipHandle>) {
+        let (xy, size) = self.rect_at(xy, size);
         self.grow(xy.x, xy.y);
         self.grow(xy.x + size.x, xy.y + size.y);
         let paint = Canvas::paint_attributes(look, true);
@@ -868,6 +890,7 @@ impl RenderBackend for Canvas {
     }
 
     fn draw_line(&mut self, start: Point, stop: Point, look: &StyleAttr, _: Option<String>) {
+        let (start, stop) = (self.at(start), self.at(stop));
         self.grow(start.x, start.y);
         self.grow(stop.x, stop.y);
         let paint = Canvas::paint_attributes(look, false);
@@ -879,6 +902,7 @@ impl RenderBackend for Canvas {
     }
 
     fn draw_circle(&mut self, xy: Point, size: Point, look: &StyleAttr, _: Option<String>) {
+        let xy = self.at(xy);
         self.grow(xy.x - size.x / 2.0, xy.y - size.y / 2.0);
         self.grow(xy.x + size.x / 2.0, xy.y + size.y / 2.0);
         let paint = Canvas::paint_attributes(look, true);
@@ -893,6 +917,7 @@ impl RenderBackend for Canvas {
     }
 
     fn draw_text(&mut self, xy: Point, text: &str, look: &StyleAttr) {
+        let xy = self.at(xy);
         let size = look.font_size as f64;
         let lines: Vec<&str> = text.split('\n').collect();
         let (width, height) = text_size(text, look.font_size);
@@ -928,6 +953,7 @@ impl RenderBackend for Canvas {
         if path.len() < 2 {
             return;
         }
+        let path: Vec<(Point, Point)> = path.iter().map(|&(a, b)| (self.at(a), self.at(b))).collect();
         let mut d = format!(
             "M {:.2} {:.2} C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2}",
             path[0].0.x, path[0].0.y, path[0].1.x, path[0].1.y, path[1].0.x, path[1].0.y, path[1].1.x, path[1].1.y
@@ -935,7 +961,7 @@ impl RenderBackend for Canvas {
         for point in &path[2..] {
             let _ = write!(d, " S {:.2} {:.2}, {:.2} {:.2}", point.0.x, point.0.y, point.1.x, point.1.y);
         }
-        for point in path {
+        for point in &path {
             self.grow(point.0.x, point.0.y);
             self.grow(point.1.x, point.1.y);
         }
@@ -963,6 +989,7 @@ impl RenderBackend for Canvas {
     }
 
     fn create_clip(&mut self, xy: Point, size: Point, rounded_px: usize) -> ClipHandle {
+        let (xy, size) = self.rect_at(xy, size);
         self.clips.push((xy, size, rounded_px as f64));
         self.clips.len() - 1
     }
@@ -992,6 +1019,36 @@ mod tests {
         assert!(d.width > d.height, "left to right: {} x {}", d.width, d.height);
         assert!(d.shapes.iter().any(|s| s.kind == 0) && d.shapes.iter().any(|s| s.kind == 1));
         assert_eq!(d.shapes.last().unwrap().points_end as usize, d.points.len());
+    }
+
+    /// The centres of the SVG's ellipses, in the order drawn.
+    fn centres(svg: &str) -> Vec<(f64, f64)> {
+        let value = |e: &str, name: &str| {
+            let at = e.find(name).unwrap() + name.len();
+            e[at..at + e[at..].find('"').unwrap()].parse::<f64>().unwrap()
+        };
+        svg.split("<ellipse ").skip(1).map(|e| (value(e, "cx=\""), value(e, "cy=\""))).collect()
+    }
+
+    #[test]
+    fn rankdir_goes_every_way() {
+        let way = |dir: &str| {
+            let svg = svg_of(&format!("digraph {{ rankdir={dir}; a -> b [label=go] }}"));
+            let c = centres(&svg);
+            assert_eq!(c.len(), 2, "{svg}");
+            // The head at b, pointing away from a.
+            let head = svg.split("<polygon points=\"").nth(1).unwrap();
+            let tip: Vec<f64> = head[..head.find(' ').unwrap()].split(',').map(|v| v.parse().unwrap()).collect();
+            ((c[1].0 - c[0].0, c[1].1 - c[0].1), (tip[0] - c[0].0, tip[1] - c[0].1))
+        };
+        for (dir, (dx, dy)) in [("TB", (0.0, 1.0)), ("LR", (1.0, 0.0)), ("RL", (-1.0, 0.0)), ("BT", (0.0, -1.0))] {
+            let ((x, y), (tx, ty)) = way(dir);
+            assert!(x * dx + y * dy > 30.0 && (x * dy - y * dx).abs() < 1.0, "{dir}: b at {x}, {y} from a");
+            assert!(tx * dx + ty * dy > 30.0, "{dir}: head at {tx}, {ty} from a");
+        }
+        // The label is drawn.
+        assert!(texts(&svg_of("digraph { rankdir=RL; a -> b [label=go] }")).contains(&String::from("go")));
+        assert!(drawing("digraph { rankdir=BT; a -> b; c [shape=record, label=\"x|y\"]; a -> c }", 0.0).is_ok());
     }
 
     #[test]
