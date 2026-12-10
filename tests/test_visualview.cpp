@@ -511,6 +511,7 @@ private Q_SLOTS:
     void pseudocodeRendersAsAlgorithms();
     void algorithm2eRendersAsAlgorithms();
     void graphvizDiagrams();
+    void wideDiagramsKeepTheirTextSize();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -4032,6 +4033,95 @@ void TestVisualView::graphvizDiagrams()
     QVERIFY(view->figuresAtLine(10).empty());
     QVERIFY(m_view->renderedTextAt(10).contains(QStringLiteral("Diagram error:")));
     m_view->setReadOnly(false);
+}
+
+namespace {
+
+// A flowchart wider than most columns (about 1000 units at the theme's text size).
+const QString lossDiagram = QStringLiteral(
+    "```mermaid\nflowchart TD\n  S[State s] --> E[Shared encoder]\n  E --> P[Policy prediction p]\n"
+    "  E --> V[Value prediction v]\n  T[MCTS policy target] --> CE[Cross-entropy]\n  P --> CE\n"
+    "  V --> SE[Squared error]\n  R[Observed return target] --> SE\n  CE --> L[Weighted total loss]\n"
+    "  SE --> L\n  L2[L2 parameter penalty] --> L\n```\n");
+
+// The size a diagram's text is drawn at in a block.
+qreal drawnTextSize(const RenderedBlock &block)
+{
+    const auto figures = block.figures();
+    if (figures.empty() || !block.pictureDrawing())
+        return 0;
+    return figures[0].rect.width() / block.pictureDrawing()->size().width() * block.pictureDrawing()->textSize();
+}
+
+} // namespace
+
+void TestVisualView::wideDiagramsKeepTheirTextSize()
+{
+    setDocument(lossDiagram, 0);
+    const core::Block block = m_model->blocks()[0];
+    const QString text = m_model->sourceText(int(block.first_line), int(block.last_line));
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.mermaidTheme = Settings::instance().text(key::mermaidTheme);
+    ctx.width = 400;
+    const auto made = [&] { return RenderedBlock::create(block, text, ctx); };
+    QTRY_VERIFY(!made()->isPending());
+    const qreal natural = made()->pictureDrawing()->size().width();
+    QVERIFY2(natural > 800, qPrintable(QString::number(natural)));
+    QCOMPARE(made()->pictureDrawing()->textSize(), 14.0); // The theme's own.
+
+    // Without a floor (printing) it shrinks to the column, as before.
+    const auto fitted = made();
+    QVERIFY(fitted->figures()[0].rect.width() <= 400.5);
+    QCOMPARE(fitted->contentWidth(), 400.0);
+    QVERIFY(fitted->scrollTrack(400).isNull());
+
+    // With one, its text is never drawn smaller: it is wider than the column,
+    // with room for a scrollbar under it, and as high as its drawing.
+    for (const qreal floor : {14.0, 12.0, 7.0}) {
+        ctx.diagramTextFloor = floor;
+        const auto wide = made();
+        QVERIFY2(drawnTextSize(*wide) >= floor - 0.01, qPrintable(QString::number(floor)));
+        QVERIFY(qAbs(drawnTextSize(*wide) - floor) < 0.01);
+        QCOMPARE(wide->contentWidth(), wide->figures()[0].rect.width());
+        QVERIFY(wide->contentWidth() > 400);
+        const QRectF track = wide->scrollTrack(400);
+        QVERIFY(!track.isNull());
+        QVERIFY(track.top() >= wide->figures()[0].rect.bottom());
+        QVERIFY(wide->height() > fitted->height());
+        QVERIFY(wide->pictureAt(wide->figures()[0].rect.center()));
+    }
+    // A floor over the drawing's text does not enlarge it.
+    ctx.diagramTextFloor = 30;
+    QCOMPARE(made()->figures()[0].rect.width(), natural);
+    // The setting is the text size the drawing has.
+    ctx.diagramFontSize = 18;
+    ctx.diagramTextFloor = 18;
+    QTRY_VERIFY(!made()->isPending());
+    QCOMPARE(made()->pictureDrawing()->textSize(), 18.0);
+    QVERIFY(qAbs(drawnTextSize(*made()) - 18) < 0.01);
+    ctx.diagramFontSize = 0;
+
+    // The height a screen or a read column has for a figure still holds.
+    ctx.diagramTextFloor = 14;
+    ctx.figureHeight = made()->figures()[0].rect.height() / 2;
+    QVERIFY(made()->figures()[0].rect.height() <= ctx.figureHeight + 0.5);
+    ctx.figureHeight = 0;
+    // What the user made of it (its bar's −) still shrinks it.
+    ctx.figureScales.insert(RenderedBlock::figureId(text), {0.3});
+    QVERIFY(qAbs(made()->figures()[0].rect.width() - natural * 0.3) < 1);
+    ctx.figureScales.clear();
+
+    // A diagram that fits is as it was.
+    ctx.width = 2000;
+    ctx.diagramTextFloor = 0;
+    const QRectF before = made()->figures()[0].rect;
+    const qreal height = made()->height();
+    ctx.diagramTextFloor = 14;
+    QCOMPARE(made()->figures()[0].rect, before);
+    QCOMPARE(made()->height(), height);
+    QCOMPARE(made()->contentWidth(), 2000.0);
 }
 
 namespace {

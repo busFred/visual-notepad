@@ -89,6 +89,12 @@ struct RenderContext
     // the user's setting is in the units this context lays out in, 0 for the
     // diagram theme's own size. A diagram's own init line overrides it.
     qreal diagramFontSize = 0;
+    // The least size a diagram's text is drawn at, in pixels (0: none). A
+    // diagram is not shrunk to the column past it: one that is then wider
+    // than the column keeps that width and the view scrolls it sideways
+    // (see contentWidth). Pictures and formulas are fitted as before. The
+    // views set it; printing does not (a page cannot scroll).
+    qreal diagramTextFloor = 0;
     // The user agreed to download the pictures this block names with http(s)
     // addresses; otherwise they show as missing and nothing is requested.
     bool allowRemoteImages = false;
@@ -268,7 +274,8 @@ public:
     static qreal stripHeight(const RenderContext &context);
     // How wide the block is when it is wider than the column it was made for
     // (a formula, or a table that cannot be narrower, with
-    // RenderContext::overflow); else the column's
+    // RenderContext::overflow; a diagram kept from shrinking by
+    // RenderContext::diagramTextFloor); else the column's
     // width. A wide block has room for a thin scrollbar under it (see
     // scrollTrack); a viewer shows all of it (see contentSize).
     qreal contentWidth() const { return m_contentWidth > 0 ? m_contentWidth : m_width; }
@@ -421,6 +428,9 @@ public:
     static QString figureId(const QString &source);
     // False if the Markdown source is sure to have no picture or diagram.
     static bool mayHaveFigure(const QString &source);
+    // The text size of a diagram that does not tell its own (and the
+    // setting is automatic): the one diagram themes use.
+    static constexpr qreal defaultDiagramTextSize = 14;
     // The least factor of a figure, and the step the − and + of its bar take.
     static constexpr qreal minFigureFactor = 0.1;
     static constexpr qreal figureStep = 0.1;

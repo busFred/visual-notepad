@@ -617,7 +617,8 @@ QImage fitToColumn(QImage image, qreal width, qreal dpr)
 }
 
 // Where a figure of the given own size lands: fitted to the box (never
-// enlarged), then scaled by what the user made of it, within the column.
+// enlarged, nor shrunk below `leastScale`), then scaled by what the user made
+// of it, within the column.
 struct FigureFit
 {
     QSizeF size;
@@ -626,7 +627,7 @@ struct FigureFit
     qreal fittedWidth = 0;
 };
 
-FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal factor)
+FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal factor, qreal leastScale = 0)
 {
     FigureFit fit;
     if (natural.width() <= 0 || natural.height() <= 0) {
@@ -636,6 +637,9 @@ FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal f
     const qreal column = qMax<qreal>(1, context.width);
     const qreal box = context.figureWidth > 0 ? qMin(column, context.figureWidth) : column;
     qreal scale = context.figureFill ? box / natural.width() : qMin<qreal>(1, box / natural.width());
+    // (The height limit still holds: a figure is never taller than the box
+    // a screen or a column of read mode has for it.)
+    scale = qMax(scale, qMin<qreal>(1, leastScale));
     if (context.figureHeight > 0)
         scale = qMin(scale, context.figureHeight / natural.height());
     fit.fittedWidth = natural.width() * scale;
@@ -3390,10 +3394,15 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_diagramCode = text;
                 r.m_diagramRatio = context.devicePixelRatio;
                 // Fit the figure box (and what the user made of it), by
-                // changing the scale the shapes are drawn at.
+                // changing the scale the shapes are drawn at; but not so
+                // small that its text is drawn smaller than the floor.
                 const QSizeF own = r.m_diagram->size();
                 const QList<qreal> factors = context.figureScales.value(figureId(source));
-                const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first());
+                const qreal textSize = r.m_diagram->textSize() > 0     ? r.m_diagram->textSize()
+                                       : context.diagramFontSize > 0 ? context.diagramFontSize
+                                                                     : defaultDiagramTextSize;
+                const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first(),
+                                                context.diagramTextFloor / textSize);
                 if (fit.size.width() > 0)
                     r.m_diagramScale = fit.size.width() / own.width();
                 r.m_diagramFigure.percent = qRound(100 * r.m_diagramScale);
@@ -3401,6 +3410,13 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_diagramFigure.maxFactor = fit.maxFactor;
                 r.m_diagramFigure.fittedWidth = fit.fittedWidth;
                 r.m_height = r.pictureSize().height() + 2 * codePadY + blockGap;
+                // Wider than the column: as wide as it is, with room for the
+                // scrollbar the view slides it by.
+                if (r.pictureSize().width() > context.width + 0.5 && context.width > 0) {
+                    r.m_contentWidth = r.pictureSize().width();
+                    r.m_scrollRoom = scrollBarHeight;
+                    r.m_height += r.m_scrollRoom;
+                }
                 return result;
             }
         }
