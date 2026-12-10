@@ -442,34 +442,7 @@ void PreferencesDialog::addReset(QWidget *row, QWidget *control, const char *set
 
 void PreferencesDialog::addInfo(QWidget *row, const QString &text)
 {
-    auto *layout = qobject_cast<QHBoxLayout *>(row->layout());
-    layout->setStretch(0, 0);
-    auto *info = new QToolButton(row);
-    info->setObjectName(QStringLiteral("PrefInfo"));
-    info->setText(QStringLiteral("ⓘ"));
-    info->setAccessibleName(tr("More information"));
-    info->setAutoRaise(true);
-    layout->insertWidget(1, info);
-    layout->insertStretch(2, 1);
-    connect(info, &QToolButton::clicked, this, [this, info, text] {
-        auto *popup = new QFrame(this, Qt::Popup);
-        popup->setObjectName(QStringLiteral("PrefInfoPopup"));
-        popup->setAttribute(Qt::WA_DeleteOnClose);
-        // A click on the ⓘ that closes it doesn't open it again.
-        popup->setAttribute(Qt::WA_NoMouseReplay);
-        auto *box = new QVBoxLayout(popup);
-        auto *message = new QLabel(text, popup);
-        message->setWordWrap(true);
-        message->setMaximumWidth(300);
-        box->addWidget(message);
-        popup->adjustSize();
-        const QRect screen = info->screen()->availableGeometry();
-        QPoint at = info->mapToGlobal(QPoint(0, info->height()));
-        at.setX(qBound(screen.left(), at.x(), qMax(screen.left(), screen.right() - popup->width() + 1)));
-        at.setY(qBound(screen.top(), at.y(), qMax(screen.top(), screen.bottom() - popup->height() + 1)));
-        popup->move(at);
-        popup->show();
-    });
+    pref::addInfo(row, text);
 }
 
 void PreferencesDialog::addSwitch(const QString &label, const char *settingKey)
