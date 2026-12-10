@@ -68,6 +68,14 @@ struct PrintDocument
     bool readOnly = false;
 };
 
+// The reset of one choice of the item chosen in the Figures and Tables tab.
+struct ItemReset
+{
+    std::function<bool(const ItemChoices &)> changed;
+    std::function<void(ItemChoices &)> restore;
+    std::function<QVariant()> defaultData; // As the control holds it (its data, or on/off)
+};
+
 class PrintDialog : public QDialog
 {
     Q_OBJECT
@@ -175,6 +183,15 @@ protected:
 
 private:
     class Busy;
+    // A row's reset button (see addReset), as the Preferences window has them:
+    // shown while the row's choice is not the default, with the default in
+    // its tooltip.
+    struct Reset
+    {
+        QToolButton *button;
+        std::function<bool()> changed;
+        std::function<QString()> defaultText;
+    };
     // The choices: of a plain-text file (or all of the Page and Text tab),
     // and of the other tabs.
     void buildPageOptions(QVBoxLayout *page);
@@ -197,6 +214,24 @@ private:
     // is not in the document as it was any more (or the tab is read-only).
     bool writeCaption(int index, const QString &caption, bool keepForPrinting);
     void buildCodeOptions(QVBoxLayout *page);
+    // Gives a row a reset button, and returns the row: one call for a new row.
+    // `defaultOf` gives the control's default (its data for a list, a bool for
+    // a switch) from the app's default choices (defaults()). Clicking it sets
+    // the control as by hand, so that the preview follows.
+    QWidget *withReset(QWidget *row, QWidget *control, const std::function<QVariant(const PrintSettings &)> &defaultOf);
+    // The same for a choice of the chosen item (its default is ItemChoices()'s).
+    QWidget *withItemReset(QWidget *row, QWidget *control, const ItemReset &reset);
+    // The Other sizes rows: the default is the size that follows the body text.
+    QWidget *withSizeReset(QWidget *row, QComboBox *combo, qreal TextSizes::*size);
+    // The general form: when the choice `changed`, `restore` goes back to its
+    // default, which `defaultText` shows as the control does.
+    QToolButton *addReset(QWidget *row, const QString &name, const std::function<bool()> &changed,
+                          const std::function<QString()> &defaultText, const std::function<void()> &restore);
+    void refreshResets();
+    // The app's default choices, as the window shows them (Restore all defaults).
+    const PrintSettings &defaults() const;
+    void restoreDefaults();
+    MarkdownSource::Item selectedItemInfo() const;
     QWidget *buildPreviewPane();
     // The Start from list for the settings files beside the document, with
     // `selected` (a path; empty: Defaults) chosen.
@@ -407,6 +442,9 @@ private:
     QWidget *m_frame = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_pdfButton = nullptr;
+    QPushButton *m_restoreButton = nullptr;
+    QList<Reset> m_resets;
+    mutable std::optional<PrintSettings> m_defaults;
     QPushButton *m_nextButton = nullptr;
 };
 

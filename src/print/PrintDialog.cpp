@@ -375,7 +375,10 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     m_nextButton = pref::textButton(tr("Next"), QStringLiteral("next"), this);
     m_nextButton->setToolTip(tr("Choose the printer in the system print window"));
     m_nextButton->setDefault(true);
+    m_restoreButton = pref::textButton(tr("Restore all defaults"), QStringLiteral("restoreDefaults"), this);
+    m_restoreButton->setToolTip(tr("Set every choice back to the app's defaults"));
     buttons->addWidget(m_pdfButton);
+    buttons->addWidget(m_restoreButton);
     buttons->addStretch(1);
     buttons->addWidget(cancel);
     buttons->addWidget(m_nextButton);
@@ -416,6 +419,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
                 return;
             makeSources();
             updateSections();
+            refreshResets();
             refresh();
         });
     }
@@ -446,10 +450,20 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     connect(m_previous, &QToolButton::clicked, this, [this] { stepPage(-1); });
     connect(m_next, &QToolButton::clicked, this, [this] { stepPage(1); });
     connect(m_pdfButton, &QPushButton::clicked, this, &PrintDialog::saveAsPdf);
+    connect(m_restoreButton, &QPushButton::clicked, this, &PrintDialog::restoreDefaults);
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_nextButton, &QPushButton::clicked, this, &PrintDialog::next);
 
+    // Room where a row has no reset button (Start from, Page numbers), so that
+    // all the controls keep one right edge, as in Preferences.
+    for (QWidget *row : findChildren<QWidget *>(QStringLiteral("PrefRow"))) {
+        const auto *layout = qobject_cast<QHBoxLayout *>(row->layout());
+        if (layout && layout->count() == 2)
+            pref::addResetRoom(row);
+    }
+
     updateSections();
+    refreshResets();
     refresh();
 
     // About 80% of the screen, within reason; the choices scroll on a small one.
@@ -770,7 +784,114 @@ void PrintDialog::choicesChanged()
     if (m_applying)
         return;
     updateSizes();
+    refreshResets();
     refresh();
+}
+
+const PrintSettings &PrintDialog::defaults() const
+{
+    if (!m_defaults) {
+        PrintSettings d = PrintSettings::builtInDefaults(m_document.markdown);
+        // A Markdown file has its title for the header if it has one (as applySettings shows it).
+        if (m_document.markdown && m_document.info.title.isEmpty())
+            d.header = headerId(Header::FileNameAndDate);
+        // The paper the window shows for no choice of paper.
+        QPageSize paper = defaultPaper();
+        if (paper.id() == QPageSize::Custom)
+            paper = paperForLocale(QLocale::system());
+        if (m_paper->findData(int(paper.id())) < 0)
+            m_paper->addItem(paper.name(), int(paper.id()));
+        d.paper = QPageSize::key(paper.id());
+        m_defaults = d;
+    }
+    return *m_defaults;
+}
+
+MarkdownSource::Item PrintDialog::selectedItemInfo() const
+{
+    const int index = selectedIndex();
+    return index < 0 ? MarkdownSource::Item() : items().at(index);
+}
+
+QToolButton *PrintDialog::addReset(QWidget *row, const QString &name, const std::function<bool()> &changed,
+                                   const std::function<QString()> &defaultText, const std::function<void()> &restore)
+{
+    QToolButton *button = pref::addResetButton(row, name);
+    m_resets.append({button, changed, defaultText});
+    connect(button, &QToolButton::clicked, this, restore);
+    return button;
+}
+
+QWidget *PrintDialog::withReset(QWidget *row, QWidget *control, const std::function<QVariant(const PrintSettings &)> &defaultOf)
+{
+    auto *combo = qobject_cast<QComboBox *>(control);
+    auto *toggle = qobject_cast<QAbstractButton *>(control);
+    const auto value = [combo, toggle]() -> QVariant { return combo ? combo->currentData() : QVariant(toggle->isChecked()); };
+    const auto defaultValue = [this, defaultOf] { return defaultOf(defaults()); };
+    addReset(
+        row, control->objectName() + QStringLiteral("Reset"), [=] { return value() != defaultValue(); },
+        [=] {
+            if (!combo)
+                return defaultValue().toBool() ? tr("On") : tr("Off");
+            const int index = combo->findData(defaultValue());
+            return index >= 0 ? combo->itemText(index) : QString();
+        },
+        [=] {
+            if (combo)
+                selectData(combo, defaultValue());
+            else
+                toggle->setChecked(defaultValue().toBool());
+        });
+    return row;
+}
+
+QWidget *PrintDialog::withSizeReset(QWidget *row, QComboBox *combo, qreal TextSizes::*size)
+{
+    // Default: following the body text (Scale the other sizes with it).
+    const auto scaled = [this, size] {
+        TextSizes sizes;
+        sizes.body = m_bodySize->currentData().toDouble();
+        return halfPoints(sizes.resolved().*size); // (As the list shows it.)
+    };
+    addReset(
+        row, combo->objectName() + QStringLiteral("Reset"),
+        [=] { return !m_scaleSizes->isChecked() && !qFuzzyCompare(combo->currentData().toDouble(), scaled()); },
+        [=] { return pointsText(scaled()); }, [=] { selectPoints(combo, scaled()); });
+    return row;
+}
+
+QWidget *PrintDialog::withItemReset(QWidget *row, QWidget *control, const ItemReset &reset)
+{
+    auto *combo = qobject_cast<QComboBox *>(control);
+    addReset(
+        row, control->objectName() + QStringLiteral("Reset"),
+        [=] { return !m_selectedItem.isEmpty() && reset.changed(itemChoices(m_selectedItem)); },
+        [=] {
+            if (!combo)
+                return reset.defaultData().toBool() ? tr("On") : tr("Off");
+            const int index = combo->findData(reset.defaultData());
+            return index >= 0 ? combo->itemText(index) : QString();
+        },
+        [=] { editItem(reset.restore); });
+    return row;
+}
+
+void PrintDialog::refreshResets()
+{
+    for (const Reset &reset : std::as_const(m_resets)) {
+        const bool changed = reset.changed();
+        reset.button->setVisible(changed);
+        if (changed)
+            reset.button->setToolTip(tr("Reset to default (%1)").arg(reset.defaultText()));
+    }
+}
+
+void PrintDialog::restoreDefaults()
+{
+    // Every choice, those of single figures and tables too. (Start from stays
+    // as it is: it names the settings the window started from, and what is
+    // changed from them is asked about before printing, as for any change.)
+    applySettings(defaults());
 }
 
 void PrintDialog::updateSizes()
@@ -820,6 +941,7 @@ void PrintDialog::setBusy(bool busy)
     m_busy = busy;
     m_frame->setEnabled(!busy);
     m_cancelButton->setEnabled(!busy);
+    m_restoreButton->setEnabled(!busy);
     updateButtons();
     // (Printing lays the pages out itself, perhaps for another paper.)
     if (busy)
@@ -1064,7 +1186,8 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     m_range->addItem(tr("Selection"), int(Range::Selection));
     m_range->addItem(tr("Custom…"), int(Range::Custom));
     setItemEnabled(m_range, 2, m_document.selectionEnd > m_document.selectionStart);
-    page->addWidget(pref::row(tr("Pages"), m_range));
+    page->addWidget(withReset(pref::row(tr("Pages"), m_range), m_range,
+        [](const PrintSettings &d) { return int(Range::All); }));
 
     m_custom = new QLineEdit;
     m_custom->setObjectName(QStringLiteral("customPages"));
@@ -1088,12 +1211,14 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         {QPageSize::B5, tr("B5")}};
     for (const auto &[id, name] : papers)
         m_paper->addItem(name, int(id));
-    page->addWidget(pref::row(tr("Paper"), m_paper));
+    page->addWidget(withReset(pref::row(tr("Paper"), m_paper), m_paper,
+        [](const PrintSettings &d) { return int(paperFromKey(d.paper).id()); }));
 
     m_orientation = combo(QStringLiteral("orientation"));
     m_orientation->addItem(tr("Portrait"), QStringLiteral("portrait"));
     m_orientation->addItem(tr("Landscape"), QStringLiteral("landscape"));
-    page->addWidget(pref::row(tr("Orientation"), m_orientation));
+    page->addWidget(withReset(pref::row(tr("Orientation"), m_orientation), m_orientation,
+        [](const PrintSettings &d) { return d.orientation; }));
 
     m_margins = combo(QStringLiteral("margins"));
     m_margins->addItem(tr("Normal"), marginsId(Margins::Normal));
@@ -1102,7 +1227,8 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     m_margins->setItemData(0, tr("1 inch all round"), Qt::ToolTipRole);
     m_margins->setItemData(1, tr("Half an inch all round"), Qt::ToolTipRole);
     m_margins->setItemData(2, tr("1 inch at the top and bottom, 2 inches at the sides"), Qt::ToolTipRole);
-    page->addWidget(pref::row(tr("Margins"), m_margins));
+    page->addWidget(withReset(pref::row(tr("Margins"), m_margins), m_margins,
+        [](const PrintSettings &d) { return marginsId(marginsFromId(d.margins)); }));
 
     heading(tr("Header and footer"));
     m_header = combo(QStringLiteral("header"));
@@ -1113,21 +1239,24 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     m_header->addItem(tr("File name and date"), headerId(Header::FileNameAndDate));
     m_header->addItem(tr("File path"), headerId(Header::FilePath));
     m_header->addItem(tr("Date"), headerId(Header::Date));
-    page->addWidget(pref::row(tr("Header"), m_header));
+    page->addWidget(withReset(pref::row(tr("Header"), m_header), m_header,
+        [](const PrintSettings &d) { return d.header; }));
 
     m_footer = combo(QStringLiteral("footer"));
     m_footer->addItem(tr("None"), footerId(Footer::None));
     m_footer->addItem(tr("Page number"), footerId(Footer::PageNumber));
     m_footer->addItem(tr("Page 1 of %1").arg(1), footerId(Footer::PageOfTotal));
     m_footer->addItem(tr("File name and page"), footerId(Footer::FileNameAndPage));
-    page->addWidget(pref::row(tr("Footer"), m_footer));
+    page->addWidget(withReset(pref::row(tr("Footer"), m_footer), m_footer,
+        [](const PrintSettings &d) { return footerId(footerFromId(d.footer)); }));
 
     if (m_document.markdown) {
         QVBoxLayout *markdown = section(page, QStringLiteral("markdownSection"), tr("Markdown"));
         m_markdownMode = combo(QStringLiteral("markdownMode"));
         m_markdownMode->addItem(tr("As shown in Visual"), QStringLiteral("visual"));
         m_markdownMode->addItem(tr("Source text"), QStringLiteral("source"));
-        markdown->addWidget(pref::row(tr("Print"), m_markdownMode));
+        markdown->addWidget(withReset(pref::row(tr("Print"), m_markdownMode), m_markdownMode,
+        [](const PrintSettings &d) { return d.sourceText ? QStringLiteral("source") : QStringLiteral("visual"); }));
         m_renderedRows = new QWidget;
         auto *rows = new QVBoxLayout(m_renderedRows);
         rows->setContentsMargins(0, 0, 0, 0);
@@ -1135,30 +1264,36 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_columns = combo(QStringLiteral("columns"));
         m_columns->addItem(tr("One"), 1);
         m_columns->addItem(tr("Two"), 2);
-        rows->addWidget(pref::row(tr("Columns"), m_columns));
+        rows->addWidget(withReset(pref::row(tr("Columns"), m_columns), m_columns,
+        [](const PrintSettings &d) { return d.columns; }));
         m_linkAddresses = combo(QStringLiteral("linkAddresses"));
         m_linkAddresses->setToolTip(tr("Where the address of each link is printed"));
         m_linkAddresses->addItem(tr("Not shown"), linkAddressesId(LinkAddresses::None));
         m_linkAddresses->addItem(tr("After the link text"), linkAddressesId(LinkAddresses::After));
         m_linkAddresses->addItem(tr("As footnotes"), linkAddressesId(LinkAddresses::Footnotes));
-        rows->addWidget(pref::row(tr("Link addresses"), m_linkAddresses));
+        rows->addWidget(withReset(pref::row(tr("Link addresses"), m_linkAddresses), m_linkAddresses,
+        [](const PrintSettings &d) { return linkAddressesId(d.linkAddresses); }));
         markdown->addWidget(m_renderedRows);
 
         // Figures and tables (each one's own choices: the Figures and Tables tab).
         QVBoxLayout *figures = section(page, QStringLiteral("figuresSection"), tr("Figures and tables"));
         m_figuresSection = figures->parentWidget();
         m_numberFigures = toggle(QStringLiteral("numberFigures"));
-        figures->addWidget(pref::row(tr("Number them (Figure 1, Table 1)"), m_numberFigures));
+        figures->addWidget(withReset(pref::row(tr("Number them (Figure 1, Table 1)"), m_numberFigures), m_numberFigures,
+        [](const PrintSettings &d) { return d.numberFigures; }));
         m_captions = combo(QStringLiteral("captions"));
         m_captions->addItem(tr("From each picture's description"), QStringLiteral("description"));
         m_captions->addItem(tr("None"), QStringLiteral("none"));
         // Wide enough for its longest choice.
         m_captions->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-        figures->addWidget(pref::row(tr("Captions"), m_captions));
+        figures->addWidget(withReset(pref::row(tr("Captions"), m_captions), m_captions,
+        [](const PrintSettings &d) { return d.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"); }));
         m_mentionMoved = toggle(QStringLiteral("mentionMoved"));
-        figures->addWidget(pref::row(tr("Where a figure moved, mention it"), m_mentionMoved));
+        figures->addWidget(withReset(pref::row(tr("Where a figure moved, mention it"), m_mentionMoved), m_mentionMoved,
+        [](const PrintSettings &d) { return d.mentionMoved; }));
         m_wrapNarrow = toggle(QStringLiteral("wrapNarrow"));
-        figures->addWidget(pref::row(tr("Wrap text around narrow pictures"), m_wrapNarrow));
+        figures->addWidget(withReset(pref::row(tr("Wrap text around narrow pictures"), m_wrapNarrow), m_wrapNarrow,
+        [](const PrintSettings &d) { return d.wrapNarrow; }));
         m_mentionMoved->setToolTip(tr("“(Figure 2)” after the paragraph before a numbered figure or table that is "
                                       "printed elsewhere"));
         // (Only numbered figures can be mentioned.)
@@ -1177,10 +1312,12 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_bodySize = sizeCombo(QStringLiteral("bodySize"), {8, 9, 10, 10.5, 11, 12, 13, 14, 16, 18});
         m_bodySize->insertItem(0, tr("As in Visual (%1)").arg(pointsText(halfPoints(TextSizes::visualBody()))), 0.0);
         m_bodySize->setToolTip(tr("The size of the body text"));
-        sizes->addWidget(pref::row(tr("Body text"), m_bodySize));
+        sizes->addWidget(withReset(pref::row(tr("Body text"), m_bodySize), m_bodySize,
+        [](const PrintSettings &d) { return d.sizes.body; }));
         m_scaleSizes = toggle(QStringLiteral("scaleSizes"));
         m_scaleSizes->setToolTip(tr("Headings, code, tables, footnotes and the header and footer follow the body text"));
-        sizes->addWidget(pref::row(tr("Scale the other sizes with it"), m_scaleSizes));
+        sizes->addWidget(withReset(pref::row(tr("Scale the other sizes with it"), m_scaleSizes), m_scaleSizes,
+        [](const PrintSettings &d) { return d.sizes.scale; }));
         // Other sizes: shown on demand.
         auto *toggleRow = new QWidget;
         toggleRow->setObjectName(QStringLiteral("PrefRow"));
@@ -1221,19 +1358,20 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         for (const auto &[member, name, label] : rowsOfSizes) {
             QComboBox *box = sizeCombo(name, points);
             m_sizeRows.append({member, box});
-            others->addWidget(pref::row(label, box));
+            others->addWidget(withSizeReset(pref::row(label, box), box, member));
         }
         // Not scaled: the least a wide table is shrunk to.
         m_smallestTable = sizeCombo(QStringLiteral("smallestTableSize"), {5, 6, 6.5, 7, 7.5, 8, 9, 10});
         m_smallestTable->setToolTip(tr("A table too wide for the page is made no smaller than this (not scaled)"));
-        others->addWidget(pref::row(tr("Smallest table text"), m_smallestTable));
+        others->addWidget(withReset(pref::row(tr("Smallest table text"), m_smallestTable), m_smallestTable,
+        [](const PrintSettings &d) { return d.sizes.smallestTable; }));
         for (const auto &[member, name, label] :
              QList<std::tuple<qreal TextSizes::*, QString, QString>>{
                  {&TextSizes::footnote, QStringLiteral("footnoteSize"), tr("Footnotes and captions")},
                  {&TextSizes::headerFooter, QStringLiteral("headerFooterSize"), tr("Header and footer")}}) {
             QComboBox *box = sizeCombo(name, points);
             m_sizeRows.append({member, box});
-            others->addWidget(pref::row(label, box));
+            others->addWidget(withSizeReset(pref::row(label, box), box, member));
         }
         m_otherSizes->hide();
         sizes->addWidget(m_otherSizes);
@@ -1249,13 +1387,16 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     QVBoxLayout *text = section(page, QStringLiteral("textSection"), tr("Text"));
     m_textSection = text->parentWidget();
     m_lineNumbers = toggle(QStringLiteral("lineNumbers"));
-    text->addWidget(pref::row(tr("Line numbers"), m_lineNumbers));
+    text->addWidget(withReset(pref::row(tr("Line numbers"), m_lineNumbers), m_lineNumbers,
+        [](const PrintSettings &d) { return d.lineNumbers; }));
     m_wrap = toggle(QStringLiteral("wrap"));
-    text->addWidget(pref::row(tr("Wrap long lines"), m_wrap));
+    text->addWidget(withReset(pref::row(tr("Wrap long lines"), m_wrap), m_wrap,
+        [](const PrintSettings &d) { return d.wrap; }));
     m_fontSize = combo(QStringLiteral("fontSize"));
     for (const int size : {7, 8, 9, 10, 11, 12, 14, 16, 18})
         m_fontSize->addItem(tr("%1 pt").arg(size), size);
-    text->addWidget(pref::row(tr("Font size"), m_fontSize));
+    text->addWidget(withReset(pref::row(tr("Font size"), m_fontSize), m_fontSize,
+        [](const PrintSettings &d) { return d.fontSize; }));
 }
 
 namespace {
@@ -1356,6 +1497,22 @@ QIcon pictureIcon(const QImage &picture, qreal ratio)
     return QIcon(pixmap);
 }
 
+// The reset of an item choice that is one field of ItemChoices: it differs
+// from the field's default (ItemChoices()'s), which it goes back to.
+template<typename T>
+ItemReset fieldReset(T ItemChoices::*field)
+{
+    const auto asData = [](const T &value) -> QVariant {
+        if constexpr (std::is_enum_v<T>)
+            return int(value);
+        else
+            return value;
+    };
+    return {[field](const ItemChoices &c) { return c.*field != ItemChoices().*field; },
+            [field](ItemChoices &c) { c.*field = ItemChoices().*field; },
+            [field, asData] { return asData(ItemChoices().*field); }};
+}
+
 // An item's choices take effect for it alone (not through choicesChanged).
 template<typename T>
 T *itemControl(T *widget)
@@ -1452,7 +1609,9 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemNumber->addItem(QString(), -1); // As set for all (see showItemOptions)
     m_itemNumber->addItem(tr("On"), 1);
     m_itemNumber->addItem(tr("Off"), 0);
-    caption->addWidget(pref::row(tr("Number"), m_itemNumber));
+    caption->addWidget(withItemReset(pref::row(tr("Number"), m_itemNumber), m_itemNumber,
+                                     {[](const ItemChoices &c) { return c.number.has_value(); },
+                                      [](ItemChoices &c) { c.number = std::nullopt; }, [] { return -1; }}));
     connect(m_itemCaption, &QLineEdit::editingFinished, this, &PrintDialog::captionEdited);
     connect(m_itemNumber, &QComboBox::currentIndexChanged, this, [this] {
         const int value = m_itemNumber->currentData().toInt();
@@ -1469,23 +1628,31 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
         m_itemWidth->addItem(tr("%1% of the line").arg(percent), percent);
     m_itemWidth->addItem(tr("Full line"), -1);
     m_itemWidth->setItemData(0, tr("As sized in the Visual view, else fitted to the line"), Qt::ToolTipRole);
-    place->addWidget(pref::row(tr("Width"), m_itemWidth));
+    place->addWidget(withItemReset(pref::row(tr("Width"), m_itemWidth), m_itemWidth,
+                                   {[](const ItemChoices &c) { return c.width != FigureWidth::Automatic; },
+                                    [](ItemChoices &c) { c.width = FigureWidth::Automatic; }, [] { return 0; }}));
     m_itemWhere = combo(QStringLiteral("itemWhere"));
     m_itemWhere->addItem(tr("Where it is in the text"), int(FigurePlace::InText));
     m_itemWhere->addItem(tr("Top of the page"), int(FigurePlace::Top));
     m_itemWhere->addItem(tr("Bottom of the page"), int(FigurePlace::Bottom));
     m_itemWhere->addItem(tr("On its own page"), int(FigurePlace::OwnPage));
-    place->addWidget(pref::row(tr("Where"), m_itemWhere));
+    place->addWidget(withItemReset(pref::row(tr("Where"), m_itemWhere), m_itemWhere, fieldReset(&ItemChoices::where)));
     m_itemAround = combo(QStringLiteral("itemAround"));
     m_itemAround->addItem(tr("No wrapping"), int(TextAround::None));
     m_itemAround->addItem(tr("Wrap, picture on the right"), int(TextAround::WrapRight));
     m_itemAround->addItem(tr("Wrap, picture on the left"), int(TextAround::WrapLeft));
-    place->addWidget(pref::row(tr("Text around it"), m_itemAround));
+    place->addWidget(withItemReset(pref::row(tr("Text around it"), m_itemAround), m_itemAround,
+                                   {[](const ItemChoices &c) { return c.around != TextAround::Automatic; },
+                                    [](ItemChoices &c) { c.around = TextAround::Automatic; },
+                                    [this] { return int(selectedItemInfo().automaticAround); }}));
     m_itemAlign = combo(QStringLiteral("itemAlign"));
     m_itemAlign->addItem(tr("Left"), int(ItemAlign::Left));
     m_itemAlign->addItem(tr("Centre"), int(ItemAlign::Centre));
     m_itemAlign->addItem(tr("Right"), int(ItemAlign::Right));
-    place->addWidget(pref::row(tr("Alignment"), m_itemAlign));
+    place->addWidget(withItemReset(pref::row(tr("Alignment"), m_itemAlign), m_itemAlign,
+                                   {[](const ItemChoices &c) { return c.align != ItemAlign::Automatic; },
+                                    [](ItemChoices &c) { c.align = ItemAlign::Automatic; },
+                                    [this] { return int(selectedItemInfo().automaticAlign); }}));
     m_alignNote = note(tr("While the text wraps around it, it keeps to its side."));
     m_alignNote->setProperty("printNote", QStringLiteral("alignNote")); // (Its object name is its look.)
     place->addWidget(m_alignNote);
@@ -1524,7 +1691,7 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemColours = combo(QStringLiteral("itemColours"));
     m_itemColours->addItem(tr("Light, for paper"), int(DiagramColours::Automatic));
     m_itemColours->addItem(tr("As in the Visual view"), int(DiagramColours::Visual));
-    diagram->addWidget(pref::row(tr("Colours"), m_itemColours));
+    diagram->addWidget(withItemReset(pref::row(tr("Colours"), m_itemColours), m_itemColours, fieldReset(&ItemChoices::colours)));
     connect(m_itemColours, &QComboBox::currentIndexChanged, this, [this] {
         const auto value = DiagramColours(m_itemColours->currentData().toInt());
         editItem([value](ItemChoices &c) { c.colours = value; });
@@ -1539,30 +1706,37 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_tableFit->addItem(tr("Split columns over pages"), int(TableFit::Split));
     m_tableFit->setItemData(0, tr("As it is if it fits, else into the margins, else smaller, else sideways, else split"),
                             Qt::ToolTipRole);
-    fit->addWidget(pref::row(tr("How"), m_tableFit));
+    fit->addWidget(withItemReset(pref::row(tr("How"), m_tableFit), m_tableFit, fieldReset(&ItemChoices::fit)));
     m_tableGrow = toggle(QStringLiteral("tableGrow"));
-    fit->addWidget(pref::row(tr("Grow into the side margins"), m_tableGrow));
+    fit->addWidget(withItemReset(pref::row(tr("Grow into the side margins"), m_tableGrow), m_tableGrow,
+                                 fieldReset(&ItemChoices::growIntoMargins)));
     m_tableLimit = combo(QStringLiteral("tableLimit"));
     for (const int mm : {10, 15, 20})
         m_tableLimit->addItem(tr("%1 cm from the edge").arg(QLocale().toString(mm / 10.0)), mm);
-    fit->addWidget(pref::row(tr("Up to"), m_tableLimit));
+    fit->addWidget(withItemReset(pref::row(tr("Up to"), m_tableLimit), m_tableLimit, fieldReset(&ItemChoices::marginLimit)));
     m_tableSmallest = combo(QStringLiteral("tableSmallest"));
     m_tableSmallest->addItem(QString(), 0.0); // The document's (see showItemOptions)
     for (const qreal points : {6.0, 7.0, 8.0, 9.0})
         m_tableSmallest->addItem(pointsText(points), points);
     m_tableSmallest->setToolTip(tr("The table is made no smaller than this to fit"));
-    fit->addWidget(pref::row(tr("Smallest text"), m_tableSmallest));
+    fit->addWidget(withItemReset(pref::row(tr("Smallest text"), m_tableSmallest), m_tableSmallest,
+                                 fieldReset(&ItemChoices::smallestText)));
     QVBoxLayout *layout = itemSection(page, QStringLiteral("tableLayoutSection"), tr("Layout"), false, &m_tableLayoutSection);
     m_tableAlign = combo(QStringLiteral("tableAlign"));
     m_tableAlign->addItem(tr("Centre on the page"), int(ItemAlign::Centre));
     m_tableAlign->addItem(tr("Left, as in the text"), int(ItemAlign::Left));
-    layout->addWidget(pref::row(tr("Alignment"), m_tableAlign));
+    layout->addWidget(withItemReset(pref::row(tr("Alignment"), m_tableAlign), m_tableAlign,
+                                    {[](const ItemChoices &c) { return c.align != ItemAlign::Automatic; },
+                                     [](ItemChoices &c) { c.align = ItemAlign::Automatic; },
+                                     [this] { return int(selectedItemInfo().automaticAlign); }}));
     m_tableColumns = combo(QStringLiteral("tableColumns"));
     m_tableColumns->addItem(tr("Automatic"), int(ColumnWidths::Automatic));
     m_tableColumns->addItem(tr("Equal"), int(ColumnWidths::Equal));
-    layout->addWidget(pref::row(tr("Column widths"), m_tableColumns));
+    layout->addWidget(withItemReset(pref::row(tr("Column widths"), m_tableColumns), m_tableColumns,
+                                    fieldReset(&ItemChoices::columnWidths)));
     m_tableRepeat = toggle(QStringLiteral("tableRepeatHeader"));
-    layout->addWidget(pref::row(tr("Repeat the header row on each page"), m_tableRepeat));
+    layout->addWidget(withItemReset(pref::row(tr("Repeat the header row on each page"), m_tableRepeat), m_tableRepeat,
+                                    fieldReset(&ItemChoices::repeatHeader)));
     connect(m_tableFit, &QComboBox::currentIndexChanged, this, [this] {
         const auto value = TableFit(m_tableFit->currentData().toInt());
         editItem([value](ItemChoices &c) { c.fit = value; });
@@ -1845,6 +2019,7 @@ void PrintDialog::showItemOptions()
         selectData(m_tableColumns, int(c.columnWidths));
         m_tableRepeat->setChecked(c.repeatHeader);
     }
+    refreshResets();
 }
 
 void PrintDialog::editItem(const std::function<void(ItemChoices &)> &change)
@@ -2080,34 +2255,43 @@ void PrintDialog::buildCodeOptions(QVBoxLayout *page)
     m_codeLines->addItem(tr("Shrink to fit"), codeLinesId(CodeLines::Shrink));
     m_codeLines->addItem(tr("Cut off at the margin"), codeLinesId(CodeLines::Cut));
     m_codeLines->setItemData(1, tr("The whole block smaller, so that its longest line fits"), Qt::ToolTipRole);
-    page->addWidget(pref::row(tr("Long lines"), m_codeLines));
+    page->addWidget(withReset(pref::row(tr("Long lines"), m_codeLines), m_codeLines,
+        [](const PrintSettings &d) { return codeLinesId(d.codeLines); }));
     m_codeLineNumbers = toggle(QStringLiteral("codeLineNumbers"));
-    page->addWidget(pref::row(tr("Line numbers"), m_codeLineNumbers));
+    page->addWidget(withReset(pref::row(tr("Line numbers"), m_codeLineNumbers), m_codeLineNumbers,
+        [](const PrintSettings &d) { return d.codeLineNumbers; }));
     m_codeColors = combo(QStringLiteral("codeColors"));
     m_codeColors->addItem(tr("As in the Visual view"), QStringLiteral("visual"));
     m_codeColors->addItem(tr("Black and white"), QStringLiteral("blackAndWhite"));
-    page->addWidget(pref::row(tr("Colours"), m_codeColors));
+    page->addWidget(withReset(pref::row(tr("Colours"), m_codeColors), m_codeColors,
+        [](const PrintSettings &d) { return d.codeColors ? QStringLiteral("visual") : QStringLiteral("blackAndWhite"); }));
     m_codeShading = toggle(QStringLiteral("codeShading"));
-    page->addWidget(pref::row(tr("Shaded background"), m_codeShading));
+    page->addWidget(withReset(pref::row(tr("Shaded background"), m_codeShading), m_codeShading,
+        [](const PrintSettings &d) { return d.codeShading; }));
 
     heading(tr("Equations"));
     m_numberEquations = toggle(QStringLiteral("numberEquations"));
-    page->addWidget(pref::row(tr("Number display equations"), m_numberEquations));
+    page->addWidget(withReset(pref::row(tr("Number display equations"), m_numberEquations), m_numberEquations,
+        [](const PrintSettings &d) { return d.numberEquations; }));
     page->addWidget(note(tr("(1), (2), … at the right of each one.")));
     m_wideEquations = combo(QStringLiteral("wideEquations"));
     m_wideEquations->addItem(tr("Shrink to fit"), QStringLiteral("shrink"));
     m_wideEquations->addItem(tr("Own sideways page"), QStringLiteral("sideways"));
-    page->addWidget(pref::row(tr("Too wide for the line"), m_wideEquations));
+    page->addWidget(withReset(pref::row(tr("Too wide for the line"), m_wideEquations), m_wideEquations,
+        [](const PrintSettings &d) { return d.wideEquations == WideEquations::Sideways ? QStringLiteral("sideways") : QStringLiteral("shrink"); }));
 
     heading(tr("Page breaks"));
     m_breakBeforeHeading = toggle(QStringLiteral("breakBeforeHeading"));
     m_breakBeforeHeading->setToolTip(tr("Before each heading of level 1 (# Heading)"));
-    page->addWidget(pref::row(tr("New page before each top heading"), m_breakBeforeHeading));
+    page->addWidget(withReset(pref::row(tr("New page before each top heading"), m_breakBeforeHeading), m_breakBeforeHeading,
+        [](const PrintSettings &d) { return d.breakBeforeTopHeading; }));
     m_breakAtRules = toggle(QStringLiteral("breakAtRules"));
     m_breakAtRules->setToolTip(tr("A line of --- starts a new page instead of being printed"));
-    page->addWidget(pref::row(tr("New page at each --- line"), m_breakAtRules));
+    page->addWidget(withReset(pref::row(tr("New page at each --- line"), m_breakAtRules), m_breakAtRules,
+        [](const PrintSettings &d) { return d.breakAtRules; }));
     m_avoidSingleLines = toggle(QStringLiteral("avoidSingleLines"));
-    page->addWidget(pref::row(tr("Avoid single lines at a page edge"), m_avoidSingleLines));
+    page->addWidget(withReset(pref::row(tr("Avoid single lines at a page edge"), m_avoidSingleLines), m_avoidSingleLines,
+        [](const PrintSettings &d) { return d.avoidSingleLines; }));
     page->addWidget(note(tr("No paragraph leaves one line alone at the foot or top of a page. A heading always "
                             "stays with what follows it.")));
 
@@ -2115,7 +2299,8 @@ void PrintDialog::buildCodeOptions(QVBoxLayout *page)
     m_footnotes = combo(QStringLiteral("footnotes"));
     m_footnotes->addItem(tr("Bottom of their page"), QStringLiteral("pageBottom"));
     m_footnotes->addItem(tr("End of the document"), QStringLiteral("end"));
-    page->addWidget(pref::row(tr("Place"), m_footnotes));
+    page->addWidget(withReset(pref::row(tr("Place"), m_footnotes), m_footnotes,
+        [](const PrintSettings &d) { return d.footnotes == FootnotePlace::PageBottom ? QStringLiteral("pageBottom") : QStringLiteral("end"); }));
 
     heading(tr("Other"));
     m_frontMatter = combo(QStringLiteral("frontMatter"));
@@ -2123,11 +2308,13 @@ void PrintDialog::buildCodeOptions(QVBoxLayout *page)
     m_frontMatter->addItem(tr("Hide"), frontMatterId(FrontMatter::Hide));
     m_frontMatter->addItem(tr("Table"), frontMatterId(FrontMatter::Table));
     m_frontMatter->setToolTip(tr("The block of --- lines at the top of the file"));
-    page->addWidget(pref::row(tr("Front matter"), m_frontMatter));
+    page->addWidget(withReset(pref::row(tr("Front matter"), m_frontMatter), m_frontMatter,
+        [](const PrintSettings &d) { return frontMatterId(d.frontMatter); }));
     m_taskBoxes = combo(QStringLiteral("taskBoxes"));
     m_taskBoxes->addItem(tr("Show ticks"), QStringLiteral("show"));
     m_taskBoxes->addItem(tr("Hide boxes"), QStringLiteral("hide"));
-    page->addWidget(pref::row(tr("Task boxes"), m_taskBoxes));
+    page->addWidget(withReset(pref::row(tr("Task boxes"), m_taskBoxes), m_taskBoxes,
+        [](const PrintSettings &d) { return d.taskBoxes ? QStringLiteral("show") : QStringLiteral("hide"); }));
 }
 
 PrintSettings PrintDialog::settings() const
@@ -2272,6 +2459,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
     // Printed as text or as the Visual view shows it: the sources for it.
     makeSources();
     updateSections();
+    refreshResets();
     if (m_layoutTimer)
         refresh();
 }
