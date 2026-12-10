@@ -545,20 +545,32 @@ UpdateBlocker::~UpdateBlocker()
     }
 }
 
+// The bundled fonts, registered once: Selawik, Microsoft's open-source
+// stand-in for Segoe UI with nearly the same widths, and Inconsolata, which
+// was modelled on Consolas; its SemiExpanded cut has the same character width.
+// (Segoe UI and Consolas may not be redistributed.) They are the default text
+// and code fonts on every system, so a document lays out the same everywhere.
+static void addBundledFonts()
+{
+    static const bool added = [] {
+        for (const char *style : {"Selawik-Regular", "Selawik-Semibold", "Selawik-Bold",
+                                  "Inconsolata-SemiExpanded", "Inconsolata-SemiExpandedBold"})
+            QFontDatabase::addApplicationFont(QStringLiteral(":/vn/fonts/%1.ttf").arg(QLatin1StringView(style)));
+        return true;
+    }();
+    Q_UNUSED(added);
+}
+
 // The OS's UI font and size: on GTK desktops read from GSettings (our Qt
 // can't), elsewhere what Qt's platform theme reports. Behind it, for a missing
-// font and for scripts it lacks, Segoe UI, or where that is not installed (it
-// may not be redistributed) the bundled Selawik, Microsoft's open-source
-// stand-in with nearly the same widths; fontconfig still falls back further,
-// e.g. for CJK.
+// font and for scripts it lacks, Segoe UI, or where that is not installed the
+// bundled Selawik; fontconfig still falls back further, e.g. for CJK.
 static void setUiFont(QApplication &app)
 {
+    addBundledFonts();
     QString fallback = QStringLiteral("Segoe UI");
-    if (!QFontDatabase::hasFamily(fallback)) {
-        for (const char *style : {"Regular", "Semibold", "Bold"})
-            QFontDatabase::addApplicationFont(QStringLiteral(":/vn/fonts/Selawik-%1.ttf").arg(QLatin1StringView(style)));
+    if (!QFontDatabase::hasFamily(fallback))
         fallback = QStringLiteral("Selawik");
-    }
     QFont font = desktop::uiFont().value_or(QApplication::font());
     QStringList families = font.families();
     if (families.isEmpty())
@@ -625,38 +637,33 @@ void apply(QApplication &app)
     notifier().changed();
 }
 
-// Consolas may not be redistributed either. Where it is not installed, use the
-// bundled Inconsolata, which was modelled on it; its SemiExpanded cut has the
-// same character width.
-static bool hasConsolas()
-{
-    static const bool installed = [] {
-        if (QFontDatabase::hasFamily(QStringLiteral("Consolas")))
-            return true;
-        for (const char *style : {"", "Bold"})
-            QFontDatabase::addApplicationFont(QStringLiteral(":/vn/fonts/Inconsolata-SemiExpanded%1.ttf").arg(QLatin1StringView(style)));
-        return false;
-    }();
-    return installed;
-}
+// Default sizes, the same on every system (a size taken from the system would
+// lay documents out differently on each). They are what Windows gives: its UI
+// font is 9 pt (Segoe UI at 96 dpi; Qt's Windows theme takes its fixed-pitch
+// font at the same size), and text was the UI font 15% larger.
+static constexpr int defaultCodePoints = 9;
+static constexpr qreal defaultTextPoints = 9 * 1.15;
 
 // The code font with no font chosen (family) and no size: what editorFont()
-// gives by default, and what Preferences resets to.
+// gives by default, and what Preferences resets to. The system's fixed-pitch
+// font stays behind it for characters the chosen font lacks.
 static QFont builtInEditorFont(const QString &family)
 {
+    addBundledFonts();
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setPointSize(defaultCodePoints);
     if (!family.isEmpty()) {
         font.setFamilies({family, font.family()});
-    } else if (hasConsolas()) {
-        font.setFamilies({QStringLiteral("Consolas"), font.family()});
     } else {
         font.setFamilies({QStringLiteral("Inconsolata"), font.family()});
-#ifndef Q_OS_MACOS
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
         font.setStretch(113); // fontconfig reads SemiExpanded as 113, not 112.
 #endif
-        // (Core Text reads the cut's width its own way, and Qt would stretch
-        // the glyphs to make up the difference; the SemiExpanded cut is the
-        // only Inconsolata registered, so no stretch finds it.)
+        // (Elsewhere the font database reads the cut's width its own way:
+        // Core Text in its own units, DirectWrite as 112, GDI as 100. Asking
+        // for any other width than the one read makes Qt stretch the glyphs
+        // to make up the difference; the SemiExpanded cut is the only
+        // Inconsolata registered, so no stretch finds it.)
     }
     font.setStyleHint(QFont::Monospace);
     return font;
@@ -675,10 +682,21 @@ QFont editorFont()
     return font;
 }
 
+// Selawik, then the UI font's families for scripts it lacks (it covers
+// Latin-script languages only), then the system's own fallback.
 QFont defaultTextFont()
 {
+    addBundledFonts();
     QFont font = QApplication::font();
-    font.setPointSizeF(font.pointSizeF() * 1.15); // Slightly larger than the UI.
+    QStringList families = font.families();
+    if (families.isEmpty())
+        families.append(font.family());
+    families.prepend(QStringLiteral("Selawik"));
+    families.removeDuplicates();
+    font.setFamilies(families);
+    font.setWeight(QFont::Normal);
+    font.setStyle(QFont::StyleNormal);
+    font.setPointSizeF(defaultTextPoints);
     return font;
 }
 

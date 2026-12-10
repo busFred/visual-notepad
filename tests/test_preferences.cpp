@@ -801,8 +801,10 @@ void TestPreferences::textFontResetRestoresDefault()
     QVERIFY(reset->isHidden());
     QCOMPARE(Settings::instance().text(key::textFontFamily), QString());
     QCOMPARE(Settings::instance().number(key::textFontSize), 0);
-    // Default size: the UI font, 15% larger.
-    QCOMPARE(theme::textFont().pointSizeF(), QApplication::font().pointSizeF() * 1.15);
+    // Default: the bundled Selawik at a fixed size (Windows's 9 pt UI font,
+    // 15% larger), whatever the system's UI font is.
+    QCOMPARE(theme::textFont().pointSizeF(), 9 * 1.15);
+    QCOMPARE(QFontInfo(theme::textFont()).family(), QStringLiteral("Selawik"));
 }
 
 void TestPreferences::lineSpacingWritesKey()

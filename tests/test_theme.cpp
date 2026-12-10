@@ -14,6 +14,7 @@
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -47,7 +48,8 @@ private Q_SLOTS:
     void editorColorReachesFieldsAndLists();
     void uiFontIsSegoeOrBundledSelawik();
     void parsesPangoFontDescriptions();
-    void editorFontIsConsolasOrBundledInconsolata();
+    void editorFontIsBundledInconsolata();
+    void textFontIsBundledSelawikAtAFixedSize();
 
 private:
     QTemporaryDir m_dir;
@@ -348,14 +350,17 @@ void TestTheme::parsesPangoFontDescriptions()
     QCOMPARE(d.size, 0.0);
 }
 
-// Without Consolas installed, the bundled Inconsolata SemiExpanded must be
-// used, at Consolas's character width, without stretching fallback glyphs.
-void TestTheme::editorFontIsConsolasOrBundledInconsolata()
+// The bundled Inconsolata SemiExpanded must be used on every system (even
+// with Consolas installed), at Consolas's character width and Windows's 9 pt,
+// without stretching fallback glyphs.
+void TestTheme::editorFontIsBundledInconsolata()
 {
+    QCOMPARE(theme::editorFont().pointSize(), 9);
+    QCOMPARE(theme::defaultEditorFont().pointSize(), 9);
     QFont font = theme::editorFont();
     font.setPixelSize(100);
     const QString family = QFontInfo(font).family();
-    QVERIFY2(family == QStringLiteral("Consolas") || family == QStringLiteral("Inconsolata"), qPrintable(family));
+    QCOMPARE(family, QStringLiteral("Inconsolata"));
     QVERIFY(QFontInfo(font).fixedPitch());
     QCOMPARE(qRound(QFontMetricsF(font).horizontalAdvance(u'M')), 55);
     font.setBold(true);
@@ -368,6 +373,35 @@ void TestTheme::editorFontIsConsolasOrBundledInconsolata()
     font.setBold(false);
     const QString cjk = QStringLiteral("中文");
     QCOMPARE(QFontMetricsF(font).horizontalAdvance(cjk), QFontMetricsF(plain).horizontalAdvance(cjk));
+}
+
+// Markdown text is in the bundled Selawik at Windows's size (its 9 pt UI font
+// 15% larger) on every system, whatever the UI font is, so documents lay out
+// the same everywhere. Bold and semibold use its own cuts.
+void TestTheme::textFontIsBundledSelawikAtAFixedSize()
+{
+    const QFont before = QApplication::font();
+    const auto restore = qScopeGuard([&before] { QApplication::setFont(before); });
+    QFont ui(QStringLiteral("DejaVu Serif"), 17);
+    ui.setFamilies({QStringLiteral("DejaVu Serif")});
+    QApplication::setFont(ui);
+    for (const QFont &font : {theme::textFont(), theme::defaultTextFont()}) {
+        QCOMPARE(font.pointSizeF(), 9 * 1.15);
+        QCOMPARE(QFontInfo(font).family(), QStringLiteral("Selawik"));
+        // The UI font stays behind it for scripts Selawik lacks.
+        QVERIFY(font.families().contains(QStringLiteral("DejaVu Serif")));
+    }
+    QFont font = theme::textFont();
+    font.setPixelSize(100);
+    font.setHintingPreference(QFont::PreferNoHinting); // (Design widths.)
+    // Selawik's own advance widths (Segoe UI's, nearly), not another font's;
+    // diagrams measure the same (SELAWIK_SAMPLE_WIDTH in core/src/mermaid.rs).
+    QCOMPARE(qRound(QFontMetricsF(font).horizontalAdvance(QStringLiteral("Visual Notepad"))), 676);
+    for (const auto weight : {QFont::DemiBold, QFont::Bold}) {
+        font.setWeight(weight);
+        QCOMPARE(QFontInfo(font).family(), QStringLiteral("Selawik"));
+        QCOMPARE(QFontInfo(font).weight(), int(weight));
+    }
 }
 
 void TestTheme::mnemonicsShowWhileAltOrMenuKeyboard()
