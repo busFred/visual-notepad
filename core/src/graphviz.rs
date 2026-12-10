@@ -27,7 +27,6 @@ use layout::gv::record::record_builder;
 use layout::std_shapes::render::get_shape_size;
 use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
 use layout::topo::layout::VisualGraph;
-use layout::topo::optimizer::RankOptimizer;
 use mermaid_rs_renderer::Theme;
 
 use crate::{ffi, mermaid};
@@ -51,11 +50,17 @@ const MAX_NESTING: usize = 64;
 /// edges 0.9 s; a chain of 2000 nodes 0.06 s, a fan of 1000 0.13 s, 4000
 /// edges between two ranks of 64 0.23 s. `layout_cost` estimates that work
 /// (`MAX_CROSSING_WORK`; those took 0.07 to 0.22 ms per thousand, rings the
-/// most) once the graph is in ranks, which is quick (under 10 ms for all of
-/// the above). Everything else is about linear in the points laid out
-/// (`MAX_POINTS`: nodes, labels and a point for each rank an edge crosses).
+/// most) once the graph is in ranks, which it works out as layout-rs would,
+/// without layout-rs. layout-rs's own ranking (`MAX_RANK_WORK`) is quick for
+/// all of the above (20 ms at most, a chain of 1,900 labelled edges), but
+/// not for every graph: see `layout_cost`. Everything else is about linear
+/// in the points laid out (`MAX_POINTS`: nodes, labels and a point for each
+/// rank an edge crosses).
 const MAX_CROSSING_WORK: f64 = 6_000_000.0;
 const MAX_POINTS: usize = 5000;
+/// About 0.1 s of layout-rs's ranking: measured 0.7 to 0.8 ns a step
+/// (release build), 3.1 s for 3.9 billion.
+const MAX_RANK_WORK: f64 = 100_000_000.0;
 /// Most nodes and edges read, and most characters of labels drawn (each
 /// laid out by usvg; the outlines are limited again in mermaid.rs).
 const MAX_NODES: usize = 2000;
@@ -117,11 +122,11 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
         let graph = DotParser::new(code).process().map_err(syntax_error)?;
         let mut builder = Builder::new();
         builder.graph(&graph)?;
-        let cost = layout_cost(&mut builder.visual_graph(theme, font_size)?);
-        if cost.points > MAX_POINTS || cost.crossing_work > MAX_CROSSING_WORK {
+        // (Builds nodes' shapes and counts their labels' text.)
+        let mut visual = builder.visual_graph(theme, font_size)?;
+        if !layout_cost(&builder).affordable() {
             return Err(too_large());
         }
-        let mut visual = builder.visual_graph(theme, font_size)?;
         let mut canvas = Canvas::new(theme);
         visual.do_it(false, false, false, &mut canvas);
         Ok(canvas.finish())
@@ -398,10 +403,25 @@ struct LayoutCost {
     points: usize,
     /// About how many steps the search for fewer crossings takes.
     crossing_work: f64,
+    /// About how many steps putting the nodes in ranks takes (see
+    /// `MAX_RANK_WORK`), counted until it passes that.
+    rank_work: f64,
+    /// How many nodes each rank has once ranked (to check against layout-rs).
+    #[cfg(test)]
+    nodes_in_ranks: Vec<usize>,
 }
 
-/// Measures `graph` by doing the first, quick part of its layout: putting
-/// it in ranks, and letting layout-rs shorten edges as it does.
+/// Measures the graph `builder` hands layout-rs by doing the first part of
+/// its layout here, as it does it but quickly: putting the nodes in ranks
+/// (each as far down as its longest path from the top), then sinking each
+/// node with more edges below than above to just over its nearest node
+/// below, over the nodes in order, again until none moves.
+///
+/// layout-rs finds a node's rank by searching the ranks from the top, so a
+/// node that must sink far sinks only after the nodes below it have, one
+/// per pass: a chain of a thousand nodes joining another at its end took
+/// 2.7 s (release build) in 1,000 passes. Its work is counted here (the
+/// nodes it searches past, and each node each pass) rather than done.
 ///
 /// The search for fewer crossings goes over each rank, comparing each node
 /// with the next by the edges they have to the ranks around (finding each
@@ -409,30 +429,112 @@ struct LayoutCost {
 /// times as the widest rank has nodes, or as there are ranks with more than
 /// one, whichever is more. An edge that crosses ranks gets a point on each,
 /// with an edge to it and from it.
-fn layout_cost(graph: &mut VisualGraph) -> LayoutCost {
-    graph.to_valid_dag();
-    graph.split_text_edges();
-    let dag = &mut graph.dag;
-    if dag.is_empty() {
-        return LayoutCost { points: 0, crossing_work: 0.0 };
-    }
-    dag.recompute_node_ranks();
-    RankOptimizer::new(dag).optimize();
-    let ranks = dag.num_levels();
-    let mut level = vec![0usize; dag.len()];
-    let mut width = vec![0f64; ranks];
-    for (r, w) in width.iter_mut().enumerate() {
-        for node in dag.row(r) {
-            level[node.get_index()] = r;
+fn layout_cost(builder: &Builder) -> LayoutCost {
+    // The graph as layout-rs ranks it: an edge with a label goes through a
+    // node of its own (added after the others), an edge to its own start is
+    // not ranked.
+    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); builder.nodes.len()];
+    for edge in builder.ordered_edges() {
+        let (from, to) = edge.ends();
+        if from == to {
+            continue;
         }
-        *w = dag.row(r).len() as f64;
+        if edge.attributes.get("label").is_some_and(|l| !l.is_empty()) {
+            successors.push(vec![to]);
+            let label = successors.len() - 1;
+            successors[from].push(label);
+        } else {
+            successors[from].push(to);
+        }
+    }
+    let n = successors.len();
+    if n == 0 {
+        return LayoutCost {
+            points: 0,
+            crossing_work: 0.0,
+            rank_work: 0.0,
+            #[cfg(test)]
+            nodes_in_ranks: Vec::new(),
+        };
+    }
+    let mut predecessors = vec![0usize; n];
+    for &to in successors.iter().flatten() {
+        predecessors[to] += 1;
+    }
+    // Longest paths from the top, in topological order (the edges go one
+    // way: see `ordered_edges`).
+    let mut level = vec![0usize; n];
+    let mut waiting = predecessors.clone();
+    let mut ready: Vec<usize> = (0..n).filter(|&v| waiting[v] == 0).collect();
+    while let Some(v) = ready.pop() {
+        for &to in &successors[v] {
+            level[to] = level[to].max(level[v] + 1);
+            waiting[to] -= 1;
+            if waiting[to] == 0 {
+                ready.push(to);
+            }
+        }
+    }
+    let ranks = level.iter().max().map_or(0, |&l| l + 1);
+    // Nodes in each rank, summed from the top as a Fenwick tree: the nodes
+    // layout-rs searches past to find a node in rank r.
+    let mut tree = vec![0f64; ranks + 1];
+    let add = |tree: &mut Vec<f64>, r: usize, d: f64| {
+        let mut i = r + 1;
+        while i < tree.len() {
+            tree[i] += d;
+            i += i & i.wrapping_neg();
+        }
+    };
+    let above = |tree: &Vec<f64>, r: usize| {
+        let (mut i, mut sum) = (r + 1, 0.0);
+        while i > 0 {
+            sum += tree[i];
+            i -= i & i.wrapping_neg();
+        }
+        sum
+    };
+    for &l in &level {
+        add(&mut tree, l, 1.0);
+    }
+    let mut rank_work = 0.0;
+    loop {
+        let mut moved = false;
+        rank_work += n as f64;
+        for v in 0..n {
+            let (backs, fwds) = (predecessors[v], successors[v].len());
+            if backs > fwds || backs + fwds == 0 {
+                continue;
+            }
+            rank_work += above(&tree, level[v]);
+            let mut nearest = n;
+            for &to in &successors[v] {
+                rank_work += above(&tree, level[to]);
+                nearest = nearest.min(level[to]);
+            }
+            if nearest > level[v] + 1 {
+                // (Found again to be moved.)
+                rank_work += above(&tree, level[v]);
+                add(&mut tree, level[v], -1.0);
+                level[v] = nearest - 1;
+                add(&mut tree, level[v], 1.0);
+                moved = true;
+            }
+        }
+        if !moved || rank_work > MAX_RANK_WORK {
+            break;
+        }
+    }
+    let mut width = vec![0f64; ranks];
+    for &l in &level {
+        width[l] += 1.0;
     }
     // Edge ends in each rank.
     let mut degree = vec![0f64; ranks];
-    for node in dag.iter() {
-        let from = level[node.get_index()];
-        for to in dag.successors(node) {
-            let to = level[to.get_index()];
+    for (v, out) in successors.iter().enumerate() {
+        let from = level[v];
+        for &to in out {
+            let to = level[to];
             for r in from + 1..to {
                 width[r] += 1.0;
                 degree[r] += 2.0;
@@ -449,7 +551,25 @@ fn layout_cost(graph: &mut VisualGraph) -> LayoutCost {
     let per_pass: f64 = (0..ranks)
         .map(|r| degree[r] * (width[r] - 1.0) / width[r].max(1.0) * (w(r + 1) + if r > 0 { w(r - 1) } else { 0.0 }))
         .sum();
-    LayoutCost { points: width.iter().sum::<f64>() as usize, crossing_work: passes * per_pass }
+    LayoutCost {
+        points: width.iter().sum::<f64>() as usize,
+        crossing_work: passes * per_pass,
+        rank_work,
+        #[cfg(test)]
+        nodes_in_ranks: {
+            let mut count = vec![0usize; ranks];
+            for &l in &level {
+                count[l] += 1;
+            }
+            count
+        },
+    }
+}
+
+impl LayoutCost {
+    fn affordable(&self) -> bool {
+        self.points <= MAX_POINTS && self.crossing_work <= MAX_CROSSING_WORK && self.rank_work <= MAX_RANK_WORK
+    }
 }
 
 struct OrderedEdge<'a> {
@@ -1070,10 +1190,8 @@ mod tests {
     fn affordable(code: &str) -> bool {
         let mut builder = Builder::new();
         builder.graph(&DotParser::new(code).process().expect("parse")).is_ok()
-            && builder.visual_graph(&Theme::modern(), 14).is_ok_and(|mut graph| {
-                let cost = layout_cost(&mut graph);
-                cost.points <= MAX_POINTS && cost.crossing_work <= MAX_CROSSING_WORK
-            })
+            && builder.visual_graph(&Theme::modern(), 14).is_ok()
+            && layout_cost(&builder).affordable()
     }
 
     /// About the most edges of a shape that the limits let through.
@@ -1112,6 +1230,49 @@ mod tests {
             assert_eq!(drawing(&code, 0.0).err().as_deref(), Some("diagram too large"));
         }
         assert!(start.elapsed().as_secs() < 3, "took {:?}", start.elapsed());
+    }
+
+    /// A long chain that joins another at its end: layout-rs's ranks put
+    /// the first chain at the top and then sink it one node per pass, each
+    /// pass finding every node's rank by searching all the ranks.
+    fn sinking(n: usize) -> String {
+        let first: String = (0..=n).rev().map(|i| format!("s{i} -> ")).collect();
+        let second: String = (0..n).map(|i| format!("t{i} -> ")).collect();
+        format!("digraph {{ {first}t{n}; {second}t{n} }}", n = n + 10)
+    }
+
+    #[test]
+    fn slow_ranking_is_refused_quickly() {
+        // 1,992 nodes, 12 KB: 2.2 to 3.3 s in layout-rs's ranking alone
+        // (release build) before the size check said no.
+        let code = sinking(990);
+        let start = crate::cpu_time::Instant::now();
+        assert_eq!(drawing(&code, 0.0).err().as_deref(), Some("diagram too large"));
+        eprintln!("refused in {:?}", start.elapsed());
+        assert!(start.elapsed().as_secs_f64() < 0.5, "took {:?}", start.elapsed());
+        // Smaller ones lay out.
+        assert!(drawing(&sinking(100), 0.0).is_ok());
+    }
+
+    #[test]
+    fn ranks_are_layout_rs_ranks() {
+        use layout::topo::optimizer::RankOptimizer;
+        let mut shapes: Vec<String> = SHAPES.iter().map(|&(_, make)| make(120)).collect();
+        shapes.extend([
+            sinking(40),
+            String::from("digraph { a -> b -> c -> a; b -> b; a -> d [label=x]; d -> e; c -> e [label=y]; x -> e }"),
+        ]);
+        for code in shapes {
+            let mut builder = Builder::new();
+            builder.graph(&DotParser::new(&code).process().unwrap()).unwrap();
+            let mut graph = builder.visual_graph(&Theme::modern(), 14).unwrap();
+            graph.to_valid_dag();
+            graph.split_text_edges();
+            graph.dag.recompute_node_ranks();
+            RankOptimizer::new(&mut graph.dag).optimize();
+            let theirs: Vec<usize> = (0..graph.dag.num_levels()).map(|r| graph.dag.row(r).len()).collect();
+            assert_eq!(layout_cost(&builder).nodes_in_ranks, theirs, "{code}");
+        }
     }
 
     #[test]
