@@ -525,6 +525,7 @@ private Q_SLOTS:
     void pageBreaks();
     void frontMatterAndTaskBoxes();
     void textSizes();
+    void headerAndFooterIgnoreTheUiFont();
     void textSizesInTheWindow();
     void settingsFileRoundTrip();
     void startFromSettingsFiles();
@@ -3834,6 +3835,26 @@ void TestPrinting::textSizes()
         return top;
     };
     QVERIFY(headerInk(16) < headerInk(8));
+}
+
+// The header and footer print in the bundled font, not the system's UI font,
+// so pages print the same on every system.
+void TestPrinting::headerAndFooterIgnoreTheUiFont()
+{
+    PageSetup setup = letter();
+    setup.header = Header::FileName;
+    setup.footer = Footer::PageOfTotal;
+    DocumentInfo info;
+    info.name = QStringLiteral("notes.md");
+    PlainTextSource blank(QString(), textOptions());
+    blank.paginate(setup.contentRect().size());
+    const QImage page = renderPage(setup, info, blank, 0, 612);
+    const QFont before = QApplication::font();
+    const auto restore = qScopeGuard([&before] { QApplication::setFont(before); });
+    QFont other(QStringLiteral("DejaVu Serif"), 20);
+    other.setFamilies({QStringLiteral("DejaVu Serif")});
+    QApplication::setFont(other);
+    QCOMPARE(renderPage(setup, info, blank, 0, 612), page);
 }
 
 void TestPrinting::textSizesInTheWindow()

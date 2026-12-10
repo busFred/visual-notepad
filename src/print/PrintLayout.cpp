@@ -1,6 +1,7 @@
 #include "print/PrintLayout.h"
 
-#include <QApplication>
+#include "Theme.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFontMetricsF>
@@ -483,7 +484,9 @@ void paintPage(QPainter &painter, const PageSetup &setup, const DocumentInfo &in
     if (!header.left.isEmpty() || !header.right.isEmpty() || !footer.isEmpty()) {
         painter.save();
         painter.scale(1 / twips, 1 / twips);
-        const QFont font = sized(QApplication::font(), qBound<qreal>(4, setup.headerPoints, 36));
+        // (In the bundled text font, not the system's UI font, so that pages
+        // print the same on every system.)
+        const QFont font = sized(theme::defaultTextFont(), qBound<qreal>(4, setup.headerPoints, 36));
         painter.setFont(font);
         const QFontMetricsF metrics(font);
         const qreal left = content.left() * twips;

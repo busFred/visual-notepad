@@ -71,7 +71,7 @@ fonts they are drawn in are bundled with the app, not taken from the system:
 
 | Text | Default font | Size | Set in |
 |---|---|---|---|
-| Markdown text (Visual view, Read mode, print and PDF) | Selawik | 10.35 pt | `theme::defaultTextFont()` |
+| Markdown text (Visual view, Read mode, print and PDF), printed headers and footers | Selawik | 10.35 pt (headers: their own size) | `theme::defaultTextFont()` |
 | Code (source editor, code blocks, print) | Inconsolata SemiExpanded | 9 pt | `theme::defaultEditorFont()` |
 | Diagram text (Mermaid and Graphviz), drawn and measured | Selawik | the diagram's | `core/src/mermaid.rs` (`fonts()`, `with_bundled_font`) |
 | Menus, dialogs and other interface text | the system's UI font | the system's | `setUiFont` in `src/Theme.cpp` |
