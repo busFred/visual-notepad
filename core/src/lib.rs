@@ -49,8 +49,11 @@ mod ffi {
         kind: BlockKind,
         first_line: usize,
         last_line: usize,
-        /// For Html blocks. Inline math appears as <img src="vn-math:N">
-        /// (and display math nested in lists as "vn-math-display:N").
+        /// For Html blocks, and the typeset algorithm of a Code block whose
+        /// lang is `pseudocode` or `algorithm` (empty if it cannot be
+        /// typeset: see pseudocode_error). Inline math appears as
+        /// <img src="vn-math:N"> (and display math nested in lists as
+        /// "vn-math-display:N").
         html: String,
         lang: String,
         text: String,
@@ -305,6 +308,10 @@ mod ffi {
         fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<DiagramDrawing>;
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
+        /// Why the algorithm `code` (the text of a fenced `pseudocode` or
+        /// `algorithm` block) cannot be typeset, for a block whose `html`
+        /// the parser left empty; empty if it can.
+        fn pseudocode_error(code: &str) -> String;
         /// Canonical CommonMark form of a document (GFM, front matter, math).
         fn format_markdown(markdown: &str) -> String;
         /// Rewrites relative destinations so that a text copied from a
@@ -382,6 +389,13 @@ fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<ffi::Diagr
 
 fn heading_slug(text: &str) -> String {
     guarded(|| render::slug(text), String::new)
+}
+
+fn pseudocode_error(code: &str) -> String {
+    guarded(
+        || render::pseudocode::render(code, 1, true).err().unwrap_or_default(),
+        || "cannot be read".to_owned(),
+    )
 }
 
 fn format_markdown(markdown: &str) -> String {

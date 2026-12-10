@@ -58,6 +58,7 @@ private Q_SLOTS:
         QTest::newRow("indented code") << "    ls\n" << kind(FoldKind::Code) << 0;
         QTest::newRow("mermaid") << "```mermaid\ngraph TD\n  A --> B\n```\n" << kind(FoldKind::Figure) << 0;
         QTest::newRow("Mermaid in capitals") << "```Mermaid\ngraph TD\n```\n" << kind(FoldKind::Figure) << 0;
+        QTest::newRow("pseudocode") << "```pseudocode\n\\STATE x\n```\n" << kind(FoldKind::Code) << 0;
         QTest::newRow("paragraph") << "Plain text.\n" << kind(FoldKind::Other) << 0;
         QTest::newRow("list") << "- one\n- two\n" << kind(FoldKind::Other) << 0;
         QTest::newRow("quote") << "> said\n" << kind(FoldKind::Other) << 0;
@@ -161,6 +162,20 @@ private Q_SLOTS:
         const Chip chip = chipText(only(QStringLiteral("```mermaid\n\nflowchart TD\n  A --> B\n```\n")));
         QCOMPARE(chip.label, QStringLiteral("Diagram"));
         QCOMPARE(chip.detail, QStringLiteral("flowchart TD"));
+    }
+
+    void algorithmChip()
+    {
+        // The title the core typeset, without its formulas.
+        Chip chip = chipText(only(QStringLiteral("```pseudocode\n\\caption{Sort $A$ in place}\n\\STATE x\n```\n")));
+        QVERIFY(isPseudocode(only(QStringLiteral("```Algorithm\n\\STATE x\n```\n"))));
+        QCOMPARE(chip.label, QStringLiteral("Algorithm 1"));
+        QCOMPARE(chip.detail, QStringLiteral("Sort in place"));
+        // Not typeset: its first line.
+        chip = chipText(only(QStringLiteral("```algorithm\n\n% only a remark\n```\n")));
+        QCOMPARE(chip.label, QStringLiteral("Algorithm"));
+        QCOMPARE(chip.detail, QStringLiteral("% only a remark"));
+        QVERIFY(!isPseudocode(only(QStringLiteral("```python\nx\n```\n"))));
     }
 
     void codeChip()

@@ -32,6 +32,9 @@
 //! with the same slug: the window starts from the counts before it, and
 //! blocks after it must not have a slug whose count the edit changed. Task
 //! checkboxes carry their absolute line, which is moved with the block.
+//! Algorithms are numbered through the document: the window numbers on from
+//! the ones before it, and those after it are typeset again with their new
+//! numbers when the window has more or fewer than before.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -39,7 +42,7 @@ use std::sync::{Arc, LazyLock};
 use comrak::nodes::NodeValue;
 use comrak::{Arena, parse_document};
 
-use super::{Html, Meta, parse};
+use super::{Html, Meta, is_algorithm, parse, typeset_algorithm};
 use crate::ffi::{Block, RenderOptions};
 use crate::md;
 
@@ -412,6 +415,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
     let comrak_options = md::options(options.math, options.linkify);
     let no_footnotes = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut algorithms = 0;
     let mut blocks = Vec::new();
     let mut meta: Vec<Arc<Meta>> = Vec::new();
     let mut front_matter_end = None;
@@ -456,12 +460,14 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
             front_matter_end = front;
         }
         let mut renderer = Html::new(options, &no_footnotes, offset, std::mem::take(&mut counts));
+        renderer.algorithms = algorithms;
         for &(node, f, l) in &nodes {
             let (block, block_meta) = renderer.block(node, f, l);
             blocks.push(block);
             meta.push(shared_meta(block_meta));
         }
         counts = std::mem::take(&mut renderer.slugs);
+        algorithms = renderer.algorithms;
         match b {
             Some(next) => a = next,
             None => break,
@@ -603,8 +609,10 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
     // Heading slugs: the window starts from the counts before it.
     let no_footnotes = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
+    let algorithms_before = blocks[..first].iter().filter(|b| is_algorithm(b)).count();
     let render = |counts: HashMap<String, usize>| {
         let mut renderer = Html::new(options, &no_footnotes, offset, counts);
+        renderer.algorithms = algorithms_before;
         nodes
             .iter()
             .map(|&(node, f, l)| renderer.block(node, f, l))
@@ -645,6 +653,11 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         return None;
     }
 
+    // Algorithms after the window are numbered again if it has more or fewer.
+    let algorithms_window = window.iter().filter(|(b, _)| is_algorithm(b)).count();
+    let renumber = algorithms_window != blocks[first..end].iter().filter(|b| is_algorithm(b)).count();
+    let mut number = algorithms_before + algorithms_window;
+
     let mut new_blocks = Vec::with_capacity(blocks.len() + window.len() + 1 - (end - first));
     let mut new_meta = Vec::with_capacity(new_blocks.capacity());
     new_blocks.extend_from_slice(&blocks[..first]);
@@ -654,7 +667,11 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         new_meta.push(shared_meta(meta));
     }
     for (block, meta) in blocks[end..].iter().zip(&prev.meta[end..]) {
-        let (block, meta) = shifted(block, meta, delta)?;
+        let (mut block, meta) = shifted(block, meta, delta)?;
+        if renumber && is_algorithm(&block) {
+            number += 1;
+            typeset_algorithm(&mut block, number, options.math);
+        }
         new_blocks.push(block);
         new_meta.push(meta);
     }

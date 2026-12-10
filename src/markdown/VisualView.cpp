@@ -491,6 +491,15 @@ bool isTextual(const core::Block &block, const QString &source)
            || (html.size() > 2 && starts("<h") && html[2] >= '1' && html[2] <= '6');
 }
 
+// An algorithm's number depends on the blocks before it, not on its source:
+// its HTML (which has the number) is part of its render's key.
+QString algorithmKey(const core::Block &block)
+{
+    if (!folding::isPseudocode(block))
+        return QString();
+    return QStringLiteral("|alg:%1").arg(qHash(QByteArrayView(block.html.data(), qsizetype(block.html.size()))));
+}
+
 // A block of this kind collapses to a chip.
 bool isCollapsible(folding::FoldKind kind)
 {
@@ -3198,7 +3207,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key. A stand-in pairs an old parse with new source:
     // never mistake it for the real render of that source.
-    QString key = renderKey(ctx, block.kind, source);
+    QString key = renderKey(ctx, block.kind, source) + algorithmKey(block);
     if (chip)
         key += QStringLiteral("|chip");
     else if (inParts)
@@ -3310,7 +3319,7 @@ VisualView::Render VisualView::liveRender(const core::Block &parsed, const QStri
 {
     // Not the key of the document parse's render: a block parsed alone does
     // not see the link definitions and footnotes of the others.
-    QString key = renderKey(ctx, parsed.kind, source) + QLatin1String("|live");
+    QString key = renderKey(ctx, parsed.kind, source) + algorithmKey(parsed) + QLatin1String("|live");
     // Task boxes name their line in the document.
     const std::string_view html(parsed.html.data(), parsed.html.size());
     const bool tasks = html.find("vn-task:") != std::string_view::npos;

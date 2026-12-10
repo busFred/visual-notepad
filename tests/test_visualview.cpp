@@ -508,6 +508,7 @@ private Q_SLOTS:
     void figureBoxFollowsTheViewHeight();
     void formulasAreNotFigures();
     void diagramsFitTheBox();
+    void pseudocodeRendersAsAlgorithms();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -3894,6 +3895,45 @@ void TestVisualView::formulasAreNotFigures()
     QVERIFY(a->figures().empty());
     QVERIFY(b->figures().empty());
     QVERIFY(!RenderedBlock::mayHaveFigure(source));
+}
+
+void TestVisualView::pseudocodeRendersAsAlgorithms()
+{
+    // Two algorithms with the same source, text between them, and one with
+    // nothing to typeset.
+    const QString algorithm = QStringLiteral("```pseudocode\n\\caption{Twice}\n\\IF{$x > 0$}\n\\STATE \\CALL{Twice}{x}\n"
+                                             "\\ENDIF\n```\n");
+    const QString text = algorithm + QStringLiteral("\nText\n\n") + algorithm + QStringLiteral("\n```algorithm\n```\n\nEnd\n");
+    setDocument(text, int(text.size()));
+    const QString object(QChar::ObjectReplacementCharacter); // The formula.
+    const QString typeset = QStringLiteral("if %1 then\nTwice(x)\nend if").arg(object);
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("Algorithm 1 Twice\n") + typeset);
+    // Numbered in order, though the sources are the same.
+    QCOMPARE(m_view->renderedTextAt(9), QStringLiteral("Algorithm 2 Twice\n") + typeset);
+    const RenderedBlock *first = m_view->renderedBlockOfLine(0);
+    QVERIFY(first);
+    QCOMPARE(first->kind(), RenderedBlock::Kind::Rich);
+    // The title starts at the left edge, the lines after the numbers' gutter,
+    // each nested one further in.
+    const QString shown = first->renderedText();
+    const auto xOf = [&](const QString &word) { return first->caretRect(int(shown.indexOf(word)))->left(); };
+    QCOMPARE(xOf(QStringLiteral("Algorithm")), 0.0);
+    QVERIFY(xOf(QStringLiteral("if")) > 10);
+    QVERIFY(xOf(QStringLiteral("Twice(x)")) > xOf(QStringLiteral("if")) + 10);
+    QCOMPARE(xOf(QStringLiteral("end if")), xOf(QStringLiteral("if")));
+    // Room for the rules over and under the title and under the last line.
+    QVERIFY(first->caretRect(0)->top() > first->stripHeight());
+    // Not typeset: the source, and why.
+    const RenderedBlock *empty = m_view->renderedBlockOfLine(16);
+    QVERIFY(empty);
+    QCOMPARE(empty->kind(), RenderedBlock::Kind::Code);
+    QVERIFY(m_view->renderedTextAt(16).contains(QStringLiteral("Algorithm error: no algorithm lines")));
+    // A new algorithm at the top numbers the others on.
+    QTextCursor(m_doc).insertText(algorithm + u'\n');
+    m_model->flush();
+    QTRY_COMPARE(m_view->renderedTextAt(7), QStringLiteral("Algorithm 2 Twice\n") + typeset);
+    QCOMPARE(m_view->renderedTextAt(16), QStringLiteral("Algorithm 3 Twice\n") + typeset);
+    QVERIFY(!m_view->grab().isNull());
 }
 
 void TestVisualView::diagramsFitTheBox()
