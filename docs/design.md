@@ -28,7 +28,7 @@ servers, completion, diagnostics and other IDE features.
 | UI | Qt 6 Widgets (C++20), Fusion style | Qt shipped as shared libraries (LGPLv3) |
 | Highlighting | KSyntaxHighlighting (KDE Frameworks 6) | Code blocks and text files |
 | Markdown parsing | comrak, in the Rust `vn-core` crate | GFM, math, front matter, source positions |
-| Mermaid | mermaid-rs-renderer (Rust); usvg turns its SVG into shapes (text as outlines) that Qt draws | |
+| Mermaid | mermaid-rs-renderer (Rust), a patched copy in `core/vendor/`; usvg turns its SVG into shapes (text as outlines) that Qt draws | Flowchart sources sit one rank above their targets (the crate put all in rank 0). Text size: see below |
 | Math | MicroTeX, Qt backend, in a worker process (`visnotepad --math-worker`): it is not safe on formulas from strangers. The worker sends each formula back as shapes (glyph outlines, rules), checked by the app and drawn at any zoom on the text's baseline | User macros via `\newcommand` |
 | Formatter | comrak | Edit > Format Document |
 | C++/Rust glue | cxx, built by Corrosion | `src/` includes `vn_core_bridge/lib.h` |
@@ -322,3 +322,19 @@ Ctrl+Shift+Alt+Up/Down.
 The Markdown parser is comrak (markdown-rs was 170x slower on large
 files). MicroTeX's res/greek and res/cyrillic fonts are GPLv3; review
 before distribution.
+
+## Diagram text size
+
+`markdown/diagramFontSize` (Preferences > Markdown > Diagrams) is in points,
+0 for the diagram theme's own size (14 units for "Match app"). A diagram
+is drawn in units that are pixels at 100 %, and the renderer sizes its boxes
+from the text size, so a bigger size gives bigger boxes, not just bigger
+letters. One point of body text is `pixelsPerPoint` units (Qt's own
+conversion, 96/72 at 96 dpi; on a page, 1/96 inch units, so 96/72 too), so N
+points of diagram text is as big as N points of body text at 100 % zoom,
+unless the diagram is shrunk to fit its figure box. A diagram that says
+`%%{init: {'themeVariables': {'fontSize': '18px'}}}%%` (a number, or
+`px` or `pt` units) uses that instead; mermaid-rs-renderer parses the line
+but never applies it, so `core/src/mermaid.rs` does (`effective_font_size`).
+Sizes are kept between 4 and 128 units. Cached diagrams are keyed by the
+size, and printing uses the same setting.
