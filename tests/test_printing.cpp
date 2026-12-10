@@ -3097,6 +3097,7 @@ void TestPrinting::graphvizDiagramsPrintAsShapes()
     QCOMPARE(markdown->pageContents(0).constLast().kind, md::RowKind::Picture);
     QCOMPARE(dialog->items().size(), 1);
     QCOMPARE(dialog->items().constFirst().kind, MarkdownSource::Item::Kind::Diagram);
+    QVERIFY(!dialog->items().constFirst().themed);
     delete dialog;
     const QByteArray pdf = fileBytes(file);
     QVERIFY2(!pdf.contains("/Subtype /Image"), "the diagram printed as a picture");

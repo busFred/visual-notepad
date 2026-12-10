@@ -1965,6 +1965,7 @@ void MarkdownSource::parse()
                     item.name = cell.isEmpty() ? tr("Table") : cell;
                 } else if (block.kind == core::BlockKind::Code) {
                     item.kind = Item::Kind::Diagram;
+                    item.themed = folding::diagramLanguage(block) == folding::DiagramLanguage::Mermaid;
                     item.id = QStringLiteral("figure-%1-%2").arg(++figures).arg(hash);
                     item.documentCaption = diagramTitle(QString::fromUtf8(block.text.data(), qsizetype(block.text.size())));
                     item.name = item.documentCaption.isEmpty() ? tr("Diagram") : item.documentCaption;

@@ -230,6 +230,7 @@ public:
         QString name;
         QString caption;         // As printed, after its label; empty: none
         QString documentCaption; // From the document: a picture's description, a diagram's title
+        bool themed = false;     // A diagram whose colours follow a theme (Mermaid's, not Graphviz's)
         int page = -1;           // From 0; -1: not laid out yet
         // On its page, in points from the content area's top-left (a table
         // in the margins reaches outside it; on a sideways page, of that

@@ -195,6 +195,7 @@ private Q_SLOTS:
     void pictureChoices();
     void alignmentWhileWrapping();
     void diagramChoices();
+    void graphvizDiagramsHaveNoColours();
     void tableChoices();
     void captionKeptInSettings();
     void describePicture();
@@ -594,6 +595,7 @@ void TestPrintItems::diagramChoices()
     QVERIFY(settle(dialog));
     const MarkdownSource::Item item = dialog->items()[0];
     QCOMPARE(item.kind, MarkdownSource::Item::Kind::Diagram);
+    QVERIFY(item.themed);
     QCOMPARE(dialog->selectedItem(), item.id);
     QVERIFY(child<QWidget>(dialog, "placeSection")->isVisible());
     QVERIFY(child<QWidget>(dialog, "diagramSection")->isVisible());
@@ -616,6 +618,20 @@ void TestPrintItems::diagramChoices()
     QVERIFY(markdown->renderCount() > rendered); // (Drawn again.)
     QVERIFY(choose(colours, QStringLiteral("Light, for paper")));
     QVERIFY(dialog->settings().itemChoices().isEmpty());
+}
+
+// A Graphviz diagram is a figure too, but has no theme to choose colours of.
+void TestPrintItems::graphvizDiagramsHaveNoColours()
+{
+    folder();
+    PrintDialog *dialog = open(QStringLiteral("# Plan\n\n```dot\ndigraph { Hut -> Ridge }\n```\n\nText.\n"));
+    QVERIFY(settle(dialog));
+    const MarkdownSource::Item item = dialog->items()[0];
+    QCOMPARE(item.kind, MarkdownSource::Item::Kind::Diagram);
+    QVERIFY(!item.themed);
+    QCOMPARE(dialog->selectedItem(), item.id);
+    QVERIFY(child<QWidget>(dialog, "placeSection")->isVisible());
+    QVERIFY(!child<QWidget>(dialog, "diagramSection")->isVisible());
 }
 
 // A table's choices: how it fits, the margins, its smallest text, where it
