@@ -45,6 +45,8 @@ inline constexpr char blocksStartCollapsed[] = "markdown/blocksStartCollapsed"; 
 // Read mode (Visual mode, locked): where a tab starts; its bar changes the tab only.
 inline constexpr char readColumns[] = "markdown/readColumns";       // 0 = as many as fit (once, when a tab opens), else a count
 inline constexpr char readChars[] = "markdown/readChars";           // characters per column, 50 to 100
+inline constexpr char readStart[] = "markdown/readStart";           // where a tab opened in View Only starts: "scroll" | "columns"
+inline constexpr char scrollChars[] = "markdown/scrollChars";       // View Only in Scroll: characters per line, 50 to 140; 0 = the whole window
 inline constexpr char readKeptLines[] = "markdown/readKeptLines";   // lines kept on a page turn, 0 to 5
 inline constexpr char breaks[] = "markdown/breaks";
 inline constexpr char linkify[] = "markdown/linkify";

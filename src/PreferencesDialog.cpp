@@ -74,6 +74,31 @@ protected:
     }
 };
 
+// The width of Scroll's text: 0 (the whole window) or 50 to 140. Stepping
+// skips the gap between them, so the arrows can reach "Full window" again.
+class ScrollCharsSpin : public QSpinBox
+{
+public:
+    static constexpr int least = 50;
+    static constexpr int most = 140;
+
+    ScrollCharsSpin()
+    {
+        setRange(0, most);
+        setSingleStep(5);
+    }
+
+    void stepBy(int steps) override
+    {
+        if (value() == 0 && steps > 0)
+            setValue(least);
+        else if (steps < 0 && value() <= least)
+            setValue(0);
+        else
+            QSpinBox::stepBy(steps);
+    }
+};
+
 } // namespace
 
 // Shows a shortcut and records a new one when clicked: the next key
@@ -703,6 +728,32 @@ void PreferencesDialog::addDiagramTextRow()
 void PreferencesDialog::addReadModeRows()
 {
     addHeading(tr("Read mode"));
+    // Only for a tab opened in View Only; the status bar's Scroll and Columns change one tab.
+    addCombo(tr("Start in"), key::readStart,
+             {{tr("Scroll"), QStringLiteral("scroll")}, {tr("Columns"), QStringLiteral("columns")}});
+    // The unit is in the label, as for "Characters per column", so the box shows a plain number.
+    auto *scrollChars = new ScrollCharsSpin;
+    scrollChars->setObjectName(QString::fromLatin1(key::scrollChars));
+    scrollChars->setSpecialValueText(tr("Full window"));
+    scrollChars->setKeyboardTracking(false);
+    scrollChars->setFixedHeight(26);
+    scrollChars->setMinimumWidth(110);
+    // (View Only in Scroll; "Full window" is the whole width. Columns are not affected.)
+    addReset(addRow(tr("Characters per line in Scroll"), scrollChars), scrollChars, key::scrollChars);
+    connect(scrollChars, &QSpinBox::valueChanged, this, [scrollChars](int chars) {
+        // 0, or in steps of 5 within the range.
+        const int stepped = chars <= 0 ? 0
+                                       : qBound(ScrollCharsSpin::least, qRound(chars / 5.0) * 5, ScrollCharsSpin::most);
+        Settings::instance().setValue(key::scrollChars, stepped);
+        if (stepped != chars) {
+            const QSignalBlocker blocker(scrollChars);
+            scrollChars->setValue(stepped);
+        }
+    });
+    track(key::scrollChars, [scrollChars] {
+        const QSignalBlocker blocker(scrollChars);
+        scrollChars->setValue(Settings::instance().number(key::scrollChars));
+    });
     // As many as fit (0) or a count. No fixed top: a count wider than the window
     // allows gets what fits, so a very wide screen can use many.
     auto *columns = new QSpinBox;

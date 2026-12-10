@@ -174,6 +174,11 @@ public:
     int readColumns() const { return m_readColumns; }
     void setReadChars(int chars);
     int readChars() const { return m_readChars; }
+    // Scroll (not read mode): the text column at most this many characters of
+    // body text wide, centred in the view, like a web article. 0: the whole
+    // width, as ever. The tab sets it for View Only only.
+    void setScrollChars(int chars);
+    int scrollChars() const { return m_scrollChars; }
     // How many columns fit at the minimum width, and how many show; 1 out of
     // read mode.
     int readMaxColumns();
@@ -849,6 +854,10 @@ private:
         int top = 0;
     };
     bool readActive() const { return m_readMode && !m_standIn; }
+    // The average width of a character of body text (the text font, zoomed).
+    qreal bodyCharWidth() const;
+    // Sets the side margins that keep Scroll's column to m_scrollChars.
+    void updateScrollMargins();
     const ReadLayout &readLayout() const;
     qreal readLineHeight();
     // The screen as the rows and layout are now (reflowed if they changed).
@@ -927,6 +936,8 @@ private:
     bool m_readMode = false;
     int m_readColumns = 0;
     int m_readChars = 75;
+    int m_scrollChars = 0;
+    qreal m_scrollSide = 26; // The side margin now set (VisualView.cpp's sideMargin until Scroll is limited).
     std::unique_ptr<md::RowSource> m_readRows; // A ReadRows.
     std::unique_ptr<md::ReadFlow> m_readFlow;
     int m_readRevision = 0;     // Of m_rows, for md::Geometry.

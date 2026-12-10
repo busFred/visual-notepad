@@ -91,6 +91,12 @@ no bevels. Values live in `src/Theme.h`.
   show. The slider ends at the widest setting that fits the shown count.
   Adding or removing columns, resizing, and zooming preserve the requested
   width. The slider and its − and + buttons change it.
+  Preferences > Markdown > Read mode also has "Start in" (Scroll or Columns:
+  where a tab opened in View Only starts; the default is Scroll) and
+  "Characters per line in Scroll" ("Full window", the default, or 50 to 140):
+  in View Only in Scroll the text column is that many characters of body text
+  wide, centred like a web page, and follows the setting at once in open tabs.
+  Columns, the Visual Editor and the preview beside the source ignore it.
 - Web links always prompt: Open, Copy, Cancel.
 - Remote images (http/https) never load unasked. A bar above the visual view
   lists the hosts and the number of images and offers Load images / Don't

@@ -899,6 +899,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     });
     connect(model, &MarkdownModel::optionsChanged, this, [this] {
         ++m_readLayoutSerial; // (The text font may be another.)
+        updateScrollMargins();
         setLineSpacing(Settings::instance().value(key::textLineHeight).toDouble());
         clearRenderCache();
         relayout();
@@ -1283,9 +1284,35 @@ void VisualView::layoutBanner()
     }
 }
 
+void VisualView::setScrollChars(int chars)
+{
+    chars = chars <= 0 ? 0 : qBound(20, chars, 200);
+    if (m_scrollChars == chars)
+        return;
+    m_scrollChars = chars;
+    updateScrollMargins();
+}
+
+void VisualView::updateScrollMargins()
+{
+    // Read mode places its own columns. In Scroll, equal margins centre the
+    // column; when the view is narrower than the wish, the usual margin stays
+    // and the text takes all the room, as before.
+    qreal side = sideMargin;
+    if (m_scrollChars > 0 && !readActive()) {
+        const qreal wanted = m_scrollChars * bodyCharWidth();
+        side = qMax<qreal>(sideMargin, qFloor((viewport()->width() - wanted) / 2));
+    }
+    if (side != m_scrollSide) {
+        m_scrollSide = side;
+        setTextMargins(side, side, topMargin);
+    }
+}
+
 void VisualView::resizeEvent(QResizeEvent *event)
 {
     invalidateReadChips();
+    updateScrollMargins(); // (Before the relayout the resize brings.)
     TextView::resizeEvent(event);
     layoutBanner();
     scheduleToolbarUpdate();
@@ -4687,6 +4714,8 @@ void VisualView::changeEvent(QEvent *event)
         m_fontChanged = true;
     }
     TextView::changeEvent(event);
+    if (event->type() == QEvent::FontChange)
+        updateScrollMargins(); // (The column's characters are of the new size.)
 }
 
 // ---------------------------------------------------------------------------

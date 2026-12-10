@@ -526,6 +526,7 @@ private Q_SLOTS:
     void touchSwipeTurnsReadPages();
     void touchFlickAtTheFirstPageLeavesTapsAlone();
     void readColumnsFollowWidthCharactersAndZoom();
+    void scrollCharsLimitAndCentreTheColumn();
     void pageTurnsGreyKeptLinesOnlyGoingForward();
     void readNudgesByButtonsWheelAndKeys();
     void longTablesRepeatTheirHeader();
@@ -6293,6 +6294,74 @@ void TestVisualView::readColumnsFollowWidthCharactersAndZoom()
     m_view->grab();
     QCOMPARE(m_view->readMaxColumns(), 1);
     QCOMPARE(m_view->readColumnRect(0).width(), qMin(qRound(50 * charWidth()), m_view->viewport()->width() - 2 * 56));
+}
+
+// View Only in Scroll: the text column is at most the asked characters of body
+// text wide and centred; 0 (or a window too narrow for it) is the whole width.
+void TestVisualView::scrollCharsLimitAndCentreTheColumn()
+{
+    const auto charWidth = [this] {
+        QFont body = theme::textFont();
+        body.setPointSizeF(body.pointSizeF() * m_view->font().pointSizeF() / theme::editorFont().pointSizeF());
+        return QFontMetricsF(body).averageCharWidth();
+    };
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->resize(1500, 600);
+    setDocument(readDocument(), 0);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    const int width = m_view->viewport()->width();
+    // As ever: the whole width between the usual margins.
+    QCOMPARE(m_view->scrollChars(), 0);
+    QCOMPARE(view->textStart(), qreal(26));
+    QCOMPARE(view->columnWidth(), qreal(width - 52));
+
+    m_view->setScrollChars(80);
+    m_view->grab();
+    QVERIFY(qAbs(view->columnWidth() - 80 * charWidth()) <= 2);
+    const qreal right = width - view->textStart() - view->columnWidth();
+    QVERIFY2(qAbs(view->textStart() - right) <= 1, qPrintable(QString::number(view->textStart() - right)));
+    QVERIFY(view->textStart() > 26);
+    // More characters, a wider column.
+    const qreal at80 = view->columnWidth();
+    m_view->setScrollChars(100);
+    QVERIFY(view->columnWidth() > at80);
+
+    // A window narrower than the wish keeps the usual margins.
+    m_view->setScrollChars(140);
+    m_view->resize(700, 600);
+    m_view->grab();
+    QVERIFY(140 * charWidth() > m_view->viewport()->width() - 52);
+    QCOMPARE(view->textStart(), qreal(26));
+    QCOMPARE(view->columnWidth(), qreal(m_view->viewport()->width() - 52));
+
+    // The window grows: centred again. A new zoom changes the characters' size.
+    m_view->resize(1500, 600);
+    m_view->setScrollChars(80);
+    m_view->grab();
+    const qreal before = view->columnWidth();
+    const QFont original = m_view->font();
+    QFont bigger = original;
+    bigger.setPointSizeF(bigger.pointSizeF() * 1.25);
+    m_view->setFont(bigger);
+    m_view->grab();
+    QVERIFY(view->columnWidth() > before * 1.1);
+    QVERIFY(qAbs(view->columnWidth() - 80 * charWidth()) <= 2);
+
+    // Read mode places its own columns: the setting does not touch them.
+    m_view->setFont(original);
+    m_view->setReadMode(true);
+    m_view->grab();
+    QCOMPARE(m_view->readColumnRect(0).width(), qRound(75 * charWidth()));
+    m_view->setReadMode(false);
+    m_view->grab();
+    QVERIFY(view->textStart() > 26);
+
+    // 0 is the whole width again.
+    m_view->setScrollChars(0);
+    m_view->grab();
+    QCOMPARE(view->textStart(), qreal(26));
+    QCOMPARE(view->columnWidth(), qreal(m_view->viewport()->width() - 52));
 }
 
 void TestVisualView::pageTurnsGreyKeptLinesOnlyGoingForward()

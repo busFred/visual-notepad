@@ -176,6 +176,8 @@ public:
     // Columns show if wished: Source, or the Visual Editor locked.
     bool columnsShowNow() const;
     bool wantsColumns() const { return m_wantsColumns; }
+    // Whether a tab opened in View Only starts in columns (Preferences > Read mode).
+    static bool startsInColumns();
     void setColumns(bool on);
     // Columns show (in Source, or read mode).
     bool showsColumns() const { return m_columnsView != nullptr; }
@@ -251,6 +253,8 @@ private:
     // Columns follow the wish, the mode and the lock; switched: the user
     // asked for them (or for Scroll) just now.
     void updateColumns(bool switched = false);
+    // Gives the Visual view the preferred Scroll width, if this is View Only.
+    void applyScrollChars();
 
     std::shared_ptr<TextFile> m_file;
     QTextDocument *m_doc;

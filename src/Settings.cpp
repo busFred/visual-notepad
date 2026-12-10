@@ -43,6 +43,8 @@ const QHash<QString, QVariant> &defaults()
         {key::readColumns, 0},
         {key::readChars, 75},
         {key::readKeptLines, 2},
+        {key::readStart, QStringLiteral("scroll")},
+        {key::scrollChars, 0},
         {key::breaks, false},
         {key::linkify, true},
         {key::typographer, false},

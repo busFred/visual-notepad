@@ -56,6 +56,7 @@ private Q_SLOTS:
     void unchangedBackupIsNotRewritten();
     void restoredTabsAreReadWhenShown();
     void neverShownTabsKeepTheirSession();
+    void viewOnlyTabComesBackInTheStartLayout();
     void needingATabsTextReadsIt();
     void deferredTabsMoveAndCopy();
     void fileGoneBeforeItsTabIsShown();
@@ -753,6 +754,40 @@ void TestSession::neverShownTabsKeepTheirSession()
     SessionManager::instance().windows().at(0)->setCurrentTabIndex(2);
     QCOMPARE(cursorLine(tabs.at(2)), 2);
     QCOMPARE(tabs.at(2)->viewMode(), Mode::Source);
+}
+
+// The session keeps no Scroll or columns choice, so a View Only tab comes back
+// as a new one starts (Preferences > Read mode > Start in).
+void TestSession::viewOnlyTabComesBackInTheStartLayout()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::readStart); });
+    const QString a = write("a.md", "# a\n\ntext\n");
+    const QString b = write("b.md", "# b\n\ntext\n");
+    MainWindow *w = makeWindow();
+    QVERIFY(w->openFile(a));
+    QVERIFY(w->openFile(b));
+    w->tabs().at(0)->setViewMode(Mode::Visual);
+    w->tabs().at(0)->setVisualLocked(true);
+    w->tabs().at(1)->setViewMode(Mode::Visual); // Not locked: for writing.
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    for (const bool columns : {false, true}) {
+        Settings::instance().setValue(key::readStart, columns ? QStringLiteral("columns") : QStringLiteral("scroll"));
+        QVERIFY(SessionManager::instance().restore());
+        MainWindow *restored = SessionManager::instance().windows().at(0);
+        const QList<DocumentTab *> tabs = restored->tabs();
+        QCOMPARE(tabs.size(), 2);
+        restored->setCurrentTabIndex(1); // (A tab not shown yet is read, and set up, when it is.)
+        restored->setCurrentTabIndex(0);
+        QVERIFY(tabs.at(0)->isVisualLocked());
+        QCOMPARE(tabs.at(0)->wantsColumns(), columns);
+        QVERIFY(!tabs.at(1)->isVisualLocked());
+        QVERIFY(!tabs.at(1)->wantsColumns());
+        QVERIFY(SessionManager::instance().quit());
+        closeWindows();
+    }
 }
 
 // Whatever needs the text of a tab not shown yet reads it first: the text,
