@@ -196,3 +196,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME launcher_env COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_launcher_env.sh ${PROJECT_SOURCE_DIR})
     set_tests_properties(launcher_env PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# Documents have the same pixels on a screen of 72 points to the inch, as
+# Qt's macOS screens are (offscreen, set up so), as at 96 dpi: the same test,
+# once on each.
+qt_add_executable(test_screen_points test_screen_points.cpp)
+target_link_libraries(test_screen_points PRIVATE vn_app Qt6::Test)
+add_test(NAME screen_points COMMAND test_screen_points)
+set_tests_properties(screen_points PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+if(VN_TEST_QPA STREQUAL "offscreen")
+    add_test(NAME screen_points_72dpi COMMAND test_screen_points)
+    set_tests_properties(screen_points_72dpi PROPERTIES ENVIRONMENT
+                         "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/offscreen-72dpi.json")
+endif()
