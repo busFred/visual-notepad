@@ -72,6 +72,7 @@ private Q_SLOTS:
     void comboWritesValue();
     void blocksStartRow();
     void readModeRows();
+    void diagramTextRow();
     void externalChangeUpdatesCombo();
     void tabWidthSpin();
     void pictureCacheSpin();
@@ -364,6 +365,58 @@ void TestPreferences::pictureCacheSpin()
     QCOMPARE(Settings::instance().number(key::pictureCacheMiB), 2048);
     Settings::instance().reset(key::pictureCacheMiB);
     QCOMPARE(spin->value(), 128);
+}
+
+// Markdown → Diagrams: "Diagram text size" follows the Mermaid theme.
+void TestPreferences::diagramTextRow()
+{
+    Settings::instance().reset(key::diagramFontSize);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::diagramFontSize); });
+    PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
+    QWidget *window = prefsWindow();
+    QVERIFY(window);
+
+    // Right after "Mermaid theme", in the same section.
+    auto *theme = find<QComboBox>(key::mermaidTheme);
+    auto *size = find<QSpinBox>(key::diagramFontSize);
+    QVERIFY(theme && size);
+    QVERIFY(theme->parentWidget()->geometry().bottom() < size->parentWidget()->geometry().top());
+    const auto *label = size->parentWidget()->findChild<QLabel *>();
+    QVERIFY(label);
+    QCOMPARE(QString(label->text()).remove(u'&'), QStringLiteral("Diagram text size")); // (Without its mnemonic.)
+
+    // "Automatic" (0, the theme's own size) or points.
+    QCOMPARE(Settings::instance().number(key::diagramFontSize), 0);
+    QCOMPARE(size->value(), 0);
+    QCOMPARE(size->text(), QStringLiteral("Automatic"));
+    QCOMPARE(size->minimum(), 0);
+    size->setValue(14);
+    QCOMPARE(Settings::instance().number(key::diagramFontSize), 14);
+    QCOMPARE(size->text(), QStringLiteral("14 pt"));
+    Settings::instance().setValue(key::diagramFontSize, 18);
+    QCOMPARE(size->value(), 18);
+    size->setValue(100000); // Clamped by the box.
+    QCOMPARE(Settings::instance().number(key::diagramFontSize), size->maximum());
+
+    // The reset button shows once it is not Automatic, and puts it back.
+    auto *reset = find<QToolButton>(QString::fromLatin1(key::diagramFontSize) + QStringLiteral("Reset"));
+    QVERIFY(reset);
+    QVERIFY(!reset->isHidden());
+    QVERIFY(reset->toolTip().contains(QStringLiteral("Automatic")));
+    reset->click();
+    QCOMPARE(Settings::instance().number(key::diagramFontSize), 0);
+    QCOMPARE(size->text(), QStringLiteral("Automatic"));
+    QVERIFY(reset->isHidden());
+
+    // The note says how a diagram sets its own size.
+    auto *info = size->parentWidget()->findChild<QToolButton *>(QStringLiteral("PrefInfo"));
+    QVERIFY(info);
+    info->click();
+    auto *popup = window->findChild<QFrame *>(QStringLiteral("PrefInfoPopup"));
+    QVERIFY(popup && popup->isVisible());
+    QVERIFY(popup->findChild<QLabel *>()->text().contains(
+        QStringLiteral("%%{init: {'themeVariables': {'fontSize': '18px'}}}%%")));
+    popup->close();
 }
 
 void TestPreferences::macros()
