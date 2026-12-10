@@ -4389,8 +4389,14 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
 
 QList<QImage> RenderedBlock::picturePreviews() const
 {
-    if (m_kind == Kind::Image && m_diagram)
-        return {m_diagram->toImage(m_diagramScale, m_diagramRatio)};
+    if (m_kind == Kind::Image && m_diagram) {
+        // No larger than diagramPreviewSide pixels on its longer side, as
+        // pictureImage()'s: a wide diagram keeps its natural width, and a
+        // picture of all of it at once could take hundreds of MiB.
+        const qreal longer = qMax(m_diagram->size().width(), m_diagram->size().height()) * m_diagramScale * m_diagramRatio;
+        const qreal scale = longer > diagramPreviewSide ? m_diagramScale * diagramPreviewSide / longer : m_diagramScale;
+        return {m_diagram->toImage(scale, m_diagramRatio)};
+    }
     if (m_kind == Kind::Rich)
         return static_cast<const ResourceDocument *>(m_doc.get())->figureImages();
     return {};

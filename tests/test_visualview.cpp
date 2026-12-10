@@ -514,6 +514,7 @@ private Q_SLOTS:
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
     void wideDiagramsScrollSideways();
+    void wideDiagramPreviewIsCapped();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -4168,6 +4169,39 @@ void TestVisualView::wideDiagramsKeepTheirTextSize()
     QVERIFY(qAbs(drawnTextSize(*wideDot) - 12) < 0.01);
     QVERIFY(wideDot->contentWidth() > 400);
     QVERIFY(!wideDot->scrollTrack(400).isNull());
+}
+
+// The small picture read mode shows of a diagram carried on to the next
+// page (and the print dialog's thumbnail) is no larger than
+// diagramPreviewSide pixels: a wide diagram keeps its natural width, which
+// for a fan of many nodes is a picture of hundreds of MiB.
+void TestVisualView::wideDiagramPreviewIsCapped()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->resize(700, 900);
+    QString fan = QStringLiteral("```dot\ndigraph {\n");
+    for (int i = 0; i < 200; ++i)
+        fan += QStringLiteral("  hub -> node%1\n").arg(i);
+    fan += QStringLiteral("}\n```\n");
+    setDocument(QStringLiteral("A paragraph above.\n\n") + fan + QStringLiteral("\nA paragraph below.\n"), 0);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    m_view->grab();
+    const RenderedBlock *block = view->blockOfLine(2);
+    QVERIFY(block && block->pictureDrawing());
+    const qreal ratio = m_view->devicePixelRatioF();
+    // Wider than the cap, as drawn.
+    QVERIFY2(block->contentWidth() * ratio > 2 * RenderedBlock::diagramPreviewSide,
+             qPrintable(QString::number(block->contentWidth())));
+    const QList<QImage> previews = block->picturePreviews();
+    QCOMPARE(previews.size(), 1);
+    const QSize pixels = previews.first().size();
+    QVERIFY(!pixels.isEmpty());
+    QVERIFY2(qMax(pixels.width(), pixels.height()) <= RenderedBlock::diagramPreviewSide,
+             qPrintable(QStringLiteral("%1 x %2").arg(pixels.width()).arg(pixels.height())));
+    // Its longer side (the width) at the cap: as sharp as allowed.
+    QVERIFY(pixels.width() >= RenderedBlock::diagramPreviewSide - 1);
 }
 
 void TestVisualView::wideDiagramsScrollSideways()
