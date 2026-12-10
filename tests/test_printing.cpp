@@ -1107,7 +1107,7 @@ void TestPrinting::systemPrintPreset()
 void TestPrinting::windowOpensFromActionWithSettings()
 {
     QCOMPARE(command(QStringLiteral("file.print"))->defaults, QList<QKeySequence>({QKeySequence(QStringLiteral("Ctrl+P"))}));
-    QCOMPARE(command(QStringLiteral("file.print"))->menuText, QStringLiteral("&Print…"));
+    QCOMPARE(command(QStringLiteral("file.print"))->menuText, QStringLiteral("Save as &PDF / Print…"));
     QVERIFY(shortcutConflicts(QStringLiteral("file.print")).isEmpty());
 
     Settings &settings = Settings::instance();
@@ -1141,6 +1141,8 @@ void TestPrinting::windowOpensFromActionWithSettings()
     auto *dialog = window.findChild<PrintDialog *>();
     QVERIFY(dialog);
     QVERIFY(dialog->isVisible());
+    // The command and the window say that it also saves a PDF.
+    QCOMPARE(dialog->windowTitle(), QStringLiteral("Save as PDF / Print"));
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("header"))->currentData().toString(), QStringLiteral("date"));
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("footer"))->currentData().toString(),
              QStringLiteral("pageNumber"));

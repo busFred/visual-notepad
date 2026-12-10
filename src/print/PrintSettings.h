@@ -190,6 +190,9 @@ struct PrintSettings
 
     // As last used (Settings): the header is a Markdown file's own choice.
     static PrintSettings lastUsed(bool markdown);
+    // What the app starts from before anything is remembered: the defaults of
+    // the print keys in Settings (a Markdown file's header is its own).
+    static PrintSettings builtInDefaults(bool markdown);
     void remember(bool markdown) const;
 };
 

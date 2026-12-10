@@ -45,5 +45,13 @@ QComboBox *comboBox(int minimumWidth = 140);
 // A 26 x 26 button (prefSmall) and a push button that takes focus.
 QToolButton *smallButton(const QString &text, const QString &name, QWidget *parent = nullptr);
 QPushButton *textButton(const QString &text, const QString &name, QWidget *parent = nullptr);
+// The reset button at the end of a row (see row), as Preferences has it: the
+// reset icon in the text colour (kept so through theme changes), hidden to
+// start with and keeping its room while hidden, so that the controls of all
+// rows keep one right edge. The caller shows it while its value is not the
+// default, and sets its tooltip ("Reset to default (X)").
+QToolButton *addResetButton(QWidget *row, const QString &name);
+// The room of a reset button, for a row that has none.
+void addResetRoom(QWidget *row);
 
 } // namespace vn::pref

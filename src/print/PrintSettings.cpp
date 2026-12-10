@@ -447,6 +447,14 @@ PrintSettings PrintSettings::lastUsed(bool markdown)
     return s;
 }
 
+PrintSettings PrintSettings::builtInDefaults(bool markdown)
+{
+    PrintSettings s;
+    if (markdown)
+        s.header = QStringLiteral("documentTitle"); // (headerId(Header::DocumentTitle))
+    return s;
+}
+
 void PrintSettings::remember(bool markdown) const
 {
     Settings &settings = Settings::instance();
