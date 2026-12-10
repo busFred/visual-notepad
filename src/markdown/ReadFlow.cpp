@@ -314,7 +314,8 @@ int ReadFlow::drawnHeight(const Segment &segment) const
     }
     if (segment.scaledTo > 0)
         return segment.scaledTo;
-    return segment.yTo - segment.yFrom + (segment.repeatHeader ? m_source->headerHeight(segment.row) : 0);
+    return segment.yTo - segment.yFrom + (segment.repeatHeader ? m_source->headerHeight(segment.row) : 0)
+           + segment.glue;
 }
 
 namespace {
@@ -378,6 +379,10 @@ Screen ReadFlow::fill(Position start) const
         });
         bool pageBreak = false;
         position = skipGaps(fillColumn(position, column, pending, onScreen, &pageBreak));
+        // Stretched only where the column ends because what follows does not
+        // fit: not at a forced break, nor where the text ends; nor down onto
+        // pictures at its foot, which have no space of their own over them.
+        fitColumn(column, !pageBreak && position.row < n && column.bottom.empty());
         if (pageBreak)
             break; // (The columns after it stay empty.)
     }
@@ -681,6 +686,10 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
     int row = position.row;
     int y = position.y;
     Position notes = position; // The footnotes' state (note, noteY).
+    // What the gaps placed so far may give up: room for more (fitColumn
+    // takes it from them). Each row is placed only if it fits with that, so
+    // the column never holds more than its gaps can make room for.
+    int give = columnShrink(column);
     const auto at = [&](int r, int ry) {
         Position p = notes;
         p.row = r;
@@ -722,7 +731,7 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
         if (kind == RowKind::Picture && pending >= 0)
             break;
         const int header = repeatedHeader(m_source, row, kind, y, limit);
-        const int room = limit - column.used - column.reserved();
+        const int room = limit - column.used - column.reserved() + give;
         if (kind == RowKind::Picture && y == 0) {
             const Place where = m_source->place(row);
             const bool moves = m_source->movesPictures(row) && m_source->chipHeight() <= room && canMove(row);
@@ -776,6 +785,8 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
         if (fitNotes(row, y, h, h - y + header, room, column, notes, true)) {
             column.segments.push_back({row, y, h, header > 0});
             column.used += h - y + header;
+            if (kind == RowKind::Gap)
+                give += qBound(0, m_source->gapGlue(row).shrink, h - y);
             ++row;
             y = 0;
             continue;
@@ -841,6 +852,99 @@ Position ReadFlow::fillColumn(Position position, Column &column, int &pending, b
     if (row < n)
         trimColumn(column, row, y);
     return at(row, y);
+}
+
+namespace {
+
+// `amount` (at most the sum of `most`) spread over parts that take at most
+// `most` each, in proportion to those.
+std::vector<int> spread(const std::vector<int> &most, int amount)
+{
+    std::vector<int> parts(most.size(), 0);
+    qint64 total = 0;
+    for (const int m : most)
+        total += m;
+    if (total <= 0 || amount <= 0)
+        return parts;
+    amount = int(qMin<qint64>(amount, total));
+    int given = 0;
+    for (size_t i = 0; i < most.size(); ++i) {
+        parts[i] = int(qint64(amount) * most[i] / total);
+        given += parts[i];
+    }
+    // What rounding down left: one more each to the first that can take it
+    // (fewer than the parts that were rounded down, which all can).
+    for (size_t i = 0; i < parts.size() && given < amount; ++i) {
+        if (parts[i] < most[i]) {
+            ++parts[i];
+            ++given;
+        }
+    }
+    return parts;
+}
+
+} // namespace
+
+int ReadFlow::columnShrink(const Column &column) const
+{
+    int give = 0;
+    for (const Segment &s : column.segments) {
+        if (s.part == Segment::Part::Row && m_source->kind(s.row) == RowKind::Gap)
+            give += qBound(0, m_source->gapGlue(s.row).shrink, s.yTo - s.yFrom);
+    }
+    return give;
+}
+
+void ReadFlow::fitColumn(Column &column, bool stretch) const
+{
+    const int limit = qMax(1, m_geometry.height);
+    auto &segments = column.segments;
+    const auto isGap = [this](const Segment &s) {
+        return s.part == Segment::Part::Row && m_source->kind(s.row) == RowKind::Gap;
+    };
+    // Blank at the foot (where the text ends) is not between two things:
+    // it is neither tightened nor spread, and the column ends above it.
+    int last = int(segments.size()) - 1;
+    int blank = 0;
+    while (last >= 0 && isGap(segments[size_t(last)]))
+        blank += drawnHeight(segments[size_t(last--)]);
+    std::vector<int> gaps;
+    for (int i = 0; i < last; ++i) {
+        if (isGap(segments[size_t(i)]))
+            gaps.push_back(i);
+    }
+    if (gaps.empty())
+        return;
+    const int bottom = column.used - blank + column.reserved();
+    std::vector<int> most;
+    most.reserve(gaps.size());
+    int sign = 0;
+    int amount = 0;
+    if (bottom > limit) {
+        sign = -1;
+        amount = bottom - limit;
+        for (const int i : gaps) {
+            const Segment &s = segments[size_t(i)];
+            most.push_back(qBound(0, m_source->gapGlue(s.row).shrink, s.yTo - s.yFrom));
+        }
+    } else if (stretch && bottom < limit) {
+        sign = 1;
+        amount = limit - bottom;
+        qint64 total = 0;
+        for (const int i : gaps) {
+            most.push_back(qMax(0, m_source->gapGlue(segments[size_t(i)].row).stretch));
+            total += most.back();
+        }
+        if (amount > total)
+            return; // More than the gaps may take: short, as it is.
+    } else {
+        return;
+    }
+    const std::vector<int> parts = spread(most, amount);
+    for (size_t k = 0; k < gaps.size(); ++k) {
+        segments[size_t(gaps[k])].glue = sign * parts[k];
+        column.used += sign * parts[k];
+    }
 }
 
 // A heading is not left last in a column (the part it heads goes on in the

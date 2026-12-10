@@ -203,6 +203,35 @@ public:
     bool footnotePlaced(int note) override { return placedNotes.contains(note); }
 };
 
+// As printing fitting pages like LaTeX: every gap row has the same glue.
+class GlueSource : public PrintSource
+{
+public:
+    Glue glue;
+    Glue gapGlue(int) override { return glue; }
+};
+
+// The tops of a column's rows, as drawn (glue included), and its gaps' glue.
+QList<int> drawnTops(const ReadFlow &flow, const Column &column)
+{
+    QList<int> tops;
+    int y = 0;
+    for (const Segment &s : column.segments) {
+        tops.append(y);
+        y += flow.drawnHeight(s);
+    }
+    tops.append(y); // (Where the column ends.)
+    return tops;
+}
+
+QList<int> glueOf(const Column &column)
+{
+    QList<int> glue;
+    for (const Segment &s : column.segments)
+        glue.append(s.glue);
+    return glue;
+}
+
 } // namespace
 
 class TestReadFlow : public QObject
@@ -242,6 +271,16 @@ private slots:
     void printMovedPictureMakesRoomForNotes();
     void printFootnotesQueueInOrder();
     void printMovedPictureNoteOnceAfterCarriedNote();
+    void gapsShrinkToKeepABlock();
+    void gapsShrinkNoMoreThanTheirGlue();
+    void gapsShrinkForMoreLines();
+    void gapsStretchToTheFoot();
+    void gapsStretchNoMoreThanTheirGlue();
+    void gapsDoNotStretchWhereTheTextEnds();
+    void gapsDoNotStretchAtAForcedBreak();
+    void gapsStretchAboveFootnotes();
+    void gapsDoNotStretchOntoPicturesAtTheFoot();
+    void gapsFitEachColumn();
     void pageForwardKeepsLines();
     void keptLinesSetting();
     void keptLinesSkipFiguresAndTallBlocks();
@@ -1390,9 +1429,6 @@ void TestReadFlow::reflowAfterBackwardMoveKeepsStart()
     }
 }
 
-QTEST_APPLESS_MAIN(TestReadFlow)
-#include "test_readflow.moc"
-
 // A picture that does not fit the room left goes to the top of the next
 // column, under a note; a chip stays in its place and the text after it fills
 // the room.
@@ -1708,3 +1744,220 @@ void TestReadFlow::printFootnoteCarriesOver()
     QCOMPARE(describe(third, source), QStringLiteral("1[50-130] n0[110-120]"));
     QCOMPARE(third.end.noteY, -1);
 }
+
+// Three paragraphs of 3 lines (which cannot be cut) and gaps of 10: 110 in
+// a column of 100. The gaps giving up 5 each, the last stays.
+void TestReadFlow::gapsShrinkToKeepABlock()
+{
+    GlueSource source;
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.para(3); // (So that the column does not end with the text.)
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    // Without glue it moves on.
+    QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 1 2"));
+    source.glue = {0, 5};
+    flow.forgetRows();
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4"));
+    const Column &column = screen.columns.front();
+    QCOMPARE(glueOf(column), QList<int>({0, -5, 0, -5, 0}));
+    QCOMPARE(drawnTops(flow, column), QList<int>({0, 30, 35, 65, 70, 100}));
+    QCOMPARE(column.used, 100);
+}
+
+void TestReadFlow::gapsShrinkNoMoreThanTheirGlue()
+{
+    GlueSource source;
+    source.glue = {0, 4}; // 8 in all: 2 short.
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.para(3);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    // As without glue, and nothing tightened: there is room left, but the
+    // next does not fit, and stretching is not asked.
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2"));
+    QCOMPARE(glueOf(screen.columns.front()), QList<int>({0, 0, 0}));
+    // A gap never gives up more than it has.
+    source.glue = {0, 50};
+    flow.forgetRows();
+    const Screen whole = flow.fill({0, 0});
+    for (const Segment &s : whole.columns.front().segments)
+        QVERIFY(s.glue >= -(s.yTo - s.yFrom));
+}
+
+// A paragraph cut where the column ends takes more of its lines (the cut
+// rules kept: two lines each side) when the gaps above give up room.
+void TestReadFlow::gapsShrinkForMoreLines()
+{
+    GlueSource source;
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    source.para(8); // 80: 20 fits, cut after 2 lines; with 10 more, 3.
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    QCOMPARE(describe(flow.fill({0, 0}), source), QStringLiteral("0 1 2 3 4[0-20]"));
+    source.glue = {0, 5};
+    flow.forgetRows();
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4[0-30]"));
+    QCOMPARE(drawnTops(flow, screen.columns.front()).constLast(), 100);
+}
+
+// A column that ends because what follows cannot be cut ends at its foot:
+// the leftover room is spread over its gaps, in proportion to their glue.
+void TestReadFlow::gapsStretchToTheFoot()
+{
+    GlueSource source;
+    source.glue = {15, 0};
+    source.para(2);
+    source.gap(10);
+    source.para(2);
+    source.gap(10);
+    source.para(2);
+    source.gap(10);
+    source.para(3); // 30 more: 120 in all.
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4"));
+    const Column &column = screen.columns.front();
+    // 80 used, 20 left: 10 a gap.
+    QCOMPARE(glueOf(column), QList<int>({0, 10, 0, 10, 0}));
+    QCOMPARE(drawnTops(flow, column), QList<int>({0, 20, 40, 60, 80, 100}));
+    QCOMPARE(column.used, 100);
+}
+
+void TestReadFlow::gapsStretchNoMoreThanTheirGlue()
+{
+    GlueSource source;
+    source.glue = {9, 0}; // 18 in all, 20 needed: short, as it is.
+    source.para(2);
+    source.gap(10);
+    source.para(2);
+    source.gap(10);
+    source.para(2);
+    source.gap(10);
+    source.para(3);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4"));
+    QCOMPARE(glueOf(screen.columns.front()), QList<int>({0, 0, 0, 0, 0}));
+    QCOMPARE(screen.columns.front().used, 80);
+}
+
+// Where the text ends, the column stays as it is (and the blank lines at
+// the end are no gap between two things).
+void TestReadFlow::gapsDoNotStretchWhereTheTextEnds()
+{
+    GlueSource source;
+    source.glue = {50, 0};
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    QVERIFY(screen.atEnd);
+    for (const Segment &s : screen.columns.front().segments)
+        QCOMPARE(s.glue, 0);
+}
+
+void TestReadFlow::gapsDoNotStretchAtAForcedBreak()
+{
+    GlueSource source;
+    source.glue = {50, 0};
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    const int broken = source.para(3);
+    source.breaks.insert(broken);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2"));
+    QCOMPARE(glueOf(screen.columns.front()), QList<int>({0, 0, 0}));
+}
+
+// Footnotes stay at the foot: the text stretches down to them.
+void TestReadFlow::gapsStretchAboveFootnotes()
+{
+    GlueSource source;
+    source.glue = {20, 0};
+    source.para(3); // 0: refers to note 0
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    source.para(3); // 4: does not fit
+    source.refs = {{0, 0, 0}};
+    source.notes = {10}; // With the rule: 15.
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 n0[0-10]"));
+    const Column &column = screen.columns.front();
+    // 70 used and 15 of notes: 15 spread.
+    QCOMPARE(glueOf(column), QList<int>({0, 15, 0}));
+    QCOMPARE(column.used + column.reserved(), 100);
+}
+
+// A picture at the foot has no space over it: the text is not brought down
+// onto it.
+void TestReadFlow::gapsDoNotStretchOntoPicturesAtTheFoot()
+{
+    GlueSource source;
+    source.glue = {20, 0};
+    source.para(2);
+    source.gap(10);
+    source.para(2);
+    const int picture = source.picture(30);
+    source.places.insert(picture, Place::Bottom);
+    source.gap(10);
+    source.para(2);
+    source.gap(10);
+    source.para(3); // Does not fit.
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(1, 100));
+    const Screen screen = flow.fill({0, 0});
+    // 50 of text and 30 of picture: 20 left, which the gap could take.
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 b3"));
+    QCOMPARE(glueOf(screen.columns.front()), QList<int>({0, 0, 0}));
+}
+
+// In two columns, each is fitted on its own: the first tightened to keep
+// a paragraph, the second (where the text ends) left as it is.
+void TestReadFlow::gapsFitEachColumn()
+{
+    GlueSource source;
+    source.glue = {0, 5};
+    source.para(3);
+    source.gap(10);
+    source.para(3);
+    source.gap(10);
+    source.para(3); // 110: fits the first with the gaps tightened
+    source.gap(10);
+    source.para(3);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    const Screen screen = flow.fill({0, 0});
+    QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4 | 6"));
+    QCOMPARE(glueOf(screen.columns[0]), QList<int>({0, -5, 0, -5, 0}));
+    QCOMPARE(glueOf(screen.columns[1]), QList<int>({0}));
+}
+
+QTEST_APPLESS_MAIN(TestReadFlow)
+#include "test_readflow.moc"
