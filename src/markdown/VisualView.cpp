@@ -14,6 +14,7 @@
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QFontInfo>
 #include <QFontMetricsF>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -2715,6 +2716,14 @@ qreal VisualView::bodyLineHeight() const
     return proportionBase(font) * bodyLineHeightRatio(font);
 }
 
+// How many pixels Qt makes of a point of text in `font` (a 72 pt copy has as
+// many pixels as the screen has to a point, whole: 96 dpi gives 96).
+static qreal pixelsPerPoint(QFont font)
+{
+    font.setPointSizeF(72);
+    return QFontInfo(font).pixelSize() / 72.0;
+}
+
 RenderContext VisualView::context() const
 {
     RenderContext ctx;
@@ -2725,6 +2734,7 @@ RenderContext VisualView::context() const
     ctx.width = textWidth();
     ctx.devicePixelRatio = devicePixelRatioF();
     ctx.mermaidTheme = Settings::instance().text(key::mermaidTheme);
+    ctx.diagramFontSize = Settings::instance().number(key::diagramFontSize) * pixelsPerPoint(ctx.font);
     ctx.allowRemoteImages = remoteImagesAllowed();
     ctx.figureWidth = qMin(ctx.width, figureColumns * QFontMetricsF(ctx.font).averageCharWidth());
     ctx.figureHeight = figureBoxHeight();

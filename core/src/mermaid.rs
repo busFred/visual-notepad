@@ -459,19 +459,64 @@ fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
     Ok(tree)
 }
 
+/// Smallest and largest text size (diagram units: pixels at 100 %) a diagram
+/// is drawn with. A diagram's own `%%{init: …}%%` line is untrusted, and a
+/// huge size would only make a huge picture.
+const MIN_FONT_SIZE: f32 = 4.0;
+const MAX_FONT_SIZE: f32 = 128.0;
+
+/// A CSS-like length from a diagram's init line (`18`, `"18"`, `"18px"`,
+/// `"13.5pt"`) in diagram units, or `None` if it is not one.
+fn font_size_units(value: &serde_json::Value) -> Option<f32> {
+    let (number, factor) = match value {
+        serde_json::Value::Number(number) => (number.as_f64()?, 1.0),
+        serde_json::Value::String(text) => {
+            let text = text.trim().to_ascii_lowercase();
+            // A CSS point is 4/3 of a pixel.
+            let (digits, factor) = match (text.strip_suffix("px"), text.strip_suffix("pt")) {
+                (Some(digits), _) => (digits, 1.0),
+                (_, Some(digits)) => (digits, 4.0 / 3.0),
+                _ => (text.as_str(), 1.0),
+            };
+            (digits.trim().parse::<f64>().ok()?, factor)
+        }
+        _ => return None,
+    };
+    let units = (number * factor) as f32;
+    units.is_finite().then_some(units).filter(|units| *units > 0.0)
+}
+
+/// The text size a diagram is drawn with, in diagram units (pixels at 100 %):
+/// the one its own `%%{init: {'themeVariables': {'fontSize': '18px'}}}%%` line
+/// gives, else `setting` (the user's, 0 for "automatic"), else `default` (the
+/// theme's). Any size is kept within `MIN_FONT_SIZE` and `MAX_FONT_SIZE`.
+///
+/// mermaid-rs-renderer reads the init line but never applies it (upstream
+/// issue 137), so it is done here. Other kinds of diagram may use this too.
+pub(crate) fn effective_font_size(setting: f32, init: Option<&serde_json::Value>, default: f32) -> f32 {
+    let own = init.and_then(|init| init.get("themeVariables")?.get("fontSize")).and_then(font_size_units);
+    let size = match own {
+        Some(size) => size,
+        None if setting.is_finite() && setting > 0.0 => setting,
+        None => default,
+    };
+    size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+}
+
 /// The diagram's SVG, read by usvg; the limits on size and layout time
-/// apply.
-fn tree(code: &str, theme_name: &str) -> Result<usvg::Tree, String> {
+/// apply. `font_size` is the setting for `effective_font_size`.
+fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<usvg::Tree, String> {
     if code.len() > MAX_SOURCE_BYTES {
         return Err(String::from("diagram too large"));
     }
-    let theme = theme(theme_name);
     // The same steps as `render_with_options`, with a look at the diagram
     // between parsing and the layout, which cannot be interrupted.
     let parsed = parse_mermaid_strict(code).map_err(|e| e.to_string())?;
     if !layout_is_affordable(code, &parsed.graph) {
         return Err(String::from("diagram too large"));
     }
+    let mut theme = theme(theme_name);
+    theme.font_size = effective_font_size(font_size, parsed.init_config.as_ref(), theme.font_size);
     let layout_config = LayoutConfig::default();
     let layout = compute_layout(&parsed.graph, &theme, &layout_config);
     drop(parsed);
@@ -483,9 +528,11 @@ fn tree(code: &str, theme_name: &str) -> Result<usvg::Tree, String> {
     read_svg(&svg, theme.font_family.clone())
 }
 
-/// The diagram as shapes for Qt (see `ffi::DiagramDrawing`).
-pub fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
-    let tree = tree(code, theme_name)?;
+/// The diagram as shapes for Qt (see `ffi::DiagramDrawing`). `font_size` is
+/// the user's text size in diagram units (pixels at 100 %), 0 for the
+/// theme's own; a diagram's own init line overrides it.
+pub fn drawing(code: &str, theme_name: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
+    let tree = tree(code, theme_name, font_size)?;
     let mut flat = Flattener::new(tree.size().width(), tree.size().height());
     flat.group(tree.root(), Transform::identity(), 1.0)?;
     Ok(flat.drawing)
@@ -770,6 +817,11 @@ impl Flattener {
 mod tests {
     use super::*;
 
+    /// A diagram at the theme's own text size, as before there was a setting.
+    fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
+        super::drawing(code, theme_name, 0.0)
+    }
+
     use resvg::tiny_skia::{
         Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Shader,
         SpreadMode, Stroke, StrokeDash,
@@ -890,7 +942,7 @@ mod tests {
 
     /// resvg's picture of a diagram, as the app drew diagrams before.
     fn raster(code: &str, theme_name: &str, scale: f32) -> Pixmap {
-        let tree = super::tree(code, theme_name).expect("render");
+        let tree = super::tree(code, theme_name, 0.0).expect("render");
         let size = tree.size();
         let mut pixmap =
             Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");
@@ -1776,5 +1828,81 @@ mod tests {
         };
         assert!(affordable(&journey(2900)));
         assert!(!affordable(&journey(3100)));
+    }
+    // --- Text size ---
+
+    const SIZED: &str = "flowchart LR\n  A[Start here] --> B[And then this]\n";
+
+    fn size_of(code: &str, font_size: f32) -> (f32, f32) {
+        let d = super::drawing(code, "auto", font_size).expect("render");
+        (d.width, d.height)
+    }
+
+    #[test]
+    fn automatic_size_is_the_themes_own() {
+        // 14 is the modern theme's font size.
+        assert_eq!(size_of(SIZED, 0.0), size_of(SIZED, 14.0));
+        // Nonsense counts as "automatic" too.
+        for setting in [f32::NAN, -3.0, f32::INFINITY] {
+            assert_eq!(size_of(SIZED, setting), size_of(SIZED, 0.0), "{setting}");
+        }
+    }
+
+    #[test]
+    fn a_bigger_text_size_gives_a_bigger_diagram() {
+        let (w14, h14) = size_of(SIZED, 14.0);
+        let (w28, h28) = size_of(SIZED, 28.0);
+        // The boxes grow with the text, so the whole diagram does (not just
+        // the text in the same boxes); padding and gaps do not, hence "over".
+        assert!(w28 > 1.3 * w14, "{w28} vs {w14}");
+        assert!(h28 > 1.2 * h14, "{h28} vs {h14}");
+        assert!(size_of(SIZED, 10.0).0 < w14);
+    }
+
+    #[test]
+    fn the_diagrams_own_init_line_overrides_the_setting() {
+        let own = "%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n".to_owned() + SIZED;
+        let plain = size_of(SIZED, 28.0);
+        for setting in [0.0, 10.0, 14.0, 40.0] {
+            assert_eq!(size_of(&own, setting), plain, "setting {setting}");
+        }
+    }
+
+    #[test]
+    fn init_font_sizes_are_read_in_every_form() {
+        let plain = size_of(SIZED, 24.0);
+        for value in ["24", "\"24\"", "'24px'", "\" 24 px \"", "'18pt'", "24.0"] {
+            let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
+            assert_eq!(size_of(&code, 0.0), plain, "{value}");
+        }
+    }
+
+    #[test]
+    fn unusable_init_font_sizes_fall_back_to_the_setting() {
+        let setting = size_of(SIZED, 20.0);
+        for value in ["'big'", "'-5px'", "0", "'1em'", "true", "null", "[]", "{}", "'NaNpx'"] {
+            let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
+            assert_eq!(size_of(&code, 20.0), setting, "{value}");
+        }
+        // Another variable, or no theme variables at all, changes nothing.
+        let other = format!("%%{{init: {{'themeVariables': {{'primaryColor': '#ff0000'}}}}}}%%\n{SIZED}");
+        assert_eq!(size_of(&other, 20.0), setting);
+        let flowchart_only = format!("%%{{init: {{'flowchart': {{'curve': 'basis'}}}}}}%%\n{SIZED}");
+        assert_eq!(size_of(&flowchart_only, 20.0), setting);
+    }
+
+    #[test]
+    fn text_sizes_stay_within_limits() {
+        assert_eq!(effective_font_size(0.0, None, 14.0), 14.0);
+        assert_eq!(effective_font_size(18.0, None, 14.0), 18.0);
+        assert_eq!(effective_font_size(1.0, None, 14.0), MIN_FONT_SIZE);
+        assert_eq!(effective_font_size(1e9, None, 14.0), MAX_FONT_SIZE);
+        let init = serde_json::json!({"themeVariables": {"fontSize": "1e9px"}});
+        assert_eq!(effective_font_size(18.0, Some(&init), 14.0), MAX_FONT_SIZE);
+        let init = serde_json::json!({"themeVariables": {"fontSize": 20}});
+        assert_eq!(effective_font_size(0.0, Some(&init), 14.0), 20.0);
+        // A huge size in a diagram is a modest picture, not a hang.
+        let huge = "%%{init: {'themeVariables': {'fontSize': '99999999px'}}}%%\n".to_owned() + SIZED;
+        assert!(size_of(&huge, 0.0).0 < 4000.0);
     }
 }

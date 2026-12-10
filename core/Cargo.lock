@@ -1021,6 +1021,7 @@ dependencies = [
  "kurbo",
  "mermaid-rs-renderer",
  "resvg",
+ "serde_json",
  "svgtypes",
 ]
 
