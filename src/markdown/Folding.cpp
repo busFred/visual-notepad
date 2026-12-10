@@ -410,6 +410,17 @@ Chip chipText(const core::Block &block)
     case FoldKind::Equation:
         return {translate("Equation"), elide(fromRust(block.text).simplified(), maxDetail)};
     case FoldKind::Code: {
+        if (isPseudocode(block)) {
+            // "Algorithm 2" and the caption, from the title the core wrote.
+            static const QRegularExpression title(
+                QStringLiteral("^<p[^>]*>(?:<a [^>]*></a>)?<b>Algorithm (\\d+)</b>(.*?)</p>"));
+            const QRegularExpressionMatch m = title.match(fromRust(block.html));
+            if (!m.hasMatch())
+                return {translate("Algorithm"), elide(firstNonBlankLine(fromRust(block.text)), maxDetail)};
+            QString caption = QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText();
+            caption.remove(QChar::ObjectReplacementCharacter); // (Formulas.)
+            return {translate("Algorithm %1").arg(m.captured(1)), elide(caption.simplified(), maxDetail)};
+        }
         QString text = fromRust(block.text);
         while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
             text.chop(1);

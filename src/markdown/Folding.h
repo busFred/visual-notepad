@@ -36,7 +36,7 @@ Fold classify(const core::Block &block);
 bool isPseudocode(const core::Block &block);
 
 // The chip of a collapsed block: label ("Table · 5 × 6", "Code · bash · 3
-// lines", "Equation", "Figure", "Diagram") and detail, the secondary text
+// lines", "Equation", "Figure", "Diagram", "Algorithm 2") and detail, the secondary text
 // after it (a table's header cells, the first line of code, the TeX of an
 // equation, the alt text of a picture). Both are one line; the detail is cut
 // to a length that suits a chip (the view elides it further to the width it
