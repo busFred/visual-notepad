@@ -79,6 +79,10 @@ mod ffi {
     struct DiagramDrawing {
         width: f32,
         height: f32,
+        /// The size of its text, in its units (pixels at 100 %); 0 if not
+        /// known. The app keeps a wide diagram from shrinking past the
+        /// point where its text would be too small to read.
+        font_size: f32,
         /// The outlines of all shapes, one after another: 0 move to, 1 line
         /// to, 2 quadratic curve to, 3 cubic curve to, 4 close.
         verbs: Vec<u8>,

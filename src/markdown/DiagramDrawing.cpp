@@ -106,6 +106,7 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
     auto result = std::make_shared<DiagramDrawing>();
     DiagramDrawing &out = *result;
     out.m_size = QSizeF(d.width, d.height);
+    out.m_textSize = std::isfinite(d.font_size) && d.font_size > 0 ? d.font_size : 0;
     // Each different picture decoded once (and counted once), whatever
     // number of entries or shapes have it.
     std::vector<QImage> pictures;
