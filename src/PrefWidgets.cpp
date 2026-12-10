@@ -6,8 +6,10 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
 #include <QStyle>
 #include <QTextDocument>
@@ -130,6 +132,33 @@ QPushButton *textButton(const QString &text, const QString &name, QWidget *paren
     button->setCursor(Qt::PointingHandCursor);
     button->setFocusPolicy(Qt::StrongFocus);
     return button;
+}
+
+QToolButton *addResetButton(QWidget *row, const QString &name)
+{
+    auto *button = smallButton({}, name);
+    QSizePolicy policy = button->sizePolicy();
+    policy.setRetainSizeWhenHidden(true);
+    button->setSizePolicy(policy);
+    button->hide();
+    qobject_cast<QHBoxLayout *>(row->layout())->addWidget(button);
+    const auto icon = [button] {
+        // At the screen's density, then in the text colour.
+        QPixmap pixmap = QIcon(QStringLiteral(":/vn/icons/reset.svg")).pixmap(QSize(16, 16), button->devicePixelRatioF());
+        QPainter painter(&pixmap);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(pixmap.rect(), theme::color(theme::Role::text));
+        painter.end();
+        button->setIcon(QIcon(pixmap));
+    };
+    icon();
+    QObject::connect(&theme::notifier(), &theme::Notifier::changed, button, icon);
+    return button;
+}
+
+void addResetRoom(QWidget *row)
+{
+    addResetButton(row, QStringLiteral("resetRoom"))->setEnabled(false);
 }
 
 } // namespace vn::pref

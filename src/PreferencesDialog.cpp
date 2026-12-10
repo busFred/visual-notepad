@@ -404,22 +404,7 @@ QWidget *PreferencesDialog::addRow(const QString &label, QWidget *control)
 void PreferencesDialog::addReset(QWidget *row, QWidget *control, const char *settingKey, const char *secondKey,
                                  const QString &name, const QString &confirm)
 {
-    auto *button = smallButton({}, name.isEmpty() ? QString::fromLatin1(settingKey) + QStringLiteral("Reset") : name);
-    QSizePolicy policy = button->sizePolicy();
-    policy.setRetainSizeWhenHidden(true);
-    button->setSizePolicy(policy);
-    qobject_cast<QHBoxLayout *>(row->layout())->addWidget(button);
-    const auto icon = [button] {
-        // At the screen's density, then in the text colour.
-        QPixmap pixmap = QIcon(QStringLiteral(":/vn/icons/reset.svg")).pixmap(QSize(16, 16), button->devicePixelRatioF());
-        QPainter painter(&pixmap);
-        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-        painter.fillRect(pixmap.rect(), theme::color(theme::Role::text));
-        painter.end();
-        button->setIcon(QIcon(pixmap));
-    };
-    icon();
-    connect(&theme::notifier(), &theme::Notifier::changed, button, icon);
+    QToolButton *button = pref::addResetButton(row, name.isEmpty() ? QString::fromLatin1(settingKey) + QStringLiteral("Reset") : name);
     connect(button, &QToolButton::clicked, this, [this, settingKey, secondKey, confirm] {
         if (!confirm.isEmpty()
             && QMessageBox::question(this, windowTitle(), confirm, QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
@@ -949,12 +934,7 @@ void PreferencesDialog::addColorsRow()
     boxLayout->addWidget(customize);
     // (Room where other rows have their reset button, to line up with them.)
     QWidget *row = addRow(tr("Colors"), box);
-    auto *room = smallButton({}, QStringLiteral("colorsResetRoom"));
-    QSizePolicy policy = room->sizePolicy();
-    policy.setRetainSizeWhenHidden(true);
-    room->setSizePolicy(policy);
-    room->hide();
-    qobject_cast<QHBoxLayout *>(row->layout())->addWidget(room);
+    pref::addResetButton(row, QStringLiteral("colorsResetRoom"));
 
     const auto refresh = [summary] {
         const QString id = theme::currentThemeId();
