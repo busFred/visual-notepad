@@ -41,6 +41,12 @@ fn theme(name: &str) -> Theme {
 /// KB; layout time and memory grow with the source, so a pasted blob must not
 /// keep a worker busy for minutes.
 const MAX_SOURCE_BYTES: usize = 100 * 1024;
+/// Deepest nesting of braces and brackets in a directive line (`%%{init:
+/// …}%%`). The parser reads its settings with json5, which recurses at each
+/// level: 24,000 levels (72 KB) overflowed an 8 MB stack and 3,000 a 1 MB
+/// one (Windows' default for the GUI thread, which draws when printing),
+/// which no catch_unwind survives. Real settings nest a few levels.
+const MAX_DIRECTIVE_NESTING: usize = 64;
 /// Largest SVG (bytes) that is parsed.
 const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 /// Most floats (two a point) the outlines of a diagram may have: about 12
@@ -507,7 +513,7 @@ pub(crate) fn effective_font_size(setting: f32, init: Option<&serde_json::Value>
 /// apply. `font_size` is the setting for `effective_font_size`.
 /// Also gives the diagram's text size, as `effective_font_size` made it.
 fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32), String> {
-    if code.len() > MAX_SOURCE_BYTES {
+    if code.len() > MAX_SOURCE_BYTES || directive_nesting(code) > MAX_DIRECTIVE_NESTING {
         return Err(String::from("diagram too large"));
     }
     // The same steps as `render_with_options`, with a look at the diagram
@@ -524,6 +530,31 @@ fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32
     let svg = render_svg(&layout, &theme, &layout_config);
     drop(layout);
     Ok((svg_tree(&svg, theme.font_family.clone())?, theme.font_size))
+}
+
+/// The deepest nesting of braces and brackets in any line the parser reads
+/// as a directive (one starting `%%{`, in front matter too: its checks
+/// read them all), quoted text included, counting an unclosed one to the
+/// end of its line.
+fn directive_nesting(code: &str) -> usize {
+    code.lines()
+        .filter(|line| line.trim_start().starts_with("%%{"))
+        .map(|line| {
+            let (mut depth, mut deepest) = (0usize, 0usize);
+            for c in line.chars() {
+                match c {
+                    '{' | '[' => {
+                        depth += 1;
+                        deepest = deepest.max(depth);
+                    }
+                    '}' | ']' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            deepest
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// A diagram's SVG (Mermaid's, or one written in its manner, as
@@ -832,6 +863,34 @@ impl Flattener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeply_nested_settings_are_refused_without_recursing() {
+        // 3 to 12 KB; the parser's json5 overflowed a 1 MB stack on them,
+        // aborting the app. (This thread's stack is smaller still.)
+        let deep = |open: &str, close: &str, depth: usize| {
+            format!("%%{{init: {}1{} }}%%\nflowchart TD\n a-->b", open.repeat(depth), close.repeat(depth))
+        };
+        let refused = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                [deep("{a:", "}", 3000), deep("[", "]", 3000), format!("%%{{init: {} }}%%\nflowchart TD\n a-->b", "[".repeat(3000))]
+                    .iter()
+                    .map(|code| super::drawing(code, "auto", 0.0).err())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for error in refused {
+            assert_eq!(error.as_deref(), Some("diagram too large"));
+        }
+        // Settings nested as deep as allowed are read as before.
+        let nested = deep("{a:", "}", MAX_DIRECTIVE_NESTING - 2);
+        assert_eq!(directive_nesting(&nested), MAX_DIRECTIVE_NESTING - 1);
+        assert!(super::drawing(&nested, "auto", 0.0).is_ok());
+        assert!(super::drawing("%%{init: {'themeVariables': {'fontSize': '18px'}}}%%\nflowchart TD\n a-->b", "auto", 0.0).is_ok());
+    }
 
     /// A diagram at the theme's own text size, as before there was a setting.
     fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
