@@ -199,13 +199,15 @@ endif()
 
 # Documents have the same pixels on a screen of 72 points to the inch, as
 # Qt's macOS screens are (offscreen, set up so), as at 96 dpi: the same test,
-# once on each.
+# once on each; the first records what it measured for the second.
 qt_add_executable(test_screen_points test_screen_points.cpp)
 target_link_libraries(test_screen_points PRIVATE vn_app Qt6::Test)
+set(screen_points_record "VN_SCREEN_POINTS_RECORD=${CMAKE_CURRENT_BINARY_DIR}/screen_points.json")
 add_test(NAME screen_points COMMAND test_screen_points)
-set_tests_properties(screen_points PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+set_tests_properties(screen_points PROPERTIES FIXTURES_SETUP screen_points_record
+                     ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA};${screen_points_record}")
 if(VN_TEST_QPA STREQUAL "offscreen")
     add_test(NAME screen_points_72dpi COMMAND test_screen_points)
-    set_tests_properties(screen_points_72dpi PROPERTIES ENVIRONMENT
-                         "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/offscreen-72dpi.json")
+    set_tests_properties(screen_points_72dpi PROPERTIES FIXTURES_REQUIRED screen_points_record ENVIRONMENT
+                         "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/offscreen-72dpi.json;${screen_points_record}")
 endif()
