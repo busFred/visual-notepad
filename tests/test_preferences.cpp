@@ -780,11 +780,13 @@ void TestPreferences::textFontPickerWritesKeys()
     QVERIFY(picker);
     // Proportional fonts must be offered here.
     QVERIFY(!picker->testOption(QFontDialog::MonospacedFonts));
-    QFont chosen = QApplication::font();
+    // (Not the UI font: on a system without its own UI font that is Selawik,
+    // the default, which the picker leaves unsaved.)
+    QFont chosen(QStringLiteral("Inconsolata"));
     chosen.setPointSize(14);
     picker->setCurrentFont(chosen);
     picker->accept();
-    QCOMPARE(Settings::instance().text(key::textFontFamily), picker->currentFont().family());
+    QCOMPARE(Settings::instance().text(key::textFontFamily), QStringLiteral("Inconsolata"));
     QCOMPARE(Settings::instance().number(key::textFontSize), 14);
     QVERIFY(input->text().endsWith(QStringLiteral(" 14")));
     QCOMPARE(theme::textFont().pointSize(), 14);
