@@ -61,6 +61,14 @@ const MAX_POINTS: usize = 5000;
 /// About 0.1 s of layout-rs's ranking: measured 0.7 to 0.8 ns a step
 /// (release build), 3.1 s for 3.9 billion.
 const MAX_RANK_WORK: f64 = 100_000_000.0;
+/// Most points in one rank. layout-rs's placer takes about the cube of a
+/// rank's width: measured (release build) 2,000 nodes side by side 0.96 s,
+/// one node with 1,000, 2,000 and 4,000 edges to itself 0.12, 0.75 and
+/// 5.5 s (each such edge is a point in its node's rank). The widest the
+/// node limit alone allows, 2,000 nodes, is the most let through; 1,000
+/// nodes each with an edge to itself, as wide, took a quarter longer (3.2 s
+/// against 2.5 s on a busy machine).
+const MAX_RANK_WIDTH: usize = 2000;
 /// Most nodes and edges read, and most characters of labels drawn (each
 /// laid out by usvg; the outlines are limited again in mermaid.rs).
 const MAX_NODES: usize = 2000;
@@ -442,6 +450,9 @@ struct LayoutCost {
     /// About how many steps putting the nodes in ranks takes (see
     /// `MAX_RANK_WORK`), counted until it passes that.
     rank_work: f64,
+    /// Points in the widest rank, with a point for each edge to its own
+    /// start (see `MAX_RANK_WIDTH`).
+    widest_rank: usize,
     /// How many nodes each rank has once ranked (to check against layout-rs).
     #[cfg(test)]
     nodes_in_ranks: Vec<usize>,
@@ -464,15 +475,18 @@ struct LayoutCost {
 /// end in those ranks' lists), again until no swap helps: about as many
 /// times as the widest rank has nodes, or as there are ranks with more than
 /// one, whichever is more. An edge that crosses ranks gets a point on each,
-/// with an edge to it and from it.
+/// with an edge to it and from it. An edge to its own start gets a point in
+/// its node's rank only after that search.
 fn layout_cost(builder: &Builder) -> LayoutCost {
     // The graph as layout-rs ranks it: an edge with a label goes through a
     // node of its own (added after the others), an edge to its own start is
     // not ranked.
     let mut successors: Vec<Vec<usize>> = vec![Vec::new(); builder.nodes.len()];
+    let mut loops = vec![0usize; builder.nodes.len()];
     for edge in builder.ordered_edges() {
         let (from, to) = edge.ends();
         if from == to {
+            loops[from] += 1;
             continue;
         }
         if edge.attributes.get("label").is_some_and(|l| !l.is_empty()) {
@@ -489,6 +503,7 @@ fn layout_cost(builder: &Builder) -> LayoutCost {
             points: 0,
             crossing_work: 0.0,
             rank_work: 0.0,
+            widest_rank: 0,
             #[cfg(test)]
             nodes_in_ranks: Vec::new(),
         };
@@ -587,10 +602,14 @@ fn layout_cost(builder: &Builder) -> LayoutCost {
     let per_pass: f64 = (0..ranks)
         .map(|r| degree[r] * (width[r] - 1.0) / width[r].max(1.0) * (w(r + 1) + if r > 0 { w(r - 1) } else { 0.0 }))
         .sum();
+    for (v, &count) in loops.iter().enumerate() {
+        width[level[v]] += count as f64;
+    }
     LayoutCost {
         points: width.iter().sum::<f64>() as usize,
         crossing_work: passes * per_pass,
         rank_work,
+        widest_rank: width.iter().copied().fold(0.0, f64::max) as usize,
         #[cfg(test)]
         nodes_in_ranks: {
             let mut count = vec![0usize; ranks];
@@ -604,7 +623,10 @@ fn layout_cost(builder: &Builder) -> LayoutCost {
 
 impl LayoutCost {
     fn affordable(&self) -> bool {
-        self.points <= MAX_POINTS && self.crossing_work <= MAX_CROSSING_WORK && self.rank_work <= MAX_RANK_WORK
+        self.points <= MAX_POINTS
+            && self.crossing_work <= MAX_CROSSING_WORK
+            && self.rank_work <= MAX_RANK_WORK
+            && self.widest_rank <= MAX_RANK_WIDTH
     }
 }
 
@@ -768,8 +790,10 @@ fn escape(text: &str) -> String {
             '>' => escaped.push_str("&gt;"),
             '"' => escaped.push_str("&quot;"),
             '\'' => escaped.push_str("&apos;"),
-            // Not allowed in XML even escaped.
+            // Not allowed in XML even escaped (its other such characters,
+            // surrogates, are not in Rust's strings).
             c if (c as u32) < 0x20 && c != '\t' => escaped.push(' '),
+            '\u{fffe}' | '\u{ffff}' => escaped.push(char::REPLACEMENT_CHARACTER),
             c => escaped.push(c),
         }
     }
@@ -1353,6 +1377,39 @@ mod tests {
         assert!(start.elapsed().as_secs_f64() < 0.5, "took {:?}", start.elapsed());
         // Smaller ones lay out.
         assert!(drawing(&sinking(100), 0.0).is_ok());
+    }
+
+    /// `nodes` nodes side by side and `loops` edges from each of them in
+    /// turn to itself.
+    fn self_loops(nodes: usize, loops: usize) -> String {
+        let named: String = (0..nodes).map(|i| format!("n{i}; ")).collect();
+        let looped: String = (0..loops).map(|i| format!("n{0} -> n{0}; ", i % nodes)).collect();
+        format!("digraph {{ {named}{looped}}}")
+    }
+
+    #[test]
+    fn many_edges_to_themselves_are_refused_quickly() {
+        // 5.5 s and 24 s to lay out (release build): each loop is a point
+        // in its node's rank.
+        let start = crate::cpu_time::Instant::now();
+        for code in [self_loops(1, 4000), self_loops(2000, 4000), self_loops(1000, 1001)] {
+            assert_eq!(drawing(&code, 0.0).err().as_deref(), Some("diagram too large"));
+        }
+        assert!(start.elapsed().as_secs_f64() < 0.5, "took {:?}", start.elapsed());
+        // A few draw, as do as many as the widest rank allows.
+        assert!(drawing("digraph { a -> a; a -> b; b -> b [label=again]; b -> a }", 0.0).is_ok());
+        assert!(affordable(&self_loops(1, MAX_RANK_WIDTH - 1)));
+        assert!(affordable(&self_loops(1000, 1000)));
+    }
+
+    #[test]
+    fn labels_with_characters_xml_forbids_draw() {
+        // XML allows none of these, escaped or not; the SVG would not read.
+        for c in ['\u{1}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+            let code = format!("digraph {{ a [label=\"x{c}y\"]; a -> b [label=\"{c}\"] }}");
+            assert!(drawing(&code, 0.0).is_ok(), "{c:?}");
+        }
+        assert_eq!(escape("a\u{fffe}b\u{ffff}\u{fffd}\u{1fffe}"), "a\u{fffd}b\u{fffd}\u{fffd}\u{1fffe}");
     }
 
     #[test]
