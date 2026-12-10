@@ -14,7 +14,8 @@ should look and behave the same on every system.
 In:
 
 - Markdown: source mode, side-by-side source/visual, and a hybrid visual
-  editor; outline; GFM, math, front matter, Mermaid; links; formatting.
+  editor; outline; GFM, math, front matter, Mermaid, pseudocode; links;
+  formatting.
 - Any text file, xed-style: syntax highlighting only.
 - Multiple cursors, VS Code-style find/replace, customizable shortcuts.
 
@@ -192,6 +193,22 @@ processor (`VisualView`, "Rendered editing").
   it does in the list: raw HTML other than the core's tags or out of
   balance in an item, an item opening with a list or a code block of
   several lines, a table.
+
+## Pseudocode
+
+A fenced block whose info string is `pseudocode` or `algorithm` shows as a
+typeset algorithm in the style of pseudocode.js (MIT): a rule, "Algorithm N"
+in bold with the caption, a rule, the numbered lines indented by nesting
+with bold keywords, a rule. N counts these blocks in document order. The
+core (`core/src/render/pseudocode.rs`) reads pseudocode.js's subset of
+LaTeX's `algorithmic` (`\STATE`, `\IF`, `\FOR`, `\PROCEDURE`, `\CALL`,
+...) and algpseudocode's spellings (`\State`, `\If`, ...), with or without
+`\begin{algorithm}` and `\begin{algorithmic}`; inline math is drawn as in
+paragraphs. Unknown commands show as written and unbalanced blocks are laid
+out as well as can be. Over 128 KiB, 5000 lines or 32 nested blocks, or with
+no lines at all, the source shows with the error, as a Mermaid error does.
+Only top-level blocks are typeset (as for Mermaid); it collapses like code
+and takes no typing until opened.
 
 ## Table editing
 
