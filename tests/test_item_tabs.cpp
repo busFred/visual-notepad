@@ -62,6 +62,7 @@ private Q_SLOTS:
     void splitAndDragMoveTheTab();
     void closingTheDocumentClosesItsItems();
     void documentCommandsWithAnItemTabCurrent();
+    void zoomKeysZoomTheItem();
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void pictureWithANewAddressKeepsItsTab();
@@ -576,6 +577,57 @@ void TestItemTabs::documentCommandsWithAnItemTabCurrent()
     settle();
     QVERIFY(ItemTab::all().isEmpty());
     QCOMPARE(window->tabCount(), 1);
+}
+
+// With an item tab current, View > Zoom In, Zoom Out and Reset Zoom (and
+// their keys) zoom its viewer as its + and − do; Reset Zoom fits it again,
+// as it opened.
+void TestItemTabs::zoomKeysZoomTheItem()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    ItemTab *item = onlyItem();
+    QVERIFY(item);
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    QVERIFY(viewer);
+    QTest::mouseClick(viewer, Qt::LeftButton, {}, viewer->rect().center());
+    settle();
+    QCOMPARE(window->currentTab(), nullptr);
+    const auto action = [window](const char *id) -> QAction * {
+        const Command *cmd = command(QLatin1String(id));
+        for (QAction *a : window->actions()) {
+            if (cmd && a->text() == cmd->menuText)
+                return a;
+        }
+        return nullptr;
+    };
+    const qreal fitted = viewer->scale();
+    QVERIFY(action("view.zoomIn"));
+    action("view.zoomIn")->trigger();
+    QVERIFY(viewer->scale() > fitted * 1.2);
+    action("view.zoomIn")->trigger();
+    const qreal twice = viewer->scale();
+    QVERIFY(twice > fitted * 1.5);
+    action("view.zoomOut")->trigger();
+    QVERIFY(viewer->scale() < twice * 0.9);
+    QVERIFY(viewer->scale() > fitted * 1.1);
+    action("view.zoomReset")->trigger();
+    QCOMPARE(viewer->scale(), fitted);
+    // The keys reach the actions (the viewer is not left to take them).
+    const QKeySequence in = action("view.zoomIn")->shortcut();
+    QVERIFY(!in.isEmpty());
+    QWidget *focus = QApplication::focusWidget();
+    QVERIFY(focus && item->isAncestorOf(focus));
+    QTest::keySequence(focus, in);
+    QVERIFY(viewer->scale() > fitted * 1.2);
+    QTest::keySequence(focus, action("view.zoomReset")->shortcut());
+    QCOMPARE(viewer->scale(), fitted);
+    // (QTest's last Ctrl release leaves Ctrl down for later mouse events.)
+    QTest::keyClick(focus, Qt::Key_Escape);
+    QCOMPARE(window->tabCount(), 1);
+    QVERIFY(ItemTab::all().contains(item));
 }
 
 void TestItemTabs::editsUpdateTheTabAndDeletionKeepsTheLastPicture()

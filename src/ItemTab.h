@@ -55,6 +55,9 @@ public:
     QImage image() const;
     // A set of pictures: shows picture `index`.
     void showPicture(int index);
+    // View > Zoom In, Zoom Out (`steps` of the viewer's − and +) and Reset
+    // Zoom (0: Fit, how the viewer opens).
+    void zoom(int steps);
     // Makes it an ordinary window of its own (no parent: it can go behind
     // the main window and be minimized), `size` big at `globalPos`. The
     // caller takes it off its tab strip first.

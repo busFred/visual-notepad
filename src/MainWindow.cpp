@@ -2941,6 +2941,9 @@ void MainWindow::zoom(int steps)
             tab->resetZoom();
         else
             tab->zoomBy(steps);
+    } else if (auto *item = m_activeGroup ? qobject_cast<ItemTab *>(m_activeGroup->currentPage()) : nullptr) {
+        // An item tab's viewer zooms as its own buttons do.
+        item->zoom(steps);
     }
 }
 

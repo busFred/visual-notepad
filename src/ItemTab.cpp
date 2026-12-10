@@ -176,6 +176,19 @@ void ItemTab::showPicture(int index)
         pictures->showPicture(index);
 }
 
+void ItemTab::zoom(int steps)
+{
+    ZoomBar *bar = m_viewer ? m_viewer->findChild<ZoomBar *>() : nullptr;
+    if (!bar)
+        return;
+    if (steps == 0)
+        Q_EMIT bar->fitRequested();
+    for (int i = 0; i < steps; ++i)
+        Q_EMIT bar->zoomInRequested();
+    for (int i = 0; i > steps; --i)
+        Q_EMIT bar->zoomOutRequested();
+}
+
 void ItemTab::makeWindow(const QPoint &globalPos, const QSize &size)
 {
     // No parent: an ordinary window, not one kept in front of the main window.
