@@ -58,6 +58,7 @@ private Q_SLOTS:
     void neverShownTabsKeepTheirSession();
     void viewOnlyTabComesBackAsItWasLeft();
     void viewOnlyTabOfAnOldSessionStartsAsANewOne();
+    void plainTextTabOfAnOldSessionIgnoresStartIn();
     void viewOnlyLayoutChangeIsBackedUp();
     void needingATabsTextReadsIt();
     void deferredTabsMoveAndCopy();
@@ -866,6 +867,47 @@ void TestSession::viewOnlyTabOfAnOldSessionStartsAsANewOne()
         out.write(QJsonDocument(root).toJson());
         out.close();
     }
+}
+
+// A plain-text tab that an older version saved as View Only does not start
+// in columns: "Start in" is for Markdown, as for a newly opened tab.
+void TestSession::plainTextTabOfAnOldSessionIgnoresStartIn()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::readStart); });
+    const QString b = write("b.txt", "plain text\n");
+    MainWindow *w = makeWindow();
+    QVERIFY(w->openFile(b));
+    QVERIFY(!w->tabs().at(0)->isMarkdown());
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    // As an older version could write it: View Only, no layout fields.
+    const QString file = SessionManager::dataDir() + QStringLiteral("/session.json");
+    QJsonObject root = QJsonDocument::fromJson(read(file)).object();
+    QJsonArray windows = root.value(QStringLiteral("windows")).toArray();
+    QJsonObject window = windows.at(0).toObject();
+    QJsonArray tabs = window.value(QStringLiteral("tabs")).toArray();
+    QJsonObject entry = tabs.at(0).toObject();
+    entry[QStringLiteral("mode")] = QStringLiteral("view");
+    for (const char *name : {"readLayout", "readColumns", "readChars"})
+        entry.remove(QLatin1String(name));
+    tabs[0] = entry;
+    window[QStringLiteral("tabs")] = tabs;
+    windows[0] = window;
+    root[QStringLiteral("windows")] = windows;
+    QFile out(file);
+    QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    out.write(QJsonDocument(root).toJson());
+    out.close();
+
+    Settings::instance().setValue(key::readStart, QStringLiteral("columns"));
+    QVERIFY(SessionManager::instance().restore());
+    DocumentTab *tab = SessionManager::instance().windows().at(0)->tabs().at(0);
+    QVERIFY(!tab->isMarkdown());
+    QVERIFY(!tab->wantsColumns());
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
 }
 
 // Switching a View Only tab between Scroll and columns, or its count or

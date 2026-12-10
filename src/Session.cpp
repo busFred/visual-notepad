@@ -133,7 +133,8 @@ void applyMode(DocumentTab *tab, const QJsonObject &entry)
             // has none, and the tab starts as a new one does.
             const QString layout = entry.value(QStringLiteral("readLayout")).toString();
             if (layout.isEmpty()) {
-                tab->setColumns(DocumentTab::startsInColumns());
+                // (As a new tab: "Start in" is for Markdown only.)
+                tab->setColumns(DocumentTab::startsInColumns() && tab->isMarkdown());
             } else {
                 if (entry.contains(QStringLiteral("readColumns")))
                     tab->setReadColumns(qBound(0, entry.value(QStringLiteral("readColumns")).toInt(), 99));
