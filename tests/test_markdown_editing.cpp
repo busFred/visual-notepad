@@ -53,6 +53,7 @@ private Q_SLOTS:
     void viewOnlyDefaultMode();
     void lineSpacingSetting();
     void syncAnchorMiddleKeepsTheSameLine();
+    void syncKeepsTheLineOverAnyBlankLines();
     void tabIndentsItem();
     void formatIsOneUndoStep();
     void formatKeepsCaretLine();
@@ -392,6 +393,40 @@ void TestMarkdownEditing::syncAnchorMiddleKeepsTheSameLine()
     QCoreApplication::processEvents();
     QVERIFY(qAbs(visual->middleLinePosition() - source->middleLinePosition()) < 0.6);
     QVERIFY(visual->topLinePosition() >= 0);
+}
+
+// Blank lines take no room in the Visual view (as many as the source has),
+// yet the two halves still show the same line at their middles.
+void TestMarkdownEditing::syncKeepsTheLineOverAnyBlankLines()
+{
+    QString text;
+    for (int i = 0; i < 150; ++i) {
+        text += QStringLiteral("## Section %1\n").arg(i) + QString(i % 4, u'\n');
+        text += QStringLiteral("Text of section %1.\n\n$$\nx_%1\n$$\n").arg(i) + QString(i % 3, u'\n');
+    }
+    DocumentTab *tab = makeTab({}, text);
+    tab->resize(900, 500);
+    tab->show();
+    tab->setViewMode(DocumentTab::ViewMode::SourceVisual);
+    QVERIFY(QTest::qWaitForWindowExposed(tab));
+    Settings::instance().setValue(key::syncAnchor, QStringLiteral("middle"));
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::syncAnchor); });
+    TextView *source = tab->sourceView();
+    TextView *visual = tab->visualView();
+    for (const int row : {120, 333, 517, 700}) {
+        source->verticalScrollBar()->setValue(row);
+        QCoreApplication::processEvents();
+        const qreal sourceMiddle = source->middleLinePosition();
+        // (A blank line takes no room: its place is where the next block starts.)
+        QVERIFY2(qAbs(visual->middleLinePosition() - sourceMiddle) < 4,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(visual->middleLinePosition()).arg(sourceMiddle)));
+    }
+    for (const int row : {100, 250, 400}) {
+        visual->verticalScrollBar()->setValue(row);
+        QCoreApplication::processEvents();
+        QVERIFY2(qAbs(source->middleLinePosition() - visual->middleLinePosition()) < 0.6,
+                 qPrintable(QStringLiteral("%1 vs %2").arg(source->middleLinePosition()).arg(visual->middleLinePosition())));
+    }
 }
 
 void TestMarkdownEditing::tabIndentsItem()

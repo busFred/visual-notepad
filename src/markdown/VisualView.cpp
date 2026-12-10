@@ -3,6 +3,7 @@
 #include "../PlainText.h"
 #include "../Settings.h"
 #include "../Theme.h"
+#include "BlockSpacing.h"
 #include "BlockViewer.h"
 #include "DiagramDrawing.h"
 #include "FigureBar.h"
@@ -49,7 +50,6 @@ namespace {
 
 constexpr qreal sideMargin = 26;
 constexpr qreal topMargin = 12;
-constexpr qreal gapRowFactor = 0.6;
 constexpr qreal activeBarInset = 10;
 // Render cache budget per view, in KiB (see RenderedBlock::cost).
 constexpr int renderCacheKiB = 48 * 1024;
@@ -3346,13 +3346,72 @@ const VisualView::Render *VisualView::memoized(const Row &r) const
 
 qreal VisualView::renderedRowHeight(const Row &r, qreal)
 {
+    const int index = rowOfLine(r.firstLine);
+    return ownRowHeight(r, index) + spaceUnderRow(index);
+}
+
+bool VisualView::isSpacerRow(int index) const
+{
+    const RowInfo &info = m_rows[index];
+    if (!info.row.rendered)
+        return false;
+    if (info.span < 0)
+        return true;
+    if (info.chip || info.folded)
+        return false;
+    const int block = m_model->spans()[info.span].block;
+    return block >= 0 && block < m_model->parsedBlockCount()
+           && m_model->parsedBlock(block).kind == core::BlockKind::Hidden;
+}
+
+bool VisualView::sameBlock(int a, int b) const
+{
+    const int s = m_rows[a].span;
+    if (s < 0 || m_rows[b].span != s)
+        return false;
+    // (Lines edited in rendered text show the blocks of their own parse,
+    // each a row of the one span: those are blocks of their own.)
+    return m_model->spans()[s].block >= 0 || m_partSpans.contains(s) || (itemOfRow(a) && itemOfRow(b));
+}
+
+// As in VS Code's preview, blank lines add no space of their own: between
+// two blocks there is the space spacing::betweenBlocks sets, however many
+// blank lines the source has there, none too. The first blank line after a
+// block carries it (a click there lands on that line, which opens for
+// typing); with none, the block's row carries it under its content. A blank
+// line open for editing (the caret on it) shows as a line of source instead
+// and takes the place of the space. Before the first block and after the
+// last there is none.
+qreal VisualView::spaceUnderRow(int index)
+{
+    const int count = int(m_rows.size());
+    if (index < 0 || index >= count || !m_rows[index].row.rendered)
+        return 0;
+    const auto openBlank = [&](int i) { return m_rows[i].span < 0 && !m_rows[i].row.rendered; };
+    if (isSpacerRow(index)) {
+        if (index == 0 || isSpacerRow(index - 1) || openBlank(index - 1))
+            return 0;
+        int next = index + 1;
+        while (next < count && isSpacerRow(next))
+            ++next;
+        if (next >= count || openBlank(next))
+            return 0;
+        return spacing::betweenBlocks(bodyLineHeight());
+    }
+    const int next = index + 1;
+    if (next >= count || isSpacerRow(next) || openBlank(next) || sameBlock(index, next))
+        return 0;
+    return spacing::betweenBlocks(bodyLineHeight());
+}
+
+qreal VisualView::ownRowHeight(const Row &r, const int index)
+{
     if (spanForRow(r) < 0)
-        return bodyLineHeight() * gapRowFactor;
+        return 0;
     // Before the first paint the width may change yet (a splitter lays out
     // a view it shows after showing it, and a mode switch shows it in a
     // half first): blocks not rendered at this width are measured roughly,
     // and rendered at the width the paint finds (see paintEvent).
-    const int index = rowOfLine(r.firstLine);
     const int next = itemOfRow(index) ? neighbourItem(index, 1) : -1;
     // (Read mode lays a screen out before painting it: real heights.)
     if (m_unpainted && !readActive()) {
@@ -3719,19 +3778,24 @@ bool VisualView::openPicture(const RenderedBlock *block, const QPointF &point, c
     return true;
 }
 
-std::vector<TextView::LineAnchor> VisualView::rowLineAnchors(const Row &r, qreal)
+std::vector<TextView::LineAnchor> VisualView::rowLineAnchors(const Row &r, qreal height)
 {
     // Gap and source rows are one line each; rendered blocks know where
     // their table rows, list items and code lines are.
     std::vector<LineAnchor> anchors;
-    if (!r.rendered || r.lastLine == r.firstLine)
+    if (!r.rendered)
         return anchors;
     // (Rough heights spread the lines evenly; see renderedRowHeight.)
-    if (m_unpainted && !readActive() && !memoized(r))
-        return anchors;
-    if (const RenderedBlock *block = renderedForRow(r)) {
-        for (const auto &[offset, y] : block->lineAnchors())
-            anchors.push_back({qreal(r.firstLine + offset), y});
+    if (r.lastLine != r.firstLine && !(m_unpainted && !readActive() && !memoized(r))) {
+        if (const RenderedBlock *block = renderedForRow(r)) {
+            for (const auto &[offset, y] : block->lineAnchors())
+                anchors.push_back({qreal(r.firstLine + offset), y});
+        }
+    }
+    // The space under a block's content is past its last line.
+    if (spanForRow(r) >= 0) {
+        if (const qreal space = spaceUnderRow(rowOfLine(r.firstLine)); space > 0)
+            anchors.push_back({qreal(r.lastLine + 1), height - space});
     }
     return anchors;
 }

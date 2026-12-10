@@ -283,6 +283,7 @@ public:
     bool boundsOfLine(int line, qreal *top, qreal *bottom) { return lineBounds(line, top, bottom); }
     qreal textStart() const { return textLeft(); }
     using VisualView::stripHeightAt;
+    using VisualView::lineHeight;
     using VisualView::isFoldSpot;
     qreal columnWidth() const { return textWidth(); }
     using VisualView::hasTableSelection;
@@ -574,6 +575,8 @@ private Q_SLOTS:
     void mathIsSharpWhenZoomed();
     void lineSpacingIsTheTextsBesideFormulas();
     void gapsFollowTheMarkdownLineHeight();
+    void blankLinesAddNoSpace();
+    void blankLinesOpenForTheCaret();
     void smallFormulasKeepTheLineInEveryFont();
     void aCellOfAFormulaAloneSitsOnTheTextsBaseline();
     void ordinaryBlocksIgnoreTheLayoutLimits();
@@ -4997,6 +5000,104 @@ void TestVisualView::gapsFollowTheMarkdownLineHeight()
     QVERIFY2(qAbs(loose - expected(2.0)) < 1.5, qPrintable(QString::number(loose)));
     QVERIFY(loose > tight + 2);
     settings.setValue(key::textLineHeight, keep);
+}
+
+// As VS Code's preview: the space between two blocks is set by the blocks,
+// not by the blank lines between them in the source. None, one or several
+// show the same; before the first block and after the last they add nothing.
+void TestVisualView::blankLinesAddNoSpace()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->clearFocus(); // Nothing opens for a caret.
+    // The top of `line` in `text`.
+    const auto topOf = [&](const QString &text, int line) {
+        setDocument(text, 0);
+        m_view->grab();
+        qreal top = 0, bottom = 0;
+        return view->boundsOfLine(line, &top, &bottom) ? top : -1.0;
+    };
+    const auto blanks = [](int n) { return QString(n, u'\n'); };
+    const QString heading = QStringLiteral("## 1. Problem formulation\n");
+    const QString paragraph = QStringLiteral("Consider a single-agent problem.\n");
+    const qreal one = topOf(heading + blanks(1) + paragraph, 2);
+    QVERIFY(one > 0);
+    QCOMPARE(topOf(heading + paragraph, 1), one);
+    QCOMPARE(topOf(heading + blanks(3) + paragraph, 4), one);
+    // The heading and the paragraph do not touch.
+    qreal headingTop = 0, headingBottom = 0;
+    setDocument(heading + paragraph, 0);
+    m_view->grab();
+    QVERIFY(view->boundsOfLine(0, &headingTop, &headingBottom));
+    const RenderedBlock *headingBlock = view->blockOfLine(0);
+    QVERIFY(headingBlock);
+    QVERIFY2(one - headingTop > headingBlock->height() + 4, qPrintable(QString::number(one - headingTop)));
+
+    // Two display formulas.
+    const QString math = QStringLiteral("$$\nG_t=\\sum_k r_k\n$$\n");
+    const qreal mathOne = topOf(math + blanks(1) + math, 4);
+    QVERIFY(mathOne > 0);
+    QCOMPARE(topOf(math + blanks(2) + math, 5), mathOne);
+    // A paragraph and the formula under it.
+    const QString lead = QStringLiteral("The policy and value functions are\n");
+    const qreal leadOne = topOf(lead + blanks(1) + math, 2);
+    QCOMPARE(topOf(lead + blanks(2) + math, 3), leadOne);
+    // A paragraph and a list right under it (a list may start without a
+    // blank line).
+    const QString list = QStringLiteral("- first\n- second\n");
+    const qreal listOne = topOf(paragraph + blanks(1) + list, 2);
+    QCOMPARE(topOf(paragraph + list, 1), listOne);
+    QCOMPARE(topOf(paragraph + blanks(2) + list, 3), listOne);
+    // Blank lines before the first block, or after the last, add nothing.
+    const qreal first = topOf(paragraph, 0);
+    QCOMPARE(topOf(blanks(3) + paragraph, 3), first);
+    setDocument(paragraph + blanks(4), 0);
+    m_view->grab();
+    qreal top = 0, bottom = 0;
+    QVERIFY(view->boundsOfLine(4, &top, &bottom));
+    QCOMPARE(top, bottom);
+    // Link definitions (shown as nothing) between two paragraphs: one space.
+    const QString definition = QStringLiteral("[a]: https://example.com\n");
+    QCOMPARE(topOf(paragraph + blanks(1) + definition + blanks(1) + paragraph, 4),
+             topOf(paragraph + blanks(1) + paragraph, 2));
+}
+
+// A blank line is still a line to type on: the caret on it (or in a
+// selection) shows it as source, a line high; when the caret leaves, it
+// closes again and adds nothing.
+void TestVisualView::blankLinesOpenForTheCaret()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    const QString text = QStringLiteral("# Title\n\n\nHello world\n");
+    setDocument(text, 0);
+    m_view->grab();
+    qreal top = 0, bottom = 0;
+    QVERIFY(view->boundsOfLine(3, &top, &bottom));
+    const qreal closed = top;
+    QVERIFY(view->lineIsRendered(1));
+    QVERIFY(view->lineIsRendered(2));
+    // The caret on the second blank line opens it alone.
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(2)));
+    m_view->grab();
+    QVERIFY(view->lineIsRendered(1));
+    QVERIFY(!view->lineIsRendered(2));
+    QVERIFY(view->boundsOfLine(2, &top, &bottom));
+    QVERIFY2(bottom - top >= view->lineHeight() - 0.5, qPrintable(QString::number(bottom - top)));
+    QVERIFY(view->rowsConsistent());
+    // The caret moved away: it closes again.
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(3)));
+    m_view->grab();
+    QVERIFY(view->lineIsRendered(1));
+    QVERIFY(view->lineIsRendered(2));
+    QVERIFY(view->boundsOfLine(3, &top, &bottom));
+    QCOMPARE(top, closed);
+    // Typed on it: a paragraph of its own.
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(2)));
+    QTest::keyClicks(m_view, QStringLiteral("New"));
+    QVERIFY(m_doc->toPlainText().contains(QStringLiteral("\n\nNew\n\n")));
+    QTRY_VERIFY(!m_model->hasPendingEdits());
+    QVERIFY(view->rowsConsistent());
+    const int newLine = m_doc->find(QStringLiteral("New")).blockNumber();
+    QCOMPARE(m_view->renderedTextAt(newLine), QStringLiteral("New"));
 }
 
 void TestVisualView::smallFormulasKeepTheLineInEveryFont()
