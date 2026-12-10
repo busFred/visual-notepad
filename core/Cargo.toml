@@ -32,3 +32,9 @@ opt-level = 3
 [profile.release]
 lto = true
 codegen-units = 1
+
+# A copy of the mermaid renderer with its flowchart ranking fixed; see
+# vendor/mermaid-rs-renderer/README.md. Drop this when the fix is released
+# upstream.
+[patch.crates-io]
+mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
