@@ -517,6 +517,7 @@ private Q_SLOTS:
     void formulasAreNotFigures();
     void diagramsFitTheBox();
     void pseudocodeRendersAsAlgorithms();
+    void longAlgorithmWithFormulasIsFast();
     void algorithm2eRendersAsAlgorithms();
     void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
@@ -3949,6 +3950,33 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     QTRY_COMPARE(m_view->renderedTextAt(7), QStringLiteral("Algorithm 2 Twice\n") + typeset);
     QCOMPARE(m_view->renderedTextAt(16), QStringLiteral("Algorithm 3 Twice\n") + typeset);
     QVERIFY(!m_view->grab().isNull());
+}
+
+// A long algorithm with a formula on every line is laid out about as fast
+// as one without: its lines' margins are set in one change, none recorded
+// to be undone. (A change a line took 17 times as long, 11 s for 4900
+// lines, at every width.)
+void TestVisualView::longAlgorithmWithFormulasIsFast()
+{
+    const auto algorithm = [](int lines, bool math) {
+        QString text = QStringLiteral("Intro\n\n```pseudocode\n");
+        for (int i = 0; i < lines; ++i)
+            text += math ? QStringLiteral("\\STATE $a$\n") : QStringLiteral("\\STATE a\n");
+        return text + QStringLiteral("```\n\nEnd\n");
+    };
+    const auto shown = [&](int lines, bool math) {
+        ThreadCpuTimer timer; // (Time worked, not time a busy machine kept it waiting.)
+        setDocument(algorithm(lines, math), 0);
+        m_view->grab();
+        return timer.elapsed();
+    };
+    shown(3, true); // (The formula typeset once.)
+    const int lines = 1500;
+    const qint64 plain = shown(lines, false);
+    const qint64 math = shown(lines, true);
+    QVERIFY(m_view->renderedTextAt(2).startsWith(QStringLiteral("Algorithm 1")));
+    QCOMPARE(m_view->renderedTextAt(2).count(QChar::ObjectReplacementCharacter), lines);
+    QVERIFY2(math < 3 * plain + 300, qPrintable(QStringLiteral("%1 ms with formulas, %2 without").arg(math).arg(plain)));
 }
 
 void TestVisualView::algorithm2eRendersAsAlgorithms()

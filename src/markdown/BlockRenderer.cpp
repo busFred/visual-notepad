@@ -3705,6 +3705,12 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
     QTextFrameFormat frame = doc->rootFrame()->frameFormat();
     frame.setTopMargin(a.heavy + a.pad);
     doc->rootFrame()->setFrameFormat(frame);
+    // One change, and none to undo (as placeMath's): a change a line, each
+    // recorded to be undone, took 11 s for 4900 lines of formulas.
+    const bool undo = doc->isUndoRedoEnabled();
+    doc->setUndoRedoEnabled(false);
+    QTextCursor cursor(doc);
+    cursor.beginEditBlock();
     for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
         QTextBlockFormat format = b.blockFormat();
         if (b == doc->begin()) {
@@ -3720,8 +3726,11 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
         }
         if (b == doc->lastBlock())
             format.setBottomMargin(format.bottomMargin() + a.pad + a.light);
-        QTextCursor(b).setBlockFormat(format);
+        cursor.setPosition(b.position());
+        cursor.setBlockFormat(format);
     }
+    cursor.endEditBlock();
+    doc->setUndoRedoEnabled(undo);
 }
 
 void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
