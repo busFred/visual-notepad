@@ -16,7 +16,7 @@ enum class FoldKind {
     Table,
     Figure,   // An image on its own, or a Mermaid diagram.
     Equation, // Display math.
-    Code,     // Fenced or indented code, except Mermaid.
+    Code,     // Fenced or indented code (algorithms too), except Mermaid.
     Heading,  // Folds the section under it; see Fold::level.
     Other,    // Not collapsible by itself.
 };
@@ -29,6 +29,11 @@ struct Fold
 };
 
 Fold classify(const core::Block &block);
+
+// A fenced `pseudocode` or `algorithm` block: shown as the algorithm the
+// core typeset into its HTML, or as its source when the HTML is empty (see
+// core::pseudocode_error).
+bool isPseudocode(const core::Block &block);
 
 // The chip of a collapsed block: label ("Table · 5 × 6", "Code · bash · 3
 // lines", "Equation", "Figure", "Diagram") and detail, the secondary text

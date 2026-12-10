@@ -494,6 +494,10 @@ private:
     static std::unique_ptr<RenderedBlock> codeBox(std::unique_ptr<RenderedBlock> result, const QString &source,
                                                   const RenderContext &context, bool code = false);
     QPointF contentOffset() const;
+    // An algorithm (folding::isPseudocode) typeset by the core: its margins,
+    // and its rules and line numbers, which paint() draws.
+    void layOutAlgorithm(QTextDocument *doc, const RenderContext &context);
+    void paintAlgorithm(QPainter &painter, qreal width) const;
     // Of a picture block (Kind::Image), in logical pixels.
     QSizeF pictureSize() const;
     QTextTable *theTable() const;
@@ -538,6 +542,16 @@ private:
     bool m_cutLines = false;
     bool m_shaded = true;
     qreal m_strip = 0; // See stripHeight().
+    // Of an algorithm (see layOutAlgorithm): its rules' thickness, the space
+    // between them and the text, and the right edge of its line numbers.
+    struct Algorithm
+    {
+        bool made = false;
+        qreal heavy = 0;
+        qreal light = 0;
+        qreal pad = 0;
+        qreal numberRight = 0;
+    } m_algorithm;
     QRectF m_chipRect;
     QFont m_chipFont;
     QString m_chipLabel;

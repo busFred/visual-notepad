@@ -365,6 +365,16 @@ int nounOf(const core::Block &block)
 
 } // namespace
 
+bool isPseudocode(const core::Block &block)
+{
+    if (block.kind != core::BlockKind::Code)
+        return false;
+    // (As the core's pseudocode::is_pseudocode.)
+    const QString lang = fromRust(block.lang).trimmed();
+    return lang.compare(QLatin1String("pseudocode"), Qt::CaseInsensitive) == 0
+           || lang.compare(QLatin1String("algorithm"), Qt::CaseInsensitive) == 0;
+}
+
 Fold classify(const core::Block &block)
 {
     switch (block.kind) {

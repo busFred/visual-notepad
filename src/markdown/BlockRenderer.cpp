@@ -2763,7 +2763,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBl
         end.movePosition(QTextCursor::End);
         QTextCharFormat errorFormat;
         errorFormat.setForeground(QColor(0xA3, 0x3A, 0x1C));
-        end.insertText(QStringLiteral("\n") + QObject::tr("Diagram error: %1").arg(r.m_error), errorFormat);
+        end.insertText(QStringLiteral("\n") + r.m_error, errorFormat);
     }
     r.m_height = r.m_doc->size().height() + 2 * codePadY + blockGap;
     r.m_sourceLines = int(source.count(u'\n')) + 1;
@@ -3096,7 +3096,10 @@ bool RenderedBlock::isLongCodeBox(const core::Block &block, qsizetype sourceChar
         return false;
     switch (block.kind) {
     case core::BlockKind::Code:
-        // Not a Mermaid diagram (an image, or its source with the error below).
+        // Not a Mermaid diagram (an image, or its source with the error below)
+        // or a typeset algorithm (rich text).
+        if (folding::isPseudocode(block) && !block.html.empty())
+            return false;
         return QString::fromUtf8(block.lang.data(), block.lang.size()).trimmed().compare(QLatin1String("mermaid"),
                                                                                        Qt::CaseInsensitive) != 0;
     case core::BlockKind::FrontMatter:
@@ -3320,8 +3323,10 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
     r.m_codeFont = context.codeFont;
     const QString lang = QString::fromUtf8(block.lang.data(), block.lang.size()).trimmed();
     const QString text = QString::fromUtf8(block.text.data(), block.text.size());
+    // An algorithm the core typeset is rich text (see layOutAlgorithm).
+    const bool algorithm = folding::isPseudocode(block) && !block.html.empty();
 
-    switch (block.kind) {
+    switch (algorithm ? core::BlockKind::Html : block.kind) {
     case core::BlockKind::Hidden:
         r.m_kind = Kind::Empty;
         r.m_height = 0;
@@ -3348,7 +3353,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         if (lang.compare(QLatin1String("mermaid"), Qt::CaseInsensitive) == 0) {
             Diagram diagram;
             r.m_pending = !mermaidDiagram(text, context, &diagram);
-            r.m_error = diagram.error;
+            if (!diagram.error.isEmpty())
+                r.m_error = QObject::tr("Diagram error: %1").arg(diagram.error);
             if (diagram.drawing && !diagram.drawing->size().isEmpty()) {
                 r.m_kind = Kind::Image;
                 r.m_centered = true;
@@ -3369,6 +3375,13 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_height = r.pictureSize().height() + 2 * codePadY + blockGap;
                 return result;
             }
+        }
+        if (folding::isPseudocode(block)) {
+            // Not typeset: its source, and why.
+            const QByteArray utf8 = text.toUtf8();
+            const rust::String why = core::pseudocode_error(rust::Str(utf8.constData(), utf8.size()));
+            if (!why.empty())
+                r.m_error = QObject::tr("Algorithm error: %1").arg(QString::fromUtf8(why.data(), qsizetype(why.size())));
         }
         [[fallthrough]];
     case core::BlockKind::FrontMatter:
@@ -3394,6 +3407,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->placeMath();
         doc->sizeFigures(context.figureScales.value(figureId(source)));
         doc->fitImages(context.width);
+        if (algorithm)
+            r.layOutAlgorithm(doc.get(), context);
         if (item && !doc->begin().textList() && doc->blockCount() == 1 && doc->begin().text().isEmpty()) {
             // An empty item, which Qt drops: an empty line of the list as one
             // with text would make it (the text taken out again).
@@ -3464,6 +3479,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                            + doc->mathElements() * qsizetype(sizeof(QPainterPath::Element));
         r.m_reflows = block.inline_math.empty() && !r.m_pending && r.m_pictureBytes == 0 && !asksForPictures(*doc);
         r.m_followsFont = r.m_reflows && !item && htmlFollowsFont(QByteArrayView(block.html.data(), qsizetype(block.html.size())));
+        if (algorithm) // (Its margins are made from the font's size: made again.)
+            r.m_reflows = r.m_followsFont = false;
         r.m_doc = std::move(doc);
         r.collectLineAnchors(0);
         return result;
@@ -3617,6 +3634,87 @@ QPointF RenderedBlock::contentOffset() const
                                 : QPointF(0, m_strip);
 }
 
+// An algorithm as pseudocode.js lays one out, in proportion to the body
+// text: a rule over the title ("Algorithm N" and the caption), one under it
+// and one under the last line; each line indented 1.2 em a level, after a
+// gutter for the line numbers (paintAlgorithm draws the rules and numbers).
+// Lines without a number (Require: and the like) start at the left edge and
+// hang their next lines. The core marks the title with user state 0, each
+// numbered line with its number and its nesting with the block's indent
+// (see core/src/render/pseudocode.rs).
+void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &context)
+{
+    const qreal em = QFontInfo(context.font).pixelSize();
+    Algorithm &a = m_algorithm;
+    a.made = true;
+    // pseudocode.js's 3 px and 2 px rules, at its 16 px text.
+    a.heavy = qMax<qreal>(1, std::round(em * 3 / 16));
+    a.light = qMax<qreal>(1, std::round(em * 2 / 16));
+    a.pad = std::round(em / 4);
+    const qreal step = 1.2 * em;
+    int numbers = 0;
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
+        numbers = qMax(numbers, b.userState());
+    // As wide as the widest number, then a gap of half an em.
+    const QFontMetricsF metrics(doc->defaultFont());
+    a.numberRight = numbers > 0 ? metrics.horizontalAdvance(QString::number(numbers) + u':') : 0;
+    const qreal gutter = numbers > 0 ? a.numberRight + em / 2 : 0;
+    // Room for the top rule: the document's, as Qt leaves out the top
+    // margin of its first paragraph.
+    QTextFrameFormat frame = doc->rootFrame()->frameFormat();
+    frame.setTopMargin(a.heavy + a.pad);
+    doc->rootFrame()->setFrameFormat(frame);
+    for (QTextBlock b = doc->begin(); b.isValid(); b = b.next()) {
+        QTextBlockFormat format = b.blockFormat();
+        if (b == doc->begin()) {
+            format.setBottomMargin(a.pad + a.light + a.pad);
+        } else {
+            if (b.userState() > 0) {
+                format.setLeftMargin(gutter + format.indent() * step);
+            } else {
+                format.setLeftMargin(step);
+                format.setTextIndent(-step);
+            }
+            format.setIndent(0);
+        }
+        if (b == doc->lastBlock())
+            format.setBottomMargin(format.bottomMargin() + a.pad + a.light);
+        QTextCursor(b).setBlockFormat(format);
+    }
+}
+
+void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
+{
+    const Algorithm &a = m_algorithm;
+    const QColor ink = theme::color(theme::Role::text);
+    painter.fillRect(QRectF(0, 0, width, a.heavy), ink);
+    const QTextBlock title = m_doc->begin();
+    if (const QTextLayout *layout = title.layout(); layout && layout->lineCount() > 0) {
+        const QTextLine last = layout->lineAt(layout->lineCount() - 1);
+        const qreal under = layout->position().y() + last.y() + last.height() + a.pad;
+        painter.fillRect(QRectF(0, under, width, a.light), ink);
+    }
+    painter.fillRect(QRectF(0, m_doc->size().height() - a.light, width, a.light), ink);
+    // The numbers as a code box's (see paint), right-aligned, with
+    // pseudocode.js's colon.
+    painter.save();
+    painter.setFont(m_doc->defaultFont());
+    painter.setPen(theme::color(theme::Role::mutedText));
+    const QFontMetricsF metrics(m_doc->defaultFont());
+    for (QTextBlock b = title.next(); b.isValid(); b = b.next()) {
+        const QTextLayout *layout = b.layout();
+        if (b.userState() <= 0 || !layout || layout->lineCount() == 0)
+            continue;
+        const QTextLine line = layout->lineAt(0);
+        const QString number = QString::number(b.userState()) + u':';
+        // On the text's baseline: a line of formulas only may have less
+        // ascent than its font, which they are drawn with (MathObject).
+        const qreal baseline = layout->position().y() + line.y() + qMax(line.ascent(), metrics.ascent());
+        painter.drawText(QPointF(a.numberRight - metrics.horizontalAdvance(number), baseline), number);
+    }
+    painter.restore();
+}
+
 void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width, const RenderedSelection &selection) const
 {
     switch (m_kind) {
@@ -3704,6 +3802,8 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         if (m_cutLines) // Long lines end at the box's edge.
             painter.setClipRect(QRectF(topLeft.x(), topLeft.y(), width - codePadX / 2, m_height), Qt::IntersectClip);
         painter.translate(topLeft + contentOffset());
+        if (m_algorithm.made)
+            paintAlgorithm(painter, width);
         if (m_gutter > 0) {
             // The line numbers, right-aligned in the gutter on each line's first visual line.
             painter.save();
