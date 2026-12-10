@@ -119,7 +119,7 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
     // graph it cannot take is an error like any other (the bridge would
     // catch the panic too, but say less).
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let graph = DotParser::new(code).process().map_err(syntax_error)?;
+        let graph = DotParser::new(&line_ends(code)).process().map_err(syntax_error)?;
         let mut builder = Builder::new();
         builder.graph(&graph)?;
         // (Builds nodes' shapes and counts their labels' text.)
@@ -132,6 +132,31 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
         Ok(canvas.finish())
     }))
     .unwrap_or_else(|_| Err(String::from(LAYOUT_FAILED)))
+}
+
+/// `code` with each `\r` in a quoted string written `\n`. Graphviz ends a
+/// line of a label at `\n`, `\l` and `\r` (centred, left and right); the
+/// parser turns the first two into line ends but `\r` into an `r`. (Lines
+/// are all centred here.)
+fn line_ends(code: &str) -> std::borrow::Cow<'_, str> {
+    if !code.contains("\\r") {
+        return code.into();
+    }
+    let mut out = String::with_capacity(code.len());
+    let (mut quoted, mut chars) = (false, code.chars());
+    while let Some(c) = chars.next() {
+        out.push(c);
+        match c {
+            '"' => quoted = !quoted,
+            '\\' if quoted => match chars.next() {
+                Some('r') => out.push('n'),
+                Some(next) => out.push(next),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    out.into()
 }
 
 /// The parser's error as shown under the source. (It says nothing of where;
@@ -1128,6 +1153,12 @@ mod tests {
             assert!(result.is_err(), "{code:?} rendered");
             assert!(result.as_ref().err().is_some_and(|e| e.starts_with("DOT syntax error: ")), "{code:?}: {:?}", result.as_ref().err());
         }
+    }
+
+    #[test]
+    fn label_lines_end_as_in_graphviz() {
+        let code = r#"digraph { a [label="one\ntwo\lthree\rfour"]; b [label="x\\r"] }"#;
+        assert_eq!(texts(&svg_of(code)), ["one", "two", "three", "four", "x\\r"]);
     }
 
     #[test]
