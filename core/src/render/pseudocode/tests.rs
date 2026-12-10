@@ -4,7 +4,12 @@ use super::*;
 /// (`-qt-block-indent`) and text with the tags taken out.
 #[derive(Debug, PartialEq)]
 struct Para {
+    /// Its number (`-qt-user-state`: 0 for the title; `lines` leaves out
+    /// a statement's 0, which shows none).
     number: Option<usize>,
+    /// Whether it is a statement (`-qt-user-state` set: 0 without a
+    /// number), not `Require:` and the like.
+    statement: bool,
     level: usize,
     text: String,
 }
@@ -36,6 +41,7 @@ fn paras(html: &str) -> Vec<Para> {
             }
             Para {
                 number: style_value(attrs, "-qt-user-state:"),
+                statement: style_value(attrs, "-qt-user-state:").is_some(),
                 level: style_value(attrs, "-qt-block-indent:").unwrap_or(0),
                 text: text
                     .replace("&nbsp;", "\u{a0}")
@@ -51,6 +57,9 @@ fn lines(code: &str) -> Vec<Para> {
     let algorithm = render(code, 1, true).expect("typeset");
     let mut p = paras(&algorithm.html);
     p.remove(0); // The title.
+    for line in &mut p {
+        line.number = line.number.filter(|&n| n > 0);
+    }
     p
 }
 
@@ -75,6 +84,7 @@ fn title_with_caption_and_number() {
         p[1],
         Para {
             number: Some(1),
+            statement: true,
             level: 0,
             text: "x".into()
         }
@@ -796,4 +806,48 @@ fn a2e_paper_examples() {
         ]
     );
     assert_eq!(render(code, 1, true).unwrap().math.len(), 5);
+}
+
+#[test]
+fn unclosed_math_is_searched_once() {
+    // Each unclosed opener searched to the end again: a 128 KiB line of them
+    // took 5.3 s in a release build. Now each byte is looked at about once.
+    // (Dollars close each other, so at most one is left open in a text.)
+    for start in ["\\STATE ", "\\STATE $ ", "\\STATE $$ "] {
+        let mut code = start.to_string();
+        while code.len() + 3 <= MAX_BYTES {
+            code.push_str("\\( ");
+        }
+        let mut parser = Parser::new(&code, true);
+        parser.run().unwrap();
+        assert!(parser.math.is_empty(), "{start}");
+        assert!(
+            parser.math_scanned <= 2 * code.len(),
+            "{start}: {} bytes searched for {}",
+            parser.math_scanned,
+            code.len()
+        );
+    }
+    // Closed math after unclosed openers is still found.
+    let a = render("\\STATE \\( a \\( b \\) $ c $ d", 1, true).unwrap();
+    assert_eq!(a.math, vec!["a \\( b".to_string(), "c".to_string()]);
+    // A `\\` before a close still hides it, also after an unclosed opener.
+    let b = render("\\STATE $ \\( x \\\\) y \\)", 1, true).unwrap();
+    assert_eq!(b.math, vec!["x \\\\) y".to_string()]);
+}
+
+#[test]
+fn unnumbered_lines_keep_their_nesting() {
+    let p = lines("\\LinesNotNumbered\n\\KwIn{n}\n\\If{a}{b\\;}\n\\LinesNumbered c\\;");
+    let shown: Vec<_> = p.iter().map(|p| (p.number, p.statement, p.level, p.text.as_str())).collect();
+    assert_eq!(
+        shown,
+        vec![
+            (None, false, 0, "Input: n"),
+            (None, true, 0, "if a then"),
+            (None, true, 1, "b"),
+            (None, true, 0, "end if"),
+            (Some(1), true, 0, "c"),
+        ]
+    );
 }

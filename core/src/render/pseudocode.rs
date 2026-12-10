@@ -32,8 +32,8 @@
 //! `layOutAlgorithm` in BlockRenderer.cpp): the first paragraph is the title,
 //! marked `-qt-user-state:0`; each other paragraph is one line, its nesting
 //! in `-qt-block-indent` and its number, if it has one, in `-qt-user-state`
-//! (lines without one are `Require:` and the like, which pseudocode.js leaves
-//! unnumbered). The app draws the rules and the numbers and turns the
+//! (0 for a statement after `\LinesNotNumbered`; none for `Require:` and the
+//! like, which pseudocode.js leaves unnumbered and does not nest). The app draws the rules and the numbers and turns the
 //! nesting into margins, all from the body font's size.
 
 use std::collections::HashMap;
@@ -76,24 +76,7 @@ pub fn render(code: &str, number: usize, math: bool) -> Result<Algorithm, String
     if code.len() > MAX_BYTES {
         return Err(format!("longer than {} KiB", MAX_BYTES / 1024));
     }
-    let mut parser = Parser {
-        src: code,
-        pos: 0,
-        end: code.len(),
-        math_on: math,
-        math: Vec::new(),
-        lines: Vec::new(),
-        caption: None,
-        stack: Vec::new(),
-        level: 0,
-        counted: (0, 0),
-        open: false,
-        bodies: 0,
-        numbering: true,
-        no_end: false,
-        macros: HashMap::new(),
-        expanded: 0,
-    };
+    let mut parser = Parser::new(code, math);
     parser.run()?;
     if parser.lines.is_empty() && parser.caption.is_none() {
         return Err("no algorithm lines (\\STATE, \\IF, ...)".to_string());
@@ -364,6 +347,9 @@ const SMALL_CAPS: &str = "<span style=\"font-variant:small-caps\">";
 
 struct Line {
     level: usize,
+    /// A statement, nested at `level` (not `Require:` and the like).
+    statement: bool,
+    /// A statement with a number (not after `\LinesNotNumbered`).
     numbered: bool,
     /// 0-based line of the code it starts on.
     source_line: usize,
@@ -400,9 +386,40 @@ struct Parser<'a> {
     /// Bytes of defined commands' text put in so far: past `MAX_HTML` no
     /// more is, and the block is an error.
     expanded: usize,
+    /// For a closing mark and the end of the text it was looked for in, the
+    /// offsets from which a search for it found none. Each unclosed `\(` or
+    /// `$` would otherwise search to the end again: a 128 KiB line of `\( `
+    /// took 5.3 s (release build); a search stops on such an offset, so the
+    /// bytes are searched once.
+    no_close: HashMap<(&'static str, usize), std::collections::HashSet<usize>>,
+    /// Bytes looked at by math searches (for the tests).
+    math_scanned: usize,
 }
 
 impl<'a> Parser<'a> {
+    fn new(src: &'a str, math: bool) -> Self {
+        Parser {
+            src,
+            pos: 0,
+            end: src.len(),
+            math_on: math,
+            math: Vec::new(),
+            lines: Vec::new(),
+            caption: None,
+            stack: Vec::new(),
+            level: 0,
+            counted: (0, 0),
+            open: false,
+            bodies: 0,
+            numbering: true,
+            no_end: false,
+            macros: HashMap::new(),
+            expanded: 0,
+            no_close: HashMap::new(),
+            math_scanned: 0,
+        }
+    }
+
     fn peek(&self) -> Option<char> {
         self.src[self.pos..self.end].chars().next()
     }
@@ -576,15 +593,19 @@ impl<'a> Parser<'a> {
 
     /// Math from `open` (at `pos`) to `close`, as a `vn-math` picture; if it
     /// is not closed, the opening shows as text.
-    fn math(&mut self, open: &str, close: &str, out: &mut String) {
+    fn math(&mut self, open: &str, close: &'static str, out: &mut String) {
         let from = self.pos + open.len();
         let bytes = self.src.as_bytes();
         let mut i = from;
         // (Bytes: a `\\` may stand before a character of several.)
         let close_bytes = close.as_bytes();
-        while i < self.end {
+        let dead = self.no_close.entry((close, self.end)).or_default();
+        let mut seen = Vec::new();
+        while i < self.end && !dead.contains(&i) {
+            self.math_scanned += 1;
             let here = bytes[i..self.end].starts_with(close_bytes);
             if bytes[i] == b'\\' && !here {
+                seen.push(i);
                 i += 2;
                 continue;
             }
@@ -595,8 +616,12 @@ impl<'a> Parser<'a> {
                 self.pos = i + close.len();
                 return;
             }
+            seen.push(i);
             i += 1;
         }
+        // The search goes the same way from every offset it passed, so none
+        // of them leads to a close either.
+        dead.extend(seen);
         escape_into(out, open);
         self.pos = from;
     }
@@ -969,6 +994,7 @@ impl<'a> Parser<'a> {
         let source_line = self.source_line(at);
         self.lines.push(Line {
             level,
+            statement: numbered,
             numbered: numbered && self.numbering,
             source_line,
             html,
@@ -1331,6 +1357,10 @@ impl<'a> Parser<'a> {
                     "<p style=\"-qt-user-state:{n}; -qt-block-indent:{}\">",
                     line.level
                 );
+            } else if line.statement {
+                // Nested as the others, without a number (user state 0,
+                // which only the title also has).
+                let _ = write!(html, "<p style=\"-qt-user-state:0; -qt-block-indent:{}\">", line.level);
             } else {
                 html.push_str("<p>");
             }

@@ -3678,10 +3678,11 @@ QPointF RenderedBlock::contentOffset() const
 // text: a rule over the title ("Algorithm N" and the caption), one under it
 // and one under the last line; each line indented 1.2 em a level, after a
 // gutter for the line numbers (paintAlgorithm draws the rules and numbers).
-// Lines without a number (Require: and the like) start at the left edge and
-// hang their next lines. The core marks the title with user state 0, each
-// numbered line with its number and its nesting with the block's indent
-// (see core/src/render/pseudocode.rs).
+// Lines that are not statements (Require: and the like) start at the left
+// edge and hang their next lines. The core marks the title with user state 0,
+// each numbered line with its number, a statement without one (after
+// \LinesNotNumbered) with 0 as well, and a statement's nesting with the
+// block's indent (see core/src/render/pseudocode.rs).
 void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &context)
 {
     const qreal em = QFontInfo(context.font).pixelSize();
@@ -3709,7 +3710,7 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
         if (b == doc->begin()) {
             format.setBottomMargin(a.pad + a.light + a.pad);
         } else {
-            if (b.userState() > 0) {
+            if (b.userState() >= 0) {
                 format.setLeftMargin(gutter + format.indent() * step);
             } else {
                 format.setLeftMargin(step);

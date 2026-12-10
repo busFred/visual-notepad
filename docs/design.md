@@ -406,6 +406,32 @@ size, and printing uses the same setting. Graphviz diagrams take the same size
 (`core/src/graphviz.rs`); DOT has no init line, and a node's or edge's own
 `fontsize` wins, within the same bounds.
 
+Graphviz diagrams draw a subset of DOT, the one layout-rs 0.1.3 reads
+(`core/src/graphviz.rs`); what it cannot read is a "DOT syntax error" shown
+under the source.
+
+- Read: `graph`, `digraph` and `strict` (duplicate edges are still drawn);
+  node statements, edge chains (`a -> b -> c`, `--` without heads), ports on
+  record fields (`a:f0 -> b`), `node`, `edge` and `graph` defaults,
+  `name=value` graph attributes, and subgraphs and `{ ... }` scopes for
+  their defaults. Names are quoted or start with an ASCII letter or digit;
+  keywords are lower case only. `\n`, `\l` and `\r` end a label's line (all
+  lines centred).
+- Drawn from attributes: `label`, `shape`, `style` (`filled`, `rounded`;
+  edges `dashed`, `dotted`, `invis`), `color`, `fillcolor`, `fontsize`,
+  `penwidth`, and `rankdir` (`TB`, `LR`, and `RL`, `BT` as `LR`, `TB`
+  mirrored). Shapes: `box` (`rect`, `rectangle`, `square`), `plaintext`
+  (`plain`, `none`), `circle`, `doublecircle`, `record` and `Mrecord`;
+  every other shape (`ellipse`, `diamond`, ...) is an ellipse.
+- Not drawn: clusters (a `subgraph cluster_x` lays out as any subgraph, with
+  no box or label), the graph's own label, `xlabel`, fonts and font colours,
+  arrowhead kinds and `dir`, `rank=same` and other layout attributes; they
+  are read and left out. Not read (a syntax error): HTML labels
+  (`label=<...>`), and subgraphs as edge ends (`a -> {b c}`).
+- A graph without nodes (`digraph {}`) draws nothing, as a Mermaid diagram
+  with only its header does. A graph too large to lay out quickly is
+  "diagram too large" (the limits are at the top of `graphviz.rs`).
+
 A diagram tells the app the size of its text (`DiagramDrawing::font_size`;
 a Graphviz diagram's is that of nodes and edges that set none). In the
 Visual view (editor, View Only, Scroll and read mode's Columns) a
