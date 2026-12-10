@@ -462,8 +462,8 @@ fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
 /// Smallest and largest text size (diagram units: pixels at 100 %) a diagram
 /// is drawn with. A diagram's own `%%{init: …}%%` line is untrusted, and a
 /// huge size would only make a huge picture.
-const MIN_FONT_SIZE: f32 = 4.0;
-const MAX_FONT_SIZE: f32 = 128.0;
+pub(crate) const MIN_FONT_SIZE: f32 = 4.0;
+pub(crate) const MAX_FONT_SIZE: f32 = 128.0;
 
 /// A CSS-like length from a diagram's init line (`18`, `"18"`, `"18px"`,
 /// `"13.5pt"`) in diagram units, or `None` if it is not one.
@@ -522,17 +522,27 @@ fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<usvg::Tree, Stri
     drop(parsed);
     let svg = render_svg(&layout, &theme, &layout_config);
     drop(layout);
+    svg_tree(&svg, theme.font_family.clone())
+}
+
+/// A diagram's SVG (Mermaid's, or one written in its manner, as
+/// graphviz.rs does), read by usvg; the limits on the SVG apply.
+pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
     if svg.len() > MAX_SVG_BYTES {
         return Err(String::from("diagram too large"));
     }
-    read_svg(&svg, theme.font_family.clone())
+    read_svg(svg, font_family)
 }
 
 /// The diagram as shapes for Qt (see `ffi::DiagramDrawing`). `font_size` is
 /// the user's text size in diagram units (pixels at 100 %), 0 for the
 /// theme's own; a diagram's own init line overrides it.
 pub fn drawing(code: &str, theme_name: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    let tree = tree(code, theme_name, font_size)?;
+    tree_drawing(&tree(code, theme_name, font_size)?)
+}
+
+/// What `tree` draws, as shapes for Qt; the limits on shapes apply.
+pub(crate) fn tree_drawing(tree: &usvg::Tree) -> Result<ffi::DiagramDrawing, String> {
     let mut flat = Flattener::new(tree.size().width(), tree.size().height());
     flat.group(tree.root(), Transform::identity(), 1.0)?;
     Ok(flat.drawing)

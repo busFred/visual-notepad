@@ -1,6 +1,6 @@
-// A Mermaid diagram as shapes (core::mermaid_drawing: its text already
-// outlines), drawn at any size without losing sharpness, and printed as
-// vector graphics, as formulas are.
+// A diagram as shapes (core::mermaid_drawing, core::graphviz_drawing: its
+// text already outlines), drawn at any size without losing sharpness, and
+// printed as vector graphics, as formulas are.
 #pragma once
 
 #include <QBrush>

@@ -1927,7 +1927,8 @@ void PrintDialog::showItemOptions()
     const MarkdownSource::Item item = any ? items().at(index) : MarkdownSource::Item();
     const bool figure = any && item.kind != Kind::Table;
     m_placeSection->setVisible(figure);
-    m_diagramSection->setVisible(any && item.kind == Kind::Diagram);
+    // (Its one choice, the colours, is of a theme: Graphviz's have none.)
+    m_diagramSection->setVisible(any && item.kind == Kind::Diagram && item.themed);
     m_fitSection->setVisible(any && item.kind == Kind::Table);
     m_tableLayoutSection->setVisible(any && item.kind == Kind::Table);
     if (!any) {

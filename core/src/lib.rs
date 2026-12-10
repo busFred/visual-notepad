@@ -1,9 +1,10 @@
 //! Rust side of Visual Notepad: Markdown parsing and rendering (comrak)
-//! and Mermaid diagrams. Exposed to C++ through the cxx bridge below.
+//! and Mermaid and Graphviz diagrams. Exposed to C++ through the cxx bridge below.
 
 #[cfg(test)]
 mod cpu_time;
 mod format;
+mod graphviz;
 mod gzip;
 mod html_table;
 mod links;
@@ -306,6 +307,10 @@ mod ffi {
         /// diagram's units (pixels at 100 %); 0 is the theme's own. The
         /// diagram's own `%%{init: …}%%` line overrides it.
         fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<DiagramDrawing>;
+        /// A Graphviz (DOT) diagram as shapes, its text `font_size` pixels
+        /// high at 100 % (0: automatic); throws with the parse error, or
+        /// "diagram too large".
+        fn graphviz_drawing(code: &str, font_size: f32) -> Result<DiagramDrawing>;
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
         /// Why the algorithm `code` (the text of a fenced `pseudocode` or
@@ -385,6 +390,10 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
 
 fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
     guarded(|| mermaid::drawing(code, theme, font_size), || Err("The diagram renderer failed.".to_owned()))
+}
+
+fn graphviz_drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| graphviz::drawing(code, font_size), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn heading_slug(text: &str) -> String {

@@ -13,7 +13,7 @@ texts of every bundled library in their `licenses/` folder.
 | MicroTeX (math rendering) | MIT | <https://github.com/NanoMichael/MicroTeX/tree/0e3707f6dafebb121d98b53c64364d16fefe481d> |
 | TinyXML-2 10.0.0 | Zlib | <https://github.com/leethomason/tinyxml2/tree/10.0.0> |
 | ICU | Unicode-3.0 | <https://github.com/unicode-org/icu> |
-| Rust crates in `core/` (comrak, mermaid-rs-renderer, resvg, cxx and their dependencies) | MIT, Apache-2.0, BSD-2/3-Clause, Zlib, Unicode-3.0, Unlicense (each crate's own choice) | `core/Cargo.lock` lists the exact versions |
+| Rust crates in `core/` (comrak, mermaid-rs-renderer, layout-rs, resvg, cxx and their dependencies) | MIT, Apache-2.0, BSD-2/3-Clause, Zlib, Unicode-3.0, Unlicense (each crate's own choice) | `core/Cargo.lock` lists the exact versions |
 | mermaid-rs-renderer 0.3.1, a modified copy in `core/vendor/mermaid-rs-renderer` | MIT (`core/vendor/mermaid-rs-renderer/LICENSE`); the changes are listed in the README there | <https://github.com/1jehuang/mermaid-rs-renderer/tree/v0.3.1> |
 
 Qt is linked dynamically. You may replace the bundled Qt libraries with your

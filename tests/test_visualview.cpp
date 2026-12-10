@@ -509,6 +509,7 @@ private Q_SLOTS:
     void formulasAreNotFigures();
     void diagramsFitTheBox();
     void pseudocodeRendersAsAlgorithms();
+    void graphvizDiagrams();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
     void diagramViewerNeedsNoBigPicture();
@@ -3975,6 +3976,32 @@ void TestVisualView::diagramsFitTheBox()
     const auto block = made();
     const QRectF rect = block->figures()[0].rect;
     QVERIFY(block->pictureAt(rect.center()));
+}
+
+void TestVisualView::graphvizDiagrams()
+{
+    // DOT, fenced as dot or graphviz, is a diagram as Mermaid is: a figure
+    // of its own in the Visual view; its source with the error when it does
+    // not parse.
+    m_view->resize(1200, 900);
+    setDocument(QStringLiteral("```dot\ndigraph G {\n  Hut -> Ridge -> Summit\n}\n```\n\n"
+                               "```Graphviz\ngraph { a -- b }\n```\n\n"
+                               "```dot\ndigraph { a -> }\n```\n"),
+                0);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    m_view->setReadOnly(true);
+    m_view->grab();
+    auto *view = static_cast<ProbeView *>(m_view);
+    for (const int line : {0, 6}) {
+        const auto figures = view->figuresAtLine(line);
+        QCOMPARE(figures.size(), 1);
+        QVERIFY(figures.at(0).rect.width() > 20 && figures.at(0).rect.height() > 20);
+    }
+    // Three ranks, top to bottom.
+    QVERIFY(view->figuresAtLine(0).at(0).rect.height() > view->figuresAtLine(0).at(0).rect.width());
+    QVERIFY(view->figuresAtLine(10).empty());
+    QVERIFY(m_view->renderedTextAt(10).contains(QStringLiteral("Diagram error:")));
+    m_view->setReadOnly(false);
 }
 
 namespace {

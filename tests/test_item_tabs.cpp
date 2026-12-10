@@ -53,6 +53,7 @@ private Q_SLOTS:
     void init();
     void cleanup();
     void clickOpensSideTabBySplitting();
+    void graphvizDiagramOpensItsTab();
     void secondClickReusesTheTab();
     void opensInTheGroupOnTheRight();
     void tabMenuHasTheItemCommands();
@@ -257,6 +258,22 @@ void TestItemTabs::clickOpensSideTabBySplitting()
     QCOMPARE(window->tabCount(), 1);
     QCOMPARE(window->tabs(), QList<DocumentTab *>{notes});
     QCOMPARE(window->itemTabs(), QList<ItemTab *>{item});
+}
+
+void TestItemTabs::graphvizDiagramOpensItsTab()
+{
+    // A DOT diagram is a diagram as a Mermaid one is: its tab says so.
+    MainWindow *window = makeWindow(write(QStringLiteral("graph.md"),
+                                          "# Plan\n\n```dot\ndigraph {\n  Hut -> Ridge -> Summit\n}\n```\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    ItemTab *item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Diagram);
+    QCOMPARE(item->title(), QStringLiteral("Diagram – %1").arg(notes->displayName()));
 }
 
 void TestItemTabs::secondClickReusesTheTab()

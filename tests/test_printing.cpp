@@ -503,6 +503,7 @@ private Q_SLOTS:
     void selectionKeepsDefinitions();
     void selectionOfManyNotesAndItemsIsQuick();
     void diagramsPrintAsShapes();
+    void graphvizDiagramsPrintAsShapes();
     void diagramPicturesDecodedOnce();
     void diagramPreviewKeepsThinLines();
     void photoPreviewKeepsThinLines();
@@ -3077,6 +3078,31 @@ void TestPrinting::diagramsPrintAsShapes()
     const QByteArray streams = pdfStreams(pdf);
     const qsizetype curves = streams.count(" c\n");
     QVERIFY2(curves > 300, qPrintable(QString::number(curves)));
+}
+
+void TestPrinting::graphvizDiagramsPrintAsShapes()
+{
+    // A Graphviz diagram is a figure of the document, printed as shapes
+    // like a Mermaid one.
+    PrintDocument document;
+    document.text = QStringLiteral("# Plan\n\n```dot\ndigraph {\n  rankdir=LR;\n  Hut -> Ridge -> Shoulder -> Summit\n}\n```\n");
+    document.info.name = QStringLiteral("plan.md");
+    document.markdown = true;
+    PrintDialog *dialog = openDialog(document);
+    const QString file = m_dir.filePath(QStringLiteral("graph.pdf"));
+    QString error;
+    QVERIFY2(dialog->writePdf(file, &error), qPrintable(error));
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown && !markdown->isPending());
+    QCOMPARE(markdown->pageContents(0).constLast().kind, md::RowKind::Picture);
+    QCOMPARE(dialog->items().size(), 1);
+    QCOMPARE(dialog->items().constFirst().kind, MarkdownSource::Item::Kind::Diagram);
+    QVERIFY(!dialog->items().constFirst().themed);
+    delete dialog;
+    const QByteArray pdf = fileBytes(file);
+    QVERIFY2(!pdf.contains("/Subtype /Image"), "the diagram printed as a picture");
+    const qsizetype curves = pdfStreams(pdf).count(" c\n");
+    QVERIFY2(curves > 100, qPrintable(QString::number(curves)));
 }
 
 void TestPrinting::diagramPreviewKeepsThinLines()

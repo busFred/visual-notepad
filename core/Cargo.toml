@@ -24,6 +24,8 @@ serde_json = "1"
 svgtypes = "0.16"
 # Already built for usvg; reads arcs exactly as usvg draws them.
 kurbo = "0.13"
+# Graphviz (DOT) diagrams: parser and layout; drawn by graphviz.rs.
+layout-rs = { version = "0.1.3", default-features = false }
 
 # Debug builds (the default for local CMake builds) would otherwise compile
 # comrak, resvg and the mermaid renderer unoptimized; only this crate stays

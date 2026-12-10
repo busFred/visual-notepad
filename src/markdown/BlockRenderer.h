@@ -1,5 +1,6 @@
 // Turns one Markdown block into something paintable at a given width:
-// rich text, a highlighted code box, a math image or a Mermaid diagram.
+// rich text, a highlighted code box, a math image or a diagram (Mermaid,
+// Graphviz).
 #pragma once
 
 #include "vn_core_bridge/lib.h"
@@ -177,7 +178,7 @@ struct RenderedSelection
     bool isEmpty() const { return ranges.isEmpty() && !whole && !runsOn && !markerSelected; }
 };
 
-// Mermaid diagrams render on a worker thread (they can take a while);
+// Diagrams render on a worker thread (they can take a while);
 // ready is emitted on the GUI thread when one has finished, after which
 // RenderedBlock::create returns it. Blocks created before show the source.
 // Big picture files read on a worker thread (RenderContext::picturesLater)
@@ -337,7 +338,7 @@ public:
     std::optional<QRectF> lastLineRect() const;
     // The [start, end) of the laid-out line holding `position`.
     std::pair<int, int> lineAt(int position) const;
-    // Something still arriving: a Mermaid diagram rendering (shown as its
+    // Something still arriving: a diagram rendering (shown as its
     // source for now) or remote pictures downloading (shown as missing).
     bool isPending() const { return m_pending; }
 
@@ -528,7 +529,7 @@ private:
     qreal m_contentWidth = 0; // See contentWidth(); 0: the column's.
     qreal m_scrollRoom = 0;   // Under a wide block, for its scrollbar.
     qsizetype m_pictureBytes = 0; // Of the pictures in the rich text.
-    QString m_diagramCode; // Mermaid source; null for other blocks.
+    QString m_diagramCode; // Diagram source; null for other blocks.
     bool m_centered = false;
     bool m_pending = false;
     Figure m_diagramFigure; // Of a diagram (m_diagramCode not null), without its rectangle.
