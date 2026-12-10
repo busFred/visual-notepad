@@ -82,7 +82,9 @@ private:
 
     QPointer<DocumentTab> m_document;
     ItemRequest m_request;
-    QDialog *m_viewer;
+    // A child of this tab, so it lives as long as the tab; guarded all the
+    // same.
+    QPointer<QDialog> m_viewer;
     QFrame *m_note;
     // The start of its first line and the end of its last, following edits
     // around them; text typed at either end counts as its own, so that text

@@ -65,6 +65,7 @@ private Q_SLOTS:
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
+    void closingTheViewerKeepsIt();
     void tableTabTakesCopyAndSelectAll();
     void copyImageOfAWideTableIsCapped();
     void screenshots();
@@ -649,6 +650,26 @@ void TestItemTabs::escapeInATabDoesNotCloseIt()
     QVERIFY(item);
     QVERIFY(item->viewer()->isVisible());
     QCOMPARE(window->groupOfPage(item), window->groups().value(1));
+}
+
+// The viewer, made as a window that deletes itself when closed, belongs to
+// the tab once in it: a close does not delete it under the tab.
+void TestItemTabs::closingTheViewerKeepsIt()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QPointer<QDialog> viewer = item->viewer();
+    QVERIFY(viewer);
+    QVERIFY(!viewer->testAttribute(Qt::WA_DeleteOnClose));
+    viewer->close();
+    settle();
+    QVERIFY(item);
+    QVERIFY(viewer);
+    QCOMPARE(item->viewer(), viewer.data());
+    QVERIFY(!item->image().isNull());
 }
 
 void TestItemTabs::tableTabTakesCopyAndSelectAll()

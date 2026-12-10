@@ -58,6 +58,9 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
     // The viewer as a part of this tab, not a window: no title bar, and
     // Escape no longer closes it (see the viewers' keyPressEvent).
     viewer->setParent(this, Qt::Widget);
+    // Made as a window that deletes itself when closed; this tab owns it now
+    // (a close, say from the window system, must not leave it dangling).
+    viewer->setAttribute(Qt::WA_DeleteOnClose, false);
     viewer->setMinimumSize(0, 0);
     layout->addWidget(viewer, 1);
     if (auto *canvas = viewer->findChild<QAbstractScrollArea *>())
@@ -130,7 +133,7 @@ QString ItemTab::title() const
 
 QString ItemTab::description() const
 {
-    return m_viewer->windowTitle();
+    return m_viewer ? m_viewer->windowTitle() : QString();
 }
 
 std::pair<int, int> ItemTab::lines() const
@@ -194,7 +197,7 @@ void ItemTab::setLines(int first, int last)
 
 void ItemTab::refresh()
 {
-    if (!m_document || m_start.isNull() || !m_request.refresh)
+    if (!m_document || !m_viewer || m_start.isNull() || !m_request.refresh)
         return;
     const QString now = source();
     if (now == m_source)
