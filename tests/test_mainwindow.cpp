@@ -165,6 +165,8 @@ private Q_SLOTS:
     void modeButtonsSetTheModeAndStayInPlace();
     void modeButtonsAndMenuStayInSync();
     void viewOnlyDefaultLocksOpenedFiles();
+    void viewOnlyStartsInScrollOrColumns();
+    void viewOnlyScrollWidthIsLive();
     void splitFromVisualTypesInTheSource();
     void languageChangeInReadModeKeepsTheTab();
     void modeButtonsFollowTheActiveGroup();
@@ -1912,6 +1914,95 @@ void TestMainWindow::viewOnlyDefaultLocksOpenedFiles()
     QCOMPARE(fresh->viewMode(), vn::DocumentTab::ViewMode::Visual);
     QVERIFY(!fresh->isVisualLocked());
     QVERIFY(!fresh->isReadOnly());
+}
+
+// Preferences > Read mode > Start in: a tab opened in View Only shows Scroll
+// (as it always did) or columns; a tab already open keeps what it has.
+void TestMainWindow::viewOnlyStartsInScrollOrColumns()
+{
+    vn::Settings &settings = vn::Settings::instance();
+    settings.reset(vn::key::readStart);
+    settings.setValue(vn::key::defaultMode, QStringLiteral("view"));
+    const auto restore = qScopeGuard([&settings] {
+        settings.reset(vn::key::defaultMode);
+        settings.reset(vn::key::readStart);
+    });
+    QCOMPARE(settings.text(vn::key::readStart), QStringLiteral("scroll"));
+    vn::MainWindow window;
+    window.resize(1200, 700);
+    window.show();
+    QVERIFY(window.openFile(write(QStringLiteral("startscroll.md"), "# One\n\nText.\n")));
+    vn::DocumentTab *scroll = window.currentTab();
+    QVERIFY(scroll->isVisualLocked());
+    QVERIFY(!scroll->wantsColumns());
+    QVERIFY(!scroll->showsColumns());
+
+    settings.setValue(vn::key::readStart, QStringLiteral("columns"));
+    QVERIFY(!scroll->wantsColumns()); // Open tabs are left as they are.
+    QVERIFY(window.openFile(write(QStringLiteral("startcolumns.md"), "# Two\n\nText.\n")));
+    vn::DocumentTab *columns = window.currentTab();
+    QVERIFY(columns != scroll);
+    QVERIFY(columns->isVisualLocked());
+    QVERIFY(columns->wantsColumns());
+    QVERIFY(columns->showsColumns());
+    QVERIFY(columns->isReadMode());
+    QTRY_VERIFY(columns->visualView()->showsReadColumns());
+
+    // The tab's own Scroll button still wins afterwards.
+    columns->setColumns(false);
+    QVERIFY(!columns->showsColumns());
+
+    // Only View Only: a file opened in the Visual Editor is for writing.
+    settings.setValue(vn::key::defaultMode, QStringLiteral("visual"));
+    QVERIFY(window.openFile(write(QStringLiteral("startvisual.md"), "# Three\n")));
+    QVERIFY(!window.currentTab()->isVisualLocked());
+    QVERIFY(!window.currentTab()->wantsColumns());
+    QVERIFY(!window.currentTab()->showsColumns());
+}
+
+// Preferences > Read mode > Characters per line in Scroll: View Only in
+// Scroll only, and the open tabs follow the setting at once.
+void TestMainWindow::viewOnlyScrollWidthIsLive()
+{
+    vn::Settings &settings = vn::Settings::instance();
+    settings.reset(vn::key::scrollChars);
+    settings.setValue(vn::key::defaultMode, QStringLiteral("view"));
+    const auto restore = qScopeGuard([&settings] {
+        settings.reset(vn::key::defaultMode);
+        settings.reset(vn::key::scrollChars);
+    });
+    QCOMPARE(settings.number(vn::key::scrollChars), 0); // The whole window, as before.
+    vn::MainWindow window;
+    window.resize(1500, 700);
+    window.show();
+    QVERIFY(window.openFile(write(QStringLiteral("scrollwidth.md"), "# One\n\nText.\n")));
+    vn::DocumentTab *tab = window.currentTab();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QVERIFY(tab->isVisualLocked());
+    QCOMPARE(tab->visualView()->scrollChars(), 0);
+
+    settings.setValue(vn::key::scrollChars, 80);
+    QCOMPARE(tab->visualView()->scrollChars(), 80);
+    // A tab opened after it has it from the start.
+    QVERIFY(window.openFile(write(QStringLiteral("scrollwidth2.md"), "# Two\n")));
+    vn::DocumentTab *second = window.currentTab();
+    QVERIFY(second != tab);
+    QCOMPARE(second->visualView()->scrollChars(), 80);
+    // The tab not on show follows too.
+    settings.setValue(vn::key::scrollChars, 100);
+    QCOMPARE(tab->visualView()->scrollChars(), 100);
+    QCOMPARE(second->visualView()->scrollChars(), 100);
+
+    // Not for the Visual Editor (for writing) or the preview beside the source.
+    tab->setVisualLocked(false);
+    QCOMPARE(tab->visualView()->scrollChars(), 0);
+    tab->setViewMode(vn::DocumentTab::ViewMode::SourceVisual);
+    QCOMPARE(tab->visualView()->scrollChars(), 0);
+    tab->setViewMode(vn::DocumentTab::ViewMode::Visual);
+    tab->setVisualLocked(true);
+    QCOMPARE(tab->visualView()->scrollChars(), 100);
+    settings.reset(vn::key::scrollChars);
+    QCOMPARE(tab->visualView()->scrollChars(), 0);
 }
 
 // From the Visual Editor to Source / Visual, the caret and the typing go

@@ -297,6 +297,7 @@ void VisualView::setReadMode(bool on, int startLine)
     const qreal position = wasActive ? m_readLinePosition : startLine >= 0 ? startLine : topLinePosition();
     invalidateReadChips();
     m_readMode = on;
+    updateScrollMargins(); // (Read mode has its own columns.)
     m_readWheel = 0;
     m_readOffsets.clear();
     m_readBarDrag = {};
@@ -362,6 +363,14 @@ std::pair<int, int> VisualView::readColumnChars()
     return readActive() ? readLayout().shownChars : std::pair{50, 50};
 }
 
+qreal VisualView::bodyCharWidth() const
+{
+    // Characters of body text as context() sets it: the text font, zoomed.
+    QFont body = theme::textFont();
+    body.setPointSizeF(body.pointSizeF() * font().pointSizeF() / theme::editorFont().pointSizeF());
+    return QFontMetricsF(body).averageCharWidth();
+}
+
 const VisualView::ReadLayout &VisualView::readLayout() const
 {
     ReadLayout &l = m_readLayout;
@@ -376,11 +385,7 @@ const VisualView::ReadLayout &VisualView::readLayout() const
     l.chars = m_readChars;
     l.columns = m_readColumns;
     l.serial = m_readLayoutSerial;
-    // Characters of body text as context() sets it: the text font, zoomed.
-    QFont body = theme::textFont();
-    body.setPointSizeF(body.pointSizeF() * fontSize / theme::editorFont().pointSizeF());
-    const qreal charWidth = QFontMetricsF(body).averageCharWidth();
-    const auto sizing = columns::sizing(size.width(), charWidth, 0, m_readColumns, m_readChars);
+    const auto sizing = columns::sizing(size.width(), bodyCharWidth(), 0, m_readColumns, m_readChars);
     l.width = sizing.textWidth;
     l.fit = sizing.fit;
     l.count = sizing.count;

@@ -72,6 +72,7 @@ private Q_SLOTS:
     void comboWritesValue();
     void blocksStartRow();
     void readModeRows();
+    void readModeStartAndScrollWidthRows();
     void externalChangeUpdatesCombo();
     void tabWidthSpin();
     void pictureCacheSpin();
@@ -300,6 +301,76 @@ void TestPreferences::readModeRows()
     QCOMPARE(kept->currentText(), QStringLiteral("2"));
     kept->setCurrentIndex(kept->findText(QStringLiteral("0")));
     QCOMPARE(Settings::instance().number(key::readKeptLines), 0);
+}
+
+// Read mode > Start in, and Characters per line in Scroll (a plain number: the
+// unit is in the label; 0 is "Full window").
+void TestPreferences::readModeStartAndScrollWidthRows()
+{
+    Settings &settings = Settings::instance();
+    for (const char *k : {key::readStart, key::scrollChars})
+        settings.reset(k);
+    const auto restore = qScopeGuard([&settings] {
+        for (const char *k : {key::readStart, key::scrollChars})
+            settings.reset(k);
+    });
+    // Today's behaviour is the default: View Only opens in Scroll, full width.
+    QCOMPARE(settings.text(key::readStart), QStringLiteral("scroll"));
+    QCOMPARE(settings.number(key::scrollChars), 0);
+    PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
+    QWidget *window = prefsWindow();
+    QVERIFY(window);
+
+    auto *start = find<QComboBox>(key::readStart);
+    QVERIFY(start);
+    QCOMPARE(start->count(), 2);
+    QCOMPARE(start->currentText(), QStringLiteral("Scroll"));
+    start->setCurrentIndex(start->findText(QStringLiteral("Columns")));
+    QCOMPARE(settings.text(key::readStart), QStringLiteral("columns"));
+    auto *startReset = find<QToolButton>(QString::fromLatin1(key::readStart) + QStringLiteral("Reset"));
+    QVERIFY(startReset && !startReset->isHidden());
+    startReset->click();
+    QCOMPARE(settings.text(key::readStart), QStringLiteral("scroll"));
+    QCOMPARE(start->currentText(), QStringLiteral("Scroll"));
+
+    auto *width = find<QSpinBox>(key::scrollChars);
+    QVERIFY(width);
+    // A plain number: no unit in the box.
+    QVERIFY(width->suffix().isEmpty());
+    QCOMPARE(width->value(), 0);
+    QCOMPARE(width->text(), QStringLiteral("Full window"));
+    QCOMPARE(width->singleStep(), 5);
+    width->setValue(80);
+    QCOMPARE(settings.number(key::scrollChars), 80);
+    QCOMPARE(width->text(), QStringLiteral("80"));
+    width->setValue(83); // Steps of 5.
+    QCOMPARE(settings.number(key::scrollChars), 85);
+    QCOMPARE(width->value(), 85);
+    width->setValue(20); // Below the range's start: its start.
+    QCOMPARE(settings.number(key::scrollChars), 50);
+    width->setValue(500);
+    QCOMPARE(settings.number(key::scrollChars), 140);
+    // The arrows go between "Full window" and the range.
+    width->setValue(50);
+    width->stepDown();
+    QCOMPARE(settings.number(key::scrollChars), 0);
+    width->stepUp();
+    QCOMPARE(settings.number(key::scrollChars), 50);
+    width->stepUp();
+    QCOMPARE(settings.number(key::scrollChars), 55);
+    // A change from elsewhere shows.
+    settings.setValue(key::scrollChars, 100);
+    QCOMPARE(width->value(), 100);
+    // The label names the unit; the reset button is there.
+    // (The dialog adds a mnemonic to row labels.)
+    QCOMPARE(width->parentWidget()->findChild<QLabel *>()->text().remove(QLatin1Char('&')),
+             QStringLiteral("Characters per line in Scroll"));
+    auto *reset = find<QToolButton>(QString::fromLatin1(key::scrollChars) + QStringLiteral("Reset"));
+    QVERIFY(reset && !reset->isHidden());
+    reset->click();
+    QCOMPARE(settings.number(key::scrollChars), 0);
+    QCOMPARE(width->text(), QStringLiteral("Full window"));
+    QVERIFY(reset->isHidden());
 }
 
 void TestPreferences::externalChangeUpdatesCombo()

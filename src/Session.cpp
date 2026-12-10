@@ -114,8 +114,12 @@ void applyMode(DocumentTab *tab, const QString &text)
     const ViewMode mode = text == QLatin1String("source")  ? ViewMode::Source
                           : text == QLatin1String("split") ? ViewMode::SourceVisual
                                                            : ViewMode::Visual;
-    if (mode == ViewMode::Visual)
+    if (mode == ViewMode::Visual) {
         tab->setVisualLocked(text == QLatin1String("view"));
+        // The session keeps no layout: a View Only tab comes back as a new one starts.
+        if (text == QLatin1String("view"))
+            tab->setColumns(DocumentTab::startsInColumns());
+    }
     tab->setViewMode(mode);
 }
 

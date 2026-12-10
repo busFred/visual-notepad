@@ -103,6 +103,8 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     // Only for a file from disk: a new document (or one that becomes
     // Markdown later) is for writing.
     m_visualLocked = defaultMode == QLatin1String("view") && !m_file->path().isEmpty();
+    // A tab opened in View Only starts in Scroll or in columns, as chosen.
+    m_wantsColumns = m_visualLocked && startsInColumns();
     m_sourceZoom = m_visualZoom = Settings::instance().number(key::zoom);
     m_readColumns = qBound(0, Settings::instance().number(key::readColumns), 99);
     setReadChars(Settings::instance().number(key::readChars));
@@ -329,6 +331,7 @@ void DocumentTab::ensureVisualView()
     });
     m_visual->setReadColumns(m_readColumns);
     m_visual->setReadChars(m_readChars);
+    applyScrollChars();
     connect(m_visual, &VisualView::readChanged, this, [this] {
         if (m_columnsView != m_visual)
             return;
@@ -522,6 +525,21 @@ void DocumentTab::setReadChars(int chars)
         m_visual->setReadChars(m_readChars);
 }
 
+bool DocumentTab::startsInColumns()
+{
+    return Settings::instance().text(key::readStart) == QLatin1String("columns");
+}
+
+void DocumentTab::applyScrollChars()
+{
+    // Only View Only in Scroll is a page to read: the Visual Editor is for
+    // writing, and beside the source the preview follows the source's width.
+    if (m_visual)
+        m_visual->setScrollChars(m_viewMode == ViewMode::Visual && m_visualLocked
+                                     ? Settings::instance().number(key::scrollChars)
+                                     : 0);
+}
+
 void DocumentTab::updateColumns(bool switched)
 {
     const bool visual = isMarkdown() && m_viewMode == ViewMode::Visual;
@@ -562,6 +580,7 @@ void DocumentTab::updateColumns(bool switched)
                 syncScroll(view, view == m_editor ? static_cast<TextView *>(m_visual) : m_editor);
         }
     }
+    applyScrollChars();
     placeOverlays();
     if (target != old || columnsShowNow() != m_couldShowColumns) {
         m_couldShowColumns = columnsShowNow();
@@ -742,6 +761,10 @@ void DocumentTab::forEachView(const std::function<void(TextView *)> &apply)
 
 void DocumentTab::onSettingChanged(const QString &changedKey)
 {
+    // Live in every tab, hidden ones too: it only sets a margin, and a hidden
+    // view lays out when it is shown.
+    if (changedKey == QLatin1String(key::scrollChars))
+        applyScrollChars();
     // Only what the key affects: a font change re-lays out the whole text,
     // so it should not come along with every other editor setting.
     if (!isVisible()) {
