@@ -92,6 +92,9 @@ public:
     void clickTab(int index, Qt::KeyboardModifiers modifiers);
     void releaseTab();
     void clearSelection();
+    // The pages a drag of `page`'s tab takes: the whole selection for a
+    // selected document tab, else the tab alone (an item tab always alone).
+    QList<QWidget *> pagesToDrag(QWidget *page) const;
 
     // Widgets shown at the right end of the tab strip.
     void addAction(QWidget *widget);
