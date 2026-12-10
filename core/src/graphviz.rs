@@ -128,7 +128,11 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
             return Err(too_large());
         }
         let mut canvas = Canvas::new(theme, builder.mirrored());
-        visual.do_it(false, false, false, &mut canvas);
+        // (layout-rs asserts a graph has nodes; one without draws nothing,
+        // as a Mermaid diagram with nothing but its header does.)
+        if !builder.nodes.is_empty() {
+            visual.do_it(false, false, false, &mut canvas);
+        }
         Ok(canvas.finish())
     }))
     .unwrap_or_else(|_| Err(String::from(LAYOUT_FAILED)))
@@ -817,12 +821,10 @@ impl Canvas {
     }
 
     fn finish(self) -> String {
-        let (x, y) = if self.min.0.is_finite() { (self.min.0 - MARGIN, self.min.1 - MARGIN) } else { (0.0, 0.0) };
-        let (w, h) = if self.max.0.is_finite() {
-            (self.max.0 + MARGIN - x, self.max.1 + MARGIN - y)
-        } else {
-            (1.0, 1.0)
-        };
+        // (Nothing drawn: the margins only, as Mermaid's empty diagrams.)
+        let (min, max) = if self.min.0.is_finite() { (self.min, self.max) } else { ((0.0, 0.0), (0.0, 0.0)) };
+        let (x, y) = (min.0 - MARGIN, min.1 - MARGIN);
+        let (w, h) = (max.0 + MARGIN - x, max.1 + MARGIN - y);
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.2}\" height=\"{h:.2}\" viewBox=\"{x:.2} {y:.2} {w:.2} {h:.2}\">\n{}</svg>\n",
             self.body
@@ -1159,6 +1161,17 @@ mod tests {
     fn label_lines_end_as_in_graphviz() {
         let code = r#"digraph { a [label="one\ntwo\lthree\rfour"]; b [label="x\\r"] }"#;
         assert_eq!(texts(&svg_of(code)), ["one", "two", "three", "four", "x\\r"]);
+    }
+
+    #[test]
+    fn an_empty_graph_draws_nothing() {
+        // As a Mermaid diagram with nothing but its header.
+        let mermaid = mermaid::drawing("graph TD", "default", 0.0).unwrap();
+        for code in ["digraph {}", "graph G { }", "strict digraph { node [shape=box]; edge [color=red] }"] {
+            let d = drawing(code, 0.0).unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!((d.width, d.height), (mermaid.width, mermaid.height), "{code}");
+            assert!(d.points.is_empty(), "{code}");
+        }
     }
 
     #[test]
