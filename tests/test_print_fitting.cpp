@@ -252,7 +252,11 @@ void TestPrintFitting::stretchEndsPagesAtTheFoot()
 {
     int stretched = 0;
     int short_ = 0;
-    for (int lead = 0; lead < 8; ++lead) {
+    // Enough lead-ins that some first page has room its gaps can take,
+    // whatever the line height: with 8, body text at 12.25, 13.85, 14.45,
+    // 15.05, 16.5 or 18 pt had none. (At 9 pt and less the gaps make room
+    // for one more paragraph instead on every first page.)
+    for (int lead = 0; lead < 16; ++lead) {
         QString text;
         for (int n = 0; n < lead; ++n)
             text += lines(100 + n, 1);
@@ -274,7 +278,9 @@ void TestPrintFitting::stretchEndsPagesAtTheFoot()
         const qreal most = natural.size() * gap / 3;
         const qreal leastMost = natural.size() * (gap / 3 - unit);
         const qreal left = content.height() - (before.constLast().top + before.constLast().height);
-        QVERIFY(left > 0);
+        QVERIFY(left >= 0);
+        if (left < 0.01)
+            continue; // Full as it is: nothing to spread.
         const QList<qreal> gaps = gapsOf(after);
         if (left <= leastMost) {
             ++stretched;
@@ -286,7 +292,9 @@ void TestPrintFitting::stretchEndsPagesAtTheFoot()
             savePage(on, 0, QStringLiteral("stretch-on-%1").arg(lead));
             savePdf(off, QStringLiteral("stretch-off-%1").arg(lead));
             savePdf(on, QStringLiteral("stretch-on-%1").arg(lead));
-        } else if (left > most) {
+        } else if (left > most + unit) {
+            // (The column ends at its last whole unit, up to one short of
+            // the foot: a unit's margin, as for leastMost.)
             ++short_;
             QCOMPARE(gaps, natural); // More than they can take: as it is.
         }
