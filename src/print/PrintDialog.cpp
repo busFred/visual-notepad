@@ -316,7 +316,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     , m_document(document)
 {
     setObjectName(QStringLiteral("PrintDialog"));
-    setWindowTitle(tr("Print"));
+    setWindowTitle(tr("Save as PDF / Print"));
 
     // A Markdown file's title (its first heading), for the header.
     if (m_document.markdown && m_document.info.title.isEmpty())
@@ -3025,7 +3025,7 @@ void PrintDialog::next()
         QString text = tr("Could not print “%1”.").arg(m_document.info.name);
         if (!error.isEmpty())
             text = tr("Could not write “%1”.").arg(QDir::toNativeSeparators(printer.outputFileName())) + u' ' + error;
-        QMessageBox::warning(this, tr("Print"), text);
+        QMessageBox::warning(this, tr("Save as PDF / Print"), text);
         return;
     }
     accept();
