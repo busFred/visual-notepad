@@ -13,16 +13,41 @@ use resvg::usvg::{self, fontdb};
 
 use crate::ffi;
 
-/// System fonts are slow to scan, so load them once.
-fn fonts() -> Arc<fontdb::Database> {
+/// Diagram text is in the app's bundled Selawik on every system, as Markdown
+/// text is (see `docs/design.md`), so a diagram is laid out and drawn the
+/// same everywhere. It covers Latin scripts only: other text falls back to
+/// the system's fonts, by the rest of the theme's family list.
+pub(crate) const BUNDLED_FAMILY: &str = "Selawik";
+const BUNDLED_FONTS: [&[u8]; 3] = [
+    include_bytes!("../../resources/fonts/Selawik-Regular.ttf"),
+    include_bytes!("../../resources/fonts/Selawik-Semibold.ttf"),
+    include_bytes!("../../resources/fonts/Selawik-Bold.ttf"),
+];
+
+/// The bundled fonts and, for what they lack, the system's. System fonts are
+/// slow to scan, so this is done once. The first call also has the Mermaid
+/// renderer measure text with these fonts (it would otherwise use whatever
+/// the system has), so it must come before any layout.
+pub(crate) fn fonts() -> Arc<fontdb::Database> {
     static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut db = fontdb::Database::new();
+            for data in BUNDLED_FONTS {
+                db.load_font_data(data.to_vec());
+            }
             db.load_system_fonts();
-            Arc::new(db)
+            let db = Arc::new(db);
+            mermaid_rs_renderer::set_font_database(db.clone());
+            db
         })
         .clone()
+}
+
+/// `theme` with the bundled font first in its family list.
+pub(crate) fn with_bundled_font(mut theme: Theme) -> Theme {
+    theme.font_family = format!("{BUNDLED_FAMILY}, {}", theme.font_family);
+    theme
 }
 
 /// "auto" follows the app's light theme with the modern look.
@@ -34,7 +59,7 @@ fn theme(name: &str) -> Theme {
     if name == "auto" || name.is_empty() {
         theme.background = String::from("transparent");
     }
-    theme
+    with_bundled_font(theme)
 }
 
 /// Longest diagram source (bytes) that is laid out. Real diagrams are a few
@@ -524,6 +549,7 @@ fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32
     }
     let mut theme = theme(theme_name);
     theme.font_size = effective_font_size(font_size, parsed.init_config.as_ref(), theme.font_size);
+    fonts(); // (Measures text with the bundled font from here on.)
     let layout_config = LayoutConfig::default();
     let layout = compute_layout(&parsed.graph, &theme, &layout_config);
     drop(parsed);
@@ -890,8 +916,35 @@ impl Flattener {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Diagram text is measured and drawn in the bundled Selawik on every
+    /// system, whatever fonts are installed, in every theme.
+    #[test]
+    fn diagrams_use_the_bundled_font() {
+        let db = fonts();
+        for name in ["auto", "modern", "default", "dark", "forest", "neutral", "unknown"] {
+            let family = theme(name).font_family;
+            assert!(family.starts_with("Selawik, "), "{name}: {family}");
+        }
+        // Found by name in every weight, and it is the bundled file, not a
+        // system font of the same name.
+        for weight in [fontdb::Weight::NORMAL, fontdb::Weight::SEMIBOLD, fontdb::Weight::BOLD] {
+            let families = [fontdb::Family::Name(BUNDLED_FAMILY)];
+            let id = db.query(&fontdb::Query { families: &families, weight, ..Default::default() }).expect("Selawik");
+            let face = db.face(id).expect("face");
+            assert_eq!(face.weight, weight);
+            assert!(matches!(face.source, fontdb::Source::Binary(_)));
+        }
+        // Measured with it: Selawik's own advance widths (as Qt measures them
+        // in test_theme's textFontIsBundledSelawikAtAFixedSize).
+        let width = mermaid_rs_renderer::measure_text_width("Visual Notepad", 100.0, &theme("auto").font_family);
+        assert_eq!(width.map(f32::round), Some(SELAWIK_SAMPLE_WIDTH));
+    }
+
+    /// "Visual Notepad" in Selawik at 100 pixels, rounded.
+    pub(crate) const SELAWIK_SAMPLE_WIDTH: f32 = 676.0;
 
     #[test]
     fn deeply_nested_settings_are_refused_without_recursing() {

@@ -101,7 +101,7 @@ fn too_large() -> String {
 /// `font_size` pixels high at 100 % (0: the theme's); an error for DOT
 /// layout-rs cannot read, or "diagram too large".
 pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    let theme = Theme::modern();
+    let theme = mermaid::with_bundled_font(Theme::modern());
     let svg = svg(code, font_size, &theme)?;
     let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.clone())?)?;
     // The size of most of its text (a node's own `fontsize` aside), for the
@@ -713,17 +713,23 @@ fn has_style(attributes: &Attributes, style: &str) -> bool {
     attributes.get("style").is_some_and(|v| v.split(',').any(|s| s.trim() == style))
 }
 
-/// About how wide and tall `label` is drawn: a wide character (CJK) a font
-/// size, others 0.6 of one (DejaVu Sans averages 0.55). layout-rs's own
-/// guess (a font size for every character) makes nodes twice too wide.
+/// How wide and tall `label` is drawn: measured in the bundled font, as it is
+/// drawn, with a wide character (CJK) a font size where it has none, and
+/// other missing ones about half of one. layout-rs's own guess (a font size
+/// for every character) makes nodes twice too wide. (Should the measure ever
+/// fail: 0.6 of a font size a character, a little more than Selawik's
+/// average.)
 fn text_size(label: &str, font_size: usize) -> (f64, f64) {
+    mermaid::fonts(); // (Measures with the bundled font.)
     let size = font_size as f64;
     let mut lines = 0usize;
     let mut widest = 0f64;
     for line in label.split('\n') {
         lines += 1;
-        let width: f64 = line.chars().map(|c| if is_wide(c) { 1.0 } else { 0.6 }).sum();
-        widest = widest.max(width * size);
+        let width = mermaid_rs_renderer::measure_text_width(line, size as f32, mermaid::BUNDLED_FAMILY)
+            .map(f64::from)
+            .unwrap_or_else(|| line.chars().map(|c| if is_wide(c) { 1.0 } else { 0.6 }).sum::<f64>() * size);
+        widest = widest.max(width);
     }
     (widest, lines as f64 * size * LINE_HEIGHT)
 }
@@ -1184,6 +1190,15 @@ mod tests {
         for size in [30, 12, mermaid::MAX_FONT_SIZE as i32] {
             assert!(own.contains(&format!("font-size=\"{size}\"")), "{size}: {own}");
         }
+    }
+
+    /// Labels are measured in the bundled font they are drawn in, so nodes
+    /// are as wide on every system.
+    #[test]
+    fn labels_are_measured_in_the_bundled_font() {
+        assert_eq!(text_size("Visual Notepad", 100).0.round() as f32, crate::mermaid::tests::SELAWIK_SAMPLE_WIDTH);
+        let theme = mermaid::with_bundled_font(Theme::modern());
+        assert!(theme.font_family.starts_with("Selawik, "));
     }
 
     #[test]
