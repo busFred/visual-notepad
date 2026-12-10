@@ -790,8 +790,10 @@ fn escape(text: &str) -> String {
             '>' => escaped.push_str("&gt;"),
             '"' => escaped.push_str("&quot;"),
             '\'' => escaped.push_str("&apos;"),
-            // Not allowed in XML even escaped.
+            // Not allowed in XML even escaped (its other such characters,
+            // surrogates, are not in Rust's strings).
             c if (c as u32) < 0x20 && c != '\t' => escaped.push(' '),
+            '\u{fffe}' | '\u{ffff}' => escaped.push(char::REPLACEMENT_CHARACTER),
             c => escaped.push(c),
         }
     }
@@ -1398,6 +1400,16 @@ mod tests {
         assert!(drawing("digraph { a -> a; a -> b; b -> b [label=again]; b -> a }", 0.0).is_ok());
         assert!(affordable(&self_loops(1, MAX_RANK_WIDTH - 1)));
         assert!(affordable(&self_loops(1000, 1000)));
+    }
+
+    #[test]
+    fn labels_with_characters_xml_forbids_draw() {
+        // XML allows none of these, escaped or not; the SVG would not read.
+        for c in ['\u{1}', '\u{1f}', '\u{fffe}', '\u{ffff}'] {
+            let code = format!("digraph {{ a [label=\"x{c}y\"]; a -> b [label=\"{c}\"] }}");
+            assert!(drawing(&code, 0.0).is_ok(), "{c:?}");
+        }
+        assert_eq!(escape("a\u{fffe}b\u{ffff}\u{fffd}\u{1fffe}"), "a\u{fffd}b\u{fffd}\u{fffd}\u{1fffe}");
     }
 
     #[test]
