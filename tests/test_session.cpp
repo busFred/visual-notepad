@@ -58,6 +58,7 @@ private Q_SLOTS:
     void neverShownTabsKeepTheirSession();
     void viewOnlyTabComesBackAsItWasLeft();
     void viewOnlyTabOfAnOldSessionStartsAsANewOne();
+    void viewOnlyLayoutChangeIsBackedUp();
     void needingATabsTextReadsIt();
     void deferredTabsMoveAndCopy();
     void fileGoneBeforeItsTabIsShown();
@@ -865,6 +866,54 @@ void TestSession::viewOnlyTabOfAnOldSessionStartsAsANewOne()
         out.write(QJsonDocument(root).toJson());
         out.close();
     }
+}
+
+// Switching a View Only tab between Scroll and columns, or its count or
+// width, is written by the next backup round as other tab changes are, so a
+// crash does not lose it.
+void TestSession::viewOnlyLayoutChangeIsBackedUp()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::readStart); });
+    Settings::instance().setValue(key::readStart, QStringLiteral("scroll"));
+    const QString a = write("layout.md", "# a\n\ntext\n");
+    MainWindow *w = makeWindow();
+    w->resize(1400, 800);
+    QVERIFY(w->openFile(a));
+    QVERIFY(QTest::qWaitForWindowExposed(w));
+    DocumentTab *tab = w->tabs().at(0);
+    tab->setViewMode(Mode::Visual);
+    tab->setVisualLocked(true);
+    SessionManager::instance().saveSession();
+    const auto stored = [](const char *name) {
+        return QJsonDocument::fromJson(read(SessionManager::dataDir() + QStringLiteral("/session.json")))
+            .object()
+            .value(QStringLiteral("windows"))
+            .toArray()
+            .at(0)
+            .toObject()
+            .value(QStringLiteral("tabs"))
+            .toArray()
+            .at(0)
+            .toObject()
+            .value(QLatin1String(name));
+    };
+    QCOMPARE(stored("readLayout").toString(), QStringLiteral("scroll"));
+
+    tab->setColumns(true);
+    QTRY_COMPARE_WITH_TIMEOUT(stored("readLayout").toString(), QStringLiteral("columns"), 8000);
+    QTRY_VERIFY(tab->isReadMode());
+    // The count and the width, as the popup's buttons and slider set them.
+    const int count = tab->columnsShownCount() > 1 ? 1 : 2;
+    tab->setReadColumns(count);
+    QTRY_COMPARE_WITH_TIMEOUT(stored("readColumns").toInt(), count, 8000);
+    const int chars = tab->readChars() == 60 ? 70 : 60;
+    tab->setReadChars(chars);
+    QTRY_COMPARE_WITH_TIMEOUT(stored("readChars").toInt(), chars, 8000);
+    tab->setColumns(false);
+    QTRY_COMPARE_WITH_TIMEOUT(stored("readLayout").toString(), QStringLiteral("scroll"), 8000);
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
 }
 
 // Whatever needs the text of a tab not shown yet reads it first: the text,

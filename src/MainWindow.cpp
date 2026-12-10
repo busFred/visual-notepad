@@ -1791,6 +1791,8 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
     connect(tab, &DocumentTab::formatChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::viewModeChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::indentationChanged, &session, &SessionManager::markDirty);
+    // View Only's Scroll or columns, their count and width (saveReadLayout).
+    connect(tab, &DocumentTab::readStateChanged, &session, &SessionManager::markDirty);
     session.markDirty();
 
     // One timer per tab, restarted on each edit; it travels with the tab.
