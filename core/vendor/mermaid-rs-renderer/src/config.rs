@@ -804,6 +804,10 @@ impl LayoutConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlowchartLayoutConfig {
+    /// Put a source node one rank above its nearest target instead of in
+    /// rank 0 (changed from upstream; off gives the original ranking).
+    #[serde(default = "default_source_ranks")]
+    pub source_ranks: bool,
     pub order_passes: usize,
     pub port_pad_ratio: f32,
     pub port_pad_min: f32,
@@ -814,9 +818,14 @@ pub struct FlowchartLayoutConfig {
     pub objective: FlowchartObjectiveConfig,
 }
 
+fn default_source_ranks() -> bool {
+    true
+}
+
 impl Default for FlowchartLayoutConfig {
     fn default() -> Self {
         Self {
+            source_ranks: true,
             order_passes: 4,
             port_pad_ratio: 0.2,
             port_pad_min: 4.0,

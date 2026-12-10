@@ -258,6 +258,71 @@ pub(in crate::layout) struct ManualLayoutRanks {
     pub(in crate::layout) rank_nodes: Vec<Vec<String>>,
 }
 
+/// Moves each source node (one nothing points to) down to the rank just
+/// before its nearest target.
+///
+/// Ranking is longest-path from the sources, which puts every source in rank
+/// 0, however deep its target is. A source feeding a node five ranks down then
+/// gets an edge across five ranks, round the nodes in between. Mermaid.js
+/// puts such a source one rank above its target; this does the same.
+///
+/// Only the ranks of sources change, and only downwards, never past the rank
+/// before a target, so no edge spans more ranks than before. All layout edges
+/// count, including those left out of the ranking (back edges).
+///
+/// Subgraphs are left alone: a node inside one stays where it is (the box is
+/// drawn around its members, and moving one away from the rest would stretch
+/// the box), and so does a source that feeds a member of a subgraph with a
+/// direction of its own (`direction LR` inside a `TD` chart), because there a
+/// member's rank says nothing about where it is drawn.
+fn lift_source_ranks(
+    graph: &Graph,
+    layout_edges: &[crate::ir::Edge],
+    ranks: &mut HashMap<String, usize>,
+) {
+    let has_incoming: HashSet<&str> = layout_edges.iter().map(|edge| edge.to.as_str()).collect();
+    let in_subgraph: HashSet<&str> = graph
+        .subgraphs
+        .iter()
+        .flat_map(|sub| sub.nodes.iter().map(String::as_str))
+        .collect();
+    let in_turned_subgraph: HashSet<&str> = graph
+        .subgraphs
+        .iter()
+        .filter(|sub| sub.direction.is_some())
+        .flat_map(|sub| sub.nodes.iter().map(String::as_str))
+        .collect();
+    let mut kept: HashSet<&str> = HashSet::new();
+    let mut latest: HashMap<&str, usize> = HashMap::new();
+    for edge in layout_edges {
+        let from = edge.from.as_str();
+        if has_incoming.contains(from) || in_subgraph.contains(from) {
+            continue;
+        }
+        if in_turned_subgraph.contains(edge.to.as_str()) {
+            kept.insert(from);
+            continue;
+        }
+        // An edge to a node that has no rank is not something to go by.
+        let Some(&target_rank) = ranks.get(&edge.to) else {
+            continue;
+        };
+        let rank = target_rank.saturating_sub(1);
+        latest
+            .entry(from)
+            .and_modify(|best| *best = (*best).min(rank))
+            .or_insert(rank);
+    }
+    for (id, rank) in latest {
+        if kept.contains(id) {
+            continue;
+        }
+        if let Some(current) = ranks.get_mut(id) {
+            *current = (*current).max(rank);
+        }
+    }
+}
+
 pub(in crate::layout) fn assign_positions_manual(
     graph: &Graph,
     layout_node_ids: &[String],
@@ -284,6 +349,9 @@ pub(in crate::layout) fn assign_positions_manual(
     let edge_labels = edge_labels_vec;
     let rank_edges = rank_edges_for_manual_layout(graph, layout_node_ids, &layout_edges);
     let mut ranks = compute_ranks_subset(layout_node_ids, &rank_edges, &graph.node_order);
+    if config.flowchart.source_ranks && graph.kind == DiagramKind::Flowchart {
+        lift_source_ranks(graph, &layout_edges, &mut ranks);
+    }
     let relationship_analysis = FlowchartRelationshipAnalysis::analyze(
         graph,
         layout_node_ids,
