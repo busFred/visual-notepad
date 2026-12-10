@@ -1387,10 +1387,13 @@ mod tests {
             // (The drawing may still be refused for its outlines.)
             assert!(result.is_ok() || result.as_ref().err().map(String::as_str) == Some("diagram too large"), "{name}: {:?}", result.err());
             // About 1.5 s at most in a release build on the machine it was
-            // measured on; the margin is for slow or busy machines and this
-            // crate unoptimised in debug builds. Unbounded layouts take
-            // minutes.
-            assert!(took.as_secs_f64() < 6.0, "{name}: {n} edges took {took:?}");
+            // measured on; the margin is for slow or busy machines. Unbounded
+            // layouts take minutes. Debug builds (`cargo test`, as CI runs
+            // it) leave this crate unoptimised: as in mermaid.rs, they get
+            // more time. The labeled chain took 0.8 s here in one and 6.1 s
+            // on GitHub's Intel Mac (0.6 s here in a release build).
+            let limit = if cfg!(debug_assertions) { 20.0 } else { 6.0 };
+            assert!(took.as_secs_f64() < limit, "{name}: {n} edges took {took:?}");
         }
     }
 
