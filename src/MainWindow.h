@@ -30,6 +30,8 @@ namespace vn {
 
 class EditorGroup;
 class EvenSplitter;
+class ItemTab;
+struct ItemRequest;
 
 // One heading of the outline: what core::outline returns, as Qt types.
 struct OutlineHeading
@@ -128,6 +130,26 @@ public:
     MainWindow *moveTabsToNewWindow(const QList<DocumentTab *> &tabs, std::optional<QPoint> globalPos = std::nullopt,
                                     bool closeIfEmpty = false, bool copy = false);
 
+    // A picture, diagram, table or equation of `document` (a tab of this
+    // window) asked for on its own: shown in a tab of the group to the right
+    // of the document's, made by a split if there is none, without taking
+    // the focus from the document. If that item of the document is open
+    // already, as a tab or a window of its own, it is brought forward
+    // instead. Null if nothing could be shown.
+    ItemTab *openItem(DocumentTab *document, const ItemRequest &request);
+    // The item tabs of this window, in grid order (not those in windows of
+    // their own).
+    QList<ItemTab *> itemTabs() const;
+    // The group showing a tab's page, of any kind.
+    EditorGroup *groupOfPage(const QWidget *page) const;
+    // Brings the item's document forward with the item's lines selected.
+    void showInDocument(ItemTab *item);
+    // Takes an item tab off its strip into an ordinary window of its own.
+    void moveItemToNewWindow(ItemTab *item, std::optional<QPoint> globalPos = std::nullopt);
+    // Moves an item tab of this or another window into `group` of this
+    // window at `index` (negative: end) and makes it current.
+    void receiveItem(ItemTab *item, EditorGroup *group, int index);
+
     // The grid for the session: splitters with their orientation and sizes,
     // groups with their tabs (as ids from `ids`; others are left out) and
     // current tab, and which group is active. Tabs still to be restored are
@@ -138,12 +160,15 @@ public:
     // before the grid), go to the active group in id order.
     void restoreGrid(const QJsonObject &grid, const QMap<int, DocumentTab *> &tabs);
 
-    // Which tabs a close request affects, relative to the tab at `index`.
+    // Which tabs a close request affects, relative to the tab at `index`
+    // (of any kind; item tabs are never modified, so Saved takes them too).
     enum class CloseScope { This, Others, Right, Saved, All };
     // Stops at the first tab whose unsaved-changes prompt is cancelled.
     bool closeTabs(int index, CloseScope scope);
+    // Document tabs (not item tabs).
     int tabCount() const;
-    // Tabs of every group in grid order, each in strip order, for the session.
+    // Document tabs of every group in grid order, each in strip order, for
+    // the session (item tabs are not restored).
     QList<DocumentTab *> tabs() const;
     // Index into tabs() of the active group's current tab, or -1.
     int currentTabIndex() const;
@@ -207,6 +232,17 @@ private:
     void placeRestored(int id, EditorGroup *group, const QMap<int, DocumentTab *> &tabs, QSet<DocumentTab *> &placed);
     void wireGroup(EditorGroup *group);
     void addTab(DocumentTab *tab, EditorGroup *group = nullptr, int index = -1);
+    // Puts an item tab on `group`'s strip (without making it current).
+    void addItem(ItemTab *item, EditorGroup *group, int index);
+    // Takes an item tab off its strip, neither closed nor deleted.
+    void detachItem(ItemTab *item);
+    // Closes the item tabs and windows of `tab`, in any window.
+    static void closeItemsOf(const DocumentTab *tab);
+    // Makes an item tab current in its group, or raises its window.
+    static void revealItem(ItemTab *item);
+    // The group beside `group` on its right in the grid, if any.
+    EditorGroup *rightNeighbour(EditorGroup *group) const;
+    void showItemContextMenu(EditorGroup *group, ItemTab *item, const QPoint &globalPos);
     // Stops this window tracking the tab and removes it from its group; the
     // tab is neither closed nor deleted.
     void detachTab(DocumentTab *tab);

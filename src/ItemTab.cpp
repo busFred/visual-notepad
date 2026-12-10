@@ -1,0 +1,245 @@
+#include "ItemTab.h"
+
+#include "DocumentTab.h"
+#include "markdown/BlockViewer.h"
+#include "markdown/ImageViewer.h"
+#include "markdown/MarkdownModel.h"
+#include "markdown/ZoomBar.h"
+
+#include <QAbstractScrollArea>
+#include <QDialog>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMetaMethod>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTimer>
+#include <QVBoxLayout>
+
+namespace vn {
+
+namespace {
+
+QList<ItemTab *> &registry()
+{
+    static QList<ItemTab *> items;
+    return items;
+}
+
+} // namespace
+
+ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *viewer)
+    : m_document(document)
+    , m_request(request)
+    , m_viewer(viewer)
+{
+    registry().append(this);
+    // The make() that made the viewer is not needed again (and may hold a
+    // render).
+    m_request.make = nullptr;
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    // The note looks like the visual view's bar about remote pictures.
+    m_note = new QFrame(this);
+    m_note->setObjectName(QStringLiteral("ItemNote"));
+    m_note->setAttribute(Qt::WA_StyledBackground);
+    auto *noteLayout = new QHBoxLayout(m_note);
+    noteLayout->setContentsMargins(12, 6, 12, 6);
+    auto *noteText = new QLabel(tr("No longer in the document. This is how it last looked."), m_note);
+    noteText->setWordWrap(true);
+    noteLayout->addWidget(noteText, 1);
+    m_note->hide();
+    layout->addWidget(m_note);
+
+    // The viewer as a part of this tab, not a window: no title bar, and
+    // Escape no longer closes it (see the viewers' keyPressEvent).
+    viewer->setParent(this, Qt::Widget);
+    viewer->setMinimumSize(0, 0);
+    layout->addWidget(viewer, 1);
+    if (auto *canvas = viewer->findChild<QAbstractScrollArea *>())
+        viewer->setFocusProxy(canvas);
+    else
+        viewer->setFocusPolicy(Qt::StrongFocus); // The picture viewer takes the zoom keys itself.
+    setFocusProxy(viewer);
+    viewer->show();
+    connect(viewer, &QWidget::windowTitleChanged, this, &ItemTab::titleChanged);
+
+    if (document) {
+        setLines(request.firstLine, request.lastLine);
+        connect(document, &DocumentTab::titleChanged, this, &ItemTab::titleChanged);
+        // Deferred: the document may be going with the window that holds
+        // this tab too, which then takes this tab along.
+        connect(document, &QObject::destroyed, this, [this] { QTimer::singleShot(0, this, &ItemTab::documentGone); });
+        if (MarkdownModel *model = document->file()->markdownModel()) {
+            connect(model, &MarkdownModel::reparsed, this, &ItemTab::refresh);
+            // Shown while the document is in Source (which parses nothing),
+            // edits are parsed for this tab.
+            connect(model, &MarkdownModel::reparseDue, this, [this, model] {
+                if (isVisible())
+                    model->flushInBackground();
+            });
+        }
+    }
+    connect(this, &ItemTab::titleChanged, this, [this] {
+        if (isWindow())
+            setWindowTitle(title());
+    });
+}
+
+ItemTab::~ItemTab()
+{
+    registry().removeAll(this);
+}
+
+QList<ItemTab *> ItemTab::all()
+{
+    return registry();
+}
+
+ItemTab *ItemTab::find(const DocumentTab *document, const ItemRequest &request)
+{
+    for (ItemTab *item : std::as_const(registry())) {
+        // (One whose block is gone is no longer that item.)
+        if (item->m_document == document && !item->m_orphaned && item->m_request.kind == request.kind
+            && item->m_request.set == request.set && item->m_request.picture == request.picture
+            && item->lines().first == request.firstLine)
+            return item;
+    }
+    return nullptr;
+}
+
+QString ItemTab::title() const
+{
+    const QString name = m_document ? m_document->displayName() : QString();
+    switch (m_request.kind) {
+    case ItemRequest::Kind::Diagram:
+        return tr("Diagram – %1").arg(name);
+    case ItemRequest::Kind::Table:
+        return tr("Table – %1").arg(name);
+    case ItemRequest::Kind::Equation:
+        return tr("Equation – %1").arg(name);
+    case ItemRequest::Kind::Figure:
+        break;
+    }
+    return tr("Figure – %1").arg(name);
+}
+
+QString ItemTab::description() const
+{
+    return m_viewer->windowTitle();
+}
+
+std::pair<int, int> ItemTab::lines() const
+{
+    if (m_start.isNull())
+        return {-1, -1};
+    return {m_start.blockNumber(), qMax(m_start.blockNumber(), m_end.blockNumber())};
+}
+
+QString ItemTab::source() const
+{
+    if (m_start.isNull() || m_end.position() <= m_start.position())
+        return {};
+    QTextCursor range(m_start);
+    range.setPosition(m_end.position(), QTextCursor::KeepAnchor);
+    return range.selectedText();
+}
+
+QImage ItemTab::image() const
+{
+    if (auto *pictures = qobject_cast<ImageViewer *>(m_viewer))
+        return pictures->image();
+    if (auto *block = qobject_cast<BlockViewer *>(m_viewer))
+        return block->image();
+    return {};
+}
+
+void ItemTab::showPicture(int index)
+{
+    if (auto *pictures = qobject_cast<ImageViewer *>(m_viewer))
+        pictures->showPicture(index);
+}
+
+void ItemTab::makeWindow(const QPoint &globalPos, const QSize &size)
+{
+    // No parent: an ordinary window, not one kept in front of the main window.
+    setParent(nullptr);
+    useOrdinaryWindow(this);
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowTitle(title());
+    resize(size.expandedTo(QSize(320, 240)));
+    move(globalPos);
+    show();
+    raise();
+    activateWindow();
+}
+
+void ItemTab::setLines(int first, int last)
+{
+    if (!m_document)
+        return;
+    QTextDocument *doc = m_document->document();
+    const QTextBlock firstBlock = doc->findBlockByNumber(qBound(0, first, doc->blockCount() - 1));
+    const QTextBlock lastBlock = doc->findBlockByNumber(qBound(0, last, doc->blockCount() - 1));
+    m_start = QTextCursor(firstBlock);
+    m_start.setKeepPositionOnInsert(true);
+    m_end = QTextCursor(doc);
+    m_end.setPosition(lastBlock.position() + lastBlock.length() - 1);
+    m_source = source();
+}
+
+void ItemTab::refresh()
+{
+    if (!m_document || m_start.isNull() || !m_request.refresh)
+        return;
+    const QString now = source();
+    if (now == m_source)
+        return;
+    m_source = now;
+    // Its whole text was deleted.
+    if (m_end.position() <= m_start.position()) {
+        setOrphaned(true);
+        return;
+    }
+    const auto [first, last] = lines();
+    const auto shown = m_request.refresh(m_viewer, first, last);
+    setOrphaned(!shown);
+    if (shown)
+        setLines(shown->first, shown->second);
+}
+
+void ItemTab::setOrphaned(bool orphaned)
+{
+    if (m_orphaned == orphaned)
+        return;
+    m_orphaned = orphaned;
+    m_note->setVisible(orphaned);
+}
+
+void ItemTab::documentGone()
+{
+    if (isWindow()) {
+        close();
+        return;
+    }
+    if (isSignalConnected(QMetaMethod::fromSignal(&ItemTab::closeRequested)))
+        Q_EMIT closeRequested();
+    else
+        deleteLater();
+}
+
+void ItemTab::keyPressEvent(QKeyEvent *event)
+{
+    // As the viewers' windows did, Escape closes a window of its own.
+    if (isWindow() && event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier) {
+        close();
+        return;
+    }
+    QWidget::keyPressEvent(event);
+}
+
+} // namespace vn

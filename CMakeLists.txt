@@ -45,6 +45,8 @@ add_library(vn_app STATIC
     src/ExternalFiles.h
     src/InstanceChannel.cpp
     src/InstanceChannel.h
+    src/ItemTab.cpp
+    src/ItemTab.h
     src/MainWindow.cpp
     src/MainWindow.h
     src/PlainText.cpp

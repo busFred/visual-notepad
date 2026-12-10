@@ -2646,8 +2646,10 @@ void VisualView::showItem(const ItemRequest &request)
 std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind,
                                                            const QString &picture, bool set, int first, int last)
 {
+    // The item's lines may hold more blocks than the item's now (text typed
+    // just before it): its block is looked for among them.
     const int from = m_model->spanAt(first);
-    const int to = set ? m_model->spanAt(last) : from;
+    const int to = m_model->spanAt(last);
     const auto &spans = m_model->spans();
     if (from < 0 || to < from || to >= int(spans.size()))
         return std::nullopt;
@@ -2659,52 +2661,75 @@ std::optional<std::pair<int, int>> VisualView::refreshItem(QDialog *viewer, Item
             return nullptr;
         return RenderedBlock::create(m_model->parsedBlock(span.block), m_model->sourceText(span.first, span.last), ctx);
     };
-    const std::pair<int, int> lines(spans[from].first, spans[to].last);
 
     if (auto *blockViewer = qobject_cast<BlockViewer *>(viewer)) {
         // A table or an equation, at its natural width (as openWideBlock).
         ctx.overflow = true;
-        std::unique_ptr<RenderedBlock> shown = render(spans[from]);
-        if (!shown || (shown->kind() == RenderedBlock::Kind::Image) != (kind == ItemRequest::Kind::Equation))
-            return std::nullopt;
-        ctx.width = std::ceil(shown->contentWidth());
-        std::unique_ptr<RenderedBlock> own = render(spans[from]);
-        if (own->contentSize().isEmpty())
-            return std::nullopt;
-        blockViewer->setBlock(std::move(own));
-        return lines;
+        for (int s = from; s <= to; ++s) {
+            std::unique_ptr<RenderedBlock> shown = render(spans[s]);
+            const bool fits = shown
+                              && (kind == ItemRequest::Kind::Equation
+                                      ? shown->kind() == RenderedBlock::Kind::Image && !shown->pictureDrawing()
+                                      : shown->tableGrid() != nullptr);
+            if (!fits)
+                continue;
+            ctx.width = std::ceil(shown->contentWidth());
+            std::unique_ptr<RenderedBlock> own = render(spans[s]);
+            if (own->contentSize().isEmpty())
+                return std::nullopt;
+            blockViewer->setBlock(std::move(own));
+            return std::pair(spans[s].first, spans[s].last);
+        }
+        return std::nullopt;
     }
     auto *imageViewer = qobject_cast<ImageViewer *>(viewer);
     if (!imageViewer)
         return std::nullopt;
     const auto keyOf = [](const RenderedBlock::Picture &p) { return p.path.isEmpty() ? p.url : p.path; };
+    const auto entryOf = [](const RenderedBlock &block, const RenderedBlock::Picture &p) {
+        return ImageViewer::Entry{block.pictureImage(p), p.title, drawInto(block.pictureDrawing()),
+                                  block.pictureDrawingSize()};
+    };
     std::vector<ImageViewer::Entry> entries;
+    std::optional<std::pair<int, int>> lines;
+    // One picture: the one asked for by its file or address (or a diagram's
+    // or an equation's own); else the only one of its kind there (its file
+    // was renamed).
+    std::optional<ImageViewer::Entry> only;
+    int candidates = 0;
     for (int s = from; s <= to; ++s) {
         const std::unique_ptr<RenderedBlock> block = render(spans[s]);
         if (!block)
             continue;
-        std::vector<RenderedBlock::Picture> pictures = block->pictures();
-        if (!set) {
-            // The block's own picture (a diagram or an equation, as before);
-            // else the picture asked for by its file or address, or the only
-            // one there (its file was renamed).
-            const bool own = block->kind() == RenderedBlock::Kind::Image;
-            const bool diagram = block->pictureDrawing() != nullptr;
-            if (own != (kind != ItemRequest::Kind::Figure) || (own && diagram != (kind == ItemRequest::Kind::Diagram)))
-                return std::nullopt;
-            const auto match = std::find_if(pictures.begin(), pictures.end(),
-                                            [&](const RenderedBlock::Picture &p) { return keyOf(p) == picture; });
-            if (match != pictures.end())
-                pictures = {*match};
-            else if (pictures.size() != 1)
-                return std::nullopt;
+        if (set) {
+            for (const RenderedBlock::Picture &p : block->pictures()) {
+                if (ImageViewer::Entry entry = entryOf(*block, p); !entry.image.isNull())
+                    entries.push_back(std::move(entry));
+            }
+            lines = std::pair(lines ? lines->first : spans[s].first, spans[s].last);
+            continue;
         }
-        for (const RenderedBlock::Picture &p : pictures) {
-            ImageViewer::Entry entry{block->pictureImage(p), p.title, drawInto(block->pictureDrawing()),
-                                     block->pictureDrawingSize()};
-            if (!entry.image.isNull())
-                entries.push_back(std::move(entry));
+        const bool own = block->kind() == RenderedBlock::Kind::Image;
+        const bool diagram = block->pictureDrawing() != nullptr;
+        if (own != (kind != ItemRequest::Kind::Figure) || (own && diagram != (kind == ItemRequest::Kind::Diagram)))
+            continue;
+        for (const RenderedBlock::Picture &p : block->pictures()) {
+            ImageViewer::Entry entry = entryOf(*block, p);
+            if (entry.image.isNull())
+                continue;
+            if (keyOf(p) == picture) {
+                imageViewer->setPictures({std::move(entry)}, 0);
+                return std::pair(spans[s].first, spans[s].last);
+            }
+            if (++candidates == 1) {
+                only = std::move(entry);
+                lines = std::pair(spans[s].first, spans[s].last);
+            }
         }
+    }
+    if (!set && candidates == 1) {
+        imageViewer->setPictures({std::move(*only)}, 0);
+        return lines;
     }
     if (entries.empty())
         return std::nullopt;
