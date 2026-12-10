@@ -286,6 +286,14 @@ public:
     using VisualView::lineHeight;
     using VisualView::isFoldSpot;
     qreal columnWidth() const { return textWidth(); }
+    // Rows measured so far: what walking the rows costs.
+    int measured = 0;
+    qreal renderedRowHeight(const Row &row, qreal width) override
+    {
+        ++measured;
+        return VisualView::renderedRowHeight(row, width);
+    }
+    using VisualView::positionAt;
     using VisualView::hasTableSelection;
     using VisualView::populateSelectionMenu;
 
@@ -589,6 +597,7 @@ private Q_SLOTS:
     void gapsFollowTheMarkdownLineHeight();
     void blankLinesAddNoSpace();
     void blankLinesOpenForTheCaret();
+    void longBlankRunsAreNotWalked();
     void smallFormulasKeepTheLineInEveryFont();
     void aCellOfAFormulaAloneSitsOnTheTextsBaseline();
     void ordinaryBlocksIgnoreTheLayoutLimits();
@@ -5534,6 +5543,63 @@ void TestVisualView::blankLinesOpenForTheCaret()
     QVERIFY(view->rowsConsistent());
     const int newLine = m_doc->find(QStringLiteral("New")).blockNumber();
     QCOMPARE(m_view->renderedTextAt(newLine), QStringLiteral("New"));
+}
+
+// A run of blank lines between two blocks takes no room, however long it
+// is; a paint, a mouse move or a scroll step does not measure it line by
+// line (a million blank lines made each mouse move take 0.2 s). A blank
+// line in it with the caret still opens as a line to type on.
+void TestVisualView::longBlankRunsAreNotWalked()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    const int blanks = 100000;
+    const int last = blanks + 1;
+    setDocument(QStringLiteral("first\n") + QString(blanks, u'\n') + QStringLiteral("last\n"), 0);
+    m_view->clearFocus();
+    m_view->grab();
+    qreal firstTop = 0, firstBottom = 0, lastTop = 0, lastBottom = 0;
+    QVERIFY(view->boundsOfLine(0, &firstTop, &firstBottom));
+    QVERIFY(view->boundsOfLine(last, &lastTop, &lastBottom));
+    QVERIFY2(lastTop > firstBottom && lastTop - firstBottom < 2 * view->lineHeight(),
+             qPrintable(QStringLiteral("%1 %2").arg(firstBottom).arg(lastTop)));
+
+    QWidget *viewport = m_view->viewport();
+    const auto moveMouse = [&](qreal y) {
+        const QPointF point(view->textStart() + 20, y);
+        QMouseEvent move(QEvent::MouseMove, point, viewport->mapToGlobal(point), Qt::NoButton, {}, {});
+        QApplication::sendEvent(viewport, &move);
+    };
+    view->measured = 0;
+    m_view->grab();
+    for (const qreal y : {firstTop + 2, (firstBottom + lastTop) / 2, lastTop + 2, lastBottom + 50})
+        moveMouse(y);
+    QScrollBar *bar = m_view->verticalScrollBar();
+    bar->setValue(1);
+    m_view->grab();
+    bar->setValue(0);
+    m_view->grab();
+    QVERIFY2(view->measured < 2000, qPrintable(QString::number(view->measured)));
+    QCOMPARE(m_doc->findBlock(view->positionAt(QPointF(view->textStart() + 2, lastTop + 2))).blockNumber(), last);
+
+    // The caret on a blank line in the middle of the run opens that line.
+    m_view->setFocus();
+    const int middle = blanks / 2;
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(middle)));
+    m_view->grab();
+    QVERIFY(!view->lineIsRendered(middle));
+    QVERIFY(view->lineIsRendered(middle - 1));
+    QVERIFY(view->lineIsRendered(middle + 1));
+    QVERIFY(view->rowsConsistent());
+    qreal top = 0, bottom = 0;
+    QVERIFY(view->boundsOfLine(middle, &top, &bottom));
+    QVERIFY2(bottom - top >= view->lineHeight() - 0.5, qPrintable(QString::number(bottom - top)));
+    QCOMPARE(m_doc->findBlock(view->positionAt(QPointF(view->textStart() + 2, (top + bottom) / 2))).blockNumber(),
+             middle);
+    view->measured = 0;
+    m_view->grab();
+    for (const qreal y : {top + 2, bottom + 2, bottom + 200})
+        moveMouse(y);
+    QVERIFY2(view->measured < 2000, qPrintable(QString::number(view->measured)));
 }
 
 void TestVisualView::smallFormulasKeepTheLineInEveryFont()
