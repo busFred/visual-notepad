@@ -266,10 +266,12 @@ public:
     static std::unique_ptr<RenderedBlock> createChip(const ChipInfo &info, const RenderContext &context);
     // The chip's box, relative to the block's top-left (Kind::Chip only).
     QRectF chipRect() const { return m_chipRect; }
-    // The space above a table, picture, diagram, equation or code box (not a
-    // list's item), at the top of the block, for the strip a view shows over
-    // it when pointed at (see paintStrip). It is always there, so that nothing
-    // moves when the strip shows. 0 for other blocks.
+    // The height of the strip a view shows over a table, picture, diagram,
+    // equation or code box (not a list's item) when pointed at (see
+    // VisualView::paintStrip); 0 for other blocks. The block keeps no room
+    // for it: the view draws it over the space between it and the block
+    // above (and the block's own top edge, if that space is lower), so these
+    // blocks are spaced as paragraphs are, and nothing moves when it shows.
     qreal stripHeight() const { return m_strip; }
     static qreal stripHeight(const RenderContext &context);
     // How wide the block is when it is wider than the column it was made for
@@ -286,13 +288,12 @@ public:
     static QRectF scrollThumb(const QRectF &track, qreal content, qreal offset);
     // The scrollbar as the style's own: `hot` while it is dragged.
     static void paintScrollBar(QPainter &painter, const QRectF &track, qreal content, qreal offset, bool hot);
-    // The block without the strip over it, the room under it for a scrollbar
-    // and the gap after it: its width (contentWidth) and height, as a window
-    // that shows the whole of it needs. Painted by paintContent.
+    // The block without the room under it for a scrollbar and the gap after
+    // it: its width (contentWidth) and height, as a window that shows the
+    // whole of it needs. Painted by paintContent.
     QSizeF contentSize() const;
-    // paint() with the content's top-left (the strip left out) at `topLeft`,
-    // and the block as wide as contentWidth(); points for hitTest() are
-    // relative to that top-left, plus the strip's height down.
+    // paint() with the content's top-left at `topLeft`, and the block as wide
+    // as contentWidth(); points for hitTest() are relative to that top-left.
     void paintContent(QPainter &painter, const QPointF &topLeft, const RenderedSelection &selection = {}) const;
     // Whether the text of a table or rich text is under a point relative to
     // the block's top-left (not its padding, borders or the space around).

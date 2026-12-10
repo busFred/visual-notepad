@@ -523,6 +523,8 @@ private Q_SLOTS:
     void foldedSectionsHideTheirBlocks();
     void caretsOpenFoldsOnlyWithFocus();
     void stripSpaceIsAlwaysReserved();
+    void boxesAreSpacedAsParagraphs();
+    void stripShowsOverTheSpaceAbove();
     void clicksCollapseAndOpen();
     void collapseAllLeavesSectionsAndExpandAllOpensThem();
     void copiedTabKeepsItsFolds();
@@ -1932,8 +1934,8 @@ QPoint cellPoint(VisualView *view, int row, int col)
     qreal bottom = 0;
     if (!probe->boundsOfLine(24, &top, &bottom))
         return {};
-    // (The strip's room is above the table.)
-    return QPoint(int(probe->textStart()) + (col == 0 ? 30 : 100), int(top + probe->stripHeightAt(24)) + 18 + 38 * row);
+    // (The strip is drawn over the space above the table.)
+    return QPoint(int(probe->textStart()) + (col == 0 ? 30 : 100), int(top) + 18 + 38 * row);
 }
 
 // Clicks a cell and returns the editor that opens over it, if any.
@@ -2084,7 +2086,8 @@ void TestVisualView::clickingAColumnEdgeSelectsTheColumn()
     const QRect header = m_view->tableCellViewRect(2, 0, 1);
     QVERIFY(header.isValid());
     // Just above the header cell: the arrow pointing down, not the text cursor.
-    // (The band reaches into the strip's room: it wins in a view that can edit.)
+    // (The band reaches over the strip: it wins in a view that can edit, but
+    // for the strip's chevron.)
     const QPoint above(header.center().x(), header.top() - 6);
     QTest::mouseMove(viewport, above);
     QCOMPARE(viewport->cursor().shape(), Qt::BitmapCursor);
@@ -3374,13 +3377,11 @@ static QImage paintHtml(const QString &html, const QString &folder, qreal width,
     const QByteArray utf8 = html.toUtf8();
     block.html = rust::String(utf8.constData(), utf8.size());
     const auto rendered = RenderedBlock::create(block, html, ctx);
-    // (Without the room for the strip a picture has over it.)
-    const qreal strip = rendered->stripHeight();
-    QImage image(QSize(int(width * dpr), qMax(1, int((rendered->height() - strip) * dpr))), QImage::Format_RGB32);
+    QImage image(QSize(int(width * dpr), qMax(1, int(rendered->height() * dpr))), QImage::Format_RGB32);
     image.setDevicePixelRatio(dpr);
     image.fill(Qt::white);
     QPainter painter(&image);
-    rendered->paint(painter, QPointF(0, -strip), width);
+    rendered->paint(painter, QPointF(0, 0), width);
     return image;
 }
 
@@ -3613,21 +3614,19 @@ void TestVisualView::codeBlocksArePaintedAsTheStockHighlighterDoes()
     highlighter.setDefinition(theme::syntaxRepository().definitionForName(QStringLiteral("Markdown")));
     highlighter.rehighlight();
 
-    // (Without the room for the strip a code box has over it.)
-    const qreal strip = rendered->stripHeight();
-    const QSize size(int(ctx.width), int(rendered->height() - strip));
+    const QSize size(int(ctx.width), int(rendered->height()));
     QImage actual(size, QImage::Format_RGB32);
     QImage expected(size, QImage::Format_RGB32);
     actual.fill(Qt::white);
     expected.fill(Qt::white);
     {
         QPainter painter(&actual);
-        rendered->paint(painter, QPointF(0, -strip), ctx.width);
+        rendered->paint(painter, QPointF(0, 0), ctx.width);
     }
     {
         QPainter painter(&expected);
         QPainterPath box;
-        box.addRoundedRect(QRectF(QPointF(0, 0), QSizeF(ctx.width, rendered->height() - strip - 4)), 3, 3);
+        box.addRoundedRect(QRectF(QPointF(0, 0), QSizeF(ctx.width, rendered->height() - 4)), 3, 3);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.fillPath(box, theme::color(theme::Role::codeBlock));
         painter.setRenderHint(QPainter::Antialiasing, false);
@@ -3636,7 +3635,7 @@ void TestVisualView::codeBlocksArePaintedAsTheStockHighlighterDoes()
         paint.palette.setColor(QPalette::Text, theme::color(theme::Role::text));
         reference.documentLayout()->draw(&painter, paint);
     }
-    QCOMPARE(reference.size().height() + 10 + 4, rendered->height() - strip);
+    QCOMPARE(reference.size().height() + 10 + 4, rendered->height());
     QVERIFY(actual == expected);
     // Highlighted, not plain: more than the text colour and the box.
     QSet<QRgb> colors;
@@ -4743,7 +4742,7 @@ void TestVisualView::rawPictureNamesAreNotOpened()
         rendered->paint(painter, QPointF(0, 0), ctx.width);
     }
     QCOMPARE(countColor(image, Qt::red) > 0, loads);
-    QCOMPARE(bool(rendered->pictureAt(QPointF(20, 20 + rendered->stripHeight()))), loads);
+    QCOMPARE(bool(rendered->pictureAt(QPointF(20, 20))), loads);
     if (!loads)
         QCOMPARE(RenderedBlock::pictureFileReads(), reads);
     // Listing the pictures for the remote-image banner opens nothing either.
@@ -4904,14 +4903,14 @@ void TestVisualView::networkPathsAreNotOpened()
     QCOMPARE(countColor(image, Qt::red) > 0, loads);
     if (source.contains(QLatin1String(".svg"))) {
         // The SVG itself is local; its zoomed view must not reach out either.
-        const auto picture = rendered->pictureAt(QPointF(20, 20 + rendered->stripHeight()));
+        const auto picture = rendered->pictureAt(QPointF(20, 20));
         QVERIFY(picture);
         QCOMPARE(rendered->pictureImage(*picture).isNull(), !loads);
     } else if (source.contains(QLatin1String("disguised"))) {
         // A .png by name: the picture is listed, but nothing was drawn (above).
     } else if (source.contains(QLatin1String("img")) || markdown) {
         // A click on a picture that did not load must not open it either.
-        QCOMPARE(bool(rendered->pictureAt(QPointF(20, 20 + rendered->stripHeight()))), loads);
+        QCOMPARE(bool(rendered->pictureAt(QPointF(20, 20))), loads);
     }
 }
 
@@ -6285,6 +6284,125 @@ void TestVisualView::stripSpaceIsAlwaysReserved()
     }
 }
 
+// Equations, code, tables and figures keep no room of their own for their
+// strip: two of them are as far apart as two paragraphs.
+void TestVisualView::boxesAreSpacedAsParagraphs()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->clearFocus(); // Nothing opens for a caret.
+    // How far the second block's row starts under the first one's content.
+    const auto spaceBetween = [&](const QString &first, const QString &second) {
+        setDocument(first + u'\n' + second, 0);
+        m_view->grab();
+        const int line = int(first.count(u'\n')) + 1;
+        qreal top = 0, bottom = 0, secondTop = 0;
+        if (!view->boundsOfLine(0, &top, &bottom) || !view->boundsOfLine(line, &secondTop, &bottom))
+            return -1.0;
+        return secondTop - top - view->blockOfLine(0)->height();
+    };
+    const qreal paragraphs = spaceBetween(QStringLiteral("One paragraph.\n"), QStringLiteral("Another paragraph.\n"));
+    QVERIFY(paragraphs > 0);
+    const QString math = QStringLiteral("$$\nG_t=\\sum_k r_k\n$$\n");
+    QCOMPARE(spaceBetween(math, QStringLiteral("$$\ne^{i\\pi}+1=0\n$$\n")), paragraphs);
+    QCOMPARE(spaceBetween(QStringLiteral("One paragraph.\n"), math), paragraphs);
+    QCOMPARE(spaceBetween(QStringLiteral("```\ncode\n```\n"), QStringLiteral("```\nmore\n```\n")), paragraphs);
+    QCOMPARE(spaceBetween(QStringLiteral("One paragraph.\n"), QStringLiteral("| A | B |\n|---|---|\n| 1 | 2 |\n")),
+             paragraphs);
+
+    // The formula is drawn at the top of its block, not a strip lower.
+    setDocument(math, 0);
+    m_view->grab();
+    const RenderedBlock *block = view->blockOfLine(0);
+    QVERIFY(block && block->stripHeight() > 0);
+    QImage image(QSize(400, qCeil(block->height())), QImage::Format_RGB32);
+    image.fill(Qt::white);
+    {
+        QPainter painter(&image);
+        block->paint(painter, QPointF(0, 0), 400);
+    }
+    int firstInk = -1;
+    for (int y = 0; y < image.height() && firstInk < 0; ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (qGray(image.pixel(x, y)) < 128) {
+                firstInk = y;
+                break;
+            }
+        }
+    }
+    QVERIFY2(firstInk >= 0 && firstInk < block->stripHeight() / 2, qPrintable(QString::number(firstInk)));
+}
+
+// The strip shows over the space above its block (and that block's top
+// edge where the space is lower), within the view, and a click on its label
+// collapses the block.
+void TestVisualView::stripShowsOverTheSpaceAbove()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    for (const bool readOnly : {false, true}) {
+        m_view->setReadOnly(readOnly);
+        const QString math = QStringLiteral("$$\nG_t=\\sum_k r_k\n$$\n");
+        setDocument(math + u'\n' + math + QStringLiteral("\nA paragraph.\n"), 0);
+        m_view->clearFocus();
+        m_view->grab();
+        for (const int line : {4, 0}) { // The second formula, then the first block of the document.
+            qreal top = 0, bottom = 0;
+            QVERIFY(view->boundsOfLine(line, &top, &bottom));
+            const RenderedBlock *block = view->blockOfLine(line);
+            const qreal strip = view->stripHeightAt(line);
+            QVERIFY(strip > 0);
+            // Pointing at the block shows the strip over the space above it.
+            QTest::mouseMove(m_view->viewport(), QPoint(int(view->textStart()) + 200, int(top + block->height() / 2)));
+            const QImage hovered = m_view->viewport()->grab().toImage();
+            const QRect spot = m_view->foldSpotRect(line);
+            QVERIFY(!spot.isNull());
+            QVERIFY2(spot.top() >= 0, qPrintable(QString::number(spot.top()))); // Not cut off at the view's top.
+            QVERIFY(spot.top() < int(top));                                    // Over the space above,
+            QVERIFY(spot.bottom() <= int(top + strip));
+            if (line == 4) {
+                // and never over the formula above.
+                qreal firstTop = 0, firstBottom = 0;
+                QVERIFY(view->boundsOfLine(0, &firstTop, &firstBottom));
+                QVERIFY(spot.top() >= int(firstTop + view->blockOfLine(0)->height()) - 1);
+            }
+            // Nothing moved for it.
+            qreal again = 0;
+            QVERIFY(view->boundsOfLine(line, &again, &bottom));
+            QCOMPARE(again, top);
+            // The pointer on the strip's label, over the space: it stays and
+            // its block is the one pointed at.
+            const QPoint onLabel(spot.left() + 3, spot.top() + 2);
+            QTest::mouseMove(m_view->viewport(), onLabel);
+            QCOMPARE(m_view->viewport()->cursor().shape(), Qt::PointingHandCursor);
+            QVERIFY(view->isFoldSpot(onLabel));
+            QCOMPARE(m_view->viewport()->grab().toImage(), hovered);
+            QTest::mouseMove(m_view->viewport(), QPoint(3, m_view->viewport()->height() - 3));
+            QVERIFY(m_view->viewport()->grab().toImage() != hovered);
+            // A click on it collapses the block.
+            QTest::mouseMove(m_view->viewport(), onLabel);
+            QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, onLabel);
+            QVERIFY2(m_view->isFolded(line), qPrintable(QString::number(line)));
+            QVERIFY(view->rowsConsistent());
+            m_view->setFolded(line, false);
+            m_view->grab();
+        }
+    }
+    // Over a table that can be edited, the band above its columns reaches
+    // over the strip; the strip's chevron still collapses it.
+    useSelectionTable();
+    m_view->grab();
+    const QRect header = m_view->tableCellViewRect(2, 0, 0);
+    QTest::mouseMove(m_view->viewport(), header.center());
+    const QRect chevron = m_view->foldSpotRect(2);
+    QVERIFY(!chevron.isNull());
+    QVERIFY(chevron.top() < header.top() - 6);
+    const QPoint onChevron(chevron.center().x(), header.top() - 6);
+    QTest::mouseMove(m_view->viewport(), onChevron);
+    QCOMPARE(m_view->viewport()->cursor().shape(), Qt::PointingHandCursor);
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, onChevron);
+    QVERIFY(m_view->isFolded(2));
+    QVERIFY(!view->hasTableSelection());
+}
+
 void TestVisualView::clicksCollapseAndOpen()
 {
     auto *view = static_cast<ProbeView *>(m_view);
@@ -7524,12 +7642,13 @@ void TestVisualView::openShowsAWideBlockInTheViewer()
                 ink += QColor(image.pixel(x, y)) != theme::color(theme::Role::editor);
         return ink;
     };
+    // (It covers the table's top edge: what shows there without it is the table's.)
     m_view->setHoverLine(-1);
-    QCOMPARE(inkIn(tableOpen), 0);
+    const int bare = inkIn(tableOpen);
     m_view->setHoverLine(table);
-    QVERIFY(inkIn(tableOpen) > 40);
+    QVERIFY(inkIn(tableOpen) > bare + 40);
     m_view->setHoverLine(lineHolding(text, QStringLiteral("| Stage")));
-    QCOMPARE(inkIn(tableOpen), 0);
+    QCOMPARE(inkIn(tableOpen), bare);
 
     // The button, even slid or while the pointer is elsewhere on the strip.
     QVERIFY(m_view->isFoldSpot(tableOpen.center()));
@@ -7891,11 +8010,11 @@ void TestVisualView::blockViewerTouchPans()
     touch.release(0, a - QPoint(60, 0)).release(1, b + QPoint(60, 0)).commit();
     QCOMPARE(viewer->scale(), scale);
     // A finger moves the table, selecting nothing.
-    const QPointF blockOrigin = viewer->toViewport(QPointF(0, viewer->block().stripHeight()));
+    const QPointF blockOrigin = viewer->toViewport(QPointF(0, 0));
     touch.press(0, b).commit();
     touch.move(0, b - QPoint(70, 0)).commit();
     touch.release(0, b - QPoint(70, 0)).commit();
-    QCOMPARE(viewer->toViewport(QPointF(0, viewer->block().stripHeight())).x(), blockOrigin.x() - 70);
+    QCOMPARE(viewer->toViewport(QPointF(0, 0)).x(), blockOrigin.x() - 70);
     QVERIFY(viewer->selectedText().isEmpty());
     // Nor does a double tap zoom.
     for (int i = 0; i < 2; ++i) {

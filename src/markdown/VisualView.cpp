@@ -2476,6 +2476,20 @@ void VisualView::setHoverLine(int line)
 
 VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
 {
+    // A strip's label and Open button: it is drawn over the space above
+    // its block, which may be another row's.
+    if (const std::optional<StripHit> strip = stripAt(point)) {
+        const Render *render = memoized(m_rows[strip->index].row);
+        FoldSpot spot;
+        spot.line = m_rows[strip->index].row.firstLine;
+        spot.top = strip->rowTop;
+        if (openRect(render->block.get(), strip->rect).contains(point))
+            spot.where = FoldSpot::Open;
+        else if (stripLabelRect(strip->rect, render).contains(point))
+            spot.where = FoldSpot::Strip;
+        if (spot.where != FoldSpot::None)
+            return spot;
+    }
     QPointF origin;
     const int index = rowAtPoint(point, &origin);
     if (index < 0 || index >= int(m_rows.size()) || !m_rows[index].row.rendered || m_rows[index].span < 0)
@@ -2493,23 +2507,10 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
     FoldSpot spot;
     spot.line = info.row.firstLine;
     spot.top = top;
-    if (!info.chip && block->stripHeight() > 0 && info.row.firstLine == span.first
-        && openRect(block, QRectF(left, top, textWidth(), block->stripHeight())).contains(point)) {
-        spot.where = FoldSpot::Open;
-        return spot;
-    }
     if (info.chip) {
         if (block->chipRect().translated(left, top).contains(point))
             spot.where = FoldSpot::Chip;
         return spot.where == FoldSpot::None ? FoldSpot() : spot;
-    }
-    if (block->stripHeight() > 0 && info.row.firstLine == span.first) {
-        const QFontMetricsF metrics(renderContext().font);
-        const qreal width = 2 * stripLabelPad + stripGap + metrics.horizontalAdvance(render->chipLabel);
-        if (QRectF(left, top, width, block->stripHeight()).contains(point)) {
-            spot.where = FoldSpot::Strip;
-            return spot;
-        }
     }
     if (blockClass(blockIndex).kind == FoldKind::Heading) {
         // The margin left of the heading's first line.
@@ -2540,8 +2541,10 @@ QRect VisualView::foldSpotRect(int line)
     const RenderedBlock *block = render->block.get();
     if (info.chip)
         return block->chipRect().translated(left, top).toAlignedRect();
-    if (block->stripHeight() > 0)
-        return QRectF(left, top, 2 * stripLabelPad, block->stripHeight()).toAlignedRect();
+    if (block->stripHeight() > 0) {
+        const QRectF strip = stripRect(index, QPointF(left, top), block);
+        return QRectF(strip.left(), strip.top(), 2 * stripLabelPad, strip.height()).toAlignedRect();
+    }
     return QRectF(left - sideMargin, top, sideMargin, bodyLineHeight()).toAlignedRect();
 }
 
@@ -2569,6 +2572,10 @@ bool VisualView::foldPressed(QMouseEvent *event)
 void VisualView::paintStrip(QPainter &painter, const RenderedBlock *block, const Render *render, const QRectF &rect)
 {
     const qreal height = block->stripHeight();
+    // Over the space above the block, and over its top edge where that
+    // space is lower than the strip: the view's background under the label
+    // keeps it readable there.
+    painter.fillRect(stripLabelRect(rect, render), theme::color(theme::Role::editor));
     RenderedBlock::paintChevron(painter, QPointF(rect.left() + stripLabelPad / 2 + 1, rect.top() + height / 2), true,
                                 theme::color(theme::Role::text));
     painter.save();
@@ -2593,6 +2600,63 @@ void VisualView::paintStrip(QPainter &painter, const RenderedBlock *block, const
     painter.restore();
 }
 
+qreal VisualView::roomAbove(int index)
+{
+    // The space the rows above carry under them, back to the nearest one
+    // that shows something (or the view's top margin over the first block).
+    qreal room = 0;
+    for (int i = index - 1; i >= 0; --i) {
+        room += spaceUnderRow(i);
+        if (!isSpacerRow(i))
+            return room;
+    }
+    return room + topMargin;
+}
+
+QRectF VisualView::stripRect(int index, const QPointF &rowTopLeft, const RenderedBlock *block)
+{
+    const qreal height = block->stripHeight();
+    // Over the space above, its bottom on the block's top if it fits there;
+    // never higher than that space (the block above's text, or the top of
+    // the view or read column, is there).
+    qreal top = rowTopLeft.y() - qMin(height, roomAbove(index));
+    if (readActive())
+        top = qMax<qreal>(top, readLayout().top);
+    return QRectF(rowTopLeft.x(), top, textWidth(), height);
+}
+
+QRectF VisualView::stripLabelRect(const QRectF &strip, const Render *render)
+{
+    const qreal width = 2 * stripLabelPad + stripGap + QFontMetricsF(renderContext().font).horizontalAdvance(render->chipLabel);
+    return QRectF(strip.left(), strip.top(), qMin(width, strip.width()), strip.height());
+}
+
+std::optional<VisualView::StripHit> VisualView::stripAt(const QPointF &point)
+{
+    // The strip is over its block's top: the row at the point, or one a
+    // strip's height below it.
+    const qreal reach = RenderedBlock::stripHeight(renderContext());
+    for (const qreal dy : {0.0, reach}) {
+        QPointF origin;
+        const int index = rowAtPoint(point + QPointF(0, dy), &origin);
+        if (index < 0 || index >= int(m_rows.size()) || !m_rows[index].row.rendered || m_rows[index].span < 0
+            || m_rows[index].chip)
+            continue;
+        const RowInfo &info = m_rows[index];
+        if (m_model->spans()[info.span].first != info.row.firstLine)
+            continue;
+        const Render *render = memoized(info.row);
+        if (!render || !render->block || render->block->stripHeight() <= 0)
+            continue;
+        // (A wide block slides under its strip, which stays.)
+        const QPointF topLeft(origin.x() + wideOffset(index), origin.y());
+        const QRectF rect = stripRect(index, topLeft, render->block.get());
+        if (rect.contains(point))
+            return StripHit{index, rect, topLeft.y()};
+    }
+    return std::nullopt;
+}
+
 QRectF VisualView::openRect(const RenderedBlock *block, const QRectF &rect)
 {
     // (A wide diagram opens in the picture viewer, as any diagram does.)
@@ -2611,8 +2675,7 @@ QRect VisualView::readOpenRect(int line)
                                      : nullptr;
     if (!origin || !block)
         return {};
-    return openRect(block, QRectF(origin->x() + wideOffset(index), origin->y(), textWidth(), block->stripHeight()))
-        .toAlignedRect();
+    return openRect(block, stripRect(index, QPointF(origin->x() + wideOffset(index), origin->y()), block)).toAlignedRect();
 }
 
 QString VisualView::headingBefore(int line)
@@ -3646,8 +3709,9 @@ void VisualView::paintRenderedRow(QPainter &painter, const Row &r, const QRectF 
     }
     if (info && block->kind() != RenderedBlock::Kind::Chip) {
         // The pointer is over a block with a strip, or a heading.
-        if (block->stripHeight() > 0 && r.firstLine == m_hoverLine)
-            paintStrip(painter, block, render, rect);
+        // (Read mode draws it over the column after its rows.)
+        if (block->stripHeight() > 0 && r.firstLine == m_hoverLine && !readActive())
+            paintStrip(painter, block, render, stripRect(rowIndex, rect.topLeft(), block));
         if (info->span >= 0 && (info->folded || r.firstLine == m_hoverLine)) {
             const MarkdownModel::Span &span = m_model->spans()[info->span];
             if (blockClass(span.block >= 0 ? span.block : span.previous).kind == FoldKind::Heading)
@@ -4119,7 +4183,9 @@ void VisualView::updateHover(const QPoint &point)
     bool onFold = false;
     if (viewport()->rect().contains(point)) {
         QPointF origin;
-        const int index = rowAtPoint(point, &origin);
+        // Over a block's strip (shown over the space above it), that block.
+        const std::optional<StripHit> strip = stripAt(point);
+        const int index = strip ? strip->index : rowAtPoint(point, &origin);
         if (index >= 0 && index < int(m_rows.size()) && m_rows[index].row.rendered && m_rows[index].span >= 0) {
             line = m_rows[index].row.firstLine;
             onFold = foldSpotAt(point).where != FoldSpot::None;
@@ -4278,6 +4344,13 @@ VisualView::TableSpot VisualView::tableSpotAt(const QPointF &p)
 {
     if (isReadOnly() || !markdownEditing())
         return {};
+    // The band above a table reaches over the space above it, where its
+    // strip is: the strip's chevron comes first there (a click on it
+    // collapses the table); the rest of the strip is the band's.
+    if (const std::optional<StripHit> strip = stripAt(p); strip && p.y() < strip->rowTop) {
+        if (QRectF(strip->rect.left(), strip->rect.top(), 2 * stripLabelPad, strip->rect.height()).contains(p))
+            return {};
+    }
     // The row under the pointer, then the one that starts just below it (the
     // band above a table is in the space before it).
     const auto inRow = [&](int index, qreal top) -> TableSpot {
@@ -4451,7 +4524,8 @@ void VisualView::mousePressEvent(QMouseEvent *event)
         }
     }
     // Chevrons, chips and strips collapse and open, in a locked view too.
-    // (The band above a table, which reaches into its strip, comes first.)
+    // (The band above a table, which reaches over its strip, comes first,
+    // but for the strip's chevron: see tableSpotAt.)
     if (event->button() == Qt::LeftButton && foldPressed(event))
         return;
     typingMousePress(event);

@@ -211,7 +211,7 @@ public:
         return b ? b->breaks().cuts : QList<int>();
     }
 
-    // The space above a block's first line (the strip, a box's padding)
+    // The space above a block's first line (a box's padding)
     // goes with that line: a nudge does not stop on it, and the header of a
     // table is its first line (repeated only over the parts after it).
     QList<int> lineTops(int row) override
@@ -971,6 +971,7 @@ void VisualView::paintRead(QPaintEvent *event)
     const md::Screen &screen = ensureReadScreen();
     const ReadLayout &l = readLayout();
     m_readChips.resize(screen.columns.size());
+    std::pair<int, QPointF> hoverStrip{-1, {}}; // The row and top-left of the strip to draw.
     // A thin line down the middle of each gap.
     for (int c = 1; c < int(screen.columns.size()); ++c) {
         painter.fillRect(QRect(columns::dividerX(l.left + c * (l.width + l.gap), l.gap), l.top, 1, l.height),
@@ -1052,6 +1053,13 @@ void VisualView::paintRead(QPaintEvent *event)
                         painter.fillRect(QRectF(from, y + h - 1, to - from, 1), block->breaks().lineColor);
                 }
             }
+            if (s.yFrom == 0 && !s.repeatHeader && r.rendered && r.firstLine == m_hoverLine && !m_rows[s.row].chip) {
+                // The pointer is over the block: its strip, over the space
+                // above it, is drawn after the column's rows.
+                const Render *render = rendered(r);
+                if (render && render->block && render->block->stripHeight() > 0)
+                    hoverStrip = {s.row, QPointF(left, y)};
+            }
             if (s.keptTo > s.yFrom) {
                 // Lines kept from the page before are shown as any line: the
                 // thin line under them is what marks them (greyed, they read
@@ -1065,6 +1073,11 @@ void VisualView::paintRead(QPaintEvent *event)
             painter.fillRect(QRectF(left, std::floor(keptBottom) - 1, l.width, 1),
                              theme::color(theme::Role::divider));
         }
+    }
+    if (hoverStrip.first >= 0) {
+        const Render *render = rendered(m_rows[hoverStrip.first].row);
+        paintStrip(painter, render->block.get(), render,
+                   stripRect(hoverStrip.first, hoverStrip.second, render->block.get()));
     }
     paintReadPictureGlow(painter, event->rect());
 }

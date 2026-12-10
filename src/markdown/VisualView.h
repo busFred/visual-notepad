@@ -411,8 +411,8 @@ private:
     };
     FoldSpot foldSpotAt(const QPointF &point);
     bool foldPressed(QMouseEvent *event);
-    // The Open button at the right end of the strip of a block wider than
-    // its column, in a row whose top-left corner is `rect`'s (read mode).
+    // The Open button at the right end of the strip `rect` of a block wider
+    // than its column (read mode).
     QRectF openRect(const RenderedBlock *block, const QRectF &rect);
     // Shows the whole of a wide block in the picture viewer.
     bool openWideBlock(const Row &row);
@@ -424,7 +424,27 @@ private:
                                                    bool set, int first, int last);
     // The title of the heading the block that starts on `line` is under.
     QString headingBefore(int line);
+    // The strip of a table, figure, equation or code box (shown while the
+    // pointer is over the block or the strip): drawn over the space above the
+    // block (spacing::betweenBlocks), its bottom on the block's top, so that
+    // these blocks are spaced as paragraphs; where that space is lower than
+    // the strip, it covers the block's top edge too, never the block above.
+    // `rect` is the strip's own (stripRect).
     void paintStrip(QPainter &painter, const RenderedBlock *block, const Render *render, const QRectF &rect);
+    // The space above row `index` down to the nearest row showing something.
+    qreal roomAbove(int index);
+    // The strip of row `index`, whose top-left (not slid) is `rowTopLeft`.
+    QRectF stripRect(int index, const QPointF &rowTopLeft, const RenderedBlock *block);
+    // Its chevron and label (a click there collapses the block).
+    QRectF stripLabelRect(const QRectF &strip, const Render *render);
+    // The strip under a point (shown or not), with its row.
+    struct StripHit
+    {
+        int index = -1;
+        QRectF rect;
+        qreal rowTop = 0;
+    };
+    std::optional<StripHit> stripAt(const QPointF &point);
     void paintHeadingMarks(QPainter &painter, const RowInfo &info, const RenderedBlock *block, const QRectF &rect);
     RenderContext context() const;
     QFont bodyFont() const;

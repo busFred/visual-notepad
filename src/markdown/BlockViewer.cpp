@@ -123,7 +123,7 @@ protected:
         if (event->button() != Qt::LeftButton)
             return;
         // A press on text puts the selection's start there; elsewhere it clears it.
-        const QPointF at = toBlock(event->position()) + QPointF(0, m_owner->block().stripHeight());
+        const QPointF at = toBlock(event->position());
         m_selecting = m_owner->block().textAt(at);
         select(m_selecting ? m_owner->block().hitTest(at) : -1, -1);
         setFocus();
@@ -133,7 +133,7 @@ protected:
     {
         if (!m_selecting)
             return;
-        const QPointF at = toBlock(event->position()) + QPointF(0, m_owner->block().stripHeight());
+        const QPointF at = toBlock(event->position());
         select(m_anchor, m_owner->block().hitTest(at));
     }
 
@@ -194,7 +194,7 @@ QWidget *BlockViewer::viewport() const
 
 QPointF BlockViewer::toViewport(const QPointF &blockPoint) const
 {
-    return m_canvas->origin() + (blockPoint - QPointF(0, m_block->stripHeight())) * m_scale;
+    return m_canvas->origin() + blockPoint * m_scale;
 }
 
 QPointF BlockViewer::viewCentre() const

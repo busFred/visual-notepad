@@ -169,6 +169,16 @@ processor (`VisualView`, "Rendered editing").
   caret or a selection is on opens as a line of source to type on, and
   closes again when the caret leaves. Printing "As shown in Visual" spaces
   blocks the same way.
+- Tables, pictures, diagrams, equations and code boxes keep no room above
+  them for the strip that shows while the pointer is on them (chevron,
+  label, read mode's Open): it is drawn over the space above the block, its
+  bottom on the block's top, and where that space is lower than the strip
+  (it is, at 0.6 of a line) over the block's top edge too, on the view's
+  background; never over the block above (over the first block, the view's
+  top margin; in read mode, never above the column). So these blocks are
+  spaced as paragraphs are. Pointing at the strip counts as pointing at its
+  block. In a view that can edit, the band above a table's columns reaches
+  over the strip and wins there, but for the strip's chevron.
 - A click puts the caret where it lands in the rendered text; the block
   stays rendered. Links and task boxes act on the click. A double click
   opens the block as Markdown source, the caret at the clicked spot (in
