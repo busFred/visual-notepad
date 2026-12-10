@@ -49,6 +49,7 @@ private Q_SLOTS:
     void uiFontIsSegoeOrBundledSelawik();
     void parsesPangoFontDescriptions();
     void editorFontIsBundledInconsolata();
+    void documentFontsKeepTheirDesignWidths();
     void textFontIsBundledSelawikAtAFixedSize();
 
 private:
@@ -378,6 +379,20 @@ void TestTheme::editorFontIsBundledInconsolata()
 // Markdown text is in the bundled Selawik at Windows's size (its 9 pt UI font
 // 15% larger) on every system, whatever the UI font is, so documents lay out
 // the same everywhere. Bold and semibold use its own cuts.
+// Document text keeps its design widths, whatever hinting the system sets
+// (full hinting rounds each width to whole pixels, and lines break at other
+// words): what the Visual view, printing and diagrams all measure with.
+void TestTheme::documentFontsKeepTheirDesignWidths()
+{
+    const QString text = QStringLiteral("The quick brown fox jumps over the lazy dog; sphinx of black quartz.");
+    for (QFont font : {theme::textFont(), theme::editorFont()}) {
+        QCOMPARE(font.hintingPreference(), QFont::PreferVerticalHinting);
+        QFont design = font;
+        design.setHintingPreference(QFont::PreferNoHinting);
+        QCOMPARE(QFontMetricsF(font).horizontalAdvance(text), QFontMetricsF(design).horizontalAdvance(text));
+    }
+}
+
 void TestTheme::textFontIsBundledSelawikAtAFixedSize()
 {
     const QFont before = QApplication::font();

@@ -645,6 +645,12 @@ void apply(QApplication &app)
 static constexpr int defaultCodePoints = 9;
 static constexpr qreal defaultTextPoints = 9 * 1.15;
 
+// Hinting only up and down, so that characters keep their design widths and
+// lines break at the same words everywhere. Full hinting (the default of Qt's
+// FreeType engine on Windows and of some Linux setups, and what DirectWrite
+// makes of the default at 100%) rounds each width to whole pixels.
+static constexpr QFont::HintingPreference documentHinting = QFont::PreferVerticalHinting;
+
 // The code font with no font chosen (family) and no size: what editorFont()
 // gives by default, and what Preferences resets to. The system's fixed-pitch
 // font stays behind it for characters the chosen font lacks.
@@ -667,6 +673,7 @@ static QFont builtInEditorFont(const QString &family)
         // Inconsolata registered, so no stretch finds it.)
     }
     font.setStyleHint(QFont::Monospace);
+    font.setHintingPreference(documentHinting);
     return font;
 }
 
@@ -698,6 +705,7 @@ QFont defaultTextFont()
     font.setWeight(QFont::Normal);
     font.setStyle(QFont::StyleNormal);
     font.setPointSizeF(defaultTextPoints);
+    font.setHintingPreference(documentHinting);
     return font;
 }
 
