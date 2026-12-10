@@ -3,6 +3,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/BlockSpacing.h"
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/RemoteImages.h"
@@ -32,12 +33,10 @@ namespace vn::print {
 namespace {
 
 // The rendering's units: 96 a inch, as the screen's pixels the renderer's
-// sizes (paddings, rules, the gaps of blank lines) are made for.
+// sizes (paddings, rules, the space between blocks) are made for.
 constexpr qreal unitsPerInch = 96;
 // Pictures and diagrams are kept at this many pixels a unit: 384 an inch.
 constexpr qreal pictureRatio = 4;
-// The Visual view's gap for a blank line between blocks (VisualView.cpp).
-constexpr qreal gapRowFactor = 0.6;
 
 // As VisualView's proportionBase: the height Qt takes a proportional line
 // height of.
@@ -72,12 +71,16 @@ struct MarkdownSource::Kept
 };
 
 // A row: a block, or a blank line between blocks (block.kind Hidden and
-// gap set), at the width of a column.
+// gap set), at the width of a column. As in the Visual view, blank lines add
+// no space of their own: the space between two blocks is on one gap row
+// between them (spacing set), the first blank line's or, with none, a row of
+// no line of its own; the other gap rows are 0 high.
 struct MarkdownSource::Row : Kept
 {
     int firstLine = 0;
     int lastLine = 0;
     bool gap = false;
+    bool spacing = false; // A gap row with the space between two blocks
     core::Block block;
     // Its block as rendered (block() makes it again if it was let go).
     mutable std::shared_ptr<RenderedBlock> rendered;
@@ -1161,6 +1164,11 @@ static void takeBreaks(QList<int> &tops, QList<int> &cuts, const RenderedBlock &
         cuts.append(offset + qRound(c * scale));
 }
 
+int MarkdownSource::spaceOf(const Row &row) const
+{
+    return row.spacing ? m_gapHeight : 0;
+}
+
 void MarkdownSource::render(Row &row, const RenderContext &context)
 {
     if (row.gap)
@@ -1172,7 +1180,7 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         r.wrapOwner = -1;
         r.tail = false;
         if (r.gap)
-            r.height = m_gapHeight;
+            r.height = spaceOf(r);
         else
             r.stale = true;
     }
@@ -1544,7 +1552,7 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
         Row &r = m_rows[size_t(owner.beside.back().row)];
         y -= owner.beside.back().height;
         r.wrapOwner = -1;
-        r.height = m_gapHeight;
+        r.height = spaceOf(r);
         owner.beside.pop_back();
     }
     if (!owner.beside.empty()) {
@@ -1825,10 +1833,15 @@ void MarkdownSource::parse()
     const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), parsing);
     const int lines = int(m_lineStarts.size());
     int equations = 0;
-    // The Visual view's gap for each blank line (its height is set by
+    // A gap row for each blank line, and the space between two blocks on
+    // the first after a block shown on paper (its height is set by
     // beginPaginate, from the font).
+    bool shown = false;   // A block shown on paper so far
+    int carrier = -1;     // The first gap row after it
     const auto gapRow = [&](int line) {
         m_lineToRow[size_t(line)] = int(m_rows.size());
+        if (shown && carrier < 0)
+            carrier = int(m_rows.size());
         Row row;
         row.firstLine = row.lastLine = line;
         row.gap = true;
@@ -1852,6 +1865,23 @@ void MarkdownSource::parse()
             continue;
         while (line < first)
             gapRow(line++);
+        if (block.kind != core::BlockKind::Hidden) {
+            if (carrier >= 0) {
+                m_rows[size_t(carrier)].spacing = true;
+            } else if (shown) {
+                // Right under the block before: a gap row of no line of its
+                // own (on the last line before, as the one before link notes).
+                Row gap;
+                gap.firstLine = gap.lastLine = first - 1;
+                gap.gap = gap.spacing = true;
+                gap.stale = false;
+                gap.kind = md::RowKind::Gap;
+                gap.tops = {0};
+                m_rows.push_back(std::move(gap));
+            }
+            shown = true;
+            carrier = -1;
+        }
         Row row;
         row.firstLine = first;
         row.lastLine = last;
@@ -2036,11 +2066,11 @@ void MarkdownSource::parse()
             }
         }
     } else if (!linkNotes.isEmpty()) {
-        // At the end: after a blank line, in their order.
+        // At the end: after the space between blocks, in their order.
         const int end = qMax(0, lines - 1);
         Row gap;
         gap.firstLine = gap.lastLine = end;
-        gap.gap = true;
+        gap.gap = gap.spacing = true;
         gap.stale = false;
         gap.kind = md::RowKind::Gap;
         gap.tops = {0};
@@ -2323,11 +2353,11 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
         for (Row &row : m_rows)
             row.stale = row.stale || row.rule;
     }
-    const int gapHeight = qCeil(proportionBase(ctx.font) * ctx.lineHeight * gapRowFactor);
+    const int gapHeight = qCeil(spacing::betweenBlocks(proportionBase(ctx.font) * ctx.lineHeight));
     if (all) {
         for (Row &row : m_rows) {
             if (row.gap)
-                row.height = gapHeight;
+                row.height = row.spacing ? gapHeight : 0;
             else
                 row.stale = true;
         }
