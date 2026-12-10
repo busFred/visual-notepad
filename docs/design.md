@@ -233,7 +233,16 @@ core (`core/src/render/pseudocode.rs`) reads pseudocode.js's subset of
 LaTeX's `algorithmic` (`\STATE`, `\IF`, `\FOR`, `\PROCEDURE`, `\CALL`,
 ...) and algpseudocode's spellings (`\State`, `\If`, ...), with or without
 `\begin{algorithm}` and `\begin{algorithmic}`; inline math is drawn as in
-paragraphs. Unknown commands show as written and unbalanced blocks are laid
+paragraphs. algorithm2e's syntax gives the same look: statements ending in
+`\;`, blocks in braces (`\If{c}{...}`, `\eIf`, `\uIf`/`\uElseIf`/`\Else`,
+`\For`, `\ForEach`, `\While`, `\Repeat`, `\Switch`/`\Case`), `\KwIn` and
+the like as unnumbered lines, `\tcp`/`\tcc` comments, and the commands
+`\SetKwFunction`, `\SetKwProg`, `\SetKwInOut`, `\SetKw`, `\SetKwData` and
+`\SetKwBlock` define. There is no switch between the dialects: the names they
+share take algorithm2e's meaning when a body in braces follows, so a block
+may mix them. algorithm2e's layout settings are read and dropped, except
+`\LinesNotNumbered`, `\SetAlgoNoEnd` and `\Indp`/`\Indm`; semicolons are not
+printed. Unknown commands show as written and unbalanced blocks are laid
 out as well as can be. Over 128 KiB, 5000 lines or 32 nested blocks, or with
 no lines at all, the source shows with the error, as a Mermaid error does.
 Only top-level blocks are typeset (as for Mermaid); it collapses like code

@@ -509,6 +509,7 @@ private Q_SLOTS:
     void formulasAreNotFigures();
     void diagramsFitTheBox();
     void pseudocodeRendersAsAlgorithms();
+    void algorithm2eRendersAsAlgorithms();
     void graphvizDiagrams();
     void diagramsStaySharpWhenZoomed();
     void diagramsStaySharpInTheViewer();
@@ -3935,6 +3936,35 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     QTRY_COMPARE(m_view->renderedTextAt(7), QStringLiteral("Algorithm 2 Twice\n") + typeset);
     QCOMPARE(m_view->renderedTextAt(16), QStringLiteral("Algorithm 3 Twice\n") + typeset);
     QVERIFY(!m_view->grab().isNull());
+}
+
+void TestVisualView::algorithm2eRendersAsAlgorithms()
+{
+    // algorithm2e's syntax, as written in papers: the same look.
+    const QString text = QStringLiteral("```pseudocode\n\\begin{algorithm}\n\\caption{Sum}\n\\KwIn{$n$}\n$s \\gets 0$\\;\n"
+                                        "\\For{$i \\gets 1$ \\KwTo $n$}{\n  $s \\gets s + i$\\;\n}\n\\KwRet{$s$}\\;\n"
+                                        "\\end{algorithm}\n```\n\nEnd\n");
+    setDocument(text, int(text.size()));
+    const QString o(QChar::ObjectReplacementCharacter); // A formula.
+    const QStringList shown = {QStringLiteral("Algorithm 1 Sum"), QStringLiteral("Input: ") + o, o,
+                               QStringLiteral("for %1 to %1 do").arg(o), o, QStringLiteral("end for"),
+                               QStringLiteral("return ") + o};
+    QCOMPARE(m_view->renderedTextAt(0), shown.join(u'\n'));
+    const RenderedBlock *block = m_view->renderedBlockOfLine(0);
+    QVERIFY(block);
+    QCOMPARE(block->kind(), RenderedBlock::Kind::Rich);
+    // The loop's line one level in from the loop.
+    const auto xOfLine = [&](int k) {
+        int at = 0;
+        for (int i = 0; i < k; ++i)
+            at += int(shown[i].size()) + 1;
+        return block->caretRect(at)->left();
+    };
+    QVERIFY(xOfLine(4) > xOfLine(3) + 10);
+    QCOMPARE(xOfLine(5), xOfLine(3));
+    // Input: at the left edge, unnumbered; the statements after the numbers.
+    QCOMPARE(xOfLine(1), 0.0);
+    QVERIFY(xOfLine(2) > 10);
 }
 
 void TestVisualView::diagramsFitTheBox()

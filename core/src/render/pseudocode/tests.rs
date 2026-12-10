@@ -425,3 +425,375 @@ fn is_pseudocode_names() {
     assert!(!is_pseudocode("algorithmic"));
     assert!(!is_pseudocode("python"));
 }
+
+// algorithm2e ---------------------------------------------------------------
+
+#[test]
+fn a2e_statements_end_at_semicolons() {
+    assert_eq!(
+        texts("a\\; b\\;\nc\nd\\;\n\\;e\\;"),
+        vec![line(0, "a"), line(0, "b"), line(0, "c d"), line(0, "e")]
+    );
+    // \Return{x} and \KwRet{x}; and \Return x, as algpseudocode writes it.
+    assert_eq!(
+        texts("\\Return{x}\\;\\KwRet{y}\\;\\KwRet z\\;"),
+        vec![
+            line(0, "return x"),
+            line(0, "return y"),
+            line(0, "return z")
+        ]
+    );
+    // No semicolons are printed (pseudocode.js has none).
+    assert!(!lines("x\\;y\\;").iter().any(|p| p.text.contains(';')));
+}
+
+#[test]
+fn a2e_inputs_are_unnumbered() {
+    let p = lines("\\KwIn{$n$}\n\\KwOut{a list}\n\\KwData{d}\\KwResult{r}\nx\\;");
+    let shown: Vec<_> = p.iter().map(|p| (p.number, p.text.as_str())).collect();
+    assert_eq!(
+        shown,
+        vec![
+            (None, "Input: "),
+            (None, "Output: a list"),
+            (None, "Data: d"),
+            (None, "Result: r"),
+            (Some(1), "x")
+        ]
+    );
+}
+
+#[test]
+fn a2e_conditionals() {
+    assert_eq!(
+        texts("\\If{a}{b\\;}c\\;"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(0, "end if"),
+            line(0, "c")
+        ]
+    );
+    assert_eq!(
+        texts("\\eIf{a}{b\\;}{c\\;}"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(0, "else"),
+            line(1, "c"),
+            line(0, "end if")
+        ]
+    );
+    assert_eq!(
+        texts("\\uIf{a}{b\\;}\\uElseIf{c}{d\\;}\\ElseIf{e}{f\\;}"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(0, "else if c then"),
+            line(1, "d"),
+            line(0, "else if e then"),
+            line(1, "f"),
+            line(0, "end if"),
+        ]
+    );
+    assert_eq!(
+        texts("\\uIf{a}{b\\;}\\uElse{c\\;}\\uIf{d}{e\\;}\\Else{f\\;}"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(0, "else"),
+            line(1, "c"),
+            line(0, "if d then"),
+            line(1, "e"),
+            line(0, "else"),
+            line(1, "f"),
+            line(0, "end if"),
+        ]
+    );
+}
+
+#[test]
+fn a2e_loops_and_blocks() {
+    assert_eq!(
+        texts("\\For{$i$ \\KwTo $n$}{a\\;}\\ForEach{x}{b\\;}\\ForAll{y}{c\\;}\\While{z}{d\\;}"),
+        vec![
+            line(0, "for  to  do"),
+            line(1, "a"),
+            line(0, "end for"),
+            line(0, "for each x do"),
+            line(1, "b"),
+            line(0, "end for"),
+            line(0, "for all y do"),
+            line(1, "c"),
+            line(0, "end for"),
+            line(0, "while z do"),
+            line(1, "d"),
+            line(0, "end while"),
+        ]
+    );
+    assert_eq!(
+        texts("\\Repeat{done}{a\\;}\\Begin{b\\;}"),
+        vec![
+            line(0, "repeat"),
+            line(1, "a"),
+            line(0, "until done"),
+            line(0, "begin"),
+            line(1, "b"),
+            line(0, "end")
+        ]
+    );
+    assert_eq!(
+        texts("\\Switch{k}{\\Case{1}{a\\;}\\uCase{2}{b\\;}\\Other{c\\;}}"),
+        vec![
+            line(0, "switch k do"),
+            line(1, "case 1 do"),
+            line(2, "a"),
+            line(1, "end case"),
+            line(1, "case 2 do"),
+            line(2, "b"),
+            line(1, "otherwise"),
+            line(2, "c"),
+            line(1, "end"),
+            line(0, "end switch"),
+        ]
+    );
+    // One-line forms.
+    assert_eq!(
+        texts("\\lIf{a}{b\\;}\\lElse{c}\\lForEach{x}{d}\\lWhile{y}{e}"),
+        vec![
+            line(0, "if a then b"),
+            line(0, "else c"),
+            line(0, "for each x do d"),
+            line(0, "while y do e")
+        ]
+    );
+}
+
+#[test]
+fn a2e_nested_braces() {
+    let code = "\\While{a}{\n  \\For{i}{\n    \\eIf{b}{\n      \\If{c}{x\\;}\n    }{\n      y\\;\n    }\n  }\n  z\\;\n}\nw\\;";
+    assert_eq!(
+        texts(code),
+        vec![
+            line(0, "while a do"),
+            line(1, "for i do"),
+            line(2, "if b then"),
+            line(3, "if c then"),
+            line(4, "x"),
+            line(3, "end if"),
+            line(2, "else"),
+            line(3, "y"),
+            line(2, "end if"),
+            line(1, "end for"),
+            line(1, "z"),
+            line(0, "end while"),
+            line(0, "w"),
+        ]
+    );
+    // Braces in a statement are text, not a block.
+    assert_eq!(
+        texts("\\If{a}{set $\\{x\\}$ {here}\\;}")[1],
+        line(1, "set  here")
+    );
+    // Too deep: an error, not a stack overflow.
+    let deep = format!(
+        "{}x{}",
+        "\\If{a}{".repeat(MAX_DEPTH + 1),
+        "}".repeat(MAX_DEPTH + 1)
+    );
+    assert!(render(&deep, 1, true).unwrap_err().contains("deep"));
+    let ok = format!("{}x{}", "\\If{a}{".repeat(MAX_DEPTH), "}".repeat(MAX_DEPTH));
+    assert!(render(&ok, 1, true).is_ok());
+    let huge = "\\While{a}{".repeat(12_000);
+    assert!(huge.len() <= MAX_BYTES);
+    assert!(render(&huge, 1, true).is_err());
+    // Unclosed: to the end of the text.
+    assert_eq!(
+        texts("\\If{a}{b\\; c"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(1, "c"),
+            line(0, "end if")
+        ]
+    );
+}
+
+#[test]
+fn a2e_comments() {
+    assert_eq!(
+        // (A side comment goes on the line before, ended or not.)
+        texts("a\\; \\tcp{own line}\nb \\tcp*{at the end}\nc\\;\\tcc{c style}\\tcp*[r]{right}"),
+        vec![
+            line(0, "a"),
+            line(0, "// own line"),
+            line(0, "b // at the end"),
+            line(0, "c"),
+            line(0, "/* c style */ // right"),
+        ]
+    );
+    // A side comment after a block's command goes on its line.
+    assert_eq!(
+        texts("\\If(\\tcp*[h]{why}){a}{b\\;}")[0],
+        line(0, "if a then // why")
+    );
+}
+
+#[test]
+fn a2e_defined_commands() {
+    let code = "\\SetKwFunction{FRecurs}{FnRecursive}%\n\\SetKwProg{Fn}{Function}{:}{end}\n\\SetKwProg{Pr}{Procedure}{ is}{}\n\\SetKwInOut{Input}{Input}\\SetKwInOut{Params}{Parameters}\n\\SetKw{Kw}{yield}\\SetKwData{Left}{left}\\SetKwBlock{Block}{start}{stop}\n\\Input{$n$}\\Params{p}\n\\Fn{\\FRecurs{$n$}}{\\Kw \\Left\\;}\n\\Pr{P}{\\Block{x\\;}}";
+    assert_eq!(
+        texts(code),
+        vec![
+            line(0, "Input: "),
+            line(0, "Parameters: p"),
+            line(0, "Function FnRecursive():"),
+            line(1, "yield left"),
+            line(0, "end"),
+            line(0, "Procedure P is"),
+            line(1, "start"),
+            line(2, "x"),
+            line(1, "stop"),
+        ]
+    );
+    let a = render(code, 1, true).unwrap();
+    assert!(a.html.contains("<b>Function</b> <span style=\"font-variant:small-caps\">FnRecursive</span>(<img src=\"vn-math:1\" />)<b>:</b>"), "{}", a.html);
+    // \FuncSty and the like.
+    assert_eq!(
+        texts("\\FuncSty{F}(x) \\KwSty{k} \\DataSty{d}\\;"),
+        vec![line(0, "F(x) k d")]
+    );
+}
+
+#[test]
+fn a2e_settings() {
+    // Read with their arguments and dropped.
+    let code = "\\DontPrintSemicolon\\SetAlgoLined\\SetAlgoVlined\\LinesNumbered\\IncMargin{1em}\\SetKwComment{tcp}{//}{}\\SetNlSty{textbf}{}{:}\\SetAlgoNlRelativeSize{-1}\\BlankLine\nx\\;";
+    assert_eq!(texts(code), vec![line(0, "x")]);
+    // \LinesNotNumbered, \SetAlgoNoEnd, \Indp and \Indm.
+    let p = lines("\\LinesNotNumbered a\\;\\LinesNumbered b\\;");
+    assert_eq!(
+        p.iter().map(|p| p.number).collect::<Vec<_>>(),
+        vec![None, Some(1)]
+    );
+    assert_eq!(
+        texts("\\SetAlgoNoEnd\\If{a}{b\\;}"),
+        vec![line(0, "if a then"), line(1, "b")]
+    );
+    assert_eq!(
+        texts("\\Indp a\\;\\Indm b\\;"),
+        vec![line(1, "a"), line(0, "b")]
+    );
+}
+
+#[test]
+fn a2e_defined_commands_are_bounded() {
+    // A long definition is dropped; many uses of a short one end in an error.
+    let long = format!("\\SetKw{{A}}{{{}}}\\A\\;", "x".repeat(MAX_MACRO + 1));
+    assert_eq!(texts(&long), vec![line(0, "\\A")]);
+    let bomb = format!(
+        "\\SetKw{{A}}{{{}}}{}",
+        "x".repeat(MAX_MACRO - 10),
+        "\\A".repeat(60_000)
+    );
+    assert!(bomb.len() <= MAX_BYTES);
+    assert!(render(&bomb, 1, true).unwrap_err().contains("MiB"));
+}
+
+#[test]
+fn a2e_mixed_with_algpseudocode() {
+    // \If without a body in braces is algpseudocode's, in the same block.
+    assert_eq!(
+        texts("\\If{a}\\State b\\EndIf\n\\If{c}{d\\;}"),
+        vec![
+            line(0, "if a then"),
+            line(1, "b"),
+            line(0, "end if"),
+            line(0, "if c then"),
+            line(1, "d"),
+            line(0, "end if")
+        ]
+    );
+    // pseudocode.js's capitals never take a body in braces.
+    assert_eq!(
+        texts("\\IF{a} {b}\\ENDIF"),
+        vec![line(0, "if a then b"), line(0, "end if")]
+    );
+}
+
+/// The two examples of algorithm2e's manual (section "Two more complete
+/// examples" style), as they are written in papers.
+#[test]
+fn a2e_paper_examples() {
+    let code = r"\begin{algorithm}[H]
+\DontPrintSemicolon
+\SetAlgoLined
+\KwResult{Write here the result}
+\SetKwInOut{Input}{Input}\SetKwInOut{Output}{Output}
+\Input{Write here the input}
+\Output{Write here the output}
+\BlankLine
+\While{While condition}{
+    instructions\;
+    \eIf{condition}{
+        instructions1\;
+        instructions2\;
+    }{
+        instructions3\;
+    }
+}
+\caption{While loop with If/Else condition}
+\end{algorithm}";
+    let a = render(code, 4, true).unwrap();
+    assert!(
+        a.html
+            .contains("<b>Algorithm 4</b> While loop with If/Else condition")
+    );
+    let p = lines(code);
+    let shown: Vec<_> = p
+        .iter()
+        .map(|p| (p.number, p.level, p.text.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        vec![
+            (None, 0, "Result: Write here the result"),
+            (None, 0, "Input: Write here the input"),
+            (None, 0, "Output: Write here the output"),
+            (Some(1), 0, "while While condition do"),
+            (Some(2), 1, "instructions"),
+            (Some(3), 1, "if condition then"),
+            (Some(4), 2, "instructions1"),
+            (Some(5), 2, "instructions2"),
+            (Some(6), 1, "else"),
+            (Some(7), 2, "instructions3"),
+            (Some(8), 1, "end if"),
+            (Some(9), 0, "end while"),
+        ]
+    );
+    let code = r"\begin{algorithm}
+\caption{Recursive function}\label{alg:rec}
+\SetKwFunction{FRecurs}{FnRecursive}%
+\SetKwProg{Fn}{Function}{:}{}
+\Fn{\FRecurs{$n$}}{
+    \uIf{$n = 0$}{
+        \KwRet{$1$}\;
+    }
+    \Else{
+        \KwRet{$n \cdot$ \FRecurs{$n - 1$}}\;  \tcp*{recursion}
+    }
+}
+\end{algorithm}";
+    assert_eq!(
+        texts(code),
+        vec![
+            line(0, "Function FnRecursive():"),
+            line(1, "if  then"),
+            line(2, "return "),
+            line(1, "else"),
+            line(2, "return  FnRecursive() // recursion"),
+            line(1, "end if"),
+        ]
+    );
+    assert_eq!(render(code, 1, true).unwrap().math.len(), 5);
+}
