@@ -436,6 +436,10 @@ protected:
     // Whether the page can move that way (1: on, -1: back).
     virtual bool touchCanNudge(int direction);
     virtual bool touchTapActivates(const QPointF &point);
+    // A finger moving sideways by `dx` over `point`: true if something there
+    // took the movement (a wide block slid), so the view does not scroll
+    // sideways itself.
+    virtual bool touchSlide(const QPointF &point, qreal dx);
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
     void changeEvent(QEvent *event) override;

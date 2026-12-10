@@ -240,6 +240,8 @@ public:
     QRect readOpenRect(int line);
     // For tests: whether the render context asks for blocks that overflow.
     bool rendersOverflow() { return renderContext().overflow; }
+    // For tests: the least size of a diagram's text (RenderContext::diagramTextFloor).
+    qreal rendersDiagramTextFloor() { return renderContext().diagramTextFloor; }
     // For tests: the rendered block of the row holding `line`, or null.
     const RenderedBlock *renderedBlockOfLine(int line);
     // The page turns follow the lock, a page back or on, and the nudges the
@@ -294,6 +296,7 @@ protected:
     bool touchNudge(int lines) override;
     bool touchCanNudge(int direction) override;
     bool touchTapActivates(const QPointF &point) override;
+    bool touchSlide(const QPointF &point, qreal dx) override;
     qreal textWidth() const override;
     int rowAtPoint(const QPointF &point, QPointF *origin) override;
     int positionAt(const QPointF &point) override;
@@ -408,8 +411,8 @@ private:
     };
     FoldSpot foldSpotAt(const QPointF &point);
     bool foldPressed(QMouseEvent *event);
-    // The Open button at the right end of the strip of a block wider than
-    // its column, in a row whose top-left corner is `rect`'s (read mode).
+    // The Open button at the right end of the strip `rect` of a block wider
+    // than its column (read mode).
     QRectF openRect(const RenderedBlock *block, const QRectF &rect);
     // Shows the whole of a wide block in the picture viewer.
     bool openWideBlock(const Row &row);
@@ -421,7 +424,27 @@ private:
                                                    bool set, int first, int last);
     // The title of the heading the block that starts on `line` is under.
     QString headingBefore(int line);
+    // The strip of a table, figure, equation or code box (shown while the
+    // pointer is over the block or the strip): drawn over the space above the
+    // block (spacing::betweenBlocks), its bottom on the block's top, so that
+    // these blocks are spaced as paragraphs; where that space is lower than
+    // the strip, it covers the block's top edge too, never the block above.
+    // `rect` is the strip's own (stripRect).
     void paintStrip(QPainter &painter, const RenderedBlock *block, const Render *render, const QRectF &rect);
+    // The space above row `index` down to the nearest row showing something.
+    qreal roomAbove(int index);
+    // The strip of row `index`, whose top-left (not slid) is `rowTopLeft`.
+    QRectF stripRect(int index, const QPointF &rowTopLeft, const RenderedBlock *block);
+    // Its chevron and label (a click there collapses the block).
+    QRectF stripLabelRect(const QRectF &strip, const Render *render);
+    // The strip under a point (shown or not), with its row.
+    struct StripHit
+    {
+        int index = -1;
+        QRectF rect;
+        qreal rowTop = 0;
+    };
+    std::optional<StripHit> stripAt(const QPointF &point);
     void paintHeadingMarks(QPainter &painter, const RowInfo &info, const RenderedBlock *block, const QRectF &rect);
     RenderContext context() const;
     QFont bodyFont() const;
@@ -947,20 +970,30 @@ private:
     // Where the row's top-left corner is for a hit (rowAtPoint's origin).
     QPointF readOrigin(const ReadHit &hit);
     bool readKey(QKeyEvent *event);
-    // A table or equation wider than its column slides sideways under its
-    // strip; each keeps its own offset (by its first line) until the layout
-    // changes or read mode ends. The offset of a row, clamped.
-    qreal readOffset(int rowIndex);
-    void setReadOffset(int rowIndex, qreal offset);
+    // A block wider than its column (a table or equation of read mode, a
+    // diagram kept from shrinking: RenderContext::diagramTextFloor) slides
+    // sideways under its strip, with a scrollbar under it; each keeps its
+    // own offset (by its first line) until read mode starts or ends (or its
+    // layout changes). The offset of a row, clamped; sliding moves nothing
+    // else and lays nothing out again.
+    qreal wideOffset(int rowIndex);
+    void setWideOffset(int rowIndex, qreal offset);
     // Scrolls the wide block under a viewport point by `dx` pixels; false if
     // there is none.
-    bool readScrollAt(const QPointF &point, qreal dx);
+    bool wideScrollAt(const QPointF &point, qreal dx);
     // The scrollbar of a segment, in the viewport (null if it shows no part
-    // of it), and the one at a point.
+    // of it), and the one at a point (read mode).
     QRectF readBarOf(const ReadHit &hit);
     std::optional<ReadHit> readBarAt(const QPointF &point);
-    bool readBarPressed(QMouseEvent *event);
-    bool readBarMoved(QMouseEvent *event);
+    // Out of read mode: the scrollbar of row `rowIndex` whose top-left (not
+    // slid) is at `rowTopLeft`; null if it has none.
+    QRectF wideBarOf(int rowIndex, const QPointF &rowTopLeft);
+    // Either mode: the row whose scrollbar is at a point, and where the bar
+    // of the block that starts on `line` is (null if not on screen).
+    std::optional<int> wideBarAt(const QPointF &point);
+    QRectF wideBarOfLine(int line);
+    bool wideBarPressed(QMouseEvent *event);
+    bool wideBarMoved(QMouseEvent *event);
     // The viewport origin of the row showing `line` (its first line), if on screen.
     std::optional<QPointF> rowOrigin(int line);
 
@@ -988,16 +1021,16 @@ private:
     bool m_readWheelPixels = false;
     // A mouse event is being handled: the caret it places is on screen.
     bool m_readPointing = false;
-    std::unordered_map<int, qreal> m_readOffsets; // By first line of the block.
+    std::unordered_map<int, qreal> m_wideOffsets; // By first line of the block.
     // How far the block being painted is slid (see paintRenderedRow).
-    qreal m_readSlide = 0;
+    qreal m_wideSlide = 0;
     // A drag of a scrollbar's thumb: the block's row, and where in the thumb it holds.
     struct BarDrag
     {
         bool active = false;
         int line = -1;
         qreal grab = 0;
-    } m_readBarDrag;
+    } m_wideBarDrag;
     // What readChanged() last told: the screen, the lines and the column sizing.
     struct ReadNews
     {

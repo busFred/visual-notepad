@@ -505,7 +505,8 @@ pub(crate) fn effective_font_size(setting: f32, init: Option<&serde_json::Value>
 
 /// The diagram's SVG, read by usvg; the limits on size and layout time
 /// apply. `font_size` is the setting for `effective_font_size`.
-fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<usvg::Tree, String> {
+/// Also gives the diagram's text size, as `effective_font_size` made it.
+fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32), String> {
     if code.len() > MAX_SOURCE_BYTES {
         return Err(String::from("diagram too large"));
     }
@@ -522,7 +523,7 @@ fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<usvg::Tree, Stri
     drop(parsed);
     let svg = render_svg(&layout, &theme, &layout_config);
     drop(layout);
-    svg_tree(&svg, theme.font_family.clone())
+    Ok((svg_tree(&svg, theme.font_family.clone())?, theme.font_size))
 }
 
 /// A diagram's SVG (Mermaid's, or one written in its manner, as
@@ -538,10 +539,14 @@ pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, Str
 /// the user's text size in diagram units (pixels at 100 %), 0 for the
 /// theme's own; a diagram's own init line overrides it.
 pub fn drawing(code: &str, theme_name: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    tree_drawing(&tree(code, theme_name, font_size)?)
+    let (tree, text_size) = tree(code, theme_name, font_size)?;
+    let mut drawing = tree_drawing(&tree)?;
+    drawing.font_size = text_size;
+    Ok(drawing)
 }
 
-/// What `tree` draws, as shapes for Qt; the limits on shapes apply.
+/// What `tree` draws, as shapes for Qt; the limits on shapes apply. Its
+/// text size is left to the caller (0: not known).
 pub(crate) fn tree_drawing(tree: &usvg::Tree) -> Result<ffi::DiagramDrawing, String> {
     let mut flat = Flattener::new(tree.size().width(), tree.size().height());
     flat.group(tree.root(), Transform::identity(), 1.0)?;
@@ -581,6 +586,7 @@ impl Flattener {
             drawing: ffi::DiagramDrawing {
                 width,
                 height,
+                font_size: 0.0,
                 verbs: Vec::new(),
                 points: Vec::new(),
                 shapes: Vec::new(),
@@ -952,7 +958,7 @@ mod tests {
 
     /// resvg's picture of a diagram, as the app drew diagrams before.
     fn raster(code: &str, theme_name: &str, scale: f32) -> Pixmap {
-        let tree = super::tree(code, theme_name, 0.0).expect("render");
+        let (tree, _) = super::tree(code, theme_name, 0.0).expect("render");
         let size = tree.size();
         let mut pixmap =
             Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");
@@ -1899,6 +1905,17 @@ mod tests {
         assert_eq!(size_of(&other, 20.0), setting);
         let flowchart_only = format!("%%{{init: {{'flowchart': {{'curve': 'basis'}}}}}}%%\n{SIZED}");
         assert_eq!(size_of(&flowchart_only, 20.0), setting);
+    }
+
+    #[test]
+    fn the_drawing_tells_its_text_size() {
+        // The app keeps a wide diagram's text readable by it (see
+        // RenderedBlock: a diagram is not shrunk below a text size).
+        let text_size = |code: &str, setting: f32| super::drawing(code, "auto", setting).expect("render").font_size;
+        assert_eq!(text_size(SIZED, 0.0), 14.0);
+        assert_eq!(text_size(SIZED, 24.0), 24.0);
+        let own = "%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n".to_owned() + SIZED;
+        assert_eq!(text_size(&own, 18.0), 28.0);
     }
 
     #[test]

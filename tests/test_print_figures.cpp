@@ -324,6 +324,7 @@ private Q_SLOTS:
     void numbersAndCaptions();
     void figureWidths();
     void figureSizedInVisual();
+    void wideDiagramFitsThePage();
     void figureAtTopOrBottom();
     void figureOnItsOwnPage();
     void textBesideNarrowPicture();
@@ -611,6 +612,25 @@ void TestPrintFigures::figureSizedInVisual()
     source.setOptions(o);
     source.paginate(content);
     QVERIFY(qAbs(source.items()[0].rect.width() - fitted / 2) < 1.5);
+}
+
+// A diagram wider than the column shrinks to it on paper (the Visual view
+// keeps its text from getting small and scrolls it sideways; a page cannot).
+void TestPrintFigures::wideDiagramFitsThePage()
+{
+    const QString text = QStringLiteral(
+        "```mermaid\nflowchart TD\n  S[State s] --> E[Shared encoder]\n  E --> P[Policy prediction p]\n"
+        "  E --> V[Value prediction v]\n  T[MCTS policy target] --> CE[Cross-entropy]\n  P --> CE\n"
+        "  V --> SE[Squared error]\n  R[Observed return target] --> SE\n  CE --> L[Weighted total loss]\n"
+        "  SE --> L\n  L2[L2 parameter penalty] --> L\n```\n");
+    MarkdownSource::Options o = options();
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QCOMPARE(source.items().size(), 1);
+    const QRectF rect = source.items()[0].rect;
+    QVERIFY(rect.width() > source.columnWidth() / 2);
+    QVERIFY2(rect.width() <= source.columnWidth() + 0.5,
+             qPrintable(QStringLiteral("%1 > %2").arg(rect.width()).arg(source.columnWidth())));
 }
 
 // Top of the page: at the top of the next one (the text after it filling

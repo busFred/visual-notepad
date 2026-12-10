@@ -30,6 +30,8 @@ public:
 
     // In the diagram's own units: pixels at 100 %.
     QSizeF size() const { return m_size; }
+    // The size of its text in the same units; 0 if not known.
+    qreal textSize() const { return m_textSize; }
     // Draws it filling `target`.
     void draw(QPainter &painter, const QRectF &target) const;
     // It `scale` times its size, as pixels at a device pixel ratio.
@@ -53,6 +55,7 @@ private:
     };
 
     QSizeF m_size;
+    qreal m_textSize = 0;
     std::vector<Shape> m_shapes;
     qsizetype m_bytes = 0;
 };

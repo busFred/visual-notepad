@@ -90,7 +90,16 @@ fn too_large() -> String {
 pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
     let theme = Theme::modern();
     let svg = svg(code, font_size, &theme)?;
-    mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.clone())?)
+    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.clone())?)?;
+    // The size of most of its text (a node's own `fontsize` aside), for the
+    // app's least text size of wide diagrams.
+    drawing.font_size = text_size_of(font_size, &theme) as f32;
+    Ok(drawing)
+}
+
+/// The text size of nodes and edges that set none (see `svg`).
+fn text_size_of(font_size: f32, theme: &Theme) -> usize {
+    mermaid::effective_font_size(font_size, None, theme.font_size).round() as usize
 }
 
 /// The diagram's SVG; the limits on the source and the graph apply.
@@ -100,7 +109,7 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
     }
     // The user's size as for Mermaid (DOT has no init line; a graph's own
     // `fontsize` is that of its label, which layout-rs does not draw).
-    let font_size = mermaid::effective_font_size(font_size, None, theme.font_size).round() as usize;
+    let font_size = text_size_of(font_size, theme);
     // layout-rs asserts what it expects and indexes without checking; a
     // graph it cannot take is an error like any other (the bridge would
     // catch the panic too, but say less).
@@ -917,6 +926,14 @@ mod tests {
         for size in [30, 12, mermaid::MAX_FONT_SIZE as i32] {
             assert!(own.contains(&format!("font-size=\"{size}\"")), "{size}: {own}");
         }
+    }
+
+    #[test]
+    fn the_drawing_tells_its_text_size() {
+        let code = "digraph { alpha -> beta }";
+        assert_eq!(drawing(code, 0.0).unwrap().font_size, 14.0);
+        assert_eq!(drawing(code, 20.0).unwrap().font_size, 20.0);
+        assert_eq!(drawing(code, 1000.0).unwrap().font_size, mermaid::MAX_FONT_SIZE);
     }
 
     #[test]

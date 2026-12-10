@@ -617,7 +617,8 @@ QImage fitToColumn(QImage image, qreal width, qreal dpr)
 }
 
 // Where a figure of the given own size lands: fitted to the box (never
-// enlarged), then scaled by what the user made of it, within the column.
+// enlarged, nor shrunk below `leastScale`), then scaled by what the user made
+// of it, within the column.
 struct FigureFit
 {
     QSizeF size;
@@ -626,7 +627,7 @@ struct FigureFit
     qreal fittedWidth = 0;
 };
 
-FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal factor)
+FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal factor, qreal leastScale = 0)
 {
     FigureFit fit;
     if (natural.width() <= 0 || natural.height() <= 0) {
@@ -636,6 +637,9 @@ FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal f
     const qreal column = qMax<qreal>(1, context.width);
     const qreal box = context.figureWidth > 0 ? qMin(column, context.figureWidth) : column;
     qreal scale = context.figureFill ? box / natural.width() : qMin<qreal>(1, box / natural.width());
+    // (The height limit still holds: a figure is never taller than the box
+    // a screen or a column of read mode has for it.)
+    scale = qMax(scale, qMin<qreal>(1, leastScale));
     if (context.figureHeight > 0)
         scale = qMin(scale, context.figureHeight / natural.height());
     fit.fittedWidth = natural.width() * scale;
@@ -3163,7 +3167,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::createPart(const QString &source, 
                            part.wrapAnywhere, false);
     const qreal textHeight = part.last ? r.m_doc->size().height()
                                        : r.m_doc->documentLayout()->blockBoundingRect(r.m_doc->lastBlock()).top();
-    r.m_height = r.m_strip + textHeight + (part.first ? codePadY : 0) + (part.last ? codePadY + blockGap : 0);
+    r.m_height = textHeight + (part.first ? codePadY : 0) + (part.last ? codePadY + blockGap : 0);
     r.m_sourceLines = int(source.count(u'\n')) + 1;
     r.collectLineAnchors(r.m_sourceLines);
     r.m_reflows = true;
@@ -3208,12 +3212,9 @@ std::unique_ptr<RenderedBlock> RenderedBlock::create(const core::Block &block, c
     case folding::FoldKind::Figure:
     case folding::FoldKind::Equation:
     case folding::FoldKind::Code:
-        // The room for the strip is the block's own: its parts (anchors,
-        // heights) are laid out as they were, one strip lower.
+        // The strip is drawn over the space above the block (see
+        // stripHeight()): the block itself is laid out as any other.
         result->m_strip = stripHeight(context);
-        result->m_height += result->m_strip;
-        for (LineAnchor &anchor : result->m_lineAnchors)
-            anchor.second += result->m_strip;
         break;
     default:
         break;
@@ -3390,10 +3391,15 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_diagramCode = text;
                 r.m_diagramRatio = context.devicePixelRatio;
                 // Fit the figure box (and what the user made of it), by
-                // changing the scale the shapes are drawn at.
+                // changing the scale the shapes are drawn at; but not so
+                // small that its text is drawn smaller than the floor.
                 const QSizeF own = r.m_diagram->size();
                 const QList<qreal> factors = context.figureScales.value(figureId(source));
-                const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first());
+                const qreal textSize = r.m_diagram->textSize() > 0     ? r.m_diagram->textSize()
+                                       : context.diagramFontSize > 0 ? context.diagramFontSize
+                                                                     : defaultDiagramTextSize;
+                const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first(),
+                                                context.diagramTextFloor / textSize);
                 if (fit.size.width() > 0)
                     r.m_diagramScale = fit.size.width() / own.width();
                 r.m_diagramFigure.percent = qRound(100 * r.m_diagramScale);
@@ -3401,6 +3407,13 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_diagramFigure.maxFactor = fit.maxFactor;
                 r.m_diagramFigure.fittedWidth = fit.fittedWidth;
                 r.m_height = r.pictureSize().height() + 2 * codePadY + blockGap;
+                // Wider than the column: as wide as it is, with room for the
+                // scrollbar the view slides it by.
+                if (r.pictureSize().width() > context.width + 0.5 && context.width > 0) {
+                    r.m_contentWidth = r.pictureSize().width();
+                    r.m_scrollRoom = scrollBarHeight;
+                    r.m_height += r.m_scrollRoom;
+                }
                 return result;
             }
         }
@@ -3583,7 +3596,7 @@ bool RenderedBlock::reflow(const RenderContext &context)
         m_doc->setTextWidth(context.width - 2 * codePadX);
         const qreal textHeight = m_part.last ? m_doc->size().height()
                                              : m_doc->documentLayout()->blockBoundingRect(m_doc->lastBlock()).top();
-        m_height = m_strip + textHeight + (m_part.first ? codePadY : 0) + (m_part.last ? codePadY + blockGap : 0);
+        m_height = textHeight + (m_part.first ? codePadY : 0) + (m_part.last ? codePadY + blockGap : 0);
         collectLineAnchors(m_sourceLines);
         return true;
     }
@@ -3607,7 +3620,7 @@ bool RenderedBlock::reflow(const RenderContext &context)
     } else {
         m_doc->setTextWidth(context.width);
     }
-    m_height = m_doc->size().height() + (m_item.made ? 0 : blockGap) + m_scrollRoom + m_strip;
+    m_height = m_doc->size().height() + (m_item.made ? 0 : blockGap) + m_scrollRoom;
     collectLineAnchors(0);
     return true;
 }
@@ -3658,8 +3671,7 @@ QSizeF RenderedBlock::pictureSize() const
 
 QPointF RenderedBlock::contentOffset() const
 {
-    return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_strip + (m_part.first ? codePadY : 0))
-                                : QPointF(0, m_strip);
+    return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_part.first ? codePadY : 0) : QPointF();
 }
 
 // An algorithm as pseudocode.js lays one out, in proportion to the body
@@ -3778,7 +3790,7 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
     case Kind::Image: {
         const QSizeF size = pictureSize();
         const qreal x = m_centered ? topLeft.x() + qMax<qreal>(0, (width - size.width()) / 2) : topLeft.x();
-        const QRectF imageRect(QPointF(x, topLeft.y() + m_strip + codePadY), size);
+        const QRectF imageRect(QPointF(x, topLeft.y() + codePadY), size);
         if (m_formula) {
             m_formula->draw(painter, imageRect.topLeft() + QPointF(0, m_formula->ascent * m_formulaScale),
                             m_formulaScale, theme::color(theme::Role::text));
@@ -3806,7 +3818,7 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         // that it covers: the box runs on past the edges it shares with the
         // other parts.
         constexpr qreal radius = 3;
-        const qreal top = m_part.first ? topLeft.y() + m_strip : topLeft.y() - 2 * radius;
+        const qreal top = m_part.first ? topLeft.y() : topLeft.y() - 2 * radius;
         const qreal bottom = m_part.last ? topLeft.y() + m_height - blockGap : topLeft.y() + m_height + 2 * radius;
         QPainterPath box;
         box.addRoundedRect(QRectF(topLeft.x(), top, width, bottom - top), radius, radius);
@@ -4267,7 +4279,7 @@ std::optional<RenderedBlock::Picture> RenderedBlock::pictureAt(const QPointF &po
         const QSizeF size = pictureSize();
         // paint() centres these in the column.
         const qreal x = m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0;
-        if (!QRectF(QPointF(x, m_strip + codePadY), size).contains(point))
+        if (!QRectF(QPointF(x, codePadY), size).contains(point))
             return std::nullopt;
         return Picture{m_diagramCode.isNull() ? QObject::tr("Equation") : QObject::tr("Diagram"), {}};
     }
@@ -4351,7 +4363,7 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
         const QSizeF size = pictureSize();
         const qreal x = m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0;
         Figure figure = m_diagramFigure;
-        figure.rect = QRectF(QPointF(x, m_strip + codePadY), size);
+        figure.rect = QRectF(QPointF(x, codePadY), size);
         result.push_back(figure);
     } else if (m_kind == Kind::Rich) {
         const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
@@ -4450,12 +4462,12 @@ void RenderedBlock::paintScrollBar(QPainter &painter, const QRectF &track, qreal
 
 QSizeF RenderedBlock::contentSize() const
 {
-    return QSizeF(contentWidth(), qMax<qreal>(0, m_height - m_strip - m_scrollRoom - blockGap));
+    return QSizeF(contentWidth(), qMax<qreal>(0, m_height - m_scrollRoom - blockGap));
 }
 
 void RenderedBlock::paintContent(QPainter &painter, const QPointF &topLeft, const RenderedSelection &selection) const
 {
-    paint(painter, topLeft - QPointF(0, m_strip), contentWidth(), selection);
+    paint(painter, topLeft, contentWidth(), selection);
 }
 
 bool RenderedBlock::textAt(const QPointF &point) const

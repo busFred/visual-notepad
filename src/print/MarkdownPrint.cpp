@@ -740,7 +740,9 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     // shows them: those not in yet are downloaded, and waited for.
     ctx.allowRemoteImages = options.remoteImages;
     ctx.requestRemoteImages = options.remoteImages;
-    // Pictures fit the column, and its height (with room around them).
+    // Pictures fit the column, and its height (with room around them: two
+    // lines, and as much as the Visual view's strip, which blocks kept room
+    // for before it was drawn over the space above them).
     ctx.figureWidth = 0;
     ctx.figureHeight = qMax<qreal>(base, height - RenderedBlock::stripHeight(ctx) - 2 * base * ctx.lineHeight);
     ctx.overflow = false;
@@ -1756,8 +1758,7 @@ void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block 
         row.caption = renderCaption(row.captionHtml, ctx, captionWidth);
         row.captionX = row.detached ? 0 : row.x + (drawn - captionWidth) / 2;
         row.captionTop = 0;
-        // In the room over the table the block keeps (for read mode's strip).
-        row.blockTop = qMax(0, qCeil(row.caption->height() - b->stripHeight() * scale));
+        row.blockTop = qCeil(row.caption->height());
     }
     row.height = row.blockTop + qCeil(b->height() * scale);
     row.fullHeight = row.height;
@@ -2999,7 +3000,7 @@ void MarkdownSource::paintRow(QPainter &painter, const Row &row, qreal top, qrea
         painter.save();
         painter.setFont(m_context->font);
         painter.setPen(theme::color(theme::Role::text));
-        painter.drawText(QRectF(width - room, top + b.stripHeight(), room, b.height() - b.stripHeight()),
+        painter.drawText(QRectF(width - room, top, room, b.height()),
                          Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("(%1)").arg(row.equation));
         painter.restore();
     } else {

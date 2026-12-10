@@ -92,8 +92,10 @@ bool TextView::handleTouch(QTouchEvent *event)
             const qreal speed = delta.y() / qMax<qint64>(8, now - m_touchLastMove);
             m_touchVelocity = qBound(-maxVelocity, speed, maxVelocity);
             m_touchLastMove = now;
+            // (What was under the finger is still there: the view moves with it.)
+            const bool slid = delta.x() != 0 && touchSlide(m_touchLast, delta.x());
             m_touchLast = at;
-            if (m_touchPageLineHeight == 0 && !m_wordWrap)
+            if (!slid && m_touchPageLineHeight == 0 && !m_wordWrap)
                 horizontalScrollBar()->setValue(horizontalScrollBar()->value() + qRound(delta.x()));
             if (delta.y() != 0)
                 touchScrollBy(delta.y());
@@ -149,6 +151,11 @@ bool TextView::handleTouch(QTouchEvent *event)
 }
 
 bool TextView::touchTapActivates(const QPointF &)
+{
+    return false;
+}
+
+bool TextView::touchSlide(const QPointF &, qreal)
 {
     return false;
 }
