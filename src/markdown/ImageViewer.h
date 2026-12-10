@@ -41,11 +41,15 @@ public:
         // With `draw`: its size at 100 %, in pixels (else `image` gives it,
         // which may then be a smaller picture of it).
         QSizeF size;
+        // The version of the file `image` was read from, if it was (see
+        // RenderedBlock::pictureVersion): what a refresh compares to keep it.
+        QString version;
     };
     ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent = nullptr);
 
     int index() const { return m_index; }
     int count() const { return int(m_pictures.size()); }
+    const std::vector<Entry> &pictures() const { return m_pictures; }
     void step(int by);
     // Shows picture `index` (clamped) of a set.
     void showPicture(int index);

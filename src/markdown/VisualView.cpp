@@ -2791,9 +2791,17 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
     if (!imageViewer)
         return {};
     const auto keyOf = [](const RenderedBlock::Picture &p) { return p.path.isEmpty() ? p.url : p.path; };
-    const auto entryOf = [](const RenderedBlock &block, const RenderedBlock::Picture &p) {
-        return ImageViewer::Entry{block.pictureImage(p), p.title, drawInto(block.pictureDrawing()),
-                                  block.pictureDrawingSize()};
+    // A file the viewer shows as it is now is not read again: every reparse
+    // of the paragraph (each key typed in it) comes here, and reading a large
+    // picture takes a tenth of a second.
+    const std::vector<ImageViewer::Entry> &shown = imageViewer->pictures();
+    const auto entryOf = [&shown](const RenderedBlock &block, const RenderedBlock::Picture &p) {
+        const QString version = RenderedBlock::pictureVersion(p);
+        const auto same = std::find_if(shown.begin(), shown.end(), [&version](const ImageViewer::Entry &e) {
+            return !version.isEmpty() && e.version == version;
+        });
+        return ImageViewer::Entry{same != shown.end() ? same->image : block.pictureImage(p), p.title,
+                                  drawInto(block.pictureDrawing()), block.pictureDrawingSize(), version};
     };
     std::vector<ImageViewer::Entry> entries;
     std::optional<std::pair<int, int>> lines;
@@ -4030,7 +4038,7 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     QApplication::setOverrideCursor(Qt::WaitCursor);
     // A diagram is drawn as shapes, sharp at any zoom.
     const ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
-                                   block->pictureDrawingSize()};
+                                   block->pictureDrawingSize(), RenderedBlock::pictureVersion(*picture)};
     QApplication::restoreOverrideCursor();
     if (entry.image.isNull())
         return false;

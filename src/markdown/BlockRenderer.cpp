@@ -4427,6 +4427,11 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
     return {};
 }
 
+QString RenderedBlock::pictureVersion(const Picture &picture)
+{
+    return picture.path.isEmpty() ? QString() : fileVersion(picture.path);
+}
+
 std::shared_ptr<const DiagramDrawing> RenderedBlock::pictureDrawing() const
 {
     return m_diagram;
