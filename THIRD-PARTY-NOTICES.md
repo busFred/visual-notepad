@@ -30,16 +30,16 @@ link above.
 
 ## Fonts
 
-The interface font is Segoe UI when it is installed. Segoe UI may not be
-redistributed, so the app embeds **Selawik** 1.01, Microsoft's open-source
-stand-in for it, and uses that otherwise. Selawik is under the SIL Open Font
+Markdown and diagram text is in **Selawik** 1.01, which the app embeds:
+Microsoft's open-source stand-in for Segoe UI, which may not be
+redistributed. Interface text uses the system's font, with Segoe UI or
+otherwise Selawik behind it. Selawik is under the SIL Open Font
 License 1.1 (`resources/fonts/Selawik-OFL.txt`); source:
 <https://github.com/microsoft/Selawik/releases/tag/1.01>.
 
-The editor font is Consolas when it is installed. Consolas may not be
-redistributed either, so the app embeds **Inconsolata** (SemiExpanded
-Regular and Bold), which was modelled on Consolas and has the same character
-width, and uses it otherwise. Inconsolata is under the SIL Open Font License
+Code is in **Inconsolata** (SemiExpanded Regular and Bold), which the app
+embeds: it was modelled on Consolas, which may not be redistributed, and has
+the same character width. Inconsolata is under the SIL Open Font License
 1.1 (`resources/fonts/Inconsolata-OFL.txt`); source:
 <https://github.com/google/fonts/tree/main/ofl/inconsolata>.
 

@@ -64,6 +64,42 @@ no bevels. Values live in `src/Theme.h`.
 | Selection, menu hover | `#CFD5E3` with navy text |
 | Switch on | `#6F82AD` |
 
+### Fonts
+
+Documents look and paginate the same on Windows, Linux and macOS, so the
+fonts they are drawn in are bundled with the app, not taken from the system:
+
+| Text | Default font | Size | Set in |
+|---|---|---|---|
+| Markdown text (Visual view, Read mode, print and PDF) | Selawik | 10.35 pt | `theme::defaultTextFont()` |
+| Code (source editor, code blocks, print) | Inconsolata SemiExpanded | 9 pt | `theme::defaultEditorFont()` |
+| Diagram text (Mermaid and Graphviz), drawn and measured | Selawik | the diagram's | `core/src/mermaid.rs` (`fonts()`, `with_bundled_font`) |
+| Menus, dialogs and other interface text | the system's UI font | the system's | `setUiFont` in `src/Theme.cpp` |
+
+- Why bundled: a system font differs from system to system (Segoe UI on
+  Windows, the desktop's font on Linux, San Francisco on macOS), so the same
+  document broke its lines and pages differently on each, and tests that
+  passed on one machine failed on another. Segoe UI and Consolas, the fonts
+  the design was drawn with, may not be redistributed; Selawik and
+  Inconsolata (both SIL Open Font License, see `THIRD-PARTY-NOTICES.md`) are
+  their open look-alikes with nearly the same widths.
+- The sizes are fixed, not derived from the system's UI font: they are what
+  Windows gave before (its UI font, Segoe UI 9 pt at 96 dpi, 15% larger for
+  text; Qt's Windows theme takes the fixed-pitch font at the UI font's size).
+- Preferences > Markdown > Text font and Preferences > Editor > Font still
+  override family and size; their reset goes back to the bundled font.
+- Both bundled fonts cover Latin-script languages only. Greek, Cyrillic, CJK,
+  emoji and other scripts fall back to the system's fonts: for Markdown text
+  through the UI font's families placed after Selawik, for code through the
+  system's fixed-pitch font, for diagrams through the rest of the theme's
+  family list and usvg's search of the system fonts, which are loaded
+  behind the bundled ones. Such text can still differ between systems.
+- Interface text keeps the system's font so the app looks native; where its
+  font lacks a script, Segoe UI and then Selawik stand behind it.
+- The fonts are registered once: with Qt on first use (`addBundledFonts`),
+  and in the diagram font database, which Mermaid's text measuring also uses
+  (a patch in `core/vendor/mermaid-rs-renderer`, see its README).
+
 ## Layout
 
 - VS Code layout under the native OS title bar. Dialogs are separate OS
