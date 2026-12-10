@@ -161,9 +161,9 @@ public:
     }
 };
 
-QHash<quint64, QPointer<DocumentTab>> &tabRegistry()
+QHash<quint64, QPointer<QWidget>> &tabRegistry()
 {
-    static QHash<quint64, QPointer<DocumentTab>> registry;
+    static QHash<quint64, QPointer<QWidget>> registry;
     return registry;
 }
 
@@ -181,12 +181,17 @@ QMimeData *EditorGroup::mimeForTab(DocumentTab *tab)
 
 QMimeData *EditorGroup::mimeForTabs(const QList<DocumentTab *> &tabs)
 {
+    return mimeForPages(QList<QWidget *>(tabs.cbegin(), tabs.cend()));
+}
+
+QMimeData *EditorGroup::mimeForPages(const QList<QWidget *> &pages)
+{
     static quint64 lastId = 0;
     auto &registry = tabRegistry();
     // Forget tabs that were destroyed since earlier drags.
     registry.removeIf([](auto it) { return it.value().isNull(); });
     QByteArrayList ids;
-    for (DocumentTab *tab : tabs) {
+    for (QWidget *tab : pages) {
         const quint64 id = ++lastId;
         registry.insert(id, tab);
         ids.append(QByteArray::number(id));
@@ -198,7 +203,26 @@ QMimeData *EditorGroup::mimeForTabs(const QList<DocumentTab *> &tabs)
 
 DocumentTab *EditorGroup::tabForId(quint64 id)
 {
+    return qobject_cast<DocumentTab *>(pageForId(id));
+}
+
+QWidget *EditorGroup::pageForId(quint64 id)
+{
     return tabRegistry().value(id).data();
+}
+
+QWidget *EditorGroup::itemForMime(const QMimeData *mime)
+{
+    if (!mime)
+        return nullptr;
+    const QByteArrayList ids = mime->data(tabMimeType()).split(',');
+    for (const QByteArray &text : ids) {
+        bool ok = false;
+        const quint64 id = text.toULongLong(&ok);
+        if (QWidget *page = ok ? pageForId(id) : nullptr; page && !qobject_cast<DocumentTab *>(page))
+            return page;
+    }
+    return nullptr;
 }
 
 QList<DocumentTab *> EditorGroup::tabsForMime(const QMimeData *mime)
@@ -322,12 +346,32 @@ int EditorGroup::indexOf(DocumentTab *tab) const
     return m_tabs->indexOf(tab);
 }
 
+QWidget *EditorGroup::page(int index) const
+{
+    return m_tabs->widget(index);
+}
+
+QWidget *EditorGroup::currentPage() const
+{
+    return page(currentIndex());
+}
+
+int EditorGroup::indexOfPage(const QWidget *page) const
+{
+    return page ? m_tabs->indexOf(page) : -1;
+}
+
 int EditorGroup::addTab(DocumentTab *tab, const QString &text, int index)
+{
+    return addPage(tab, text, index);
+}
+
+int EditorGroup::addPage(QWidget *page, const QString &text, int index)
 {
     if (index < 0 || index > m_tabs->count())
         index = m_tabs->count();
     // Insert the page first so currentChanged sees it.
-    m_tabs->insertWidget(index, tab);
+    m_tabs->insertWidget(index, page);
     m_tabBar->insertTab(index, text);
     updateEmpty();
     return index;
@@ -349,10 +393,9 @@ void EditorGroup::removeTab(int index)
     m_tabs->removeWidget(widget);
     widget->setParent(nullptr);
     m_tabBar->removeTab(index);
-    auto *removed = static_cast<DocumentTab *>(widget);
-    m_selection.removeAll(removed);
-    m_recent.removeAll(removed);
-    if (m_anchor == removed)
+    m_selection.removeIf([widget](const QPointer<DocumentTab> &tab) { return tab == widget; });
+    m_recent.removeIf([widget](const QPointer<DocumentTab> &tab) { return tab == widget; });
+    if (m_anchor == widget)
         m_anchor = nullptr;
     updateEmpty();
 }
@@ -470,7 +513,8 @@ void EditorGroup::selectBetween(DocumentTab *target, DocumentTab *anchor)
         selection.removeAll(tab(i));
     }
     for (int i = qMin(from, to); i <= qMax(from, to); ++i) {
-        if (!selection.contains(tab(i)))
+        // (Item tabs are never selected besides the current tab.)
+        if (tab(i) && !selection.contains(tab(i)))
             selection.append(tab(i));
     }
     selection.removeAll(target);
@@ -521,8 +565,11 @@ bool EditorGroup::eventFilter(QObject *watched, QEvent *event)
             m_pressedTab = nullptr;
             if (watched == m_tabBar && mouse->button() == Qt::LeftButton) {
                 const int index = m_tabBar->tabAt(mouse->position().toPoint());
-                m_pressedTab = tab(index);
-                if (m_pressedTab) {
+                m_pressedTab = page(index);
+                // An item tab is dragged alone and only ever made current.
+                if (!tab(index) && m_pressedTab)
+                    m_pressPos = mouse->position().toPoint();
+                if (tab(index)) {
                     m_pressPos = mouse->position().toPoint();
                     clickTab(index, mouse->modifiers());
                     // The bar would make the clicked tab current; the
@@ -545,7 +592,7 @@ bool EditorGroup::eventFilter(QObject *watched, QEvent *event)
             const int slack = QApplication::startDragDistance();
             const QPoint inStrip = m_strip->mapFromGlobal(mouse->globalPosition().toPoint());
             if ((mouse->buttons() & Qt::LeftButton) && !m_strip->rect().adjusted(-slack, -slack, slack, slack).contains(inStrip)) {
-                DocumentTab *dragged = m_pressedTab;
+                QWidget *dragged = m_pressedTab;
                 m_pressedTab = nullptr;
                 startDrag(dragged);
                 return true;
@@ -569,14 +616,17 @@ bool EditorGroup::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
-void EditorGroup::startDrag(DocumentTab *tab)
+void EditorGroup::startDrag(QWidget *page)
 {
-    const int index = indexOf(tab);
+    const int index = indexOfPage(page);
     if (index < 0)
         return;
+    auto *tab = qobject_cast<DocumentTab *>(page);
     // A selected tab takes the whole selection along
-    // (multiEditorTabsControl.ts onDragStart).
-    const QList<DocumentTab *> dragged = isSelected(tab) ? selectedTabs() : QList<DocumentTab *>{tab};
+    // (multiEditorTabsControl.ts onDragStart); an item tab goes alone.
+    const QList<QWidget *> dragged = !tab               ? QList<QWidget *>{page}
+                                     : isSelected(tab) ? QList<QWidget *>(selectedTabs().cbegin(), selectedTabs().cend())
+                                                       : QList<QWidget *>{tab};
     m_clearSelectionOnRelease = false;
     // End QTabBar's own tab move first; the drag takes over from here.
     const QPoint local = m_tabBar->mapFromGlobal(QCursor::pos());
@@ -584,15 +634,15 @@ void EditorGroup::startDrag(DocumentTab *tab)
                         Qt::NoModifier);
     QCoreApplication::sendEvent(m_tabBar, &release);
 
-    const QRect rect = m_tabBar->tabRect(indexOf(tab));
+    const QRect rect = m_tabBar->tabRect(indexOfPage(page));
     auto *drag = new QDrag(m_tabBar);
-    drag->setMimeData(mimeForTabs(dragged));
+    drag->setMimeData(mimeForPages(dragged));
     drag->setPixmap(m_tabBar->grab(rect));
     drag->setHotSpot(dragGeometry::hotSpot(m_pressPos, rect));
 
     // The drop may close this group's window, so keep guarded handles.
     QPointer<EditorGroup> self(this);
-    QList<QPointer<DocumentTab>> guarded(dragged.cbegin(), dragged.cend());
+    QList<QPointer<QWidget>> guarded(dragged.cbegin(), dragged.cend());
     qCDebug(lcDrag) << "start drag of tab" << index << "with" << dragged.size() - 1 << "more";
     s_tabDropTaken = false;
     // Copy too, so the cursor shows a copy while Ctrl is held
@@ -608,9 +658,13 @@ void EditorGroup::startDrag(DocumentTab *tab)
     if (s_tabDropTaken || overOurWindow || !self)
         return;
     QList<DocumentTab *> remaining;
-    for (const QPointer<DocumentTab> &one : std::as_const(guarded)) {
-        if (one && self->indexOf(one) >= 0)
-            remaining.append(one);
+    for (const QPointer<QWidget> &one : std::as_const(guarded)) {
+        if (one && self->indexOfPage(one) >= 0) {
+            if (auto *document = qobject_cast<DocumentTab *>(one.data()))
+                remaining.append(document);
+            else
+                Q_EMIT self->itemDroppedOutside(one, QCursor::pos());
+        }
     }
     if (!remaining.isEmpty())
         Q_EMIT self->tabsDroppedOutside(remaining, QCursor::pos(), copy);
@@ -649,10 +703,12 @@ void EditorGroup::handleTabDrag(QDropEvent *event, const QPoint &pos)
     const bool copy = dragGeometry::isCopyOperation(modifiers);
     const dragGeometry::SplitDirection zone = dropZoneAt(pos, modifiers);
     const QList<DocumentTab *> dragged = tabsForMime(event->mimeData());
+    QWidget *item = dragged.isEmpty() ? itemForMime(event->mimeData()) : nullptr;
+    QWidget *first = item ? item : dragged.value(0);
     // editorDropTarget.ts onDragOver(): moving a group's only tab onto its
     // own body would leave the group empty, so it is not a drop target.
-    const bool refused = dragged.isEmpty()
-                         || (!onStrip && !copy && indexOf(dragged.constFirst()) >= 0 && count() < 2);
+    // (An item tab always moves.)
+    const bool refused = !first || (!onStrip && (!copy || item) && indexOfPage(first) >= 0 && count() < 2);
 
     if (event->type() == QEvent::Drop) {
         hideDropHints();
@@ -660,10 +716,13 @@ void EditorGroup::handleTabDrag(QDropEvent *event, const QPoint &pos)
             event->ignore();
             return;
         }
-        event->setDropAction(copy ? Qt::CopyAction : Qt::MoveAction);
+        event->setDropAction(copy && !item ? Qt::CopyAction : Qt::MoveAction);
         event->accept();
         s_tabDropTaken = true;
-        Q_EMIT tabsDropped(dragged, index, zone, copy);
+        if (item)
+            Q_EMIT itemDropped(item, index, zone);
+        else
+            Q_EMIT tabsDropped(dragged, index, zone, copy);
         return;
     }
 

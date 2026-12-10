@@ -1,5 +1,8 @@
 // A tab strip with its documents, like a VS Code editor group. The strip
-// holds the tabs on the left and optional action buttons on the right.
+// holds the tabs on the left and optional action buttons on the right. Most
+// tabs are documents (DocumentTab); a few show one item of a document on its
+// own (ItemTab, a picture or table beside its document). tab() and the
+// selection only know documents; page() sees every tab.
 #pragma once
 
 #include "DragGeometry.h"
@@ -38,21 +41,35 @@ public:
     static QMimeData *mimeForTab(DocumentTab *tab);
     // Several tabs, dragged together; tabsForMime() reads either.
     static QMimeData *mimeForTabs(const QList<DocumentTab *> &tabs);
-    // Null if the tab was destroyed since the id was issued.
+    // Any tabs' pages, documents or not.
+    static QMimeData *mimeForPages(const QList<QWidget *> &pages);
+    // Null if the tab was destroyed since the id was issued (or is not a
+    // document, for tabForId).
     static DocumentTab *tabForId(quint64 id);
-    // The tabs of a drag that still exist, in drag order.
+    static QWidget *pageForId(quint64 id);
+    // The document tabs of a drag that still exist, in drag order.
     static QList<DocumentTab *> tabsForMime(const QMimeData *mime);
+    // The tab of a drag that is not a document (an item tab), if it still exists.
+    static QWidget *itemForMime(const QMimeData *mime);
 
     explicit EditorGroup(QWidget *parent = nullptr);
 
+    // Tabs of every kind.
     int count() const;
     int currentIndex() const;
+    // The document at `index`; null for an item tab.
     DocumentTab *tab(int index) const;
     DocumentTab *currentTab() const;
     int indexOf(DocumentTab *tab) const;
+    // The tab's page at `index`, whatever it shows.
+    QWidget *page(int index) const;
+    QWidget *currentPage() const;
+    int indexOfPage(const QWidget *page) const;
 
     // Inserts at `index`, or at the end when negative.
     int addTab(DocumentTab *tab, const QString &text, int index = -1);
+    // A tab that is not a document.
+    int addPage(QWidget *page, const QString &text, int index = -1);
     // Reorders without changing the current tab.
     void moveTab(int from, int to);
     // Removes the tab without deleting it.
@@ -110,6 +127,9 @@ Q_SIGNALS:
     void tabsDropped(const QList<DocumentTab *> &tabs, int insertIndex, dragGeometry::SplitDirection split, bool copy);
     // A drag started here ended on no drop target.
     void tabsDroppedOutside(const QList<DocumentTab *> &tabs, const QPoint &globalPos, bool copy);
+    // The same for an item tab (one at a time; never copied).
+    void itemDropped(QWidget *item, int insertIndex, dragGeometry::SplitDirection split);
+    void itemDroppedOutside(QWidget *item, const QPoint &globalPos);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -121,7 +141,7 @@ protected:
 
 private:
     void updateEmpty();
-    void startDrag(DocumentTab *tab);
+    void startDrag(QWidget *page);
     // Makes `active` current with `others` selected besides it.
     void setSelection(DocumentTab *active, const QList<DocumentTab *> &others);
     void selectBetween(DocumentTab *target, DocumentTab *anchor);
@@ -135,7 +155,7 @@ private:
     WelcomeView *m_empty = nullptr; // created by updateEmpty() when first needed
     QWidget *m_dropOverlay;
     QWidget *m_dropMarker;
-    QPointer<DocumentTab> m_pressedTab;
+    QPointer<QWidget> m_pressedTab;
     QPoint m_pressPos; // In tab bar coordinates, where m_pressedTab was pressed.
     // Selected tabs besides the current one.
     QList<QPointer<DocumentTab>> m_selection;
