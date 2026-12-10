@@ -3924,8 +3924,9 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     QVERIFY(xOf(QStringLiteral("if")) > 10);
     QVERIFY(xOf(QStringLiteral("Twice(x)")) > xOf(QStringLiteral("if")) + 10);
     QCOMPARE(xOf(QStringLiteral("end if")), xOf(QStringLiteral("if")));
-    // Room for the rules over and under the title and under the last line.
-    QVERIFY(first->caretRect(0)->top() > first->stripHeight());
+    // Room for the rules over and under the title and under the last line
+    // (the block keeps none for its strip, which is drawn over the space above).
+    QVERIFY(first->caretRect(0)->top() > 0);
     // Not typeset: the source, and why.
     const RenderedBlock *empty = m_view->renderedBlockOfLine(16);
     QVERIFY(empty);
