@@ -1,9 +1,11 @@
 #include "ItemTab.h"
 
 #include "DocumentTab.h"
+#include "markdown/BlockRenderer.h"
 #include "markdown/BlockViewer.h"
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/RemoteImages.h"
 #include "markdown/ZoomBar.h"
 
 #include <QAbstractScrollArea>
@@ -87,6 +89,13 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
             });
         }
     }
+    // What it waits for (ItemRefresh::Pending) is in.
+    const auto arrived = [this] {
+        if (m_waiting)
+            refresh();
+    };
+    connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
+    connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
     connect(this, &ItemTab::titleChanged, this, [this] {
         if (isWindow())
             setWindowTitle(title());
@@ -199,20 +208,40 @@ void ItemTab::refresh()
 {
     if (!m_document || !m_viewer || m_start.isNull() || !m_request.refresh)
         return;
+    // Behind another tab nothing is drawn for it: it looks again when shown
+    // (showEvent). Its lines follow the edits meanwhile.
+    if (!isVisible()) {
+        m_stale = true;
+        return;
+    }
+    m_stale = false;
     const QString now = source();
-    if (now == m_source)
+    if (now == m_source && !m_waiting)
         return;
     m_source = now;
+    m_waiting = false;
     // Its whole text was deleted.
     if (m_end.position() <= m_start.position()) {
         setOrphaned(true);
         return;
     }
     const auto [first, last] = lines();
-    const auto shown = m_request.refresh(m_viewer, first, last);
-    setOrphaned(!shown);
-    if (shown)
-        setLines(shown->first, shown->second);
+    const ItemRefresh shown = m_request.refresh(m_viewer, first, last);
+    if (shown.status == ItemRefresh::Status::Pending) {
+        // Drawn on a worker: the viewer keeps the last picture until then.
+        m_waiting = true;
+        return;
+    }
+    setOrphaned(shown.status == ItemRefresh::Status::Gone);
+    if (shown.status == ItemRefresh::Status::Shown)
+        setLines(shown.firstLine, shown.lastLine);
+}
+
+void ItemTab::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (m_stale)
+        refresh();
 }
 
 void ItemTab::setOrphaned(bool orphaned)

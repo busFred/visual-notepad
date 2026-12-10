@@ -60,7 +60,8 @@ public:
     // caller takes it off its tab strip first.
     void makeWindow(const QPoint &globalPos, const QSize &size);
     // Looks at the document again (an edit was parsed): the viewer shows the
-    // block as it is now, or the note if it is gone.
+    // block as it is now, or the note if it is gone; a diagram not drawn yet
+    // once a worker has drawn it. Not shown, it waits until it is.
     void refresh();
 
 Q_SIGNALS:
@@ -72,6 +73,7 @@ Q_SIGNALS:
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
+    void showEvent(QShowEvent *event) override;
 
 private:
     void setLines(int first, int last);
@@ -94,6 +96,10 @@ private:
     QTextCursor m_end;
     QString m_source;
     bool m_orphaned = false;
+    // Its block changed while it was not shown: refresh() when it is.
+    bool m_stale = false;
+    // Its block is being drawn on a worker (ItemRefresh::Pending).
+    bool m_waiting = false;
 };
 
 } // namespace vn

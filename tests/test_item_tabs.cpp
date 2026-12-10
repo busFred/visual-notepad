@@ -63,6 +63,7 @@ private Q_SLOTS:
     void closingTheDocumentClosesItsItems();
     void documentCommandsWithAnItemTabCurrent();
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
+    void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -619,6 +620,57 @@ void TestItemTabs::editsUpdateTheTabAndDeletionKeepsTheLastPicture()
     QVERIFY(item->isOrphaned());
     QVERIFY(note->isVisible());
     QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+// An edited diagram shown in a tab is drawn on a worker, as the view's
+// diagrams are, never at once on the GUI thread: the tab keeps the last
+// picture until it is in. Behind another tab nothing is drawn for it until it
+// shows again.
+void TestItemTabs::diagramTabRedrawsOnAWorkerAndOnlyWhenShown()
+{
+    MainWindow *window =
+        makeWindow(write(QStringLiteral("flow.md"), "# Flow\n\n```mermaid\ngraph TD\n  Hut-->Ridge\n```\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Diagram);
+    const QSize first = item->image().size();
+    QVERIFY(!first.isEmpty());
+    QTextDocument *doc = notes->document();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const auto replaceLine = [doc](int line, const QString &text) {
+        QTextCursor edit(doc->findBlockByNumber(line));
+        edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        edit.insertText(text);
+    };
+
+    // The parse refreshes the tab at once; the new drawing is not there yet.
+    replaceLine(4, QStringLiteral("  Hut-->Ridge-->Col-->Summit-->Cairn"));
+    model->flush();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), first);
+    QTRY_VERIFY_WITH_TIMEOUT(item->image().size() != first, 60000);
+    QVERIFY(!item->isOrphaned());
+    const QSize second = item->image().size();
+
+    // Another tab in front of it: the edit draws nothing for it...
+    EditorGroup *side = window->groupOfPage(item);
+    window->activateGroup(side);
+    window->newFile();
+    QVERIFY(!item->isVisible());
+    replaceLine(4, QStringLiteral("  Hut-->Ridge"));
+    model->flush();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QCOMPARE(item->image().size(), second);
+    // ...until it shows again.
+    side->setCurrentIndex(side->indexOfPage(item));
+    QTRY_COMPARE_WITH_TIMEOUT(item->image().size(), first, 60000);
+    QVERIFY(!item->isOrphaned());
 }
 
 void TestItemTabs::sessionLeavesItemTabsOut()
