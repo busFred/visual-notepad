@@ -47,6 +47,14 @@ public:
     int index() const { return m_index; }
     int count() const { return int(m_pictures.size()); }
     void step(int by);
+    // Shows picture `index` (clamped) of a set.
+    void showPicture(int index);
+    // Puts `pictures` in place of the ones shown (the document changed), at
+    // `index`; a zoom the user chose stays, a fitted picture is fitted again.
+    void setPictures(std::vector<Entry> pictures, int index);
+    // The picture shown, at its size at 100 % (a diagram drawn from its
+    // shapes on the background it is shown on), e.g. to copy it.
+    QImage image() const;
 
     // Display scale: logical pixels per image pixel.
     qreal scale() const { return m_scale; }
@@ -76,7 +84,9 @@ private:
     qreal lowestScale() const;
     void refresh(); // Repaint, and bring the controls up to date.
     void clampOffset();
-    void showIndex(int index);
+    void showIndex(int index, bool keepZoom = false);
+    // The ‹ › buttons, made when there is more than one picture.
+    void makeSteps();
     void placeSteps();
     void placeStrip();
     void resizeToPicture(); // The window sized for m_size

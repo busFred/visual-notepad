@@ -301,6 +301,45 @@ void BlockViewer::copy() const
         QGuiApplication::clipboard()->setText(text);
 }
 
+void BlockViewer::setBlock(std::unique_ptr<RenderedBlock> block)
+{
+    if (!block)
+        return;
+    m_block = std::move(block);
+    m_canvas->select(-1, -1);
+    if (m_fitted)
+        fit();
+    else
+        setScale(m_scale, viewCentre());
+}
+
+QImage BlockViewer::image() const
+{
+    const QSizeF size = m_block->contentSize();
+    const qreal ratio = qMax<qreal>(2, devicePixelRatioF());
+    QImage image((size * ratio).toSize().expandedTo(QSize(1, 1)), QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(ratio);
+    image.fill(theme::color(theme::Role::editor));
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    m_block->paintContent(painter, QPointF(0, 0), RenderedSelection());
+    return image;
+}
+
+bool BlockViewer::event(QEvent *event)
+{
+    // Shown in a tab, the main window's Copy and Select All would take these
+    // keys first; the block's text is what they mean here.
+    if (event->type() == QEvent::ShortcutOverride) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->matches(QKeySequence::Copy) || key->matches(QKeySequence::SelectAll)) {
+            event->accept();
+            return true;
+        }
+    }
+    return QDialog::event(event);
+}
+
 void BlockViewer::keyPressEvent(QKeyEvent *event)
 {
     if (event->matches(QKeySequence::Copy)) {
@@ -327,7 +366,11 @@ void BlockViewer::keyPressEvent(QKeyEvent *event)
         actualSize(center);
         break;
     default:
-        QDialog::keyPressEvent(event); // Escape closes.
+        // Escape closes a window of its own; shown in a tab, the key is the tab's.
+        if (isWindow())
+            QDialog::keyPressEvent(event);
+        else
+            QWidget::keyPressEvent(event);
     }
 }
 
