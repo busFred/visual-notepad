@@ -59,6 +59,9 @@ private Q_SLOTS:
         QTest::newRow("mermaid") << "```mermaid\ngraph TD\n  A --> B\n```\n" << kind(FoldKind::Figure) << 0;
         QTest::newRow("Mermaid in capitals") << "```Mermaid\ngraph TD\n```\n" << kind(FoldKind::Figure) << 0;
         QTest::newRow("pseudocode") << "```pseudocode\n\\STATE x\n```\n" << kind(FoldKind::Code) << 0;
+        QTest::newRow("dot") << "```dot\ndigraph { a -> b }\n```\n" << kind(FoldKind::Figure) << 0;
+        QTest::newRow("graphviz") << "```Graphviz\ngraph { a -- b }\n```\n" << kind(FoldKind::Figure) << 0;
+        QTest::newRow("dot-like language") << "```dotnet\nrun\n```\n" << kind(FoldKind::Code) << 0;
         QTest::newRow("paragraph") << "Plain text.\n" << kind(FoldKind::Other) << 0;
         QTest::newRow("list") << "- one\n- two\n" << kind(FoldKind::Other) << 0;
         QTest::newRow("quote") << "> said\n" << kind(FoldKind::Other) << 0;
@@ -162,6 +165,9 @@ private Q_SLOTS:
         const Chip chip = chipText(only(QStringLiteral("```mermaid\n\nflowchart TD\n  A --> B\n```\n")));
         QCOMPARE(chip.label, QStringLiteral("Diagram"));
         QCOMPARE(chip.detail, QStringLiteral("flowchart TD"));
+        const Chip dot = chipText(only(QStringLiteral("```dot\ndigraph Plan {\n  a -> b\n}\n```\n")));
+        QCOMPARE(dot.label, QStringLiteral("Diagram"));
+        QCOMPARE(dot.detail, QStringLiteral("digraph Plan {"));
     }
 
     void algorithmChip()

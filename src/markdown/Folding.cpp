@@ -37,10 +37,9 @@ QString elide(const QString &text, int max)
     return text.left(cut).trimmed() + QChar(0x2026);
 }
 
-bool isMermaid(const core::Block &block)
+bool isDiagram(const core::Block &block)
 {
-    return block.kind == core::BlockKind::Code
-           && fromRust(block.lang).trimmed().compare(QLatin1String("mermaid"), Qt::CaseInsensitive) == 0;
+    return diagramLanguage(block) != DiagramLanguage::None;
 }
 
 // One tag of the block's HTML, found by scanning (the HTML is what the parser
@@ -375,13 +374,29 @@ bool isPseudocode(const core::Block &block)
            || lang.compare(QLatin1String("algorithm"), Qt::CaseInsensitive) == 0;
 }
 
+DiagramLanguage diagramLanguage(QStringView lang)
+{
+    lang = lang.trimmed();
+    if (lang.compare(QLatin1String("mermaid"), Qt::CaseInsensitive) == 0)
+        return DiagramLanguage::Mermaid;
+    if (lang.compare(QLatin1String("dot"), Qt::CaseInsensitive) == 0
+        || lang.compare(QLatin1String("graphviz"), Qt::CaseInsensitive) == 0)
+        return DiagramLanguage::Graphviz;
+    return DiagramLanguage::None;
+}
+
+DiagramLanguage diagramLanguage(const core::Block &block)
+{
+    return block.kind == core::BlockKind::Code ? diagramLanguage(fromRust(block.lang)) : DiagramLanguage::None;
+}
+
 Fold classify(const core::Block &block)
 {
     switch (block.kind) {
     case core::BlockKind::Math:
         return {FoldKind::Equation, 0};
     case core::BlockKind::Code:
-        return {isMermaid(block) ? FoldKind::Figure : FoldKind::Code, 0};
+        return {isDiagram(block) ? FoldKind::Figure : FoldKind::Code, 0};
     case core::BlockKind::Html:
         return classifyHtml(fromRust(block.html));
     default:
@@ -401,7 +416,7 @@ Chip chipText(const core::Block &block)
         return chip;
     }
     case FoldKind::Figure: {
-        if (isMermaid(block))
+        if (isDiagram(block))
             return {translate("Diagram"), elide(firstNonBlankLine(fromRust(block.text)), maxDetail)};
         Picture picture;
         isPictureOnly(fromRust(block.html), &picture);

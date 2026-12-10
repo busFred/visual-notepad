@@ -14,8 +14,8 @@ should look and behave the same on every system.
 In:
 
 - Markdown: source mode, side-by-side source/visual, and a hybrid visual
-  editor; outline; GFM, math, front matter, Mermaid, pseudocode; links;
-  formatting.
+  editor; outline; GFM, math, front matter, Mermaid, Graphviz, pseudocode;
+  links; formatting.
 - Any text file, xed-style: syntax highlighting only.
 - Multiple cursors, VS Code-style find/replace, customizable shortcuts.
 
@@ -30,6 +30,7 @@ servers, completion, diagnostics and other IDE features.
 | Highlighting | KSyntaxHighlighting (KDE Frameworks 6) | Code blocks and text files |
 | Markdown parsing | comrak, in the Rust `vn-core` crate | GFM, math, front matter, source positions |
 | Mermaid | mermaid-rs-renderer (Rust), a patched copy in `core/vendor/`; usvg turns its SVG into shapes (text as outlines) that Qt draws | Flowchart sources sit one rank above their targets (the crate put all in rank 0). Text size: see below |
+| Graphviz (DOT) | layout-rs (Rust) parses and lays out; drawn as SVG in Mermaid's modern look, then the same shapes as Mermaid | Fences `dot` and `graphviz`. Text size: see below |
 | Math | MicroTeX, Qt backend, in a worker process (`visnotepad --math-worker`): it is not safe on formulas from strangers. The worker sends each formula back as shapes (glyph outlines, rules), checked by the app and drawn at any zoom on the text's baseline | User macros via `\newcommand` |
 | Formatter | comrak | Edit > Format Document |
 | C++/Rust glue | cxx, built by Corrosion | `src/` includes `vn_core_bridge/lib.h` |

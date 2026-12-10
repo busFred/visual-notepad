@@ -14,9 +14,9 @@ namespace vn::folding {
 
 enum class FoldKind {
     Table,
-    Figure,   // An image on its own, or a Mermaid diagram.
+    Figure,   // An image on its own, or a diagram (Mermaid, Graphviz).
     Equation, // Display math.
-    Code,     // Fenced or indented code (algorithms too), except Mermaid.
+    Code,     // Fenced or indented code (algorithms too), except diagrams.
     Heading,  // Folds the section under it; see Fold::level.
     Other,    // Not collapsible by itself.
 };
@@ -34,6 +34,18 @@ Fold classify(const core::Block &block);
 // core typeset into its HTML, or as its source when the HTML is empty (see
 // core::pseudocode_error).
 bool isPseudocode(const core::Block &block);
+
+// The language of a diagram drawn from a code block, by its info string's
+// first word (any case): "mermaid", or "dot" or "graphviz" (DOT).
+enum class DiagramLanguage {
+    None, // Not a diagram: shown as code.
+    Mermaid,
+    Graphviz,
+};
+
+DiagramLanguage diagramLanguage(QStringView lang);
+// None for a block that is not code.
+DiagramLanguage diagramLanguage(const core::Block &block);
 
 // The chip of a collapsed block: label ("Table · 5 × 6", "Code · bash · 3
 // lines", "Equation", "Figure", "Diagram", "Algorithm 2") and detail, the secondary text

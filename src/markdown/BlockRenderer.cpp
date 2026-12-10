@@ -956,8 +956,9 @@ QImage fullSizeImage(const QString &path)
     return readImage(path);
 }
 
-// Mermaid diagrams by theme, text size and code, as shapes (for every zoom,
-// screen and printing alike); filled by worker threads.
+// Diagrams (Mermaid, Graphviz) by language, look, text size and code, as
+// shapes (for every zoom, screen and printing alike); filled by worker
+// threads.
 struct Diagram
 {
     std::shared_ptr<const DiagramDrawing> drawing;
@@ -973,17 +974,44 @@ QCache<QString, Diagram> &diagramCache()
 // Renders started, for tests.
 std::atomic<int> diagramRenders{0};
 
-// A diagram drawn (any thread).
-Diagram drawDiagram(const QByteArray &utf8, const QByteArray &themeName, qreal fontSize)
+// How a diagram is drawn besides its code: its language, the Mermaid
+// theme, and the text size (RenderContext::diagramFontSize, both languages).
+struct DiagramStyle
 {
-    // mermaid_drawing is plain Rust (no Qt); its shapes become Qt's off
-    // the GUI thread too.
+    folding::DiagramLanguage language = folding::DiagramLanguage::Mermaid;
+    QByteArray mermaidTheme; // (Mermaid only.)
+    qreal fontSize = 0;      // Units (pixels at 100 %); 0: automatic.
+
+    // For the diagrams' cache. (The size to the hundredth of a unit: no
+    // setting or screen needs more.)
+    QString key() const
+    {
+        const QString size = QString::number(fontSize, 'f', 2);
+        if (language == folding::DiagramLanguage::Graphviz)
+            return QStringLiteral("dot|") + size;
+        return QString::fromUtf8(mermaidTheme) + u'|' + size;
+    }
+};
+
+DiagramStyle diagramStyle(folding::DiagramLanguage language, const RenderContext &context)
+{
+    return {language, context.mermaidTheme.toUtf8(), context.diagramFontSize};
+}
+
+// A diagram drawn (any thread).
+Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style)
+{
+    // The drawing functions are plain Rust (no Qt); their shapes become
+    // Qt's off the GUI thread too.
     Diagram diagram;
     ++diagramRenders;
     try {
-        const core::DiagramDrawing drawing = core::mermaid_drawing(
-            rust::Str(utf8.constData(), utf8.size()), rust::Str(themeName.constData(), themeName.size()),
-            float(fontSize));
+        const rust::Str code(utf8.constData(), utf8.size());
+        const core::DiagramDrawing drawing =
+            style.language == folding::DiagramLanguage::Graphviz
+                ? core::graphviz_drawing(code, float(style.fontSize))
+                : core::mermaid_drawing(code, rust::Str(style.mermaidTheme.constData(), style.mermaidTheme.size()),
+                                        float(style.fontSize));
         diagram.drawing = DiagramDrawing::make(drawing);
         if (!diagram.drawing)
             diagram.error = QObject::tr("diagram too large");
@@ -1011,18 +1039,17 @@ Diagram cacheDiagram(const QString &key, Diagram diagram)
 // True with the diagram if it is rendered; otherwise starts rendering it
 // (once) on the thread pool and returns false (RenderContext::drawDiagramsNow:
 // renders it now).
-bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *result)
+bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result)
 {
     static QSet<QString> pending;
-    // (The size to the hundredth of a unit: no setting or screen needs more.)
-    const QString key = context.mermaidTheme + u'|' + QString::number(context.diagramFontSize, 'f', 2) + u'|' + code;
+    const QString key = style.key() + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
         return true;
     }
     if (context.drawDiagramsNow) {
         // (One being drawn on a worker meanwhile replaces this one, the same.)
-        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), context.mermaidTheme.toUtf8(), context.diagramFontSize));
+        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), style));
         return true;
     }
     if (pending.contains(key))
@@ -1030,10 +1057,8 @@ bool mermaidDiagram(const QString &code, const RenderContext &context, Diagram *
     pending.insert(key);
     // Made here, on the GUI thread, so the result is delivered there.
     DiagramNotifier *notifier = &DiagramNotifier::instance();
-    QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(),
-                                          themeName = context.mermaidTheme.toUtf8(),
-                                          fontSize = context.diagramFontSize] {
-        const Diagram diagram = drawDiagram(utf8, themeName, fontSize);
+    QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(), style] {
+        const Diagram diagram = drawDiagram(utf8, style);
         QMetaObject::invokeMethod(notifier, [key, diagram]() mutable {
             cacheDiagram(key, diagram);
             pending.remove(key);
@@ -3099,12 +3124,11 @@ bool RenderedBlock::isLongCodeBox(const core::Block &block, qsizetype sourceChar
         return false;
     switch (block.kind) {
     case core::BlockKind::Code:
-        // Not a Mermaid diagram (an image, or its source with the error below)
-        // or a typeset algorithm (rich text).
+        // Not a diagram (an image, or its source with the error below) or a
+        // typeset algorithm (rich text).
         if (folding::isPseudocode(block) && !block.html.empty())
             return false;
-        return QString::fromUtf8(block.lang.data(), block.lang.size()).trimmed().compare(QLatin1String("mermaid"),
-                                                                                       Qt::CaseInsensitive) != 0;
+        return folding::diagramLanguage(block) == folding::DiagramLanguage::None;
     case core::BlockKind::FrontMatter:
         return true;
     case core::BlockKind::Html:
@@ -3353,9 +3377,10 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         return result;
     }
     case core::BlockKind::Code:
-        if (lang.compare(QLatin1String("mermaid"), Qt::CaseInsensitive) == 0) {
+        if (const folding::DiagramLanguage language = folding::diagramLanguage(lang);
+            language != folding::DiagramLanguage::None) {
             Diagram diagram;
-            r.m_pending = !mermaidDiagram(text, context, &diagram);
+            r.m_pending = !renderedDiagram(text, diagramStyle(language, context), context, &diagram);
             if (!diagram.error.isEmpty())
                 r.m_error = QObject::tr("Diagram error: %1").arg(diagram.error);
             if (diagram.drawing && !diagram.drawing->size().isEmpty()) {
@@ -4313,7 +4338,9 @@ bool RenderedBlock::mayHaveFigure(const QString &source)
 {
     return source.contains(QLatin1String("!["))
            || source.contains(QLatin1String("<img"), Qt::CaseInsensitive)
-           || source.contains(QLatin1String("mermaid"), Qt::CaseInsensitive);
+           || source.contains(QLatin1String("mermaid"), Qt::CaseInsensitive)
+           || source.contains(QLatin1String("dot"), Qt::CaseInsensitive)
+           || source.contains(QLatin1String("graphviz"), Qt::CaseInsensitive);
 }
 
 std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
