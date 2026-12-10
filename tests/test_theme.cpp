@@ -11,6 +11,7 @@
 #include <QMainWindow>
 #include <QMenuBar>
 #include <QDialogButtonBox>
+#include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QPushButton>
@@ -49,6 +50,7 @@ private Q_SLOTS:
     void uiFontIsSegoeOrBundledSelawik();
     void parsesPangoFontDescriptions();
     void editorFontIsBundledInconsolata();
+    void editorFontIsBundledWithAnotherInconsolataInstalled();
     void documentFontsKeepTheirDesignWidths();
     void textFontIsBundledSelawikAtAFixedSize();
 
@@ -379,6 +381,32 @@ void TestTheme::editorFontIsBundledInconsolata()
 // Markdown text is in the bundled Selawik at Windows's size (its 9 pt UI font
 // 15% larger) on every system, whatever the UI font is, so documents lay out
 // the same everywhere. Bold and semibold use its own cuts.
+// An Inconsolata the user installed (normal width; stood in for by a cut-down
+// copy) must not replace the bundled SemiExpanded cut.
+void TestTheme::editorFontIsBundledWithAnotherInconsolataInstalled()
+{
+    const QString path = QFINDTESTDATA("fonts/Inconsolata-NormalWidthStandIn.ttf");
+    QVERIFY(!path.isEmpty());
+    const int id = QFontDatabase::addApplicationFont(path);
+    QVERIFY(id >= 0);
+    const auto remove = qScopeGuard([id] { QFontDatabase::removeApplicationFont(id); });
+    const auto advance = [](QFont font) {
+        font.setPixelSize(100);
+        font.setHintingPreference(QFont::PreferNoHinting);
+        return qRound(QFontMetricsF(font).horizontalAdvance(u'M'));
+    };
+    // Asked for no width, Qt takes the installed one (as on Windows and
+    // macOS before).
+    QFont any;
+    any.setFamilies({QStringLiteral("Inconsolata")});
+    QCOMPARE(advance(any), 50);
+    QFont font = theme::editorFont();
+    QCOMPARE(QFontInfo(font).family(), QStringLiteral("Inconsolata"));
+    QCOMPARE(advance(font), 55);
+    font.setBold(true);
+    QCOMPARE(advance(font), 55);
+}
+
 // Document text keeps its design widths, whatever hinting the system sets
 // (full hinting rounds each width to whole pixels, and lines break at other
 // words): what the Visual view, printing and diagrams all measure with.

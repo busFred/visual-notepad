@@ -11,6 +11,8 @@
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QFontDatabase>
+#include <QFontInfo>
+#include <QFontMetricsF>
 #include <QGroupBox>
 #include <QIcon>
 #include <QKeyEvent>
@@ -651,6 +653,32 @@ static constexpr qreal defaultTextPoints = 9 * 1.15;
 // makes of the default at 100%) rounds each width to whole pixels.
 static constexpr QFont::HintingPreference documentHinting = QFont::PreferVerticalHinting;
 
+// The width to ask for so that the bundled Inconsolata SemiExpanded is used,
+// unstretched. Asking for none would let an Inconsolata the user installed
+// win (Qt prefers the width closest to normal), but each font database reads
+// the cut's width its own way (fontconfig as 113, DirectWrite and FreeType as
+// 112, Core Text as expanded, 125, or not at all, GDI not at all), and asking
+// for another than the one read makes Qt stretch the glyphs to make up the
+// difference. So the widths are tried once, and the first that gives the
+// cut's own character width (0.55 of the size, Consolas's) is kept.
+static int bundledCodeStretch()
+{
+    static const int stretch = [] {
+        for (const int candidate : {113, 112, 125, 100}) {
+            QFont font;
+            font.setFamilies({QStringLiteral("Inconsolata")});
+            font.setStretch(candidate);
+            font.setPixelSize(100);
+            font.setHintingPreference(QFont::PreferNoHinting);
+            if (QFontInfo(font).family() == QLatin1String("Inconsolata")
+                && qRound(QFontMetricsF(font).horizontalAdvance(u'M')) == 55)
+                return candidate;
+        }
+        return int(QFont::AnyStretch);
+    }();
+    return stretch;
+}
+
 // The code font with no font chosen (family) and no size: what editorFont()
 // gives by default, and what Preferences resets to. The system's fixed-pitch
 // font stays behind it for characters the chosen font lacks.
@@ -663,14 +691,7 @@ static QFont builtInEditorFont(const QString &family)
         font.setFamilies({family, font.family()});
     } else {
         font.setFamilies({QStringLiteral("Inconsolata"), font.family()});
-#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
-        font.setStretch(113); // fontconfig reads SemiExpanded as 113, not 112.
-#endif
-        // (Elsewhere the font database reads the cut's width its own way:
-        // Core Text in its own units, DirectWrite as 112, GDI as 100. Asking
-        // for any other width than the one read makes Qt stretch the glyphs
-        // to make up the difference; the SemiExpanded cut is the only
-        // Inconsolata registered, so no stretch finds it.)
+        font.setStretch(bundledCodeStretch());
     }
     font.setStyleHint(QFont::Monospace);
     font.setHintingPreference(documentHinting);
