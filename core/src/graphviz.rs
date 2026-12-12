@@ -27,9 +27,30 @@ use layout::gv::record::record_builder;
 use layout::std_shapes::render::get_shape_size;
 use layout::std_shapes::shapes::{Arrow, Element, LineEndKind, ShapeKind};
 use layout::topo::layout::VisualGraph;
-use mermaid_rs_renderer::Theme;
 
-use crate::{ffi, mermaid};
+use crate::{ffi, mermaid, text_width};
+
+/// The look of a diagram: Mermaid's "modern" theme as mermaid-rs-renderer
+/// 0.3 has it, in the bundled font.
+struct Theme {
+    font_family: &'static str,
+    font_size: f32,
+    primary_color: &'static str,
+    secondary_color: &'static str,
+    primary_text_color: &'static str,
+    primary_border_color: &'static str,
+    line_color: &'static str,
+}
+
+const MODERN: Theme = Theme {
+    font_family: mermaid::FONT_FAMILY,
+    font_size: 14.0,
+    primary_color: "#F8FAFC",
+    secondary_color: "#E2E8F0",
+    primary_text_color: "#0F172A",
+    primary_border_color: "#94A3B8",
+    line_color: "#64748B",
+};
 
 /// Longest diagram source (bytes) that is laid out, as for Mermaid.
 const MAX_SOURCE_BYTES: usize = 100 * 1024;
@@ -101,12 +122,12 @@ fn too_large() -> String {
 /// `font_size` pixels high at 100 % (0: the theme's); an error for DOT
 /// layout-rs cannot read, or "diagram too large".
 pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    let theme = mermaid::with_bundled_font(Theme::modern());
-    let svg = svg(code, font_size, &theme)?;
-    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.clone())?)?;
+    let theme = &MODERN;
+    let svg = svg(code, font_size, theme)?;
+    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned())?)?;
     // The size of most of its text (a node's own `fontsize` aside), for the
     // app's least text size of wide diagrams.
-    drawing.font_size = text_size_of(font_size, &theme) as f32;
+    drawing.font_size = text_size_of(font_size, theme) as f32;
     Ok(drawing)
 }
 
@@ -714,28 +735,19 @@ fn has_style(attributes: &Attributes, style: &str) -> bool {
 }
 
 /// How wide and tall `label` is drawn: measured in the bundled font, as it is
-/// drawn, with a wide character (CJK) a font size where it has none, and
-/// other missing ones about half of one. layout-rs's own guess (a font size
-/// for every character) makes nodes twice too wide. (Should the measure ever
-/// fail: 0.6 of a font size a character, a little more than Selawik's
-/// average.)
+/// drawn, and a character it lacks in the font it is drawn in instead (see
+/// text_width.rs). layout-rs's own guess (a font size for every character)
+/// makes nodes twice too wide.
 fn text_size(label: &str, font_size: usize) -> (f64, f64) {
-    mermaid::fonts(); // (Measures with the bundled font.)
     let size = font_size as f64;
     let mut lines = 0usize;
     let mut widest = 0f64;
     for line in label.split('\n') {
         lines += 1;
-        let width = mermaid_rs_renderer::measure_text_width(line, size as f32, mermaid::BUNDLED_FAMILY)
-            .map(f64::from)
-            .unwrap_or_else(|| line.chars().map(|c| if is_wide(c) { 1.0 } else { 0.6 }).sum::<f64>() * size);
+        let width = f64::from(text_width::text_width(line, size as f32, mermaid::BUNDLED_FAMILY, 400));
         widest = widest.max(width);
     }
     (widest, lines as f64 * size * LINE_HEIGHT)
-}
-
-fn is_wide(c: char) -> bool {
-    matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD)
 }
 
 fn node_element(
@@ -1087,7 +1099,7 @@ mod tests {
     use super::*;
 
     fn svg_of(code: &str) -> String {
-        svg(code, 0.0, &Theme::modern()).expect("render")
+        svg(code, 0.0, &MODERN).expect("render")
     }
 
     /// `n` texts of the SVG.
@@ -1151,7 +1163,7 @@ mod tests {
 
     #[test]
     fn shapes_and_colours() {
-        let theme = Theme::modern();
+        let theme = &MODERN;
         let code = "digraph {\n  node [shape=box];\n  a [label=\"Box\"];\n  b [shape=circle];\n  c [shape=doublecircle];\n  \
                     d [shape=record, label=\"<f0> left|<f1> mid|right\"];\n  e [shape=Mrecord, label=\"{x|y}\"];\n  \
                     f [shape=plaintext, label=\"plain\"];\n  g [style=filled, fillcolor=\"#ffcc00\", color=red];\n  \
@@ -1178,15 +1190,15 @@ mod tests {
     #[test]
     fn font_size_is_one_parameter() {
         let code = "digraph { alpha -> beta }";
-        assert!(svg(code, 0.0, &Theme::modern()).unwrap().contains("font-size=\"14\""));
-        assert!(svg(code, 20.0, &Theme::modern()).unwrap().contains("font-size=\"20\""));
+        assert!(svg(code, 0.0, &MODERN).unwrap().contains("font-size=\"14\""));
+        assert!(svg(code, 20.0, &MODERN).unwrap().contains("font-size=\"20\""));
         // Within the bounds Mermaid's sizes keep to.
-        assert!(svg(code, 1000.0, &Theme::modern()).unwrap().contains("font-size=\"128\""));
-        assert!(svg(code, 1.0, &Theme::modern()).unwrap().contains("font-size=\"4\""));
+        assert!(svg(code, 1000.0, &MODERN).unwrap().contains("font-size=\"128\""));
+        assert!(svg(code, 1.0, &MODERN).unwrap().contains("font-size=\"4\""));
         let (small, large) = (drawing(code, 10.0).unwrap(), drawing(code, 28.0).unwrap());
         assert!(large.width > small.width && large.height > small.height);
         // A node's own size wins, within reason.
-        let own = svg("digraph { a [fontsize=30]; a -> b [label=x, fontsize=900000000] }", 12.0, &Theme::modern()).unwrap();
+        let own = svg("digraph { a [fontsize=30]; a -> b [label=x, fontsize=900000000] }", 12.0, &MODERN).unwrap();
         for size in [30, 12, mermaid::MAX_FONT_SIZE as i32] {
             assert!(own.contains(&format!("font-size=\"{size}\"")), "{size}: {own}");
         }
@@ -1197,8 +1209,17 @@ mod tests {
     #[test]
     fn labels_are_measured_in_the_bundled_font() {
         assert_eq!(text_size("Visual Notepad", 100).0.round() as f32, crate::mermaid::tests::SELAWIK_SAMPLE_WIDTH);
-        let theme = mermaid::with_bundled_font(Theme::modern());
-        assert!(theme.font_family.starts_with("Selawik, "));
+        assert!(MODERN.font_family.starts_with("Selawik, "));
+        // The look mermaid-rs-renderer's modern theme gave Graphviz diagrams.
+        let modern = mermaid::with_bundled_font(mermaid_rs_renderer::Theme::modern());
+        assert_eq!(
+            (modern.font_family.as_str(), modern.font_size, modern.primary_color.as_str(), modern.secondary_color.as_str()),
+            (MODERN.font_family, MODERN.font_size, MODERN.primary_color, MODERN.secondary_color)
+        );
+        assert_eq!(
+            (modern.primary_text_color.as_str(), modern.primary_border_color.as_str(), modern.line_color.as_str()),
+            (MODERN.primary_text_color, MODERN.primary_border_color, MODERN.line_color)
+        );
     }
 
     #[test]
@@ -1377,7 +1398,7 @@ mod tests {
     fn affordable(code: &str) -> bool {
         let mut builder = Builder::new();
         builder.graph(&DotParser::new(code).process().expect("parse")).is_ok()
-            && builder.visual_graph(&Theme::modern(), 14).is_ok()
+            && builder.visual_graph(&MODERN, 14).is_ok()
             && layout_cost(&builder).affordable()
     }
 
@@ -1488,7 +1509,7 @@ mod tests {
         for code in shapes {
             let mut builder = Builder::new();
             builder.graph(&DotParser::new(&code).process().unwrap()).unwrap();
-            let mut graph = builder.visual_graph(&Theme::modern(), 14).unwrap();
+            let mut graph = builder.visual_graph(&MODERN, 14).unwrap();
             graph.to_valid_dag();
             graph.split_text_edges();
             graph.dag.recompute_node_ranks();
