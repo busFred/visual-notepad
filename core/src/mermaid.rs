@@ -238,7 +238,7 @@ const MERMAID_ELEMENTS: &[&str] = &[
 /// What a label merman draws by reference (`use`) may hold: its text, the
 /// box behind it, and the groups and viewport around them; and, for a
 /// formula (`$$…$$`), its glyphs as paths (counted where they are drawn, as
-/// all of a label is).
+/// all of a label is), and an emoji as a PNG carried in the SVG.
 const LABEL_ELEMENTS: &[&str] = &["g", "svg", "rect", "text", "tspan", "path"];
 /// Most characters one text may have: usvg lays a text out in time that
 /// grows with the square of its length (88 000 characters took 12 s).
@@ -468,12 +468,20 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
         // (Nor under a marker property it could inherit.)
         let mut label = !group.ancestors().any(|a| a.attributes().any(|a| a.name().starts_with("marker")));
         for node in group.descendants().filter(|n| n.is_element()) {
-            if !LABEL_ELEMENTS.contains(&element_name(&node)) || node.attributes().any(|a| a.name().starts_with("marker")) {
+            // (A formula's emoji: a PNG carried in the SVG, nothing else.)
+            let picture = element_name(&node) == "image"
+                && node.attributes().filter(|a| a.name() == "href").all(|a| a.value().starts_with("data:image/png;base64,"));
+            if !(LABEL_ELEMENTS.contains(&element_name(&node)) || picture)
+                || node.attributes().any(|a| a.name().starts_with("marker"))
+            {
                 label = false;
                 break;
             }
             size.elements += 1;
             size.points += shape_points(&node)?;
+            if picture {
+                size.picture_data += node.attributes().filter(|a| a.name() == "href").map(|a| a.value().len()).sum::<usize>();
+            }
         }
         if label {
             labels.insert(id, size);
@@ -1825,6 +1833,31 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
         }
+    }
+
+    /// A formula's emoji is a PNG picture carried in the SVG (RaTeX draws it
+    /// so): admitted in a label, counted with the label where it is drawn,
+    /// and still a picture of the SVG's own (never a file, never an SVG).
+    #[test]
+    fn label_pictures_are_inline_png_only() {
+        let png = base64(&png_header(8, 8));
+        let label = |href: &str| {
+            format!("<defs><g id='m'><svg width='16' height='16' viewBox='0 0 1 1'><image width='1' height='1' href='{href}'/></svg></g></defs><use href='#m'/>")
+        };
+        let result = read_svg(&svg_of(&label(&format!("data:image/png;base64,{png}"))), String::from("sans-serif"));
+        assert!(result.is_ok(), "{:?}", result.err());
+        for href in [
+            String::from("emoji.png"),
+            String::from("file:///etc/passwd"),
+            format!("data:image/svg+xml;base64,{png}"),
+            format!("data:text/plain;base64,{png}"),
+        ] {
+            assert_eq!(read_svg(&svg_of(&label(&href)), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{href}");
+        }
+        // Its data counts where the label is drawn too.
+        let big = format!("data:image/png;base64,{}", "A".repeat(MAX_PICTURE_DATA * 3 / 5));
+        assert!(read_svg(&svg_of(&label(&big).replace("<use href='#m'/>", "")), String::from("sans-serif")).is_ok());
+        assert_eq!(read_svg(&svg_of(&label(&big)), String::from("sans-serif")).err().as_deref(), Some("diagram too large"));
     }
 
     /// usvg lays a text out in time that grows with the square of its length
