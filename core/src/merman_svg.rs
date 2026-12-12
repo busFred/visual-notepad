@@ -277,6 +277,13 @@ pub(crate) fn svg_for(
     Ok((svg, font_size, look.background))
 }
 
+/// Added to merman's stylesheet: Gantt charts' grid lines are D3 axis lines
+/// drawn in `currentColor` (in a browser, the page's text colour; in usvg,
+/// black), in ticks that Mermaid's CSS gives the theme's grid colour, which
+/// they take. (merman refuses CSS from its host unless its "raw theme CSS"
+/// lane is turned on; one fixed rule added here is narrower.)
+const GRID_LINES_CSS: &str = ".grid .tick line{stroke:inherit;}</style>";
+
 /// The SVG merman makes of `code` with `config`, under `control`.
 fn render(code: &str, config: SourcePresentationConfig, control: OperationControl) -> Result<String, String> {
     let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
@@ -286,7 +293,7 @@ fn render(code: &str, config: SourcePresentationConfig, control: OperationContro
         ..Default::default()
     };
     match renderer.render(RenderRequest::svg(code, control, request)) {
-        Ok(RenderOutput::Svg(Some(svg))) => Ok(svg.svg().to_owned()),
+        Ok(RenderOutput::Svg(Some(svg))) => Ok(svg.svg().replacen("</style>", GRID_LINES_CSS, 1)),
         Ok(_) => Err(String::from("no Mermaid diagram")),
         Err(error) => Err(error_text(error)),
     }
@@ -650,6 +657,41 @@ mod tests {
             .filter(|n| n.has_tag_name("text"))
             .map(|n| n.descendants().filter(|t| t.is_text()).filter_map(|t| t.text()).collect::<String>().trim().to_owned())
             .collect()
+    }
+
+    /// A Gantt chart's grid lines are in the theme's grid colour (light
+    /// grey), in every theme, as Mermaid's CSS means them: not black, which
+    /// they came out as through usvg. Gives the PNGs to look at too.
+    #[test]
+    fn gantt_grid_lines_take_the_themes_colour() {
+        fn thin_strokes(group: &resvg::usvg::Group, out: &mut Vec<resvg::usvg::Color>) {
+            for node in group.children() {
+                match node {
+                    resvg::usvg::Node::Group(group) => thin_strokes(group, out),
+                    resvg::usvg::Node::Path(path) => {
+                        if let Some(stroke) = path.stroke()
+                            && stroke.width().get() <= 1.0
+                            && let resvg::usvg::Paint::Color(color) = stroke.paint()
+                        {
+                            out.push(*color);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for theme in ["auto", "dark", "default", "forest", "neutral", "base"] {
+            save_png(&format!("gantt-grid-{theme}"), GANTT, theme);
+            let (svg, ..) = svg(GANTT, theme, 0.0).unwrap();
+            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY)).unwrap();
+            let mut lines = Vec::new();
+            thin_strokes(tree.root(), &mut lines);
+            assert!(lines.len() >= 10, "{theme}: {} grid lines", lines.len());
+            for color in lines {
+                let light = u32::from(color.red) + u32::from(color.green) + u32::from(color.blue);
+                assert!(light >= 3 * 200, "{theme}: a grid line in {color:?}");
+            }
+        }
     }
 
     /// One diagram of each kind the app's users write most: drawn, all
