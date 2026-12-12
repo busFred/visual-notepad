@@ -548,14 +548,50 @@ QAction *MainWindow::makeAction(const QString &id)
     action->setIconVisibleInMenu(false);
     addAction(action); // Keeps shortcuts working while the menu bar is hidden.
     m_actions.insert(id, action);
+    // Its shortcut, stopped before a checkable one toggles (lightboxTakes).
+    action->installEventFilter(this);
     return action;
 }
 
 QAction *MainWindow::makeAction(const QString &id, std::function<void()> slot)
 {
     QAction *action = makeAction(id);
-    connect(action, &QAction::triggered, this, [slot = std::move(slot)] { slot(); });
+    connect(action, &QAction::triggered, this, [this, id, slot = std::move(slot)] {
+        if (!lightboxTakes(id))
+            slot();
+    });
     return action;
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Shortcut && lightbox()) {
+        if (auto *action = qobject_cast<QAction *>(watched)) {
+            const QString id = m_actions.key(action);
+            if (!id.isEmpty() && lightboxTakes(id))
+                return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
+}
+
+bool MainWindow::lightboxTakes(const QString &id)
+{
+    FigureLightbox *box = lightbox();
+    if (!box)
+        return false;
+    // These act on the figure (zoom(), the two New Window commands) or on
+    // the window as a whole.
+    static const QStringList theFigures{
+        QStringLiteral("view.zoomIn"),          QStringLiteral("view.zoomOut"),       QStringLiteral("view.zoomReset"),
+        QStringLiteral("view.moveToNewWindow"), QStringLiteral("view.copyToNewWindow"), QStringLiteral("view.fullScreen"),
+        QStringLiteral("file.closeWindow"),     QStringLiteral("file.quit"),
+    };
+    if (theFigures.contains(id))
+        return false;
+    if (id == QLatin1String("file.closeTab"))
+        box->dismiss();
+    return true;
 }
 
 QAction *MainWindow::action(const QString &id) const
@@ -733,6 +769,11 @@ void MainWindow::createActions()
             moveTabsToNewWindow(m_activeGroup->selectedTabs());
     });
     makeAction(QStringLiteral("view.copyToNewWindow"), [this] {
+        // A floating figure is shown once: it moves.
+        if (lightbox()) {
+            lightboxToWindow();
+            return;
+        }
         if (m_activeGroup)
             moveTabsToNewWindow(m_activeGroup->selectedTabs(), std::nullopt, false, true);
     });
@@ -2338,6 +2379,13 @@ void MainWindow::showLightbox(ItemTab *item)
     if (m_lightbox)
         m_lightbox->dismiss();
     m_lightbox = new FigureLightbox(item, this);
+    // Its commands are the figure's (lightboxTakes); its menus are out of
+    // reach too.
+    menuBar()->setEnabled(false);
+    connect(m_lightbox, &FigureLightbox::closed, this, [this] {
+        if (!lightbox())
+            menuBar()->setEnabled(true);
+    });
     connect(m_lightbox, &FigureLightbox::openAsTabRequested, this, &MainWindow::lightboxToTab);
     connect(m_lightbox, &FigureLightbox::openInWindowRequested, this, &MainWindow::lightboxToWindow);
 }

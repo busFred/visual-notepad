@@ -12,6 +12,8 @@
 #include "Session.h"
 #include "Settings.h"
 #include "TextFile.h"
+#include "editor/FindBar.h"
+#include "editor/TextView.h"
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/BlockViewer.h"
@@ -35,6 +37,10 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QToolButton>
+#include <QClipboard>
+#include <QMenu>
+#include <QMenuBar>
+#include <QWindow>
 
 using namespace vn;
 
@@ -62,6 +68,10 @@ private Q_SLOTS:
     void closingTheWindowWithItOpen();
     void itBelongsToTheWindowClickedIn();
     void zoomCommandsZoomIt();
+    void pasteDoesNotReachTheDocumentUnderIt();
+    void undoDoesNotReachTheDocumentUnderIt();
+    void windowCommandsUnderItDoNothing();
+    void ctrlWClosesItNotTheDocument();
     void screenshots();
 
 private:
@@ -94,6 +104,10 @@ void TestFigureLightbox::init()
     QVERIFY(QDir().mkpath(dir));
     Settings::instance().useFile(dir + QStringLiteral("/settings.ini"));
     SessionManager::setDataDir(dir + QStringLiteral("/data"));
+    // QTest leaves Ctrl down after a Ctrl key click, for the mouse events
+    // after it: a key without it lets go.
+    QWidget sink;
+    QTest::keyClick(&sink, Qt::Key_A);
 }
 
 void TestFigureLightbox::cleanup()
@@ -640,6 +654,12 @@ void TestFigureLightbox::tableFloatsToo()
     QCOMPARE(ItemTab::all().size(), 1);
     // The table's keys are its own in it, as in a tab.
     QTRY_VERIFY(QApplication::focusWidget() && item->isAncestorOf(QApplication::focusWidget()));
+    // Select All and Copy are the table's (the window's are not run).
+    QApplication::clipboard()->clear();
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_C, Qt::ControlModifier);
+    QVERIFY(QApplication::clipboard()->text().contains(QStringLiteral("Score")));
+    QVERIFY(window->lightbox());
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
     settle();
     QVERIFY(!window->lightbox());
@@ -655,7 +675,8 @@ void TestFigureLightbox::closingTheDocumentClosesIt()
     QPointer<FigureLightbox> box = window->lightbox();
     QPointer<ItemTab> item = onlyItem();
     QVERIFY(box && item);
-    // (Ctrl+W, say: the window's shortcuts still work under it.)
+    // (Closed from elsewhere: its window's commands are the floating view's
+    // while it is open, see ctrlWClosesItNotTheDocument.)
     QVERIFY(window->closeTabs(window->mainGroup()->indexOf(notes), MainWindow::CloseScope::This));
     settle();
     QVERIFY(!box);
@@ -737,6 +758,134 @@ void TestFigureLightbox::zoomCommandsZoomIt()
     // The figure, not the document under it.
     QVERIFY(viewer->scale() > fitted);
     QCOMPARE(notes->zoom(), zoom);
+}
+
+// While it is open, the window's commands do not reach the document under
+// it (as with a tab, whose group then had the commands).
+void TestFigureLightbox::pasteDoesNotReachTheDocumentUnderIt()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QVERIFY(window->lightbox());
+    // An editable document under it.
+    notes->setVisualLocked(false);
+    settle();
+    QVERIFY(window->lightbox());
+    QTRY_VERIFY(QApplication::focusWidget() && window->lightbox()->isAncestorOf(QApplication::focusWidget()));
+    const QString before = notes->document()->toPlainText();
+    QApplication::clipboard()->setText(QStringLiteral("PASTED-UNDER-OVERLAY"));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_V, Qt::ControlModifier);
+    settle();
+    QVERIFY(window->lightbox());
+    QCOMPARE(notes->document()->toPlainText(), before);
+}
+
+void TestFigureLightbox::undoDoesNotReachTheDocumentUnderIt()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    notes->setVisualLocked(false);
+    settle();
+    notes->editor()->pasteTextAt(notes->document()->characterCount() - 1, QStringLiteral("typed"));
+    settle();
+    notes->setVisualLocked(true);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QVERIFY(window->lightbox());
+    notes->setVisualLocked(false);
+    settle();
+    const QString before = notes->document()->toPlainText();
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Z, Qt::ControlModifier);
+    settle();
+    QVERIFY(window->lightbox());
+    QCOMPARE(notes->document()->toPlainText(), before);
+}
+
+void TestFigureLightbox::windowCommandsUnderItDoNothing()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    notes->setVisualLocked(false);
+    settle();
+    // Some of the document selected.
+    QTextCursor selected(notes->document()->findBlockByNumber(2));
+    selected.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    notes->editor()->setTextCursor(selected);
+    notes->setVisualLocked(true);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    notes->setVisualLocked(false);
+    settle();
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    const QString before = notes->document()->toPlainText();
+    const auto focusInIt = [&box] { return QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()); };
+    // Cut and Copy take nothing of the document.
+    QApplication::clipboard()->setText(QStringLiteral("kept"));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_X, Qt::ControlModifier);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_C, Qt::ControlModifier);
+    settle();
+    QCOMPARE(notes->document()->toPlainText(), before);
+    QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("kept"));
+    // Find and Go to Line do not take the keys into the document: Escape
+    // still closes it, Tab stays in it.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F, Qt::ControlModifier);
+    settle();
+    QVERIFY(focusInIt());
+    QVERIFY(!notes->findBar()->isVisible());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_G, Qt::ControlModifier);
+    settle();
+    QVERIFY(focusInIt());
+    QVERIFY(!QApplication::activeModalWidget());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QVERIFY(focusInIt());
+    // A menu cannot be opened from the keyboard either.
+    QVERIFY(!window->menuBar()->isEnabled());
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_F, Qt::AltModifier);
+    settle();
+    QVERIFY(!qobject_cast<QMenu *>(QApplication::activePopupWidget()));
+    // A command of the document's run from its action: nothing.
+    actionFor(window, QStringLiteral("selection.selectAll"))->trigger();
+    QVERIFY(!notes->editor()->textCursor().selectedText().contains(QStringLiteral("Notes")));
+    // View > Copy to New Window: the figure, as Move does (it is shown once).
+    QPointer<ItemTab> item = box->item();
+    actionFor(window, QStringLiteral("view.copyToNewWindow"))->trigger();
+    settle();
+    QVERIFY(!box);
+    QVERIFY(item && item->isWindow());
+    // (No new window of documents.)
+    QCOMPARE(window->tabCount(), 1);
+    QCOMPARE(window->tabs(), QList<DocumentTab *>{notes});
+    QVERIFY(window->menuBar()->isEnabled());
+    QCOMPARE(notes->document()->toPlainText(), before);
+    item->close();
+    settle();
+}
+
+void TestFigureLightbox::ctrlWClosesItNotTheDocument()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
+    settle();
+    QVERIFY(!box);
+    QVERIFY(ItemTab::all().isEmpty());
+    QCOMPARE(window->tabs(), QList<DocumentTab *>{notes});
+    QVERIFY(window->menuBar()->isEnabled());
+    // Afterwards Ctrl+W is the document's again.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
+    settle();
+    QVERIFY(window->tabs().isEmpty());
 }
 
 void TestFigureLightbox::screenshots()

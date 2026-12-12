@@ -214,6 +214,8 @@ public:
 protected:
     bool event(QEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
+    // The window's commands' shortcuts while a figure floats (lightboxTakes).
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
@@ -260,6 +262,12 @@ private:
     void placeBeside(ItemTab *item, EditorGroup *home);
     // A new item floating over this window (closing one floating already).
     void showLightbox(ItemTab *item);
+    // While a figure floats over this window, its commands are the figure's
+    // or none (the document under it is out of reach, as under a dialog):
+    // true if command `id` is not to run. The zoom commands, Move and Copy
+    // to New Window (the figure), Full Screen, Close Window and Quit run;
+    // Close Tab closes the floating view; the rest do nothing.
+    bool lightboxTakes(const QString &id);
     // Makes an item tab current in its group, or raises its window.
     static void revealItem(ItemTab *item);
     // The group beside `group` on its right in the grid, if any.

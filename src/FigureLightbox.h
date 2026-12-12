@@ -50,6 +50,8 @@ public:
 Q_SIGNALS:
     void openAsTabRequested();
     void openInWindowRequested();
+    // dismiss() (it is hidden, and deleted later).
+    void closed();
 
 protected:
     bool event(QEvent *event) override;

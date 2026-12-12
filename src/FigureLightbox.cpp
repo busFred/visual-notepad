@@ -147,6 +147,7 @@ void FigureLightbox::dismiss()
     hide();
     if (m_returnFocus && m_returnFocus->isVisible())
         m_returnFocus->setFocus(Qt::OtherFocusReason);
+    Q_EMIT closed();
     deleteLater();
 }
 
