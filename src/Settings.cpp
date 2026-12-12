@@ -77,6 +77,7 @@ const QHash<QString, QVariant> &defaults()
         {key::theme, QStringLiteral("modern")},
         {key::lastTabClosed, QStringLiteral("keep")},
         {key::externalFilesWindow, QStringLiteral("active")},
+        {key::figureClick, QStringLiteral("float")},
         {key::printHeader, QStringLiteral("fileNameAndDate")},
         {key::printFooter, QStringLiteral("pageOfTotal")},
         {key::printLineNumbers, true},

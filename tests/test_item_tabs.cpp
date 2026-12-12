@@ -114,6 +114,9 @@ void TestItemTabs::init()
     QVERIFY(QDir().mkpath(dir));
     Settings::instance().useFile(dir + QStringLiteral("/settings.ini"));
     SessionManager::setDataDir(dir + QStringLiteral("/data"));
+    // A click opens a tab here (test_figure_lightbox has the floating view
+    // clicks open by default).
+    Settings::instance().setValue(key::figureClick, QStringLiteral("tab"));
 }
 
 void TestItemTabs::cleanup()

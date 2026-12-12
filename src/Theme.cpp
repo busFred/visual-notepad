@@ -358,6 +358,18 @@ QPushButton#FindButton:hover { background: @buttonHover; }
 QPushButton#FindButton:pressed { background: @panelTitle; }
 
 #RemoteImageBanner, #ItemNote { background: @sideBar; border-bottom: 1px solid @divider; }
+
+/* A figure floating over the window (FigureLightbox). */
+#LightboxCard { background: @editor; border: 1px solid @divider; border-radius: 6px; }
+#LightboxHeader { background: @sideBar; border-bottom: 1px solid @divider; border-top-left-radius: 5px; border-top-right-radius: 5px; }
+QLabel#LightboxTitle { color: @text; }
+QPushButton[lightboxButton="true"] { background: @button; color: @text; border: 1px solid @divider; border-radius: 3px; padding: 0 14px; }
+QPushButton[lightboxButton="true"]:hover { background: @buttonHover; }
+QPushButton[lightboxButton="true"]:pressed { background: @panelTitle; }
+QPushButton[lightboxButton="true"]:focus { border-color: @switchOn; }
+QToolButton#LightboxClose { background: transparent; color: @text; border: 1px solid transparent; border-radius: 3px; font-size: 18px; }
+QToolButton#LightboxClose:hover { background: @panelTitle; }
+QToolButton#LightboxClose:focus { border-color: @switchOn; }
 QPushButton#BannerButton { background: @button; border: 1px solid @divider; border-radius: 2px; padding: 2px 10px; }
 QPushButton#BannerButton:hover { background: @buttonHover; }
 QPushButton#BannerButton:pressed { background: @panelTitle; }

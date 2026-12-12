@@ -31,6 +31,7 @@ namespace vn {
 class EditorGroup;
 class EvenSplitter;
 class ItemTab;
+class FigureLightbox;
 struct ItemRequest;
 
 // One heading of the outline: what core::outline returns, as Qt types.
@@ -130,13 +131,26 @@ public:
     MainWindow *moveTabsToNewWindow(const QList<DocumentTab *> &tabs, std::optional<QPoint> globalPos = std::nullopt,
                                     bool closeIfEmpty = false, bool copy = false);
 
+    // Where a new item opens (key::figureClick): over this window with the
+    // rest dimmed (FigureLightbox), in a tab of the group to the right of the
+    // document's (made by a split if there is none, without taking the focus
+    // from the document), or in a window of its own.
+    enum class ItemPlace { Floating, Tab, Window };
+    static ItemPlace itemPlace();
     // A picture, diagram, table or equation of `document` (a tab of this
-    // window) asked for on its own: shown in a tab of the group to the right
-    // of the document's, made by a split if there is none, without taking
-    // the focus from the document. If that item of the document is open
-    // already, as a tab or a window of its own, it is brought forward
-    // instead. Null if nothing could be shown.
+    // window) asked for on its own: shown where `place` says (itemPlace()
+    // without one). If that item of the document is open already, as a tab,
+    // a window of its own or floating, it is brought forward instead. Null
+    // if nothing could be shown.
     ItemTab *openItem(DocumentTab *document, const ItemRequest &request);
+    ItemTab *openItem(DocumentTab *document, const ItemRequest &request, ItemPlace place);
+    // The floating view open over this window, if any.
+    FigureLightbox *lightbox() const;
+    // The floating view's Open as Tab (where openItem puts a tab) and Open
+    // in New Window (as big as it was, where it was): the same item, zoom
+    // and all.
+    void lightboxToTab();
+    void lightboxToWindow();
     // The item tabs of this window, in grid order (not those in windows of
     // their own).
     QList<ItemTab *> itemTabs() const;
@@ -236,8 +250,16 @@ private:
     void addItem(ItemTab *item, EditorGroup *group, int index);
     // Takes an item tab off its strip, neither closed nor deleted.
     void detachItem(ItemTab *item);
-    // Closes the item tabs and windows of `tab`, in any window.
+    // Closes the item tabs, windows and floating views of `tab`, in any
+    // window.
     static void closeItemsOf(const DocumentTab *tab);
+    // Closes an item wherever it is shown.
+    static void closeItem(ItemTab *item);
+    // A new item (of no window) in a tab beside `home`, the group of its
+    // document.
+    void placeBeside(ItemTab *item, EditorGroup *home);
+    // A new item floating over this window (closing one floating already).
+    void showLightbox(ItemTab *item);
     // Makes an item tab current in its group, or raises its window.
     static void revealItem(ItemTab *item);
     // The group beside `group` on its right in the grid, if any.
@@ -319,6 +341,7 @@ private:
     void insertTable();
 
     QPointer<DocumentTab> m_previousTab;
+    QPointer<FigureLightbox> m_lightbox;
     // The grid's root; a group or a splitter of the other orientation in
     // each pane, never two nested splitters of one orientation.
     EvenSplitter *m_root;

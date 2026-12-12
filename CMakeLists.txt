@@ -43,6 +43,8 @@ add_library(vn_app STATIC
     src/EvenSplitter.h
     src/ExternalFiles.cpp
     src/ExternalFiles.h
+    src/FigureLightbox.cpp
+    src/FigureLightbox.h
     src/InstanceChannel.cpp
     src/InstanceChannel.h
     src/ItemTab.cpp

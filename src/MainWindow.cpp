@@ -2,6 +2,7 @@
 
 #include "Commands.h"
 #include "EditorGroup.h"
+#include "FigureLightbox.h"
 #include "ItemTab.h"
 #include "PlainText.h"
 #include "PreferencesDialog.h"
@@ -720,6 +721,10 @@ void MainWindow::createActions()
     makeAction(QStringLiteral("view.focusNextGroup"), [this] { focusNextGroup(1); });
     makeAction(QStringLiteral("view.focusPreviousGroup"), [this] { focusNextGroup(-1); });
     makeAction(QStringLiteral("view.moveToNewWindow"), [this] {
+        if (lightbox()) {
+            lightboxToWindow();
+            return;
+        }
         if (!m_activeGroup)
             return;
         if (auto *item = qobject_cast<ItemTab *>(m_activeGroup->currentPage()))
@@ -1810,7 +1815,8 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
             saveTimer->start();
     });
     connect(tab, &DocumentTab::linkActivated, this, [this, tab](const QString &url) { openLink(tab, url); });
-    // Pictures, tables and the like asked for on their own open beside it.
+    // Pictures, tables and the like asked for on their own open over this
+    // window, beside it or in a window (itemPlace()).
     tab->setItemHandler([this, guard = QPointer<DocumentTab>(tab)](const ItemRequest &request) {
         return guard && openItem(guard, request) != nullptr;
     });
@@ -2259,28 +2265,110 @@ void MainWindow::showItemContextMenu(EditorGroup *group, ItemTab *item, const QP
     menu.exec(globalPos);
 }
 
+MainWindow::ItemPlace MainWindow::itemPlace()
+{
+    const QString place = Settings::instance().text(key::figureClick);
+    if (place == QLatin1String("tab"))
+        return ItemPlace::Tab;
+    if (place == QLatin1String("window"))
+        return ItemPlace::Window;
+    return ItemPlace::Floating;
+}
+
 ItemTab *MainWindow::openItem(DocumentTab *document, const ItemRequest &request)
+{
+    return openItem(document, request, itemPlace());
+}
+
+ItemTab *MainWindow::openItem(DocumentTab *document, const ItemRequest &request, ItemPlace place)
 {
     EditorGroup *home = groupOf(document);
     if (!home)
         return nullptr;
-    if (ItemTab *open = ItemTab::find(document, request)) {
+    ItemTab *open = ItemTab::find(document, request);
+    // (One in a floating view being closed is going.)
+    if (FigureLightbox *box = FigureLightbox::of(open); box && box->isClosing())
+        open = nullptr;
+    if (open) {
         if (request.set)
             open->showPicture(request.index);
         revealItem(open);
         return open;
     }
-    QDialog *viewer = request.make ? request.make(nullptr) : nullptr;
+    // Made for this window when it floats over it: sized for it (up to most
+    // of it), not for a window of its own.
+    QDialog *viewer = request.make ? request.make(place == ItemPlace::Floating ? this : nullptr) : nullptr;
     if (!viewer)
         return nullptr;
     auto *item = new ItemTab(document, request, viewer);
+    switch (place) {
+    case ItemPlace::Floating:
+        showLightbox(item);
+        break;
+    case ItemPlace::Tab:
+        placeBeside(item, home);
+        break;
+    case ItemPlace::Window: {
+        // Over this window, as big as the item would like within most of the
+        // screen.
+        QSize size = item->preferredSize().expandedTo(QSize(480, 360));
+        if (const QScreen *its = screen(); its && !its->availableGeometry().isEmpty())
+            size = size.boundedTo(its->availableGeometry().size() * 0.8);
+        QRect frame(QPoint(0, 0), size);
+        frame.moveCenter(frameGeometry().center());
+        item->makeWindow(frame.topLeft(), size);
+        break;
+    }
+    }
+    return item;
+}
+
+void MainWindow::placeBeside(ItemTab *item, EditorGroup *home)
+{
     // Like an editor opened to the side: the group on the right, or a new one.
     EditorGroup *target = rightNeighbour(home);
     if (!target)
         target = addGroup(home, SplitDirection::Right);
     addItem(item, target, -1);
     target->setCurrentIndex(target->indexOfPage(item));
-    return item;
+}
+
+void MainWindow::showLightbox(ItemTab *item)
+{
+    if (m_lightbox)
+        m_lightbox->dismiss();
+    m_lightbox = new FigureLightbox(item, this);
+    connect(m_lightbox, &FigureLightbox::openAsTabRequested, this, &MainWindow::lightboxToTab);
+    connect(m_lightbox, &FigureLightbox::openInWindowRequested, this, &MainWindow::lightboxToWindow);
+}
+
+FigureLightbox *MainWindow::lightbox() const
+{
+    return m_lightbox && !m_lightbox->isClosing() ? m_lightbox.data() : nullptr;
+}
+
+void MainWindow::lightboxToTab()
+{
+    FigureLightbox *box = lightbox();
+    DocumentTab *document = box && box->item() ? box->item()->document() : nullptr;
+    auto *owner = document ? qobject_cast<MainWindow *>(document->window()) : nullptr;
+    EditorGroup *home = owner ? owner->groupOf(document) : nullptr;
+    // (Without its document it is closing.)
+    if (!home)
+        return;
+    owner->placeBeside(box->takeItem(), home);
+}
+
+void MainWindow::lightboxToWindow()
+{
+    FigureLightbox *box = lightbox();
+    ItemTab *item = box ? box->item() : nullptr;
+    if (!item)
+        return;
+    const QPoint at = item->mapToGlobal(QPoint(0, 0));
+    const QSize size = item->size();
+    box->takeItem();
+    item->makeWindow(at, size);
 }
 
 EditorGroup *MainWindow::rightNeighbour(EditorGroup *group) const
@@ -2344,22 +2432,38 @@ void MainWindow::closeItemsOf(const DocumentTab *tab)
 {
     const QList<ItemTab *> items = ItemTab::all();
     for (ItemTab *item : items) {
-        if (item->document() != tab)
-            continue;
-        if (item->isWindow()) {
-            item->close();
-            continue;
-        }
-        auto *owner = qobject_cast<MainWindow *>(item->window());
-        if (EditorGroup *group = owner ? owner->groupOfPage(item) : nullptr)
-            owner->closeTab(group, group->indexOfPage(item));
-        else
-            item->deleteLater();
+        if (item->document() == tab)
+            closeItem(item);
     }
+}
+
+void MainWindow::closeItem(ItemTab *item)
+{
+    if (FigureLightbox *box = FigureLightbox::of(item)) {
+        box->dismiss();
+        return;
+    }
+    if (item->isWindow()) {
+        item->close();
+        return;
+    }
+    auto *owner = qobject_cast<MainWindow *>(item->window());
+    if (EditorGroup *group = owner ? owner->groupOfPage(item) : nullptr)
+        owner->closeTab(group, group->indexOfPage(item));
+    else
+        item->deleteLater();
 }
 
 void MainWindow::revealItem(ItemTab *item)
 {
+    if (FigureLightbox *box = FigureLightbox::of(item)) {
+        QWidget *owner = box->window();
+        owner->setWindowState(owner->windowState() & ~Qt::WindowMinimized);
+        owner->raise();
+        owner->activateWindow();
+        item->setFocus();
+        return;
+    }
     if (item->isWindow()) {
         item->setWindowState(item->windowState() & ~Qt::WindowMinimized);
         item->show();
@@ -2704,12 +2808,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
     const QList<DocumentTab *> going = tabs();
     const QList<ItemTab *> items = ItemTab::all();
     for (ItemTab *item : items) {
-        if (going.contains(item->document()) && item->window() != this) {
-            if (auto *owner = qobject_cast<MainWindow *>(item->window()); owner && owner->groupOfPage(item))
-                owner->closeTab(owner->groupOfPage(item), owner->groupOfPage(item)->indexOfPage(item));
-            else
-                item->close();
-        }
+        if (going.contains(item->document()) && item->window() != this)
+            closeItem(item);
     }
     session.unregisterWindow(this);
     // The other windows' session, without this one's discarded backups. Not
@@ -2946,6 +3046,11 @@ void MainWindow::setViewMode(DocumentTab::ViewMode mode, bool locked)
 
 void MainWindow::zoom(int steps)
 {
+    // The floating item, over the document.
+    if (FigureLightbox *box = lightbox(); box && box->item()) {
+        box->item()->zoom(steps);
+        return;
+    }
     // Only the half in use (see DocumentTab::zoom); 0 is back to the default.
     if (auto *tab = currentTab()) {
         if (steps == 0)

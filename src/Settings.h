@@ -89,6 +89,10 @@ inline constexpr char zoom[] = "view/zoom"; // percent
 inline constexpr char theme[] = "view/theme"; // "modern" | "standard" | "classic"
 inline constexpr char lastTabClosed[] = "view/lastTabClosed"; // "keep" | "close"
 inline constexpr char externalFilesWindow[] = "view/externalFilesWindow"; // "active" | "new"
+// Where a picture, diagram, table or equation clicked in the Visual view opens:
+// over the window, the rest dimmed ("float"), in a tab beside the document
+// ("tab") or in a window of its own ("window").
+inline constexpr char figureClick[] = "view/figureClick";
 // Print window: the last choices, for every file (not per file).
 inline constexpr char printHeader[] = "print/header"; // "none" | "fileName" | "fileNameAndDate" | "filePath" | "date" | "documentTitle"
 inline constexpr char printFooter[] = "print/footer"; // "none" | "pageNumber" | "pageOfTotal" | "fileNameAndPage"

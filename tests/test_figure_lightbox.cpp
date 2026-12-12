@@ -1,0 +1,803 @@
+// A picture, diagram, table or equation clicked in the Visual view floats
+// over its window with the rest dimmed (FigureLightbox), unless the
+// preference (key::figureClick) says a tab or a window. Set
+// VN_SCREENSHOT_DIR=<dir> to save renderings of it in light and dark
+// colours.
+#include "Commands.h"
+#include "DocumentTab.h"
+#include "EditorGroup.h"
+#include "FigureLightbox.h"
+#include "ItemTab.h"
+#include "MainWindow.h"
+#include "Session.h"
+#include "Settings.h"
+#include "TextFile.h"
+#include "Theme.h"
+#include "markdown/BlockRenderer.h"
+#include "markdown/BlockViewer.h"
+#include "markdown/ImageViewer.h"
+#include "markdown/MarkdownModel.h"
+#include "markdown/VisualView.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFrame>
+#include <QImage>
+#include <QLabel>
+#include <QPointer>
+#include <QPushButton>
+#include <QSettings>
+#include <QTabBar>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QToolButton>
+
+using namespace vn;
+
+class TestFigureLightbox : public QObject
+{
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase();
+    void init();
+    void cleanup();
+    void clickFloatsTheFigure();
+    void escapeClosesIt();
+    void clickOutsideClosesIt();
+    void closeButtonClosesIt();
+    void tabKeyStaysInIt();
+    void openAsTabIsTheTabOfOld();
+    void openInNewWindowMakesAWindow();
+    void preferenceSaysWhereItOpens();
+    void anOpenTabIsShownNotFloated();
+    void itFollowsTheSource();
+    void diagramFollowsItsSource();
+    void tableFloatsToo();
+    void closingTheDocumentClosesIt();
+    void closingTheWindowWithItOpen();
+    void itBelongsToTheWindowClickedIn();
+    void zoomCommandsZoomIt();
+    void screenshots();
+
+private:
+    QString write(const QString &name, const QByteArray &content);
+    QString writePicture(const QString &name, const QSize &size, const QColor &color);
+    MainWindow *makeWindow(const QString &path);
+    // A document with a picture, in a window; the picture's line is 4.
+    MainWindow *pictureWindow();
+    MainWindow *diagramWindow(const QByteArray &diagram);
+    static bool clickPicture(DocumentTab *tab);
+    static ItemTab *onlyItem();
+    // The window's action for command `id`.
+    static QAction *actionFor(MainWindow *window, const QString &id);
+    static void settle();
+
+    QTemporaryDir m_dir;
+    QList<QPointer<MainWindow>> m_made;
+};
+
+void TestFigureLightbox::initTestCase()
+{
+    QVERIFY(m_dir.isValid());
+    theme::apply(*qApp);
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+}
+
+void TestFigureLightbox::init()
+{
+    const QString dir = m_dir.filePath(QStringLiteral("data-") + QTest::currentTestFunction());
+    QVERIFY(QDir().mkpath(dir));
+    Settings::instance().useFile(dir + QStringLiteral("/settings.ini"));
+    SessionManager::setDataDir(dir + QStringLiteral("/data"));
+}
+
+void TestFigureLightbox::cleanup()
+{
+    for (const QPointer<MainWindow> &window : std::as_const(m_made))
+        delete window.data();
+    m_made.clear();
+    for (MainWindow *window : SessionManager::instance().windows())
+        delete window;
+    settle();
+    QVERIFY(ItemTab::all().isEmpty());
+    QVERIFY(TextFile::all().isEmpty());
+    for (QWidget *widget : QApplication::allWidgets())
+        QVERIFY(!qobject_cast<FigureLightbox *>(widget));
+}
+
+QString TestFigureLightbox::write(const QString &name, const QByteArray &content)
+{
+    const QString path = m_dir.filePath(QTest::currentTestFunction() + QStringLiteral("-") + name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(content) != content.size())
+        return {};
+    return path;
+}
+
+QString TestFigureLightbox::writePicture(const QString &name, const QSize &size, const QColor &color)
+{
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(color);
+    const QString path = m_dir.filePath(name);
+    return image.save(path) ? path : QString();
+}
+
+MainWindow *TestFigureLightbox::makeWindow(const QString &path)
+{
+    auto *window = new MainWindow;
+    m_made.append(window);
+    window->resize(1400, 860);
+    window->openFile(path);
+    if (DocumentTab *tab = window->currentTab()) {
+        tab->setVisualLocked(true);
+        tab->setViewMode(DocumentTab::ViewMode::Visual);
+    }
+    window->show();
+    if (!QTest::qWaitForWindowExposed(window))
+        qWarning("window not exposed");
+    window->activateWindow();
+    settle();
+    return window;
+}
+
+MainWindow *TestFigureLightbox::pictureWindow()
+{
+    writePicture(QStringLiteral("red.png"), QSize(400, 300), Qt::red);
+    writePicture(QStringLiteral("blue.png"), QSize(200, 500), Qt::blue);
+    return makeWindow(write(QStringLiteral("notes.md"),
+                            "# Notes\n\nSome text before the picture.\n\n![A red square](red.png)\n\nSome text after it.\n"));
+}
+
+MainWindow *TestFigureLightbox::diagramWindow(const QByteArray &diagram)
+{
+    MainWindow *window = makeWindow(write(QStringLiteral("diagram.md"), "# Plan\n\n" + diagram + "\nAfter.\n"));
+    // Drawn on a worker: wait until a click can open it.
+    if (!QTest::qWaitFor([window] { return !window->currentTab()->visualView()->hasPendingDiagrams(); }, 60000))
+        qWarning("diagram not drawn");
+    settle();
+    return window;
+}
+
+bool TestFigureLightbox::clickPicture(DocumentTab *tab)
+{
+    VisualView *view = tab->visualView();
+    if (!view)
+        return false;
+    QWidget *viewport = view->viewport();
+    // Where the pointer turns to a pointing hand, a click shows the picture.
+    for (int y = 0; y < viewport->height(); y += 4) {
+        for (int x = 160; x < viewport->width() - 40; x += 40) {
+            QTest::mouseMove(viewport, QPoint(x, y));
+            if (viewport->cursor().shape() == Qt::PointingHandCursor) {
+                QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(x, y));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+ItemTab *TestFigureLightbox::onlyItem()
+{
+    const QList<ItemTab *> items = ItemTab::all();
+    return items.size() == 1 ? items.first() : nullptr;
+}
+
+QAction *TestFigureLightbox::actionFor(MainWindow *window, const QString &id)
+{
+    const QString text = command(id)->menuText;
+    for (QAction *action : window->actions()) {
+        if (action->text() == text)
+            return action;
+    }
+    return nullptr;
+}
+
+void TestFigureLightbox::settle()
+{
+    for (int i = 0; i < 6; ++i) {
+        QCoreApplication::processEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QTest::qWait(10);
+    }
+}
+
+void TestFigureLightbox::clickFloatsTheFigure()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QCOMPARE(Settings::instance().text(key::figureClick), QStringLiteral("float"));
+    QVERIFY(clickPicture(notes));
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    ItemTab *item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(box->item(), item);
+    QCOMPARE(FigureLightbox::of(item), box);
+    QCOMPARE(item->document(), notes);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Figure);
+    // No tab, no split, no window: the whole window under it, its card in
+    // the middle.
+    QCOMPARE(window->groups().size(), 1);
+    QVERIFY(window->itemTabs().isEmpty());
+    QVERIFY(!item->isWindow());
+    QCOMPARE(item->window(), window);
+    QVERIFY(box->isVisible());
+    QCOMPARE(box->geometry(), window->rect());
+    QVERIFY(qAbs(box->card()->geometry().center().x() - box->rect().center().x()) <= 1);
+    QVERIFY(qAbs(box->card()->geometry().center().y() - box->rect().center().y()) <= 1);
+    QVERIFY(box->card()->width() < box->width() && box->card()->height() < box->height());
+    // The picture, at its size (it fits), with its zoom strip.
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    QVERIFY(viewer && viewer->isVisible());
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QCOMPARE(viewer->scale() * viewer->devicePixelRatioF(), 1.0);
+    // Above the rest of the window, which a click cannot reach.
+    const QPoint middle = window->rect().center();
+    QVERIFY(box->isAncestorOf(window->childAt(middle)) || window->childAt(middle) == box);
+    const QPoint corner(10, window->height() - 10);
+    QCOMPARE(window->childAt(corner), box);
+    // The buttons say what they do.
+    QCOMPARE(box->tabButton()->text(), QStringLiteral("Open as Tab"));
+    QCOMPARE(box->windowButton()->text(), QStringLiteral("Open in New Window"));
+    QVERIFY(!box->tabButton()->toolTip().isEmpty());
+    QVERIFY(!box->windowButton()->toolTip().isEmpty());
+    QVERIFY(box->closeButton()->toolTip().contains(QStringLiteral("Esc")));
+    // Fingers can hit them.
+    QVERIFY(box->tabButton()->height() >= 32);
+    QVERIFY(box->closeButton()->height() >= 32 && box->closeButton()->width() >= 32);
+    // The figure has the keys.
+    QTRY_VERIFY(QApplication::focusWidget() && item->isAncestorOf(QApplication::focusWidget()));
+    // Its title is what the viewer calls it.
+    auto *title = box->findChild<QLabel *>(QStringLiteral("LightboxTitle"));
+    QVERIFY(title);
+    QCOMPARE(title->toolTip(), item->description());
+}
+
+void TestFigureLightbox::escapeClosesIt()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(box && item);
+    QTRY_VERIFY(QApplication::focusWidget() && item->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QVERIFY(!window->lightbox());
+    settle();
+    QVERIFY(!box);
+    QVERIFY(!item);
+    QVERIFY(ItemTab::all().isEmpty());
+    // The document has the keys again, and is as it was.
+    QCOMPARE(window->groups().size(), 1);
+    QWidget *focus = QApplication::focusWidget();
+    QVERIFY(focus && notes->isAncestorOf(focus));
+    // A key on a button closes it too.
+    QVERIFY(clickPicture(notes));
+    settle();
+    box = window->lightbox();
+    QVERIFY(box);
+    box->windowButton()->setFocus();
+    QTest::keyClick(box->windowButton(), Qt::Key_Escape);
+    settle();
+    QVERIFY(!box);
+    QVERIFY(ItemTab::all().isEmpty());
+}
+
+void TestFigureLightbox::clickOutsideClosesIt()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    // On the card, beside the title: it stays.
+    QFrame *card = box->card();
+    QTest::mouseClick(box, Qt::LeftButton, {}, card->geometry().topLeft() + QPoint(4, 4));
+    settle();
+    QVERIFY(box && box->isVisible());
+    // On the figure: it stays.
+    QTest::mouseClick(box->item()->viewer(), Qt::LeftButton, {}, box->item()->viewer()->rect().center());
+    settle();
+    QVERIFY(box && box->isVisible());
+    // Pressed on the card, let go outside it (a drag that overshot): it stays.
+    QTest::mousePress(box, Qt::LeftButton, {}, card->geometry().topLeft() + QPoint(4, 4));
+    QTest::mouseRelease(box, Qt::LeftButton, {}, QPoint(5, 5));
+    settle();
+    QVERIFY(box && box->isVisible());
+    // Outside it, on the dimmed window: closed.
+    QTest::mouseClick(box, Qt::LeftButton, {}, QPoint(5, box->height() / 2));
+    settle();
+    QVERIFY(!box);
+    QVERIFY(ItemTab::all().isEmpty());
+}
+
+void TestFigureLightbox::closeButtonClosesIt()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    QTest::mouseClick(box->closeButton(), Qt::LeftButton);
+    settle();
+    QVERIFY(!box);
+    QVERIFY(ItemTab::all().isEmpty());
+    QCOMPARE(window->groups().size(), 1);
+}
+
+void TestFigureLightbox::tabKeyStaysInIt()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    // Round its controls, and never to the window under it.
+    QSet<QWidget *> reached;
+    for (int i = 0; i < 8; ++i) {
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+        QWidget *focus = QApplication::focusWidget();
+        QVERIFY(focus && box->isAncestorOf(focus));
+        reached.insert(focus);
+    }
+    QVERIFY(reached.contains(box->tabButton()));
+    QVERIFY(reached.contains(box->windowButton()));
+    QVERIFY(reached.contains(box->closeButton()));
+    for (int i = 0; i < 8; ++i) {
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QVERIFY(box->isAncestorOf(QApplication::focusWidget()));
+    }
+    // Space on a focused button presses it.
+    box->closeButton()->setFocus();
+    QTest::keyClick(box->closeButton(), Qt::Key_Space);
+    settle();
+    QVERIFY(!window->lightbox());
+}
+
+void TestFigureLightbox::openAsTabIsTheTabOfOld()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(box && item);
+    // Zoomed in first: it stays so.
+    item->zoom(2);
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    const qreal scale = viewer->scale();
+    QVERIFY(scale * viewer->devicePixelRatioF() > 1.4);
+    QTest::mouseClick(box->tabButton(), Qt::LeftButton);
+    settle();
+    QVERIFY(!box);
+    QVERIFY(!window->lightbox());
+    // The same item, where the tab preference (and every click before the
+    // floating view) puts it: a group split off to the right, not current.
+    QVERIFY(item);
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(window->groups().size(), 2);
+    EditorGroup *side = window->groups().value(1);
+    QCOMPARE(window->groupOfPage(item), side);
+    QCOMPARE(side->currentPage(), item.data());
+    QCOMPARE(side->tabBar()->tabText(side->currentIndex()), QStringLiteral("Figure – %1").arg(notes->displayName()));
+    QVERIFY(side->mapTo(window, QPoint(0, 0)).x() > window->mainGroup()->mapTo(window, QPoint(0, 0)).x());
+    QCOMPARE(window->itemTabs(), QList<ItemTab *>{item});
+    QCOMPARE(window->activeGroup(), window->mainGroup());
+    QCOMPARE(window->currentTab(), notes);
+    QVERIFY(!item->isWindow());
+    QVERIFY(item->isVisible() && viewer->isVisible());
+    QCOMPARE(viewer->scale(), scale);
+    // As a tab opened so, it closes with its tab.
+    window->activateGroup(side);
+    QVERIFY(window->closeTabs(side->indexOfPage(item), MainWindow::CloseScope::This));
+    settle();
+    QVERIFY(!item);
+    QCOMPARE(window->groups().size(), 1);
+}
+
+void TestFigureLightbox::openInNewWindowMakesAWindow()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(box && item);
+    item->zoom(-1);
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    const qreal scale = viewer->scale();
+    const QSize size = item->size();
+    QTest::mouseClick(box->windowButton(), Qt::LeftButton);
+    settle();
+    QVERIFY(!box);
+    QVERIFY(item);
+    // An ordinary window of its own, as Move to New Window makes: as big as
+    // the figure was, zoomed as it was.
+    QVERIFY(item->isWindow());
+    QVERIFY(item->isVisible());
+    QCOMPARE(item->parentWidget(), nullptr);
+    QCOMPARE(item->windowType(), Qt::Window);
+    QVERIFY(item->windowFlags() & Qt::WindowMinimizeButtonHint);
+    QCOMPARE(item->windowTitle(), QStringLiteral("Figure – %1").arg(notes->displayName()));
+    QCOMPARE(item->size(), size);
+    QCOMPARE(viewer->scale(), scale);
+    QCOMPARE(window->groups().size(), 1);
+    QVERIFY(window->itemTabs().isEmpty());
+    // Escape closes such a window.
+    QTest::keyClick(item->viewer(), Qt::Key_Escape);
+    settle();
+    QVERIFY(!item);
+
+    // View > Move to New Window does the same for a floating figure.
+    QVERIFY(clickPicture(notes));
+    settle();
+    item = onlyItem();
+    QVERIFY(window->lightbox() && item);
+    QAction *move = actionFor(window, QStringLiteral("view.moveToNewWindow"));
+    QVERIFY(move);
+    move->trigger();
+    settle();
+    QVERIFY(!window->lightbox());
+    QVERIFY(item && item->isWindow());
+    // The document stayed in its window.
+    QCOMPARE(window->currentTab(), notes);
+    QCOMPARE(window->tabCount(), 1);
+}
+
+void TestFigureLightbox::preferenceSaysWhereItOpens()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    // A tab, as before the floating view.
+    Settings::instance().setValue(key::figureClick, QStringLiteral("tab"));
+    QVERIFY(clickPicture(notes));
+    settle();
+    QVERIFY(!window->lightbox());
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    QCOMPARE(window->itemTabs(), QList<ItemTab *>{item});
+    QCOMPARE(window->groups().size(), 2);
+    QCOMPARE(window->activeGroup(), window->mainGroup());
+    EditorGroup *side = window->groupOfPage(item);
+    window->activateGroup(side);
+    QVERIFY(window->closeTabs(side->indexOfPage(item), MainWindow::CloseScope::This));
+    settle();
+    QVERIFY(ItemTab::all().isEmpty());
+
+    // A window of its own.
+    Settings::instance().setValue(key::figureClick, QStringLiteral("window"));
+    QVERIFY(clickPicture(notes));
+    settle();
+    QVERIFY(!window->lightbox());
+    item = onlyItem();
+    QVERIFY(item);
+    QVERIFY(item->isWindow() && item->isVisible());
+    QCOMPARE(item->parentWidget(), nullptr);
+    QVERIFY(window->itemTabs().isEmpty());
+    QCOMPARE(window->groups().size(), 1);
+    // As big as it would like (the picture and its strip), over the window.
+    QVERIFY(item->width() >= 400 && item->height() >= 300);
+    QVERIFY(window->frameGeometry().contains(item->frameGeometry().center()));
+    item->close();
+    settle();
+    QVERIFY(!item);
+
+    // Kept in the settings file.
+    Settings::instance().sync();
+    const QString file = Settings::instance().fileName();
+    QCOMPARE(QSettings(file, QSettings::IniFormat).value(QString::fromLatin1(key::figureClick)).toString(),
+             QStringLiteral("window"));
+    Settings::instance().useFile(file);
+    QCOMPARE(MainWindow::itemPlace(), MainWindow::ItemPlace::Window);
+    // An unknown value floats, as the default does.
+    Settings::instance().setValue(key::figureClick, QStringLiteral("sideways"));
+    QCOMPARE(MainWindow::itemPlace(), MainWindow::ItemPlace::Floating);
+    Settings::instance().reset(key::figureClick);
+    QCOMPARE(MainWindow::itemPlace(), MainWindow::ItemPlace::Floating);
+    QVERIFY(clickPicture(notes));
+    settle();
+    QVERIFY(window->lightbox());
+}
+
+void TestFigureLightbox::anOpenTabIsShownNotFloated()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    Settings::instance().setValue(key::figureClick, QStringLiteral("tab"));
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item);
+    EditorGroup *side = window->groupOfPage(item);
+    // Behind another tab of its group.
+    DocumentTab *other = window->copyTab(notes, side, -1);
+    QVERIFY(other);
+    side->setCurrentIndex(side->indexOf(other));
+    QVERIFY(side->currentPage() != item.data());
+    window->activateGroup(window->mainGroup());
+    settle();
+    Settings::instance().setValue(key::figureClick, QStringLiteral("float"));
+    QVERIFY(clickPicture(notes));
+    settle();
+    // Its tab is brought forward; nothing floats.
+    QVERIFY(!window->lightbox());
+    QCOMPARE(ItemTab::all().size(), 1);
+    QCOMPARE(side->currentPage(), item.data());
+
+    // Floating, it is found there: asked for again, it is not opened twice.
+    window->activateGroup(side);
+    QVERIFY(window->closeTabs(side->indexOfPage(item), MainWindow::CloseScope::This));
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    item = box->item();
+    // (The click goes to the view under it: as another way of asking.)
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(window->lightbox(), box);
+    QCOMPARE(box->item(), item.data());
+    QCOMPARE(ItemTab::all().size(), 1);
+}
+
+void TestFigureLightbox::itFollowsTheSource()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(window->lightbox() && item);
+    QCOMPARE(item->image().size(), QSize(400, 300));
+    QTextDocument *doc = notes->document();
+    MarkdownModel *model = notes->file()->markdownModel();
+    // The picture's file changed in the block: the floating view shows the
+    // new one.
+    QTextCursor edit(doc->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("![A blue bar](blue.png)"));
+    model->flush();
+    settle();
+    QVERIFY(item);
+    QCOMPARE(item->image().size(), QSize(200, 500));
+    // Deleted: it keeps the last picture, with the note.
+    QTextCursor gone(doc->findBlockByNumber(4));
+    gone.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+    gone.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+    gone.removeSelectedText();
+    model->flush();
+    settle();
+    QVERIFY(item && item->isOrphaned());
+    QVERIFY(window->lightbox());
+    QCOMPARE(item->image().size(), QSize(200, 500));
+}
+
+void TestFigureLightbox::diagramFollowsItsSource()
+{
+    MainWindow *window = diagramWindow("```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n");
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(window->lightbox() && item);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Diagram);
+    const QSize before = item->image().size();
+    QVERIFY(!before.isEmpty());
+    // A third box: drawn on a worker, then shown.
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock);
+    edit.insertText(QStringLiteral(" --> C[A much longer third step]"));
+    notes->file()->markdownModel()->flush();
+    QTRY_VERIFY_WITH_TIMEOUT(item && item->image().width() > before.width(), 60000);
+    QVERIFY(window->lightbox());
+}
+
+void TestFigureLightbox::tableFloatsToo()
+{
+    MainWindow *window = makeWindow(write(QStringLiteral("table.md"), "Intro.\n\n| Run | Score |\n|-----|-------|\n| one | 1 |\n"));
+    DocumentTab *notes = window->currentTab();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const int index = model->blockAt(2);
+    QVERIFY(index >= 0);
+    // As read mode's Open asks for it (as tables and equations are).
+    ItemRequest request;
+    request.kind = ItemRequest::Kind::Table;
+    request.firstLine = 2;
+    request.lastLine = 4;
+    const core::Block &block = model->parsedBlock(index);
+    const QString source = model->sourceText(2, 4);
+    request.make = [&block, source](QWidget *parent) -> QDialog * {
+        RenderContext ctx;
+        ctx.font = theme::textFont();
+        ctx.codeFont = theme::editorFont();
+        ctx.overflow = true;
+        return new BlockViewer(RenderedBlock::create(block, source, ctx), QStringLiteral("table"), parent);
+    };
+    ItemTab *item = window->openItem(notes, request);
+    QVERIFY(item);
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    QCOMPARE(box->item(), item);
+    QCOMPARE(item->kind(), ItemRequest::Kind::Table);
+    QVERIFY(qobject_cast<BlockViewer *>(item->viewer())->isVisible());
+    // Asked for again: the same one.
+    QCOMPARE(window->openItem(notes, request), item);
+    QCOMPARE(ItemTab::all().size(), 1);
+    // The table's keys are its own in it, as in a tab.
+    QTRY_VERIFY(QApplication::focusWidget() && item->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    settle();
+    QVERIFY(!window->lightbox());
+    QVERIFY(ItemTab::all().isEmpty());
+}
+
+void TestFigureLightbox::closingTheDocumentClosesIt()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(box && item);
+    // (Ctrl+W, say: the window's shortcuts still work under it.)
+    QVERIFY(window->closeTabs(window->mainGroup()->indexOf(notes), MainWindow::CloseScope::This));
+    settle();
+    QVERIFY(!box);
+    QVERIFY(!item);
+    QVERIFY(!window->lightbox());
+    QVERIFY(ItemTab::all().isEmpty());
+    QVERIFY(window->tabs().isEmpty());
+    QVERIFY(window->isVisible());
+}
+
+void TestFigureLightbox::closingTheWindowWithItOpen()
+{
+    MainWindow *window = pictureWindow();
+    QVERIFY(clickPicture(window->currentTab()));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(box && item);
+    // As the app's windows do.
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    QPointer<MainWindow> guard = window;
+    QVERIFY(window->close());
+    settle();
+    QVERIFY(!guard);
+    QVERIFY(!item);
+    QVERIFY(!box);
+    // (cleanup() checks that no file or item is left.)
+}
+
+void TestFigureLightbox::itBelongsToTheWindowClickedIn()
+{
+    MainWindow *first = pictureWindow();
+    MainWindow *second = makeWindow(write(QStringLiteral("second.md"), "# Second\n\nIts picture.\n\n![A blue bar](blue.png)\n\nAfter it.\n"));
+    // (Offscreen, a click goes to the window shown first where two overlap:
+    // the other one is hidden while clicking.)
+    first->hide();
+    QVERIFY(clickPicture(second->currentTab()));
+    settle();
+    first->show();
+    settle();
+    QVERIFY(second->lightbox());
+    QVERIFY(!first->lightbox());
+    QCOMPARE(second->lightbox()->window(), second);
+    QCOMPARE(second->lightbox()->item()->document(), second->currentTab());
+    // Each window its own.
+    second->hide();
+    QVERIFY(clickPicture(first->currentTab()));
+    settle();
+    second->show();
+    settle();
+    QVERIFY(first->lightbox() && second->lightbox());
+    QCOMPARE(first->lightbox()->window(), first);
+    QCOMPARE(first->lightbox()->item()->document(), first->currentTab());
+    QCOMPARE(ItemTab::all().size(), 2);
+    // Open as Tab from the second: its own window gets the tab.
+    second->lightbox()->tabButton()->click();
+    settle();
+    QVERIFY(!second->lightbox());
+    QCOMPARE(second->itemTabs().size(), 1);
+    QVERIFY(first->itemTabs().isEmpty());
+    QVERIFY(first->lightbox());
+}
+
+void TestFigureLightbox::zoomCommandsZoomIt()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    ItemTab *item = onlyItem();
+    QVERIFY(window->lightbox() && item);
+    auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
+    const qreal fitted = viewer->scale();
+    const int zoom = notes->zoom();
+    QAction *zoomIn = actionFor(window, QStringLiteral("view.zoomIn"));
+    QVERIFY(zoomIn);
+    zoomIn->trigger();
+    settle();
+    // The figure, not the document under it.
+    QVERIFY(viewer->scale() > fitted);
+    QCOMPARE(notes->zoom(), zoom);
+}
+
+void TestFigureLightbox::screenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("VN_SCREENSHOT_DIR not set");
+    QVERIFY(QDir().mkpath(dir));
+    Settings::instance().setValue(key::outline, true);
+    MainWindow *window = diagramWindow(
+        "A short note on how the network learns from self-play.\n\n"
+        "```mermaid\nflowchart TD\n  S[State s] --> E[Shared encoder]\n  E --> V[Value prediction v]\n"
+        "  E --> P[Policy prediction p]\n  V --> SE[Squared error]\n  P --> CE[Cross-entropy]\n"
+        "  M[MCTS policy target] --> CE\n  Z[Observed return target] --> SE\n  SE --> L[Weighted total loss]\n"
+        "  CE --> L\n  R[L2 parameter penalty] --> L\n```\n");
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    QTest::mouseMove(box, QPoint(4, 4));
+    settle();
+    QVERIFY(window->grab().save(QDir(dir).filePath(QStringLiteral("lightbox-light.png"))));
+
+    // Dark colours (custom colours of the theme: there is no dark theme of
+    // its own).
+    const QString themeId = theme::currentThemeId();
+    const QList<std::pair<const char *, QColor>> dark = {
+        {"menuBar", QColor(0x2b2b2b)},  {"menu", QColor(0x2b2b2b)},        {"menuHover", QColor(0x094771)},
+        {"menuHoverText", Qt::white},    {"tabStrip", QColor(0x252526)},    {"statusBar", QColor(0x2d2d2d)},
+        {"activeTab", QColor(0x1e1e1e)}, {"inactiveTab", QColor(0x2d2d2d)}, {"inactiveTabText", QColor(0x9d9d9d)},
+        {"sideBar", QColor(0x252526)},   {"sideBarHover", QColor(0x2a2d2e)}, {"panelTitle", QColor(0x3c3c3c)},
+        {"divider", QColor(0x454545)},   {"surface", QColor(0x252526)},     {"button", QColor(0x333333)},
+        {"buttonHover", QColor(0x3e3e3e)}, {"editor", QColor(0x1e1e1e)},    {"text", QColor(0xd4d4d4)},
+        {"mutedText", QColor(0x9d9d9d)}, {"gutterText", QColor(0x858585)},  {"codeBlock", QColor(0x2a2a2a)},
+        {"currentLine", QColor(0x2a2a2a)}, {"activeBlock", QColor(0x2a2d2e)},
+    };
+    {
+        const theme::UpdateBlocker blocker;
+        for (const auto &[role, color] : dark)
+            Settings::instance().setColorOverride(themeId, QString::fromLatin1(role), color);
+    }
+    // The diagram is drawn again in the new colours, on a worker.
+    QTest::qWait(300);
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    QTest::qWait(500);
+    settle();
+    QVERIFY(window->grab().save(QDir(dir).filePath(QStringLiteral("lightbox-dark.png"))));
+    {
+        const theme::UpdateBlocker blocker;
+        for (const auto &[role, color] : dark)
+            Settings::instance().resetColorOverride(themeId, QString::fromLatin1(role));
+    }
+}
+
+// Keep tests away from the user's settings file.
+static void useTestSettings()
+{
+    static QTemporaryDir dir;
+    vn::Settings::instance().useFile(dir.filePath(QStringLiteral("settings.ini")));
+}
+Q_COREAPP_STARTUP_FUNCTION(useTestSettings)
+
+QTEST_MAIN(TestFigureLightbox)
+#include "test_figure_lightbox.moc"

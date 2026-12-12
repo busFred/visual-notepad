@@ -57,6 +57,7 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
     m_note->hide();
     layout->addWidget(m_note);
 
+    m_preferredSize = viewer->size();
     // The viewer as a part of this tab, not a window: no title bar, and
     // Escape no longer closes it (see the viewers' keyPressEvent).
     viewer->setParent(this, Qt::Widget);

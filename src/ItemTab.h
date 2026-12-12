@@ -4,7 +4,9 @@
 // (ImageViewer, BlockViewer), with its zoom strip. It belongs to the document
 // tab it came from: it closes with it, follows edits of its block, and keeps
 // the last picture with a note when the block is gone. Move to New Window
-// makes it an ordinary window of its own, not owned by the main window.
+// makes it an ordinary window of its own, not owned by the main window. A
+// FigureLightbox (the floating view) holds one too, before it becomes a tab
+// or a window.
 // Item tabs are not part of the session.
 #pragma once
 
@@ -48,6 +50,9 @@ public:
     // What the viewer calls it: the picture's file, or the heading a table
     // is under (with its place in a set).
     QString description() const;
+    // How big its viewer made itself to show the item (at 100 %, within the
+    // screen): what a window or floating view of it starts at.
+    QSize preferredSize() const { return m_preferredSize; }
     // The source lines (0-based, both included) it is at now.
     std::pair<int, int> lines() const;
     // Its block is gone: it shows how it last looked, with a note.
@@ -94,6 +99,7 @@ private:
     // same.
     QPointer<QDialog> m_viewer;
     QFrame *m_note;
+    QSize m_preferredSize;
     // The start of its first line and the end of its last, following edits
     // around them; text typed at either end counts as its own, so that text
     // typed over all of it is its new text. m_source is the text between
