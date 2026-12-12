@@ -700,6 +700,25 @@ fn largest_text(group: &usvg::Group) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The size (pixels an em) of the largest formula merman drew in `svg`: each
+/// is a viewport whose viewBox is in ems (0 when there is none).
+pub(crate) fn largest_formula(svg: &str) -> f32 {
+    if !svg.contains("merman-prepared-math-") {
+        return 0.0;
+    }
+    let options = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+    let Ok(doc) = usvg::roxmltree::Document::parse_with_options(svg, options) else { return 0.0 };
+    doc.descendants()
+        .filter(|n| n.attribute("id").is_some_and(|id| id.starts_with("merman-prepared-math-")))
+        .flat_map(|formula| formula.descendants().filter(|n| n.has_tag_name("svg")))
+        .filter_map(|viewport| {
+            let height: f32 = viewport.attribute("height")?.trim().parse().ok()?;
+            let ems: f32 = viewport.attribute("viewBox")?.split([' ', ',']).filter(|v| !v.is_empty()).nth(3)?.parse().ok()?;
+            (ems > 0.0).then(|| height / ems)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// A CSS-like length from a diagram's init line (`18`, `"18"`, `"18px"`,
 /// `"13.5pt"`) in diagram units, or `None` if it is not one.
 fn font_size_units(value: &serde_json::Value) -> Option<f32> {
@@ -767,9 +786,9 @@ fn tree(
                 crate::merman_svg::svg_for(code, theme_name, font_size, on_paper, &cancel.0)?;
             cancel.check()?;
             let tree = svg_tree(&svg, String::from(FONT_FAMILY))?;
-            // merman lays text out at the sizes a diagram's `style` and
-            // `classDef` lines give, which no setting limits.
-            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE {
+            // merman lays text and formulas out at the sizes a diagram's
+            // `style` and `classDef` lines give, which no setting limits.
+            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE || largest_formula(&svg) > MAX_DRAWN_FONT_SIZE {
                 return Err(String::from("diagram too large"));
             }
             Ok(Read { tree, font_size, background })

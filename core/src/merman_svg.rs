@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use merman::svg::{
-    DeterministicTextMeasurer, MeasurementProfileId, SvgPipeline, TextMeasurementPolicy, TextMeasurementProfile,
-    TextMeasurementProfileIdentity, TextStyle,
+    DeterministicTextMeasurer, MeasurementProfileId, NativeMathFallbackPolicy, SvgPipeline, TextMeasurementPolicy,
+    TextMeasurementProfile, TextMeasurementProfileIdentity, TextStyle,
 };
 use merman::{
     MermaidEngine, OperationControl, RenderError, RenderOutput, RenderRequest, Renderer, SourcePresentationConfig,
@@ -303,8 +303,15 @@ const GRID_LINES_CSS: &str = ".grid .tick line{stroke:inherit;}</style>";
 fn render(code: &str, config: SourcePresentationConfig, control: OperationControl) -> Result<String, String> {
     let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
     let request = SvgRequest {
-        environment: SvgEnvironment::deterministic().with_text_measurement_policy(measurement()),
-        pipeline: Some(SvgPipeline::resvg_safe()),
+        // Formulas (`$$…$$`) drawn by RaTeX, as paths.
+        environment: SvgEnvironment::deterministic()
+            .with_text_measurement_policy(measurement())
+            .with_compiled_math_renderer(),
+        // A formula RaTeX cannot draw (a mistake, or past its limits) shows
+        // its source as text; the rest of the diagram is drawn.
+        pipeline: Some(
+            SvgPipeline::resvg_safe().with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText),
+        ),
         ..Default::default()
     };
     match renderer.render(RenderRequest::svg(code, control, request)) {
@@ -985,6 +992,129 @@ mod tests {
         }
         let forest = format!("%%{{init: {{'theme': 'forest'}}}}%%\n{TREE}");
         assert_eq!(svg_for(&forest, "auto", 0.0, true, &OperationControl::new()).unwrap().0, svg_for(&forest, "auto", 0.0, false, &OperationControl::new()).unwrap().0);
+    }
+
+    /// Formulas (Mermaid's `$$…$$`, in flowchart nodes and edge labels,
+    /// alone or in text, and in sequence messages) are drawn by RaTeX as
+    /// paths, in the theme's text colour, light or dark. Gives the PNGs to
+    /// look at too.
+    #[test]
+    fn formulas_are_drawn() {
+        let cases = [
+            ("math-nodes", "flowchart TD\n  A[\"$$x^2$$\"] --> B[\"$$\\frac{a}{b}$$\"]\n", 2),
+            ("math-edge", "flowchart LR\n  A[Start] -->|\"$$\\sqrt{2}$$\"| B[End]\n", 1),
+            ("math-mixed", "flowchart LR\n  A[\"Area $$\\pi r^2$$ of a circle\"] --> B[Done]\n", 1),
+            ("math-sequence", "sequenceDiagram\n  Alice->>Bob: $$\\alpha + \\beta = \\gamma$$\n  Bob-->>Alice: ok\n", 1),
+        ];
+        for (name, code, formulas) in cases {
+            for (theme, ink) in [("auto", "rgba(15,23,42,1)"), ("dark", "rgba(204,204,204,1)")] {
+                let (svg, ..) = svg(code, theme, 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(svg.matches("merman-prepared-math-native").count(), formulas, "{name} ({theme})");
+                assert!(!svg.contains("$$"), "{name} ({theme}): a formula left as text");
+                let doc = parse(&svg);
+                let paths: Vec<_> = doc
+                    .descendants()
+                    .filter(|n| n.attribute("id").is_some_and(|id| id.starts_with("merman-prepared-math-")))
+                    .flat_map(|formula| formula.descendants().filter(|n| n.has_tag_name("path")))
+                    .collect();
+                assert!(!paths.is_empty(), "{name} ({theme}): no glyphs");
+                // (A sequence message in the dark theme has its own colour.)
+                if !name.ends_with("sequence") || theme == "auto" {
+                    assert!(paths.iter().all(|p| p.attribute("fill") == Some(ink)), "{name} ({theme})");
+                }
+                labels_fit(&svg);
+                save_png(&format!("{name}-{theme}"), code, theme);
+            }
+        }
+    }
+
+    /// A formula is as large as the label's text: the text size setting,
+    /// the diagram's own init line, within the limits; one a `style` makes
+    /// larger than any text may be is too large, as such text is.
+    #[test]
+    fn formulas_follow_the_text_size() {
+        let em = |svg: &str| crate::mermaid::largest_formula(svg);
+        let code = "flowchart TD\n  A[\"$$x^2$$\"] --> B\n";
+        assert_eq!(em(&svg(code, "auto", 0.0).unwrap().0), 14.0);
+        assert_eq!(em(&svg(code, "auto", 28.0).unwrap().0), 28.0);
+        assert_eq!(em(&svg(code, "auto", 1000.0).unwrap().0), crate::mermaid::MAX_FONT_SIZE);
+        let own = format!("%%{{init: {{'themeVariables': {{'fontSize': '40px'}}}}}}%%\n{code}");
+        assert_eq!(em(&svg(&own, "auto", 14.0).unwrap().0), 40.0);
+        for size in ["300px", "100000px"] {
+            let styled = format!("{code}  style A font-size:{size}\n");
+            assert_eq!(drawing_by(Renderer::Merman, &styled, "auto", 0.0).err().as_deref(), Some(TOO_LARGE), "{size}");
+        }
+    }
+
+    /// On paper, a diagram that picks the dark theme draws its formulas in
+    /// the default theme's colour too.
+    #[test]
+    fn formulas_print_light() {
+        let code = "%%{init: {'theme': 'dark'}}%%\nflowchart TD\n  A[\"$$x^2$$\"] --> B\n";
+        let (paper, ..) = svg_for(code, "auto", 0.0, true, &OperationControl::new()).unwrap();
+        let (screen, ..) = svg_for(code, "auto", 0.0, false, &OperationControl::new()).unwrap();
+        assert!(screen.contains("rgba(204,204,204,1)") && !paper.contains("rgba(204,204,204,1)"));
+        assert!(paper.contains("rgba(51,51,51,1)"));
+    }
+
+    /// A formula RaTeX cannot draw (a mistake, or past its own limits) shows
+    /// its source as text, and the rest of the diagram is drawn. Formulas
+    /// made to be costly end soon on a 1 MB stack (a GUI thread on Windows),
+    /// drawn, shown as text, or too large, within the app's deadline.
+    #[test]
+    fn formulas_that_cannot_be_drawn_are_bounded() {
+        let label = |formula: &str| format!("flowchart TD\n  A[\"$${formula}$$\"] --> B[next]\n");
+        let typo = svg(&label(r"\frac{a"), "auto", 0.0).unwrap().0;
+        assert!(texts(&typo).iter().any(|t| t.contains(r"\frac{a")), "{:?}", texts(&typo));
+        assert!(texts(&typo).iter().any(|t| t == "next"));
+        // \a is ten x's, \b ten \a's, ... : 10^6 x's from a few hundred bytes.
+        let mut bomb = String::from(r"\def\a{xxxxxxxxxx}");
+        for level in 1..6u8 {
+            let (name, inner) = ((b'a' + level) as char, (b'a' + level - 1) as char);
+            bomb.push_str(&format!("\\def\\{name}{{{}}}", format!("\\{inner}").repeat(10)));
+        }
+        bomb.push_str(r"\f");
+        let row = vec!["x"; 100].join("&");
+        let cases = vec![
+            ("5000 nested fractions", label(&format!("{}x{}", r"\frac{1}{".repeat(5000), "}".repeat(5000)))),
+            ("5000 nested braces", label(&format!("{}x{}", "{".repeat(5000), "}".repeat(5000)))),
+            ("2000 nested roots", label(&format!("{}x{}", r"\sqrt{".repeat(2000), "}".repeat(2000)))),
+            ("3000 nested superscripts", label(&format!("{}y{}", "x^{".repeat(3000), "}".repeat(3000)))),
+            ("a 88 KB formula", label(&"a+b+".repeat(22000))),
+            ("10^6 x's by macros", label(&bomb)),
+            ("a macro calling itself", label(r"\def\a{\a x}\a")),
+            ("a 100 by 100 matrix", label(&format!(r"\begin{{matrix}}{}\end{{matrix}}", vec![row; 100].join(r"\\")))),
+            (
+                "400 formulas",
+                format!(
+                    "flowchart TD\n{}",
+                    (0..400).map(|i| format!("  N{i}[\"$$\\frac{{{i}}}{{2}}$$\"] --> N{}\n", i + 1)).collect::<String>()
+                ),
+            ),
+        ];
+        let results = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                TEST_DEADLINE.set(Some(DEADLINE));
+                cases
+                    .into_iter()
+                    .map(|(name, code)| {
+                        assert!(code.len() < 100 * 1024, "{name}");
+                        let start = crate::cpu_time::Instant::now();
+                        let result = drawing_by(Renderer::Merman, &code, "auto", 0.0).map(|_| ());
+                        (name, result, start.elapsed())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for (name, result, took) in results {
+            eprintln!("{name}: {result:?} in {took:?}");
+            assert!(result.is_ok() || result.as_ref().err().map(String::as_str) == Some(TOO_LARGE), "{name}: {result:?}");
+            let limit = if cfg!(debug_assertions) { 8.0 } else { 4.0 };
+            assert!(took.as_secs_f64() < limit, "{name} took {took:?}");
+        }
     }
 
     /// Every kind of diagram, and the largest legitimate ones, stay well
