@@ -294,12 +294,13 @@ private:
     // The preview pane goes with the tab shown.
     void tabChanged(int index);
     // Lays all of `source` out for `content`, a part at a time, and waits
-    // (a while) for its diagrams still being drawn and its web pictures
-    // still downloading, laying it out again as they come, so that they
-    // print; after m_downloadWait it asks whether to go on waiting for the
-    // pictures. Meanwhile the window takes no input and cannot be closed.
-    // Gone if the window was deleted meanwhile (by its parent): then
-    // nothing of it may be touched.
+    // for its diagrams still being drawn and its web pictures still
+    // downloading, laying it out again as they come, so that they print;
+    // after m_downloadWait it asks whether to go on waiting for the
+    // pictures. Meanwhile the window takes no input but Cancel: Cancel, or
+    // closing it, ends the wait (Cancelled) and closes it after. Gone if
+    // the window was deleted meanwhile (by its parent): then nothing of it
+    // may be touched.
     enum class Wait { Ready, Cancelled, Gone };
     Wait layOutForPrinting(PageSource &source, const QSizeF &content);
     // Waits as layOutForPrinting does until page `page` of `source` can be

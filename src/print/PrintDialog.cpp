@@ -1065,9 +1065,13 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         source.paginateMore(-1);
         return Wait::Ready;
     }
-    // Waiting, however long diagrams take to draw (each stops at its own
-    // deadline, drawn or not), Cancel and closing the window stop it; and
-    // then close the window, once it is no longer busy.
+    // Waiting for diagrams has no time limit of its own. Most renders end
+    // soon (merman's stop at a deadline it checks as it goes; Graphviz and
+    // the legacy Mermaid renderer refuse diagrams whose estimated work is too
+    // large), but none is bounded in time: Graphviz cannot be called off,
+    // and the legacy renderer is only after its layout. Cancel and closing
+    // the window end the wait whatever a worker does (and then close the
+    // window, once it is no longer busy).
     Waiting waiting(this);
     QElapsedTimer timer;
     timer.start();
