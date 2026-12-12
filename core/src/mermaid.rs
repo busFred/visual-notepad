@@ -396,8 +396,8 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// group drawn at most once and counted again where it is drawn, under no
 /// marker property its box would inherit; any other `use` is refused. Its
 /// drop shadows (`filter` in `defs` holding exactly one `feDropShadow`,
-/// which only resvg would draw: the shapes leave filters out) are admitted,
-/// other filter content refused. So are its accessible description (`desc`,
+/// which the shapes leave out, and usvg is told to: see `NO_FILTERS`) are
+/// admitted, other filter content refused. So are its accessible description (`desc`,
 /// text only, at the top) and its treemap labels' clipping: a `clipPath`
 /// named once, of one plain rectangle at most, which usvg builds once
 /// however many labels use it (by default it caches clip paths by name);
@@ -702,8 +702,22 @@ fn svg_options(font_family: String, decoded: Arc<AtomicUsize>) -> usvg::Options<
         }),
         resolve_string: Box::new(|_, _| None),
     };
-    usvg::Options { fontdb: fonts(), font_family, image_href_resolver, ..Default::default() }
+    usvg::Options {
+        fontdb: fonts(),
+        font_family,
+        image_href_resolver,
+        style_sheet: Some(String::from(NO_FILTERS)),
+        ..Default::default()
+    }
 }
+
+/// Style for every element that turns its filters off, before usvg builds
+/// them: the shapes leave filters out (merman's drop shadows only resvg
+/// would draw), and usvg builds each filter an element names, for each
+/// element, however many it names (`filter="url(#a) url(#a) …"`, or blur()
+/// and the like). Important, it wins over any of the SVG's own: usvg lets an
+/// important declaration from this sheet, which it reads first, stand.
+const NO_FILTERS: &str = "* { filter: none !important; }";
 
 /// Reads `svg` (Mermaid's) with usvg, after `check_markup`.
 fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
@@ -2012,6 +2026,37 @@ pub(crate) mod tests {
             String::from("<path d='M0 0 L9 9' style='*marker:url(#m)'/>"),
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
+        }
+    }
+
+    /// Filters are left out before usvg reads the SVG (the shapes never draw
+    /// them): usvg builds every filter an element names, for each element,
+    /// however many there are, as attributes, in `style` or in a style sheet,
+    /// important or not.
+    #[test]
+    fn filters_are_left_out_before_usvg_reads_them() {
+        fn filtered(group: &usvg::Group) -> usize {
+            group.filters().len()
+                + group.children().iter().map(|node| if let usvg::Node::Group(g) = node { filtered(g) } else { 0 }).sum::<usize>()
+        }
+        const SHADOW: &str = "<defs><filter id='s'><feDropShadow dx='4' dy='4' stdDeviation='9'/></filter></defs>";
+        let many = format!("{} blur(9) drop-shadow(1px 1px 9px black)", vec!["url(#s)"; 100].join(" "));
+        let rects = |attributes: &str| format!("<rect width='9' height='9' {attributes}/>").repeat(1000);
+        for (name, content) in [
+            ("one shadow", format!("{SHADOW}<rect width='9' height='9' filter='url(#s)'/>")),
+            ("attributes", format!("{SHADOW}{}", rects(&format!("filter='{many}'")))),
+            ("style", format!("{SHADOW}{}", rects(&format!("style='filter:{many} !important'")))),
+            ("style sheet", format!("{SHADOW}<style>rect{{filter:{many} !important}}</style>{}", rects(""))),
+            ("merman's", String::from("<style>#merman .node rect{filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}</style><rect width='9' height='9' class='node'/>")),
+        ] {
+            let start = crate::cpu_time::Instant::now();
+            let tree = read_svg(&svg_of(&content), String::from("sans-serif")).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let took = start.elapsed();
+            eprintln!("{name}: {took:?}");
+            assert_eq!(filtered(tree.root()), 0, "{name}");
+            // The shapes are still there.
+            assert!(tree.root().has_children(), "{name}");
+            assert!(took.as_secs_f64() < 1.0, "{name} took {took:?}");
         }
     }
 
