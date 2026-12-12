@@ -712,7 +712,7 @@ mod tests {
             format!("flowchart LR\nA[\"</text>{red_image}<text>\"] --> B\n"),
             format!("classDiagram\nclass A {{\n  +{red_image}\n}}\n"),
         ] {
-            let start = std::time::Instant::now();
+            let start = crate::cpu_time::Instant::now();
             let result = drawing_by(Renderer::Merman, &code, "default", 0.0);
             let took = start.elapsed();
             if let Ok(d) = &result {
@@ -811,10 +811,11 @@ mod tests {
             code.push_str(&format!("N{i}[Step {i}] -->|go {i}| N{}\n", i + 1));
         }
         let config = || site_config(&look("auto"), false, 14.0);
-        let start = Instant::now();
+        // (Processor time: how much work was done, however busy the machine.)
+        let start = crate::cpu_time::Instant::now();
         assert!(render(&code, config(), OperationControl::new()).is_ok());
         let whole = start.elapsed();
-        let start = Instant::now();
+        let start = crate::cpu_time::Instant::now();
         let stopped = render(&code, config(), OperationControl::new().with_deadline(Duration::from_millis(1)));
         let partway = start.elapsed();
         eprintln!("whole {whole:?}, stopped after {partway:?}");
@@ -930,7 +931,8 @@ mod tests {
 
     /// Every kind of diagram, and the largest legitimate ones, stay well
     /// within the limits on the SVG and the shapes; usvg reads the largest
-    /// in well under a second (timed for the 300-node chart).
+    /// in well under a second of processor time (timed for the 300-node
+    /// chart).
     #[test]
     fn merman_diagrams_are_within_the_markup_limits() {
         let mut codes: Vec<(String, String)> = KINDS.iter().map(|&(name, code)| (name.to_owned(), code.to_owned())).collect();
@@ -955,7 +957,7 @@ mod tests {
             let xml = parse(&svg);
             let elements = xml.descendants().filter(|n| n.is_element()).count();
             let depth = xml.descendants().map(|n| n.ancestors().count()).max().unwrap_or(0);
-            let start = std::time::Instant::now();
+            let start = crate::cpu_time::Instant::now();
             let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY)).unwrap_or_else(|e| panic!("{name}: {e}"));
             let read = start.elapsed();
             drop(tree);
