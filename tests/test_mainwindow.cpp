@@ -2240,7 +2240,12 @@ void TestMainWindow::mermaidScreenshots()
         window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
         modeButtons(window).at(2)->click(); // Visual
-        QTest::qWait(1500); // (The diagram is drawn on a worker.)
+        // Drawn (on a worker), as a diagram: not its source with an error.
+        vn::VisualView *visual = window.currentTab()->visualView();
+        QVERIFY(visual);
+        QTRY_VERIFY_WITH_TIMEOUT(!visual->hasPendingDiagrams(), 30000);
+        QTRY_COMPARE(int(visual->figuresAtLine(2).size()), 1);
+        QTest::qWait(200); // (The repaint it asked for.)
         QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("mermaid-tree-%1.png").arg(name))));
     }
     vn::Settings::instance().setValue(vn::key::mermaidTheme, theme);
