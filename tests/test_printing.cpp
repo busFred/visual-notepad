@@ -2918,7 +2918,10 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
 // finished by ending it; Qt's PDF and CUPS printers cannot abort one.)
 void TestPrinting::printingStoppedWhileWaitingSendsNothing()
 {
-    PlainTextSource source(numberedLines(200), textOptions());
+    QString text;
+    for (int i = 0; i < 40; ++i)
+        text += paragraph(i, 40) + QStringLiteral("\n\n");
+    MarkdownSource source(text, markdownOptions());
     source.paginate(letter().contentRect().size());
     QCOMPARE(source.pageCount() >= 2, true);
     // (The temporary files where they can be counted.)
@@ -2959,6 +2962,18 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
     QCOMPARE(pdfPageCount(file), 3);
     QVERIFY(printStagedBytes() > 0);
     QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
+    // Plain text never waits: printed straight, not drawn ahead.
+    PlainTextSource plain(numberedLines(200), textOptions());
+    plain.paginate(letter().contentRect().size());
+    QFile::remove(file);
+    asked.clear();
+    QVERIFY(printPages(printer, letter(), DocumentInfo(), plain, {0, 1}, [&](int page) {
+        asked.append(page);
+        return true;
+    }));
+    QCOMPARE(pdfPageCount(file), 2);
+    QCOMPARE(asked, QList<int>());
+    QCOMPARE(printStagedBytes(), 0);
 }
 
 // The pages drawn ahead print as painted directly (as far as a picture of
@@ -3070,7 +3085,10 @@ void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
 #else
     if (!QFileInfo::exists(QStringLiteral("/dev/full")))
         QSKIP("Needs /dev/full");
-    PlainTextSource source(numberedLines(300), textOptions());
+    QString text;
+    for (int i = 0; i < 60; ++i)
+        text += paragraph(i, 40) + QStringLiteral("\n\n");
+    MarkdownSource source(text, markdownOptions());
     source.paginate(letter().contentRect().size());
     QVERIFY(source.pageCount() >= 3);
     QTemporaryDir staging;

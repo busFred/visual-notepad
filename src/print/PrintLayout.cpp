@@ -681,7 +681,8 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
         paintPage(painter, setup, info, source, index);
         return true;
     };
-    if (!ready)
+    lastStagedBytes = 0;
+    if (!ready || !source.pagesMayWait())
         return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
     // A job once begun is finished by ending it, its pages printed (Qt's PDF
     // and CUPS printers cannot abort one): every page is drawn ahead, as it

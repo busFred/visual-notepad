@@ -106,6 +106,10 @@ public:
         Q_UNUSED(index);
         return std::nullopt;
     }
+    // Whether a page may have to wait before it can be painted as laid out
+    // (a diagram drawn again: MarkdownSource::pageWaits). Pages that never
+    // wait print straight to a printer, not drawn ahead (see printPages).
+    virtual bool pagesMayWait() const { return false; }
 
     // Laying out a part at a time, so that a window can show the first pages
     // while the rest are laid out: beginPaginate() takes the size as
@@ -231,7 +235,8 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 // match setup; its margins are set to none. Returns false if the device
 // could not start or take a new page, or printing stopped.
 //
-// `ready` (none: every page is): called with a page's index, it returns
+// `ready` (none, or a source whose pages never wait: every page is ready;
+// see PageSource::pagesMayWait): called with a page's index, it returns
 // once that page can be painted as laid out (waiting meanwhile, as
 // PrintDialog::waitToPaint does for MarkdownSource::pageWaits), or false to
 // stop. To a printer, each page is drawn ahead into a file once ready, and
