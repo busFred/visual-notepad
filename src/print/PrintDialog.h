@@ -186,6 +186,7 @@ protected:
 
 private:
     class Busy;
+    class Waiting;
     // A row's reset button (see addReset), as the Preferences window has them:
     // shown while the row's choice is not the default, with the default in
     // its tooltip.
@@ -269,7 +270,7 @@ private:
     void stepPage(int delta);
     // printWithSystemChoices to a PDF file: `pages` of `source`, in order.
     bool printToPdfFile(const QPrinter &printer, const PageSetup &setup, const PageSource &source,
-                        const QList<int> &pages, QString *error) const;
+                        const QList<int> &pages, QString *error, const std::function<bool(int)> &ready) const;
     void saveAsPdf();
     void next();
     std::unique_ptr<PageSource> makeSource(const QString &text, int firstLineNumber) const;
@@ -301,6 +302,11 @@ private:
     // nothing of it may be touched.
     enum class Wait { Ready, Cancelled, Gone };
     Wait layOutForPrinting(PageSource &source, const QSizeF &content);
+    // Waits as layOutForPrinting does until page `page` of `source` can be
+    // painted as laid out (MarkdownSource::pageWaits); and for printPages,
+    // that wait before each page, the first not Ready in `result`.
+    Wait waitToPaint(const PageSource &source, int page);
+    std::function<bool(int)> paintWhenReady(const PageSource &source, Wait *result);
     enum class Answer { KeepWaiting, PrintWithout, Cancel, Gone };
     Answer askAboutDownloads(const QList<QUrl> &loading, qint64 waited);
     int firstLineOf(const PageSource &source) const;
@@ -325,6 +331,9 @@ private:
     bool m_stopWaiting = false;
     int m_doneAfterWait = QDialog::Rejected;
     QPointer<QEventLoop> m_waitLoop;
+    // The page in the preview waits for a diagram drawn again (pageWaits):
+    // it is drawn again when one comes in.
+    bool m_previewWaits = false;
     int m_downloadWait = 15000;
     QTimer *m_layoutTimer = nullptr;
     // The selection's text for printing rendered (MarkdownSource::selectionText),

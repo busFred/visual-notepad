@@ -40,7 +40,6 @@
 #include <vector>
 
 namespace vn {
-class KeptDiagrams;
 class KeptDownloads;
 class RenderedBlock;
 struct RenderContext;
@@ -194,6 +193,11 @@ public:
     QList<QUrl> downloading() const;
     // How many of its diagrams are being drawn (on workers).
     int diagramsDrawing() const;
+    // Whether page `index` would be painted with a diagram not drawn yet: a
+    // block let go and made again (as painting it makes it) once the
+    // diagrams' cache had lost its drawing, which is drawn again on a
+    // worker. Printing waits for it before painting the page.
+    bool pageWaits(int index) const;
 
     // What a selection of `document` (characters from..to) prints from: its
     // text, then what it needs from the rest of the document. Those are the
@@ -492,7 +496,6 @@ private:
     QSizeF m_size;
     qreal m_columnWidth = 0;
     std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
-    std::shared_ptr<KeptDiagrams> m_diagrams;   // Of the rows' diagrams
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for

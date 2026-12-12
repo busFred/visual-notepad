@@ -38,6 +38,13 @@ public:
     QImage toImage(qreal scale, qreal devicePixelRatio = 1) const;
     // Memory it holds, in bytes (about).
     qsizetype bytes() const { return m_bytes; }
+    // For tests: the bytes() of all drawings made and not yet deleted.
+    static qsizetype liveBytes();
+
+    DiagramDrawing() = default;
+    ~DiagramDrawing();
+    DiagramDrawing(const DiagramDrawing &) = delete;
+    DiagramDrawing &operator=(const DiagramDrawing &) = delete;
 
 private:
     struct Shape
@@ -62,6 +69,7 @@ private:
     // in the diagram's coordinates.
     std::vector<QPainterPath> m_clips;
     qsizetype m_bytes = 0;
+    bool m_counted = false; // In liveBytes()
 };
 
 // Draws `drawing` into a rectangle; empty for none (ImageViewer::Entry::draw).

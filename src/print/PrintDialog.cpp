@@ -437,6 +437,8 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
         }
         if (pending && !m_busy)
             refresh();
+        else if (m_previewWaits && !m_busy)
+            updatePreview(true);
     };
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
     if (m_document.remoteImages)
@@ -492,6 +494,10 @@ QWidget *PrintDialog::buildPreviewPane()
     m_previewScroll->setWidgetResizable(true);
     m_preview = new PagePreview(m_previewScroll);
     m_preview->render = [this](int width) {
+        // (A page that waits for a diagram drawn again shows it as its
+        // source meanwhile; drawn again when it comes in.)
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&source());
+        m_previewWaits = markdown && markdown->pageWaits(m_previewPage);
         QImage image = renderPage(m_setup, m_document.info, source(), m_previewPage, width);
         // The item chosen in the Figures and Tables tab, outlined.
         if (const std::optional<QRectF> outline = itemOutline()) {
@@ -998,6 +1004,59 @@ int PrintDialog::caretPage(const PageSource &source) const
     return source.pageAt(position);
 }
 
+// Printing waiting for diagrams or pictures: the window busy; Cancel, or
+// closing it, stops the wait (stopWaiting) and closes it after.
+class PrintDialog::Waiting
+{
+public:
+    explicit Waiting(PrintDialog *dialog)
+        : m_dialog(dialog)
+        , m_busy(dialog)
+    {
+        dialog->m_printWaiting = true;
+        dialog->m_stopWaiting = false;
+        dialog->m_cancelButton->setEnabled(true);
+    }
+    ~Waiting()
+    {
+        if (m_dialog)
+            m_dialog->m_printWaiting = false;
+    }
+    Waiting(const Waiting &) = delete;
+    Waiting &operator=(const Waiting &) = delete;
+    // Gone if the window was deleted (by its parent), Cancelled if it is to
+    // close (once no longer busy), else Ready.
+    Wait state() const
+    {
+        if (!m_dialog)
+            return Wait::Gone;
+        if (!m_dialog->m_stopWaiting)
+            return Wait::Ready;
+        QTimer::singleShot(0, m_dialog, [dialog = m_dialog, result = m_dialog->m_doneAfterWait] {
+            if (dialog)
+                dialog->done(result);
+        });
+        return Wait::Cancelled;
+    }
+    // Until a diagram or picture comes in, or 200 ms; then state().
+    Wait next()
+    {
+        QEventLoop loop;
+        connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+        connect(&RemoteImages::instance(), &RemoteImages::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+        QTimer::singleShot(200, &loop, &QEventLoop::quit);
+        m_dialog->m_waitLoop = &loop;
+        loop.exec();
+        if (m_dialog)
+            m_dialog->m_waitLoop = nullptr;
+        return state();
+    }
+
+private:
+    QPointer<PrintDialog> m_dialog;
+    Busy m_busy;
+};
+
 PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSizeF &content)
 {
     beginPaginate(source, firstLineOf(source), content);
@@ -1006,24 +1065,10 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         source.paginateMore(-1);
         return Wait::Ready;
     }
-    QPointer<PrintDialog> self(this);
-    const Busy busy(this);
     // Waiting, however long diagrams take to draw (each stops at its own
     // deadline, drawn or not), Cancel and closing the window stop it; and
     // then close the window, once it is no longer busy.
-    m_printWaiting = true;
-    m_stopWaiting = false;
-    m_cancelButton->setEnabled(true);
-    const auto waited = qScopeGuard([self] {
-        if (self)
-            self->m_printWaiting = false;
-    });
-    const auto stopped = [this] {
-        if (!m_stopWaiting)
-            return false;
-        QTimer::singleShot(0, this, [this, result = m_doneAfterWait] { done(result); });
-        return true;
-    };
+    Waiting waiting(this);
     QElapsedTimer timer;
     timer.start();
     qint64 deadline = m_downloadWait;
@@ -1033,10 +1078,8 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         if (!markdown->isComplete()) {
             markdown->paginateMore(layoutStep);
             QCoreApplication::processEvents();
-            if (!self)
-                return Wait::Gone;
-            if (stopped())
-                return Wait::Cancelled;
+            if (const Wait state = waiting.state(); state != Wait::Ready)
+                return state;
             continue;
         }
         updateStatus();
@@ -1048,6 +1091,7 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
             break;
         if (const QList<QUrl> loading = withoutDownloads ? QList<QUrl>() : markdown->downloading();
             !loading.isEmpty() && timer.elapsed() >= deadline) {
+            QPointer<PrintDialog> self(this);
             const Answer answer = askAboutDownloads(loading, timer.elapsed());
             if (answer == Answer::Gone || !self)
                 return Wait::Gone;
@@ -1063,23 +1107,37 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
             }
             deadline = timer.elapsed() + m_downloadWait;
         }
-        QEventLoop loop;
-        connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
-        connect(&RemoteImages::instance(), &RemoteImages::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
-        QTimer::singleShot(200, &loop, &QEventLoop::quit);
-        m_waitLoop = &loop;
-        loop.exec();
-        if (!self)
-            return Wait::Gone;
-        m_waitLoop = nullptr;
-        if (stopped())
-            return Wait::Cancelled;
+        if (const Wait state = waiting.next(); state != Wait::Ready)
+            return state;
         // Laid out again only if something came in: the window's handler
         // marked the arrivals of its own sources (marking them here as well
         // laid all out again every 200 ms whether or not one did).
         beginPaginate(source, firstLineOf(source), content);
     }
     return Wait::Ready;
+}
+
+PrintDialog::Wait PrintDialog::waitToPaint(const PageSource &source, int page)
+{
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&source);
+    if (!markdown || !markdown->pageWaits(page))
+        return Wait::Ready;
+    Waiting waiting(this);
+    while (true) {
+        if (const Wait state = waiting.next(); state != Wait::Ready)
+            return state;
+        if (!markdown->pageWaits(page))
+            return Wait::Ready;
+    }
+}
+
+std::function<bool(int)> PrintDialog::paintWhenReady(const PageSource &source, Wait *result)
+{
+    *result = Wait::Ready;
+    return [this, &source, result](int page) {
+        *result = waitToPaint(source, page);
+        return *result == Wait::Ready;
+    };
 }
 
 PrintDialog::Answer PrintDialog::askAboutDownloads(const QList<QUrl> &loading, qint64 waited)
@@ -2990,12 +3048,20 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
     if (!file.open(&reason))
         return fail(reason);
     bool painted = false;
+    Wait wait = Wait::Ready;
     {
         QPdfWriter writer(file.device());
         writer.setPageLayout(QPageLayout(m_setup.paper, m_setup.orientation, QMarginsF(), QPageLayout::Point));
         writer.setTitle(m_document.info.name);
         writer.setCreator(QStringLiteral("Visual Notepad"));
-        painted = printPages(writer, m_setup, m_document.info, source(), m_pages);
+        painted = printPages(writer, m_setup, m_document.info, source(), m_pages, paintWhenReady(source(), &wait));
+    }
+    if (wait == Wait::Gone)
+        return false; // The window is gone.
+    if (wait == Wait::Cancelled) {
+        m_cancelled = true;
+        refresh();
+        return false;
     }
     if (!painted)
         return fail({});
@@ -3150,14 +3216,22 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
                                         printer.supportsMultipleCopies() ? 1 : printer.copyCount(),
                                         printer.collateCopies());
     bool printed = false;
+    Wait wait = Wait::Ready;
     if (!order.isEmpty()) {
         // To a PDF file (Print to file, Linux): as Save as PDF, never through
         // a link at its name. (Qt's PDF engine would open the name for
         // writing, following a link: QPdfEngine::begin.)
         if (printer.outputFormat() == QPrinter::PdfFormat && !printer.outputFileName().isEmpty())
-            printed = printToPdfFile(printer, setup, chosen, order, error);
+            printed = printToPdfFile(printer, setup, chosen, order, error, paintWhenReady(chosen, &wait));
         else
-            printed = printPages(printer, setup, m_document.info, chosen, order);
+            printed = printPages(printer, setup, m_document.info, chosen, order, paintWhenReady(chosen, &wait));
+    }
+    if (wait == Wait::Gone)
+        return false; // The window is gone.
+    if (wait == Wait::Cancelled) {
+        m_cancelled = true;
+        refresh();
+        return false;
     }
     if (printed)
         Q_EMIT pagesPrinted(order);
@@ -3168,7 +3242,7 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
 }
 
 bool PrintDialog::printToPdfFile(const QPrinter &printer, const PageSetup &setup, const PageSource &source,
-                                 const QList<int> &pages, QString *error) const
+                                 const QList<int> &pages, QString *error, const std::function<bool(int)> &ready) const
 {
     ReplacingFile file(printer.outputFileName());
     if (!file.open(error))
@@ -3184,7 +3258,7 @@ bool PrintDialog::printToPdfFile(const QPrinter &printer, const PageSetup &setup
         writer.setPageLayout(QPageLayout(setup.paper, setup.orientation, QMarginsF(), QPageLayout::Point));
         writer.setTitle(printer.docName());
         writer.setCreator(printer.creator());
-        painted = printPages(writer, setup, m_document.info, source, pages);
+        painted = printPages(writer, setup, m_document.info, source, pages, ready);
     }
     return painted && file.commit(error);
 }

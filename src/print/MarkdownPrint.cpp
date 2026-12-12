@@ -341,7 +341,6 @@ MarkdownSource::MarkdownSource(const QString &text, const Options &options, int 
     , m_addedLine(addedLine)
     , m_source(std::make_unique<Rows>(this))
     , m_downloads(std::make_shared<KeptDownloads>(downloadLimit))
-    , m_diagrams(std::make_shared<KeptDiagrams>())
     , m_context(std::make_unique<RenderContext>())
 {
     m_lineStarts.push_back(0);
@@ -964,8 +963,9 @@ qsizetype MarkdownSource::pictureBytes() const
 
 bool MarkdownSource::remakeable(const RenderedBlock &block) const
 {
-    // Waiting for a picture or diagram: made again when it comes. Diagrams
-    // are kept as drawn (RenderContext::keptDiagrams); files are read again.
+    // Waiting for a picture or diagram: made again when it comes. A diagram
+    // the diagrams' cache has lost is drawn again on a worker (pageWaits);
+    // files are read again.
     if (block.isPending())
         return false;
     // A web picture shows as it was only if what was downloaded is kept.
@@ -2244,7 +2244,10 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
     if (!row.made)
         return nullptr;
     const int index = int(&row - m_rows.data());
-    // What was let go, made again as it was (the same pages).
+    // What was let go, made again as it was (the same pages): again until
+    // its diagram, drawn again on a worker, is in (pageWaits).
+    if (row.rendered && row.madeIn && row.rendered->isPending())
+        row.rendered.reset();
     bool remade = false;
     if (!row.rendered) {
         Q_ASSERT(row.madeIn);
@@ -2283,6 +2286,8 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::noteBlock(int index) const
     if (index < 0 || index >= int(m_notes.size()) || m_notes[size_t(index)].stale)
         return nullptr;
     const Note &n = m_notes[size_t(index)];
+    if (n.rendered && n.madeIn && n.rendered->isPending())
+        n.rendered.reset();
     if (!n.rendered) {
         Q_ASSERT(n.madeIn);
         const core::Block block = n.row >= 0 ? m_rows[size_t(n.row)].block : htmlBlock(n.html);
@@ -2407,7 +2412,6 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
     ctx.keptDownloads = m_downloads;
-    ctx.keptDiagrams = m_diagrams;
 
     // What has to be rendered again. (Front matter and footnotes are parsed
     // differently; page breaks before headings change only the layout.)
@@ -3271,6 +3275,34 @@ int MarkdownSource::pageAt(int position) const
     if (spot == m_spots.cend())
         return m_spots.back().page;
     return spot->page;
+}
+
+bool MarkdownSource::pageWaits(int index) const
+{
+    if (index < 0 || index >= int(m_pages.size()))
+        return false;
+    const Page &page = m_pages[size_t(index)];
+    bool waits = false;
+    // (A block that waits from the first, not made again, is laid out
+    // again when its diagram comes: isPending.)
+    const auto rowWaits = [&](int r) {
+        const Row &row = m_rows[size_t(r)];
+        const std::shared_ptr<const RenderedBlock> b = block(row);
+        waits = waits || (b && row.madeIn && b->isPending());
+    };
+    for (const Piece &piece : page.pieces)
+        rowWaits(piece.row);
+    for (const md::Column &column : page.columns) {
+        for (const md::Segment &s : column.segments) {
+            if (s.part == md::Segment::Part::Row)
+                rowWaits(s.row);
+        }
+    }
+    for (const md::Segment &s : page.notes) {
+        const std::shared_ptr<const RenderedBlock> b = noteBlock(s.row);
+        waits = waits || (b && m_notes[size_t(s.row)].madeIn && b->isPending());
+    }
+    return waits;
 }
 
 QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const

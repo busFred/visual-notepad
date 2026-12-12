@@ -8,11 +8,13 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/DiagramDrawing.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
+#include "HeldPool.h"
 #include "ThreadCpuTime.h"
 
 #include <QBuffer>
@@ -365,6 +367,7 @@ private Q_SLOTS:
     void notesOnceChecksOrder();
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
+    void diagramDrawingsHeldAreBounded();
     void downloadedPicturesHeldAreBounded();
 
 private:
@@ -2103,9 +2106,8 @@ void TestPrintFigures::notePicturesHeldAreBounded()
 // Figures, their captions, text beside them, notes and tables with
 // pictures: rendered blocks kept within the limit like the others (they
 // were kept for good), made again when painted; the pages the same.
-// Diagrams too, with the drawings they were laid out with, even when the
-// diagrams' cache has lost them: never drawn again, on this thread, as a
-// page is painted.
+// Diagrams too, drawn again if the diagrams' cache has lost them: on a
+// worker, never on this thread, the page waiting for them (pageWaits).
 void TestPrintFigures::figureBlocksKeptAreBounded()
 {
     QString text;
@@ -2149,25 +2151,83 @@ void TestPrintFigures::figureBlocksKeptAreBounded()
     settle(whole);
     QVERIFY(whole.blocksKept() > 300);
     MarkdownSource::setBlockLimit(limit);
-    // The diagrams' cache emptied: not drawn again when made again.
+    // The diagrams' cache emptied: drawn again when made again, on a worker
+    // (held here: making the pages' blocks draws nothing on this thread).
     DiagramNotifier::setCacheLimitKiB(0);
     DiagramNotifier::setCacheLimitKiB(64 * 1024);
     const int drawn = DiagramNotifier::renderCount();
     QCOMPARE(source.pageCount(), whole.pageCount());
+    int waiting = 0;
+    {
+        HeldPool held;
+        for (int page = 0; page < source.pageCount(); ++page)
+            waiting += source.pageWaits(page);
+        QCOMPARE(DiagramNotifier::renderCount(), drawn);
+    }
+    QVERIFY(waiting > 0);
     DocumentInfo info;
     for (int page = 0; page < source.pageCount(); ++page) {
+        QTRY_VERIFY_WITH_TIMEOUT(!source.pageWaits(page), 30000);
         const QImage a = renderPage(letter(), info, source, page, 300);
         const QImage b = renderPage(letter(), info, whole, page, 300);
         QVERIFY2(a == b, qPrintable(QString::number(page)));
     }
     QVERIFY(source.remadeCount() > 0);
-    QCOMPARE(DiagramNotifier::renderCount(), drawn);
+    QVERIFY(DiagramNotifier::renderCount() > drawn);
     QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
     for (int i = 0; i < source.items().size(); ++i)
         QCOMPARE(source.items()[i].rect, whole.items()[i].rect);
 }
 
+// Diagrams' drawings count among the pictures a document's pages hold: let
+// go with their blocks past the limit, whatever the diagrams' cache keeps
+// (the drawings of many large diagrams were all kept, past the limit).
+void TestPrintFigures::diagramDrawingsHeldAreBounded()
+{
+    QString text;
+    for (int i = 0; i < 24; ++i)
+        text += QStringLiteral("```mermaid\nflowchart LR\n  A%1[\"%2\"] --> B%1\n```\n\n").arg(i).arg(QString(750, u'W'));
+    const auto emptyCache = [] {
+        DiagramNotifier::setCacheLimitKiB(0);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    };
+    const int limitKiB = 4 * 1024;
+    const auto reset = qScopeGuard([] { MarkdownSource::setPictureLimitKiB(-1); });
+    emptyCache();
+    const qsizetype before = DiagramDrawing::liveBytes();
+    qsizetype all = 0;
+    {
+        MarkdownSource whole(text, options());
+        whole.paginate(content);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                     whole.picturesArrived();
+                                     whole.paginate(content);
+                                     return !whole.isPending();
+                                 }()),
+                                 60000);
+        all = DiagramDrawing::liveBytes() - before;
+    }
+    emptyCache();
+    MarkdownSource::setPictureLimitKiB(limitKiB);
+    MarkdownSource source(text, options());
+    source.paginate(content);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                 source.picturesArrived();
+                                 source.paginate(content);
+                                 return !source.isPending();
+                             }()),
+                             60000);
+    emptyCache();
+    const qsizetype held = DiagramDrawing::liveBytes() - before;
+    qInfo("drawings of 24 diagrams: %lld KiB; held within %d KiB: %lld KiB", qlonglong(all / 1024), limitKiB,
+          qlonglong(held / 1024));
+    QVERIFY2(all > 3 * qsizetype(limitKiB) * 1024, qPrintable(QString::number(all)));
+    QVERIFY2(held <= qsizetype(limitKiB) * 1024 + all / 24, qPrintable(QString::number(held)));
+}
+
 namespace {
+
+// Pictures on 127.0.0.1:namespace {
 
 // Pictures on 127.0.0.1: /N.png is a 900 x 700 PNG of a colour of its own.
 class PictureServer : public QObject

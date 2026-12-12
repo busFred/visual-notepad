@@ -17,6 +17,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <optional>
 
 class QImage;
@@ -228,11 +229,13 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 // Prints the pages (indices from 0, in the order given, repeats allowed)
 // to a printer or a PDF writer. The device's paper and orientation must
 // match setup; its margins are set to none. Returns false if the device
-// could not start or take a new page.
+// could not start or take a new page, or `ready`, called before each page
+// is painted (to wait until it can be: MarkdownSource::pageWaits), says to
+// stop.
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages);
+                const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready = {});
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
-                const QList<int> &pages);
+                const QList<int> &pages, const std::function<bool(int)> &ready = {});
 // The pages in the order to paint them: `pages` (ascending) last page first
 // if asked, and `copies` times, each copy whole (collated) or each page
 // `copies` times over.

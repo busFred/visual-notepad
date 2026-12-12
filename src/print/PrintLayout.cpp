@@ -562,23 +562,23 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 
 namespace {
 bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages, bool turnPages);
+                const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready);
 }
 
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
-                const QList<int> &pages)
+                const QList<int> &pages, const std::function<bool(int)> &ready)
 {
     // Our own margins: the coordinates start at the paper's corner.
     printer.setFullPage(true);
     // A PDF turns its sideways pages; paper is drawn on turned (see paintPages).
-    return paintPages(printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat);
+    return paintPages(printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat, ready);
 }
 
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages)
+                const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready)
 {
     device.setPageMargins(QMarginsF(), QPageLayout::Point);
-    return paintPages(device, setup, info, source, pages, true);
+    return paintPages(device, setup, info, source, pages, true, ready);
 }
 
 namespace {
@@ -590,7 +590,7 @@ namespace {
 // paper as it is, since how a printer takes pages that change orientation
 // in the middle of a job is up to its driver.
 bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages, bool turnPages)
+                const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready)
 {
     const QPageLayout::Orientation normal = setup.orientation;
     const QPageLayout::Orientation turned =
@@ -611,6 +611,10 @@ bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const Documen
     const qreal scale = device.logicalDpiX() / 72.0;
     bool first = true;
     for (const int index : std::as_const(shown)) {
+        if (ready && !ready(index)) {
+            painter.end();
+            return false;
+        }
         if (!first) {
             if (turnPages && device.pageLayout().orientation() != orientationOf(index))
                 device.setPageOrientation(orientationOf(index));

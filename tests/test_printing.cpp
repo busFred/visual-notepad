@@ -15,6 +15,7 @@
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
 #include "print/ReplacingFile.h"
+#include "HeldPool.h"
 #include "ThreadCpuTime.h"
 
 #include <QAbstractButton>
@@ -430,38 +431,6 @@ void answerBoxes(QObject *context, std::function<bool(QMessageBox *)> answer)
     timer->start();
 }
 
-// Holds the thread pool's one worker (the pool cut to one) until released:
-// diagrams to draw wait behind it, for as long as a test needs.
-class HeldPool
-{
-public:
-    HeldPool()
-        : m_threads(QThreadPool::globalInstance()->maxThreadCount())
-    {
-        QThreadPool::globalInstance()->waitForDone();
-        QThreadPool::globalInstance()->setMaxThreadCount(1);
-        QThreadPool::globalInstance()->start([this] { m_gate.acquire(); });
-    }
-    ~HeldPool()
-    {
-        release();
-        QThreadPool::globalInstance()->waitForDone();
-        QThreadPool::globalInstance()->setMaxThreadCount(m_threads);
-    }
-    HeldPool(const HeldPool &) = delete;
-    HeldPool &operator=(const HeldPool &) = delete;
-    void release()
-    {
-        if (!std::exchange(m_released, true))
-            m_gate.release();
-    }
-
-private:
-    int m_threads;
-    QSemaphore m_gate;
-    bool m_released = false;
-};
-
 QAbstractButton *buttonNamed(QMessageBox *box, const QString &text)
 {
     for (QAbstractButton *button : box->buttons()) {
@@ -549,6 +518,7 @@ private Q_SLOTS:
     void printingWaitsForDiagrams();
     void textBesideADiagramWaitsForItsPicture();
     void printWithoutPicturesStillWaitsForDiagrams();
+    void printingWaitsForDiagramsDrawnAgain();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -2858,6 +2828,54 @@ void TestPrinting::printWithoutPicturesStillWaitsForDiagrams()
     QCOMPARE(drawing, 1);
     QCOMPARE(markdown->diagramsDrawing(), 0);
     QCOMPARE(markdown->downloading().size(), 1);
+    delete dialog;
+}
+
+// Pages let go of their blocks (a long document's) and the diagrams' cache
+// lost their drawings: the diagrams are drawn again on a worker, and the
+// pages print once they are in, not without them; the preview, which shows
+// them as their source meanwhile, is drawn again when they come.
+void TestPrinting::printingWaitsForDiagramsDrawnAgain()
+{
+    MarkdownSource::setBlockLimit(1);
+    const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
+    QString text;
+    for (int i = 0; i < 6; ++i)
+        text += freshDiagram() + QStringLiteral("\nText %1.\n\n").arg(i);
+    QPointer<PrintDialog> dialog = openDialog(markdownDocument(text));
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    const QString file = m_dir.filePath(QStringLiteral("again.pdf"));
+    QVERIFY(dialog->writePdf(file));
+    const int pages = pdfPageCount(file);
+    const auto emptyCache = [] {
+        DiagramNotifier::setCacheLimitKiB(0);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    };
+    emptyCache();
+    int drawn = DiagramNotifier::renderCount();
+    {
+        HeldPool held;
+        QTimer::singleShot(300, dialog, [&] { held.release(); });
+        QVERIFY(dialog->writePdf(file));
+        // (Each page painted once its diagrams were in.)
+        for (int page = 0; page < markdown->pageCount(); ++page)
+            QVERIFY2(!markdown->pageWaits(page), qPrintable(QString::number(page)));
+    }
+    QVERIFY(DiagramNotifier::renderCount() > drawn);
+    QCOMPARE(pdfPageCount(file), pages);
+    // The preview.
+    emptyCache();
+    drawn = DiagramNotifier::renderCount();
+    QSignalSpy redrawn(dialog.data(), &PrintDialog::previewChanged);
+    {
+        HeldPool held;
+        dialog->grab(); // (The preview painted: waiting for its diagram.)
+        QVERIFY(markdown->pageWaits(0));
+        redrawn.clear();
+    }
+    QTRY_VERIFY(redrawn.count() > 0);
+    QVERIFY(DiagramNotifier::renderCount() > drawn);
     delete dialog;
 }
 

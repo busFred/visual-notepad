@@ -9,6 +9,7 @@
 #include <QPaintEngine>
 #include <QRadialGradient>
 
+#include <atomic>
 #include <cmath>
 
 namespace vn {
@@ -100,6 +101,21 @@ QImage decodePicture(const rust::Vec<uint8_t> &data, qint64 *pixels, bool *tooMa
 }
 
 } // namespace
+
+namespace {
+std::atomic<qsizetype> liveDrawingBytes{0};
+}
+
+qsizetype DiagramDrawing::liveBytes()
+{
+    return liveDrawingBytes;
+}
+
+DiagramDrawing::~DiagramDrawing()
+{
+    if (m_counted)
+        liveDrawingBytes -= m_bytes;
+}
 
 std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDrawing &d)
 {
@@ -252,6 +268,8 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
         out.m_bytes += qsizetype(sizeof(Shape)) + shape.path.elementCount() * qsizetype(sizeof(QPainterPath::Element));
         out.m_shapes.push_back(std::move(shape));
     }
+    liveDrawingBytes += out.m_bytes;
+    out.m_counted = true;
     return result;
 }
 
