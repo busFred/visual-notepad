@@ -728,7 +728,7 @@ pub(crate) const MAX_FONT_SIZE: f32 = 128.0;
 /// Largest text (diagram units) a merman diagram may draw: its titles are
 /// up to twice its text size (journey, timeline), which may be as large as
 /// `MAX_FONT_SIZE`.
-const MAX_DRAWN_FONT_SIZE: f32 = 2.0 * MAX_FONT_SIZE;
+pub(crate) const MAX_DRAWN_FONT_SIZE: f32 = 2.0 * MAX_FONT_SIZE;
 
 /// The size of the largest text in `group`, as usvg resolved it.
 fn largest_text(group: &usvg::Group) -> f32 {

@@ -213,7 +213,8 @@ fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontd
 /// it (see `shaped`). Line breaks take no room (lines are measured one at a
 /// time); a tab is four spaces, as mermaid-rs-renderer measured.
 pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16) -> f32 {
-    if text.is_empty() || !(font_size > 0.0) {
+    // (A diagram's own size past f32's range arrives as infinity.)
+    if text.is_empty() || !font_size.is_finite() || font_size <= 0.0 {
         return 0.0;
     }
     let db = mermaid::fonts();
@@ -321,6 +322,8 @@ mod tests {
         assert_eq!(text_width("", 16.0, FAMILY, 400), 0.0);
         assert_eq!(text_width("abc", 0.0, FAMILY, 400), 0.0);
         assert_eq!(text_width("abc", f32::NAN, FAMILY, 400), 0.0);
+        assert_eq!(text_width("abc", f32::INFINITY, FAMILY, 400), 0.0);
+        assert_eq!(text_width("abc", -1.0, FAMILY, 400), 0.0);
         assert_eq!(text_width("ab\ncd", 16.0, FAMILY, 400), text_width("abcd", 16.0, FAMILY, 400));
         assert_eq!(text_width("a\tb", 16.0, FAMILY, 400), text_width("a    b", 16.0, FAMILY, 400));
     }

@@ -4,6 +4,8 @@
 //! text measured here, in the fonts it will be drawn with (text_width.rs).
 //! mermaid.rs checks and draws that SVG as it does any diagram's.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use merman::svg::{
@@ -143,9 +145,15 @@ fn lock(config: SourcePresentationConfig, keys: &[&str]) -> SourcePresentationCo
 }
 
 /// Text widths as they will be drawn: in the font and weight asked for.
-fn measurement() -> TextMeasurementPolicy {
-    let measurer = DeterministicTextMeasurer::default().with_width_callback(|text: &str, style: &TextStyle| {
+/// Text larger than any diagram may draw (a diagram's own `style` line can
+/// ask for 1e40 px, past f32's range) sets `oversized`: merman's layout of
+/// it fails, or is refused afterwards, anyway.
+fn measurement(oversized: Arc<AtomicBool>) -> TextMeasurementPolicy {
+    let measurer = DeterministicTextMeasurer::default().with_width_callback(move |text: &str, style: &TextStyle| {
         let family = style.font_family.as_deref().filter(|f| !f.trim().is_empty());
+        if !(style.font_size <= f64::from(crate::mermaid::MAX_DRAWN_FONT_SIZE)) {
+            oversized.store(true, Ordering::Relaxed);
+        }
         let width = text_width::text_width(
             text,
             style.font_size as f32,
@@ -302,10 +310,11 @@ const GRID_LINES_CSS: &str = ".grid .tick line{stroke:inherit;}</style>";
 /// The SVG merman makes of `code` with `config`, under `control`.
 fn render(code: &str, config: SourcePresentationConfig, control: OperationControl) -> Result<String, String> {
     let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
+    let oversized = Arc::new(AtomicBool::new(false));
     let request = SvgRequest {
         // Formulas (`$$…$$`) drawn by RaTeX, as paths.
         environment: SvgEnvironment::deterministic()
-            .with_text_measurement_policy(measurement())
+            .with_text_measurement_policy(measurement(oversized.clone()))
             .with_compiled_math_renderer(),
         // A formula RaTeX cannot draw (a mistake, or past its limits) shows
         // its source as text; the rest of the diagram is drawn.
@@ -314,7 +323,11 @@ fn render(code: &str, config: SourcePresentationConfig, control: OperationContro
         ),
         ..Default::default()
     };
-    match renderer.render(RenderRequest::svg(code, control, request)) {
+    let result = renderer.render(RenderRequest::svg(code, control, request));
+    if oversized.load(Ordering::Relaxed) {
+        return Err(TOO_LARGE.to_owned());
+    }
+    match result {
         Ok(RenderOutput::Svg(Some(svg))) => Ok(svg.svg().replacen("</style>", GRID_LINES_CSS, 1)),
         Ok(_) => Err(String::from("no Mermaid diagram")),
         Err(error) => Err(error_text(error)),
@@ -935,6 +948,10 @@ mod tests {
             "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:1000em\n",
             "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:300pt\n",
             "classDiagram\nclass A\nstyle A font-size:100000px\n",
+            // Past the largest f32: infinite once merman's size is measured.
+            "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:1e40px\n",
+            "classDiagram\nclass A\nstyle A font-size:1e40px\n",
+            "flowchart TD\nA[hi]:::big --> B[there]\nclassDef big font-size:1e300px\n",
         ] {
             let result = drawing_by(Renderer::Merman, code, "auto", 0.0).map(|d| (d.width, d.height));
             assert_eq!(result, Err(String::from(TOO_LARGE)), "{code}");
