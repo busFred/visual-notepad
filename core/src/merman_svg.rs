@@ -213,10 +213,11 @@ fn past_deadline<T>(result: Result<T, String>, deadline: Option<Instant>) -> Res
 /// Most relations a class, state or ER diagram may have. Their layout in
 /// merman does not stop at the deadline all the way through: measured
 /// (debug build), 1000 relations are refused by merman's own limits in under
-/// half a second, but 4600 took 5.6 s with the deadline set. merman draws
-/// up to about 700 and refuses them from about 800, so this refuses no
-/// diagram it would draw; it only refuses the larger ones before the
-/// layout, at once.
+/// half a second, but 4600 took 5.6 s with the deadline set. merman refuses
+/// most diagrams of that kind from about 800 relations by itself; a few it
+/// would still draw past 1000 (many relations among few classes or states,
+/// e.g. 1001 between two: 0.15–0.7 s) are refused here too. Real diagrams
+/// that large are rare; the bound on the worker's time matters more.
 const MAX_RELATIONS: usize = 1000;
 
 /// The diagram's own settings (`%%{init: …}%%` lines and front matter), as
