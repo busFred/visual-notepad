@@ -1,5 +1,6 @@
 #include "BlockRenderer.h"
 
+#include "../Settings.h"
 #include "../Theme.h"
 #include "DiagramDrawing.h"
 #include "Folding.h"
@@ -3183,6 +3184,12 @@ void RenderedBlock::setDecodedPictureLimitKiB(int kib)
 int RenderedBlock::guardedBlockCount()
 {
     return guardedBlocks;
+}
+
+void RenderedBlock::useMermaidRendererSetting()
+{
+    const QByteArray name = Settings::instance().text(key::mermaidRenderer).toUtf8();
+    core::set_mermaid_renderer(rust::Str(name.constData(), name.size()));
 }
 
 void RenderedBlock::setLayoutGuardEnabled(bool on)

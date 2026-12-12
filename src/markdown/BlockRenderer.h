@@ -457,6 +457,10 @@ public:
     // code box's: no highlighting of huge text, wrapping anywhere).
     static int guardedBlockCount();
     static void setLayoutGuardEnabled(bool on);
+    // Lays Mermaid diagrams out with the library the hidden setting
+    // key::mermaidRenderer names from now on. Read once, at start (main):
+    // diagrams already drawn stay cached as they are.
+    static void useMermaidRendererSetting();
 
     // Memory use in KiB (about, but not under), for caches.
     int cost() const;

@@ -3,12 +3,11 @@
 #include "InstanceChannel.h"
 #include "MainWindow.h"
 #include "Session.h"
-#include "Settings.h"
 #include "TextFile.h"
 #include "Theme.h"
 #include "TouchContextMenu.h"
+#include "markdown/BlockRenderer.h"
 #include "markdown/MathRenderer.h"
-#include "vn_core_bridge/lib.h"
 
 #include <QApplication>
 #include <QDir>
@@ -114,8 +113,7 @@ int main(int argc, char *argv[])
         vn::SessionManager::instance().setPersistent(false);
 
     vn::math::setWorkerProgram(QCoreApplication::applicationFilePath());
-    const QByteArray mermaidRenderer = vn::Settings::instance().text(vn::key::mermaidRenderer).toUtf8();
-    vn::core::set_mermaid_renderer(rust::Str(mermaidRenderer.constData(), mermaidRenderer.size()));
+    vn::RenderedBlock::useMermaidRendererSetting();
     vn::theme::apply(app);
     vn::touch::installContextMenus(app);
     vn::TextFile::setHighlightInSlices(true);

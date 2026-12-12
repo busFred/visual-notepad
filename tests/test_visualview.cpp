@@ -493,6 +493,7 @@ private Q_SLOTS:
     void caretMovesDontReparse();
     void diagramsRenderInBackground();
     void diagramTextSize();
+    void mermaidRendererSetting();
     void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
@@ -3066,6 +3067,33 @@ void TestVisualView::diagramTextSize()
         ctx.diagramFontSize = setting;
         QCOMPARE(diagramWidth(ctx, sized, sizedSource), big);
     }
+}
+
+void TestVisualView::mermaidRendererSetting()
+{
+    // The hidden setting picks the library the app draws Mermaid with, as
+    // main() applies it: "legacy" for mermaid-rs-renderer, which does not
+    // know Ishikawa diagrams; merman, which draws them, by default.
+    const auto restore = qScopeGuard([] {
+        Settings::instance().reset(key::mermaidRenderer);
+        RenderedBlock::useMermaidRendererSetting();
+    });
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    const auto width = [&](const QString &cause) {
+        // (A new diagram each time: one drawn before stays cached.)
+        setDocument(QStringLiteral("```mermaid\nishikawa\n  Problem\n    %1\n```\n").arg(cause), 0);
+        return diagramWidth(ctx, m_model->blocks()[0], m_model->sourceText(0, 4));
+    };
+    Settings::instance().setValue(key::mermaidRenderer, QStringLiteral("legacy"));
+    RenderedBlock::useMermaidRendererSetting();
+    QCOMPARE(width(QStringLiteral("Legacy cause")), 0.0); // Not drawn: an error.
+    Settings::instance().reset(key::mermaidRenderer);
+    RenderedBlock::useMermaidRendererSetting();
+    QVERIFY(width(QStringLiteral("Merman cause")) > 50);
 }
 
 void TestVisualView::diagramTextSizeSettingRedrawsDiagrams()
