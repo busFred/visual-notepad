@@ -2827,7 +2827,7 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
                                     != folding::DiagramLanguage::None;
         if (block->isPending() && (set || (kind == ItemRequest::Kind::Diagram) == drawing)
             && (kind == ItemRequest::Kind::Figure || kind == ItemRequest::Kind::Diagram))
-            return {ItemRefresh::Status::Pending};
+            return {ItemRefresh::Status::Pending, 0, 0, QString(), block->diagramWanted()};
         if (set) {
             for (const RenderedBlock::Picture &p : block->pictures()) {
                 if (ImageViewer::Entry entry = entryOf(*block, p); !entry.image.isNull())

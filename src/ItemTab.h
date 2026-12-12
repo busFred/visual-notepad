@@ -15,6 +15,7 @@
 #include <QTextCursor>
 #include <QWidget>
 
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -105,6 +106,8 @@ private:
     bool m_stale = false;
     // Its block is being drawn on a worker (ItemRefresh::Pending).
     bool m_waiting = false;
+    // While waiting: keeps what is drawn for it wanted (ItemRefresh::wanted).
+    std::shared_ptr<void> m_wanted;
 };
 
 } // namespace vn

@@ -57,6 +57,9 @@ struct ItemRefresh
     // Shown: which picture it is now (ItemRequest::picture), which changes
     // when its file or address was changed in the source.
     QString picture;
+    // Pending: what to hold while waiting, so that what is drawn for the
+    // viewer is not called off as unwanted (RenderedBlock::diagramWanted).
+    std::shared_ptr<void> wanted;
 };
 
 struct ItemRequest

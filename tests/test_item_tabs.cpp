@@ -32,6 +32,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QPointer>
 #include <QPushButton>
 #include <QSlider>
@@ -69,6 +70,7 @@ private Q_SLOTS:
     void editsUpdateTheTabAndDeletionKeepsTheLastPicture();
     void typingBesideAPictureKeepsItsFile();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
+    void diagramTabWaitsForItsDrawingInSource();
     void pictureWithANewAddressKeepsItsTab();
     void hiddenPictureTabWithANewAddressKeepsItsTab();
     void aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab();
@@ -769,6 +771,37 @@ void TestItemTabs::diagramTabRedrawsOnAWorkerAndOnlyWhenShown()
     side->setCurrentIndex(side->indexOfPage(item));
     QTRY_COMPARE_WITH_TIMEOUT(item->image().size(), first, 60000);
     QVERIFY(!item->isOrphaned());
+}
+
+// Its document in Source, nothing but the tab waits for an edited diagram's
+// drawing: the drawing is not called off as unwanted (blocks no one holds
+// are), and the tab shows it when it is in.
+void TestItemTabs::diagramTabWaitsForItsDrawingInSource()
+{
+    const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
+    MainWindow *window =
+        makeWindow(write(QStringLiteral("flow.md"), "# Flow\n\n```mermaid\ngraph TD\n  Hut-->Ridge\n```\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item && item->isVisible());
+    const QSize first = item->image().size();
+    QVERIFY(!first.isEmpty());
+    window->activateGroup(window->mainGroup());
+    notes->setViewMode(DocumentTab::ViewMode::Source);
+    settle();
+    // (Called off at once when unwanted: no waiting on the clock.)
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    const int cancels = DiagramNotifier::cancelledCount();
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(QStringLiteral("  Hut-->Ridge-->Col-->Summit-->Cairn"));
+    notes->file()->markdownModel()->flush();
+    QTRY_VERIFY_WITH_TIMEOUT(item->image().size() != first, 30000);
+    QCOMPARE(DiagramNotifier::cancelledCount(), cancels);
 }
 
 // The picture's address changed to another picture: the tab shows that one,

@@ -260,6 +260,7 @@ void ItemTab::look()
     }
     const auto [first, last] = lines();
     const ItemRefresh shown = m_request.refresh(m_viewer, m_request.picture, first, last);
+    m_wanted = shown.wanted;
     if (shown.status == ItemRefresh::Status::Pending) {
         // Drawn on a worker: the viewer keeps the last picture until then.
         m_waiting = true;

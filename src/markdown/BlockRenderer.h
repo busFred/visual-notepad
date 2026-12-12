@@ -357,6 +357,10 @@ public:
     // Something still arriving: a diagram rendering (shown as its
     // source for now) or remote pictures downloading (shown as missing).
     bool isPending() const { return m_pending; }
+    // While its diagram is drawn: what keeps the drawing wanted. Whoever
+    // waits for it without keeping this block (a picture's own tab) holds
+    // it, or the drawing is called off as no one's (see m_diagramWanted).
+    std::shared_ptr<void> diagramWanted() const { return m_diagramWanted; }
 
     // A cell of the one pipe table a block of rich text is (see
     // tableCells): its row (0 is the header) and column, and its rectangle
