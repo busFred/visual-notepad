@@ -414,6 +414,34 @@ private:
     QByteArray m_png;
 };
 
+// A Print window owned by the test's scope: deleted when the scope ends,
+// however it ends (a failed check returns early), and with it every timer
+// made for it; or before, if it deletes itself (WA_DeleteOnClose).
+class TestDialog
+{
+public:
+    explicit TestDialog(PrintDialog *dialog)
+        : m_dialog(dialog)
+    {
+    }
+    ~TestDialog() { delete m_dialog; }
+    TestDialog(const TestDialog &) = delete;
+    TestDialog &operator=(const TestDialog &) = delete;
+    void reset(PrintDialog *dialog = nullptr)
+    {
+        delete m_dialog;
+        m_dialog = dialog;
+    }
+    PrintDialog *get() const { return m_dialog; }
+    PrintDialog *data() const { return m_dialog; }
+    PrintDialog *operator->() const { return m_dialog; }
+    PrintDialog &operator*() const { return *m_dialog; }
+    operator PrintDialog *() const { return m_dialog; }
+
+private:
+    QPointer<PrintDialog> m_dialog;
+};
+
 // Answers each message box that comes up with `answer`, until it returns false.
 void answerBoxes(QObject *context, std::function<bool(QMessageBox *)> answer)
 {
@@ -618,6 +646,13 @@ void TestPrinting::init()
 
 void TestPrinting::cleanup()
 {
+    // Nothing a test sets going outlives it, to reach its locals when they
+    // are gone: its timers are its windows' (deleted here), not the test
+    // object's.
+    const QList<QTimer *> timers = findChildren<QTimer *>(Qt::FindDirectChildrenOnly);
+    const bool running = std::any_of(timers.begin(), timers.end(), [](const QTimer *timer) { return timer->isActive(); });
+    qDeleteAll(timers);
+    QVERIFY2(!running, "a timer of the test object outlives its test");
     QList<QPointer<QWidget>> windows;
     for (QWidget *w : QApplication::topLevelWidgets()) {
         if (qobject_cast<PrintDialog *>(w))
@@ -675,7 +710,7 @@ void TestPrinting::marginsNeverExceedThePaper()
     PrintDocument document;
     document.text = QStringLiteral("Hi\nthere\n");
     document.info.name = QStringLiteral("tiny.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     PrintSettings tiny = dialog->settings();
     tiny.paper = QStringLiteral("A10");
     tiny.margins = QStringLiteral("wide");
@@ -690,7 +725,7 @@ void TestPrinting::marginsNeverExceedThePaper()
     const QRectF content = setup.contentRect();
     QVERIFY(hasInk(page, QRect(int(content.left() * scale), int(content.top() * scale),
                                qMax(1, int(content.width() * scale)), qMax(1, int(content.height() * scale)))));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::pageCountAndLines()
@@ -1040,7 +1075,7 @@ void TestPrinting::pdfHasChosenPages()
     document.text = numberedLines(150);
     document.info.name = QStringLiteral("lines.txt");
     document.info.date = QDate(2026, 12, 2);
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const int total = dialog->source().pageCount();
     QCOMPARE(total, 3);
 
@@ -1069,11 +1104,11 @@ void TestPrinting::pdfHasChosenPages()
 
     // Untitled: in Documents; else beside the file.
     QCOMPARE(QFileInfo(dialog->suggestedPdfPath()).fileName(), QStringLiteral("lines.txt.pdf"));
-    delete dialog;
+    dialog.reset();
     document.info.path = QStringLiteral("/tmp/some/lines.txt");
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     QCOMPARE(dialog->suggestedPdfPath(), QStringLiteral("/tmp/some/lines.pdf"));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::selectionPrintsItsLines()
@@ -1082,7 +1117,7 @@ void TestPrinting::selectionPrintsItsLines()
     document.text = numberedLines(200);
     document.selectionStart = int(document.text.indexOf(QStringLiteral("line 120\n")));
     document.selectionEnd = int(document.text.indexOf(QStringLiteral("line 125\n")));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     const int selection = range->findData(int(PrintDialog::Range::Selection));
     QVERIFY(range->model()->flags(range->model()->index(selection, 0)) & Qt::ItemIsEnabled);
@@ -1094,14 +1129,14 @@ void TestPrinting::selectionPrintsItsLines()
     QCOMPARE(source->pageLineNumbers(0), QList<int>({120, 121, 122, 123, 124}));
     QCOMPARE(source->pageText(0).constLast(), QStringLiteral("line 124"));
     QCOMPARE(source->pageText(0).constFirst(), QStringLiteral("line 120"));
-    delete dialog;
+    dialog.reset();
 
     // Without a selection the choice is greyed out.
     document.selectionStart = document.selectionEnd = 0;
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     QVERIFY(!(range->model()->flags(range->model()->index(selection, 0)) & Qt::ItemIsEnabled));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::systemPrintPreset()
@@ -1110,7 +1145,7 @@ void TestPrinting::systemPrintPreset()
     document.text = numberedLines(400);
     document.info.name = QStringLiteral("lines.txt");
     document.caretPosition = int(document.text.indexOf(QStringLiteral("line 120\n")));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *orientation = dialog->findChild<QComboBox *>(QStringLiteral("orientation"));
     orientation->setCurrentIndex(orientation->findData(QStringLiteral("landscape")));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
@@ -1156,7 +1191,7 @@ void TestPrinting::systemPrintPreset()
     QCOMPARE(printed(QPrinter::AllPages, {}), dialog->source().pageCount());
     // The window's own choices are as they were.
     QCOMPARE(dialog->pagesToPrint(), chosen);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::windowOpensFromActionWithSettings()
@@ -1235,7 +1270,7 @@ void TestPrinting::choicesAreRemembered()
     PrintDocument document;
     document.text = numberedLines(10);
     document.info.name = QStringLiteral("ten.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->findChild<QComboBox *>(QStringLiteral("footer"))->setCurrentIndex(3);
     auto *size = dialog->findChild<QComboBox *>(QStringLiteral("fontSize"));
     size->setCurrentIndex(size->findData(8));
@@ -1246,14 +1281,14 @@ void TestPrinting::choicesAreRemembered()
     QCOMPARE(Settings::instance().number(key::printFontSize), 8);
     QCOMPARE(Settings::instance().text(key::printFooter), QStringLiteral("fileNameAndPage"));
     QVERIFY(!Settings::instance().flag(key::printWrap));
-    delete dialog;
+    dialog.reset();
 
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("fontSize"))->currentData().toInt(), 8);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("footer"))->currentData().toString(),
              QStringLiteral("fileNameAndPage"));
     QVERIFY(!dialog->findChild<QAbstractButton *>(QStringLiteral("wrap"))->isChecked());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::previewFollowsChoices()
@@ -1261,7 +1296,7 @@ void TestPrinting::previewFollowsChoices()
     PrintDocument document;
     document.text = numberedLines(150);
     document.info.name = QStringLiteral("lines.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto *label = dialog->findChild<QLabel *>(QStringLiteral("PrintPageLabel"));
@@ -1299,14 +1334,14 @@ void TestPrinting::previewFollowsChoices()
     QTest::mouseClick(next, Qt::LeftButton);
     QCOMPARE(dialog->previewPage(), 2);
     QVERIFY(!next->isEnabled());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::customRangeErrors()
 {
     PrintDocument document;
     document.text = numberedLines(150);
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
@@ -1334,7 +1369,7 @@ void TestPrinting::customRangeErrors()
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
     QCOMPARE(dialog->pagesToPrint(), QList<int>({0}));
     QVERIFY(!custom->isVisible());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::largeFileIsFast()
@@ -1359,12 +1394,12 @@ void TestPrinting::largeFileIsFast()
 
     PrintDocument document;
     document.text = text;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const qint64 opened = timer.restart();
     auto *size = dialog->findChild<QComboBox *>(QStringLiteral("fontSize"));
     size->setCurrentIndex(size->findData(11));
     const qint64 changed = timer.elapsed();
-    delete dialog;
+    dialog.reset();
     qInfo("10k lines: wrapped %lld ms, not wrapped %lld ms, a page %lld ms, window %lld ms, new font size %lld ms",
           wrapped, clipped, rendered, opened, changed);
     // Generous for a Debug build on a slow machine; about a tenth of it here.
@@ -1388,7 +1423,7 @@ void TestPrinting::screenshots()
     document.info.name = QStringLiteral("FindBar.h");
     document.info.path = QStringLiteral(VN_SOURCE_DIR "/src/editor/FindBar.h");
     document.info.date = QDate::currentDate();
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->findChild<QAbstractButton *>(QStringLiteral("lineNumbers"))->setChecked(true);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
@@ -1399,7 +1434,7 @@ void TestPrinting::screenshots()
     QVERIFY(page.save(dir + QStringLiteral("/print-page.png")));
     // And as a PDF.
     QVERIFY(dialog->writePdf(dir + QStringLiteral("/print-text.pdf")));
-    delete dialog;
+    dialog.reset();
 }
 
 // Markdown ------------------------------------------------------------------
@@ -1706,7 +1741,7 @@ void TestPrinting::markdownWindow()
     document.text = QStringLiteral("Intro line.\n\n# Notes on *feasibility*\n\nText.\n");
     document.info.name = QStringLiteral("notes.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QVERIFY(dynamic_cast<const MarkdownSource *>(&dialog->source()));
     // The header: the document's title by default.
     auto *header = dialog->findChild<QComboBox *>(QStringLiteral("header"));
@@ -1735,23 +1770,23 @@ void TestPrinting::markdownWindow()
     QVERIFY(Settings::instance().text(key::printMore).contains(QLatin1String("\"body\":12")));
     QCOMPARE(Settings::instance().text(key::printMarkdownHeader), QStringLiteral("fileName"));
     QCOMPARE(Settings::instance().text(key::printHeader), QStringLiteral("fileNameAndDate"));
-    delete dialog;
-    dialog = openDialog(document);
+    dialog.reset();
+    dialog.reset(openDialog(document));
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("bodySize"))->currentData().toDouble(), 12.0);
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown);
     QCOMPARE(markdown->options().columns, 2);
     QVERIFY(markdown->options().linkAddresses);
-    delete dialog;
+    dialog.reset();
 
     // A text file has no Markdown section nor title.
     document.markdown = false;
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("markdownSection")));
     header = dialog->findChild<QComboBox *>(QStringLiteral("header"));
     QCOMPARE(header->findData(QStringLiteral("documentTitle")), -1);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::markdownSourceText()
@@ -1760,7 +1795,7 @@ void TestPrinting::markdownSourceText()
     document.text = QStringLiteral("# Title\n\nSome *text*.\n");
     document.info.name = QStringLiteral("notes.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto *mode = dialog->findChild<QComboBox *>(QStringLiteral("markdownMode"));
@@ -1776,7 +1811,7 @@ void TestPrinting::markdownSourceText()
     mode->setCurrentIndex(mode->findData(QStringLiteral("visual")));
     QVERIFY(dynamic_cast<const MarkdownSource *>(&dialog->source()));
     QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::markdownPdf()
@@ -1785,7 +1820,7 @@ void TestPrinting::markdownPdf()
     document.text = sections(30) + table(40);
     document.info.name = QStringLiteral("long.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     // The count once all is laid out (the window lays out the rest between
     // its events: on a slow machine only some pages are ready at first).
     QTRY_VERIFY_WITH_TIMEOUT(dialog->source().isComplete(), 60000);
@@ -1803,18 +1838,18 @@ void TestPrinting::markdownPdf()
     QTRY_VERIFY_WITH_TIMEOUT(dialog->source().isComplete(), 60000);
     QCOMPARE(pdfPageCount(two), dialog->source().pageCount());
     QVERIFY(dialog->source().pageCount() <= total);
-    delete dialog;
+    dialog.reset();
 
     // A diagram is drawn on another thread: saving waits for it.
     document.text = QStringLiteral("# Flow\n\n```mermaid\nflowchart LR\n  Print-->Paper\n```\n");
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown);
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("flow.pdf"))));
     QVERIFY(!markdown->isPending());
     const QList<MarkdownSource::Placed> placed = markdown->pageContents(0);
     QCOMPARE(placed.constLast().kind, md::RowKind::Picture);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::markdownCurrentPage()
@@ -1825,7 +1860,7 @@ void TestPrinting::markdownCurrentPage()
     document.markdown = true;
     const int line = int(document.text.left(document.text.indexOf(QStringLiteral("## Section 33"))).count(u'\n'));
     document.caretPosition = int(document.text.indexOf(QStringLiteral("p330w18")));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
     const auto &source = dynamic_cast<const MarkdownSource &>(dialog->source());
@@ -1846,7 +1881,7 @@ void TestPrinting::markdownCurrentPage()
     QVERIFY(std::any_of(there.begin(), there.end(), [line](const auto &p) { return p.firstLine == line; }));
     QCOMPARE(source.pageAt(0), 0);
     QCOMPARE(source.pageAt(int(document.text.size())), source.pageCount() - 1);
-    delete dialog;
+    dialog.reset();
 }
 
 // A book-length file: where each part of a row went (for pageAt) is kept
@@ -1914,11 +1949,11 @@ void TestPrinting::markdownLargeIsFast()
     PrintDocument document;
     document.text = text;
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const qint64 opened = timer.restart();
     dialog->findChild<QComboBox *>(QStringLiteral("footer"))->setCurrentIndex(1);
     const qint64 footer = timer.restart();
-    delete dialog;
+    dialog.reset();
     qInfo("2,000 blocks, %d pages: laid out %lld ms, a page %lld ms, again %lld ms, window %lld ms, new footer %lld ms",
           source.pageCount(), laidOut, rendered, again, opened, footer);
     // Generous for a Debug build on a slow machine (the first layout also
@@ -1967,7 +2002,7 @@ void TestPrinting::markdownScreenshots()
     for (const int columns : {1, 2}) {
         Settings::instance().setValue(key::printColumns, columns);
         Settings::instance().setValue(key::printLinkAddresses, columns == 2);
-        PrintDialog *dialog = openDialog(document);
+        TestDialog dialog(openDialog(document));
         dialog->show();
         QVERIFY(QTest::qWaitForWindowExposed(dialog));
         QTest::qWait(100);
@@ -1980,7 +2015,7 @@ void TestPrinting::markdownScreenshots()
             QVERIFY(image.save(dir + QStringLiteral("/print-md-%1-page%2.png").arg(name).arg(page + 1)));
         }
         QVERIFY(dialog->writePdf(dir + QStringLiteral("/print-md-%1.pdf").arg(name)));
-        delete dialog;
+        dialog.reset();
     }
 }
 
@@ -1998,7 +2033,7 @@ void TestPrinting::waitKeepsWindowSafe()
     document.markdown = true;
     for (const int how : {0, 1, 2}) {
         document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
-        QPointer<PrintDialog> dialog = openDialog(document);
+        TestDialog dialog(openDialog(document));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         // (Shown without waiting: the diagram would come in meanwhile.)
         dialog->show();
@@ -2029,7 +2064,7 @@ void TestPrinting::waitKeepsWindowSafe()
     }
     // Not closed: it saves once the diagram is in.
     document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
@@ -2058,7 +2093,7 @@ void TestPrinting::selectionDiagramsWaitedForSystemPrint()
     document.selectionEnd = int(document.text.indexOf(QStringLiteral("After.")));
     document.info.name = QStringLiteral("flow.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QPrinter printer(QPrinter::HighResolution);
     printer.setOutputFormat(QPrinter::PdfFormat);
     printer.setOutputFileName(m_dir.filePath(QStringLiteral("selection-flow.pdf")));
@@ -2069,7 +2104,7 @@ void TestPrinting::selectionDiagramsWaitedForSystemPrint()
     const auto *selection = dynamic_cast<const MarkdownSource *>(dialog->selectionSource());
     QVERIFY(selection);
     QVERIFY(!selection->isPending());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::saveAsPdfAsksBeforeReplacing()
@@ -2077,7 +2112,7 @@ void TestPrinting::saveAsPdfAsksBeforeReplacing()
     PrintDocument document;
     document.text = numberedLines(10);
     document.info.name = QStringLiteral("report.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const QString existing = m_dir.filePath(QStringLiteral("report.pdf"));
     {
         QFile file(existing);
@@ -2096,7 +2131,7 @@ void TestPrinting::saveAsPdfAsksBeforeReplacing()
     QCOMPARE(pdfPageCount(existing), 1);
     // A name with its suffix was confirmed by the file window: not asked again.
     QVERIFY(dialog->saveAsPdfTo(existing));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::failedPdfKeepsOldFile()
@@ -2107,7 +2142,7 @@ void TestPrinting::failedPdfKeepsOldFile()
     PrintDocument document;
     document.text = numberedLines(400);
     document.info.name = QStringLiteral("big.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     // A device that takes nothing: the failure is reported.
     if (QFileInfo::exists(QStringLiteral("/dev/full"))) {
         QString error;
@@ -2137,7 +2172,7 @@ void TestPrinting::failedPdfKeepsOldFile()
     QCOMPARE(fileBytes(existing), old);
     // No stray temporary file is left beside it.
     QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("big*")}, QDir::Files), QStringList{QStringLiteral("big.pdf")});
-    delete dialog;
+    dialog.reset();
 #endif
 }
 
@@ -2190,7 +2225,7 @@ void TestPrinting::systemPrintKeepsGappedRange()
 {
     PrintDocument document;
     document.text = numberedLines(400);
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::Custom)));
     dialog->findChild<QLineEdit *>(QStringLiteral("customPages"))->setText(QStringLiteral("1, 4"));
@@ -2211,7 +2246,7 @@ void TestPrinting::systemPrintKeepsGappedRange()
     QCOMPARE(shown(1, 4, QPageLayout::Portrait), QList<int>({0, 3}));
     // A range changed there is obeyed.
     QCOMPARE(shown(2, 3, QPageLayout::Landscape), QList<int>({1, 2}));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::systemPrintCurrentPageAfterRelayout()
@@ -2219,7 +2254,7 @@ void TestPrinting::systemPrintCurrentPageAfterRelayout()
     PrintDocument document;
     document.text = numberedLines(400);
     document.caretPosition = int(document.text.indexOf(QStringLiteral("line 200\n")));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
     const int portraitPage = dialog->pagesToPrint().constFirst();
@@ -2238,7 +2273,7 @@ void TestPrinting::systemPrintCurrentPageAfterRelayout()
     printer.setPageOrientation(QPageLayout::Landscape);
     QCOMPARE(printedPages(dialog, printer, m_dir.filePath(QStringLiteral("current.pdf"))),
              QList<int>({landscapePage}));
-    delete dialog;
+    dialog.reset();
 }
 
 // Next while the pages are still being laid out: they are all laid out
@@ -2262,7 +2297,7 @@ void TestPrinting::systemPrintWaitsForLayout()
             document.selectionStart = int(text.size()) / 2;
             document.selectionEnd = int(text.size()) - 5;
         }
-        PrintDialog *dialog = openDialog(document);
+        TestDialog dialog(openDialog(document));
         dialog->setSystemWindowGivesSelection(true);
         dialog->show();
         // The whole document laid out at once, for comparison.
@@ -2305,7 +2340,7 @@ void TestPrinting::systemPrintWaitsForLayout()
             const int page = chosen == PrintDialog::Range::CurrentPage ? whole.pageAt(document.caretPosition) + 1 : 3;
             QCOMPARE(ranges, QString::number(page));
         }
-        delete dialog;
+        dialog.reset();
     }
 #endif
 }
@@ -2316,7 +2351,7 @@ void TestPrinting::systemPrintSelectionIsTheJob()
     document.text = numberedLines(400);
     document.selectionStart = int(document.text.indexOf(QStringLiteral("line 100\n")));
     document.selectionEnd = int(document.text.indexOf(QStringLiteral("line 220\n")));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const int total = dialog->source().pageCount();
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
@@ -2364,7 +2399,7 @@ void TestPrinting::systemPrintSelectionIsTheJob()
         QCOMPARE(printedPages(dialog, printer, file), QList<int>({1}));
         QCOMPARE(pdfPageCount(file), 1);
     }
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::cupsPageChoices()
@@ -2396,7 +2431,7 @@ void TestPrinting::systemPrintOrderAndCopies()
 {
     PrintDocument document;
     document.text = numberedLines(150);
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QCOMPARE(dialog->source().pageCount(), 3);
     const QString file = m_dir.filePath(QStringLiteral("order.pdf"));
     {
@@ -2426,7 +2461,7 @@ void TestPrinting::systemPrintOrderAndCopies()
         printer.setPageOrder(QPrinter::LastPageFirst);
         QCOMPARE(printedPages(dialog, printer, file), QList<int>({2, 2, 1, 1, 0, 0}));
     }
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::currentPageInWrappedLine()
@@ -2515,7 +2550,7 @@ void TestPrinting::typingRangeDoesNotLayOutAgain()
         text += QStringLiteral("%1 the quick brown fox jumps over the lazy dog; the quick brown fox jumps over it again\n").arg(i);
     PrintDocument document;
     document.text = text;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const auto &source = dynamic_cast<const PlainTextSource &>(dialog->source());
     const int layouts = source.layoutCount();
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
@@ -2533,7 +2568,7 @@ void TestPrinting::typingRangeDoesNotLayOutAgain()
     auto *size = dialog->findChild<QComboBox *>(QStringLiteral("fontSize"));
     size->setCurrentIndex(size->findData(12));
     QCOMPARE(source.layoutCount(), layouts + 1);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::footerNameWithPlaceholder()
@@ -2547,7 +2582,7 @@ void TestPrinting::paperIsRemembered()
 {
     PrintDocument document;
     document.text = numberedLines(10);
-    PrintDialog *dialog = new PrintDialog(document);
+    TestDialog dialog(new PrintDialog(document));
     // Not set: the printer's, or the locale's.
     const QPageSize expected = defaultPaper();
     QCOMPARE(dialog->pageSetup().paper.id(),
@@ -2555,10 +2590,9 @@ void TestPrinting::paperIsRemembered()
     auto *paper = dialog->findChild<QComboBox *>(QStringLiteral("paper"));
     paper->setCurrentIndex(paper->findData(int(QPageSize::A5)));
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("a5.pdf"))));
-    delete dialog;
-    dialog = new PrintDialog(document);
+    dialog.reset(new PrintDialog(document));
     QCOMPARE(dialog->pageSetup().paper.id(), QPageSize::A5);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::markdownHeightChangeKeepsBlocks()
@@ -2638,7 +2672,7 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     document.info.name = QStringLiteral("long.md");
     document.markdown = true;
     timer.restart();
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown);
@@ -2702,7 +2736,7 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     QCOMPARE(printed.size(), 1);
     QCOMPARE(printed.at(0).at(0).value<QList<int>>().size(), markdown->pageCount());
     QCOMPARE(pdfPageCount(file), markdown->pageCount());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::webPicturesDownloadForPrinting()
@@ -2722,7 +2756,7 @@ void TestPrinting::webPicturesDownloadForPrinting()
     document.info.name = QStringLiteral("trip.md");
     document.markdown = true;
     document.remoteImages = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
     QVERIFY(status);
@@ -2741,17 +2775,17 @@ void TestPrinting::webPicturesDownloadForPrinting()
     // The picture is on the page: dark blue under the heading.
     const QImage page = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 612);
     QVERIFY(greys(page, QRect(80, 120, 300, 150)).first < 60);
-    delete dialog;
+    dialog.reset();
 
     // Not agreed to: nothing is downloaded.
     document.text = QStringLiteral("![Other](%1)\n").arg(server.url(QStringLiteral("/slow/other.png")));
     document.remoteImages = false;
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     QVERIFY(dialog->writePdf(file));
     QTest::qWait(100);
     QCOMPARE(server.requests.size(), 1);
     QVERIFY(dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"))->isHidden());
-    delete dialog;
+    dialog.reset();
 }
 
 // A diagram drawn on a worker while the window shows the pages: the window
@@ -2762,7 +2796,7 @@ void TestPrinting::printingWaitsForDiagrams()
     // (Its diagram drawn only once the pool is let go, half a second on.)
     HeldPool held;
     PrintDocument document = markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram() + QStringLiteral("\nAfter.\n"));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
     QVERIFY(status);
@@ -2793,7 +2827,7 @@ void TestPrinting::printingWaitsForDiagrams()
     QVERIFY2(ticks >= 5, qPrintable(QString::number(ticks)));
     QVERIFY2(longestWork < 150, qPrintable(QStringLiteral("worked %1 ms between ticks").arg(longestWork)));
     QTRY_VERIFY(!status->isVisible());
-    delete dialog;
+    dialog.reset();
 }
 
 // A narrow diagram with a paragraph beside it whose picture is still
@@ -2813,18 +2847,18 @@ void TestPrinting::textBesideADiagramWaitsForItsPicture()
     PrintDocument document = markdownDocument(freshDiagram().replace(QStringLiteral("flowchart LR"), QStringLiteral("flowchart TB"))
                                               + QStringLiteral("\nA sentence with ![a](%1) in it.\n").arg(picture));
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     // (Given up on, as the window closed, if it waits for ever.)
-    QTimer::singleShot(30000, dialog, [&] { dialog->reject(); });
+    QTimer::singleShot(30000, dialog.get(), &QDialog::reject);
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("beside.pdf"))));
     QCOMPARE(RemoteImages::instance().state(QUrl(picture)), RemoteImages::State::Loaded);
     QVERIFY(markdown->items().constFirst().around != TextAround::None);
     QVERIFY(!markdown->isPending());
     QCOMPARE(markdown->diagramsDrawing(), 0);
     QVERIFY(markdown->downloading().isEmpty());
-    delete dialog;
+    dialog.reset();
 }
 
 // A picture in, its arrival not announced yet (RemoteImages says so a
@@ -2844,13 +2878,13 @@ void TestPrinting::picturesInAreLaidOutBeforeTheyAreAnnounced()
     const QString picture = server.url(QStringLiteral("/slow/later.jpg"));
     PrintDocument document = markdownDocument(QStringLiteral("# Trip\n\n![Summit](%1)\n\nText.\n").arg(picture));
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown->isPending());
     {
         const QSignalBlocker quiet(&RemoteImages::instance());
-        QTimer::singleShot(30000, dialog, [&] { dialog->reject(); });
+        QTimer::singleShot(30000, dialog.get(), &QDialog::reject);
         QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("later.pdf"))));
     }
     QCOMPARE(RemoteImages::instance().state(QUrl(picture)), RemoteImages::State::Loaded);
@@ -2858,7 +2892,7 @@ void TestPrinting::picturesInAreLaidOutBeforeTheyAreAnnounced()
     // The picture is on the page: dark blue under the heading.
     const QImage page = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 612);
     QVERIFY(greys(page, QRect(80, 120, 300, 150)).first < 60);
-    delete dialog;
+    dialog.reset();
 }
 
 // A picture that never comes, printed without: printing still waits for the
@@ -2876,14 +2910,14 @@ void TestPrinting::printWithoutPicturesStillWaitsForDiagrams()
     PrintDocument document =
         markdownDocument(QStringLiteral("![Missing](%1)\n\n").arg(server.url(QStringLiteral("/hang/missing.jpg"))) + freshDiagram());
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->setDownloadWait(0);
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     int asked = 0;
     int drawing = -1;
     bool without = false;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         ++asked;
         drawing = markdown->diagramsDrawing();
         without = printWithout(box);
@@ -2897,7 +2931,7 @@ void TestPrinting::printWithoutPicturesStillWaitsForDiagrams()
     QCOMPARE(drawing, 1);
     QCOMPARE(markdown->diagramsDrawing(), 0);
     QCOMPARE(markdown->downloading().size(), 1);
-    delete dialog;
+    dialog.reset();
 }
 
 // Pages let go of their blocks (a long document's) and the diagrams' cache
@@ -2911,7 +2945,7 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
     QString text;
     for (int i = 0; i < 6; ++i)
         text += freshDiagram() + u'\n' + paragraph(i, 120) + QStringLiteral("\n\n");
-    QPointer<PrintDialog> dialog = openDialog(markdownDocument(text));
+    TestDialog dialog(openDialog(markdownDocument(text)));
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     const QString file = m_dir.filePath(QStringLiteral("again.pdf"));
@@ -2947,7 +2981,7 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
     }
     QTRY_VERIFY(redrawn.count() > 0);
     QVERIFY(DiagramNotifier::renderCount() > drawn);
-    delete dialog;
+    dialog.reset();
 }
 
 // Printing stopped while it waits for a page to be ready to paint (its
@@ -3199,7 +3233,7 @@ void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
     // The diagram waits behind the held pool: printing is still waiting for
     // it when Cancel is pressed, whatever the machine.
     HeldPool held;
-    QPointer<PrintDialog> dialog = openDialog(markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram()));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram())));
     dialog->setAttribute(Qt::WA_DeleteOnClose); // (As the app opens it.)
     dialog->show();
     const int cancels = DiagramNotifier::cancelledCount();
@@ -3238,7 +3272,7 @@ void TestPrinting::webPicturesWaitAsks()
     document.info.name = QStringLiteral("trip.md");
     document.markdown = true;
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->setDownloadWait(300);
     dialog->show();
     auto *pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
@@ -3250,7 +3284,7 @@ void TestPrinting::webPicturesWaitAsks()
     bool question = false;
     bool windowModal = false;
     bool parented = false;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         ++asked;
         texts.append(box->text());
         informative.append(box->informativeText());
@@ -3280,11 +3314,11 @@ void TestPrinting::webPicturesWaitAsks()
                                    QStringLiteral("Print Without Them")}));
     QCOMPARE(pdfPageCount(file), 1);
     QVERIFY(pdf->isEnabled());
-    delete dialog;
+    dialog.reset();
 
     // One picture; Cancel: nothing is saved and the window stays usable.
     document.text = QStringLiteral("![Alone](%1)\n").arg(server.url(QStringLiteral("/hang/alone.jpg")));
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     dialog->setDownloadWait(200);
     dialog->show();
     pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
@@ -3292,7 +3326,7 @@ void TestPrinting::webPicturesWaitAsks()
     informative.clear();
     asked = 0;
     bool singular = false;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         ++asked;
         texts.append(box->text());
         informative.append(box->informativeText());
@@ -3312,7 +3346,7 @@ void TestPrinting::webPicturesWaitAsks()
     QVERIFY2(one.match(informative.value(0)).hasMatch(), qPrintable(informative.value(0)));
     QVERIFY(dialog->isVisible());
     QVERIFY(pdf->isEnabled());
-    delete dialog;
+    dialog.reset();
 }
 
 // While printing waits for a download, the pages are laid out again when a
@@ -3332,7 +3366,7 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
     document.info.name = QStringLiteral("trip.md");
     document.markdown = true;
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->setDownloadWait(1200);
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
@@ -3340,7 +3374,7 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
     const int before = markdown->renderCount();
     int atAsk = -1;
     bool without = false;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         atAsk = markdown->renderCount();
         without = printWithout(box);
         return false;
@@ -3350,7 +3384,7 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
     QVERIFY(written);
     QVERIFY(atAsk >= 0);
     QCOMPARE(atAsk - before, 0);
-    delete dialog;
+    dialog.reset();
 }
 
 // A selection that uses thousands of footnotes, of a document with
@@ -3463,7 +3497,7 @@ void TestPrinting::selectionKeepsDefinitions()
     document.selectionEnd = int(document.text.indexOf(QStringLiteral("More")));
     document.info.name = QStringLiteral("notes.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *links = dialog->findChild<QComboBox *>(QStringLiteral("linkAddresses"));
     links->setCurrentIndex(links->findData(QStringLiteral("after")));
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
@@ -3475,7 +3509,7 @@ void TestPrinting::selectionKeepsDefinitions()
     QCOMPARE(texts.size(), 2);
     QCOMPARE(texts.value(0).simplified(), QStringLiteral("See the site (https://example.org/page) and a note1."));
     QCOMPARE(texts.value(1).simplified(), QStringLiteral("1 The note text."));
-    delete dialog;
+    dialog.reset();
 
     // The text given to the renderer: the definitions after the selection.
     int added = -1;
@@ -3670,14 +3704,14 @@ void TestPrinting::diagramsPrintAsShapes()
     document.text = hutDiagram;
     document.info.name = QStringLiteral("plan.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const QString file = m_dir.filePath(QStringLiteral("plan.pdf"));
     QString error;
     QVERIFY2(dialog->writePdf(file, &error), qPrintable(error));
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown && !markdown->isPending());
     QCOMPARE(markdown->pageContents(0).constLast().kind, md::RowKind::Picture);
-    delete dialog;
+    dialog.reset();
     QCOMPARE(pdfPageCount(file), 1);
     const QByteArray pdf = fileBytes(file);
     QVERIFY2(!pdf.contains("/Subtype /Image"), "the diagram printed as a picture");
@@ -3695,7 +3729,7 @@ void TestPrinting::graphvizDiagramsPrintAsShapes()
     document.text = QStringLiteral("# Plan\n\n```dot\ndigraph {\n  rankdir=LR;\n  Hut -> Ridge -> Shoulder -> Summit\n}\n```\n");
     document.info.name = QStringLiteral("plan.md");
     document.markdown = true;
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const QString file = m_dir.filePath(QStringLiteral("graph.pdf"));
     QString error;
     QVERIFY2(dialog->writePdf(file, &error), qPrintable(error));
@@ -3705,7 +3739,7 @@ void TestPrinting::graphvizDiagramsPrintAsShapes()
     QCOMPARE(dialog->items().size(), 1);
     QCOMPARE(dialog->items().constFirst().kind, MarkdownSource::Item::Kind::Diagram);
     QVERIFY(!dialog->items().constFirst().themed);
-    delete dialog;
+    dialog.reset();
     const QByteArray pdf = fileBytes(file);
     QVERIFY2(!pdf.contains("/Subtype /Image"), "the diagram printed as a picture");
     const qsizetype curves = pdfStreams(pdf).count(" c\n");
@@ -4002,7 +4036,7 @@ void TestPrinting::tabsOnlyInThePrintWindow()
     const int editorHeight = outside.tabRect(0).height();
     QVERIFY2(editorHeight >= 30, qPrintable(QString::number(editorHeight)));
 
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n"))));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"));
@@ -4037,14 +4071,14 @@ void TestPrinting::tabsOnlyInThePrintWindow()
     QCOMPARE(figures->itemAt(0)->widget()->objectName(), QStringLiteral("PrintItems"));
     QCOMPARE(figures->itemAt(1)->widget()->objectName(), QStringLiteral("PrefScroll"));
     QCOMPARE(figures->itemAt(2)->widget(), pane);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::windowSizedFromTheScreen()
 {
     PrintDocument document;
     document.text = numberedLines(20);
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const QRect available = dialog->screen()->availableGeometry();
     QVERIFY(dialog->width() <= available.width());
     QVERIFY(dialog->height() <= available.height());
@@ -4052,12 +4086,12 @@ void TestPrinting::windowSizedFromTheScreen()
     QVERIFY(dialog->width() >= qMin(available.width(), int(available.width() * 0.8)));
     // Not the old fixed size.
     QVERIFY(dialog->size() != QSize(880, 620));
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::optionsScrollWhenShort()
 {
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n"))));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     dialog->resize(dialog->width(), dialog->minimumHeight());
@@ -4069,7 +4103,7 @@ void TestPrinting::optionsScrollWhenShort()
     // The preview is on the right of the choices.
     QWidget *pane = dialog->findChild<QWidget *>(QStringLiteral("PrintPreviewPane"));
     QVERIFY(pane->mapTo(dialog, QPoint()).x() > scroll->mapTo(dialog, QPoint()).x() + 380);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::plainTextKeepsOnePage()
@@ -4078,7 +4112,7 @@ void TestPrinting::plainTextKeepsOnePage()
     document.text = numberedLines(40);
     document.info.name = QStringLiteral("lines.txt");
     document.info.path = m_dir.filePath(QStringLiteral("lines.txt"));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     QVERIFY(!dialog->findChild<QTabWidget *>());
@@ -4094,7 +4128,7 @@ void TestPrinting::plainTextKeepsOnePage()
     QVERIFY(pane->mapTo(dialog, QPoint()).x() > scroll->mapTo(dialog, QPoint()).x());
     // Nothing is asked before printing.
     QVERIFY(dialog->saveSettingsIfChanged());
-    delete dialog;
+    dialog.reset();
 }
 
 // The preview draws a page twice as large and averages it down, but not
@@ -4145,7 +4179,7 @@ void TestPrinting::previewMemoryIsBounded()
 
 void TestPrinting::previewZooms()
 {
-    PrintDialog *dialog = openDialog(markdownDocument(sections(4)));
+    TestDialog dialog(openDialog(markdownDocument(sections(4))));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     auto *zoom = dialog->findChild<QComboBox *>(QStringLiteral("zoom"));
@@ -4192,7 +4226,7 @@ void TestPrinting::previewZooms()
                      Qt::NoScrollPhase, false);
     QApplication::sendEvent(preview, &down);
     QCOMPARE(dialog->zoom(), 0.0);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::codeLineNumbers()
@@ -4476,7 +4510,7 @@ void TestPrinting::headerAndFooterIgnoreTheUiFont()
 
 void TestPrinting::textSizesInTheWindow()
 {
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n")));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Title\n\nText.\n"))));
     auto *body = dialog->findChild<QComboBox *>(QStringLiteral("bodySize"));
     auto *scale = dialog->findChild<QAbstractButton *>(QStringLiteral("scaleSizes"));
     auto *heading = dialog->findChild<QComboBox *>(QStringLiteral("heading1Size"));
@@ -4516,7 +4550,7 @@ void TestPrinting::textSizesInTheWindow()
     QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("sizesSection"))->isVisible());
     QVERIFY(!dialog->findChild<QTabWidget *>()->isTabEnabled(2));
     QCOMPARE(dialog->pageSetup().headerPoints, 8.0);
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::settingsFileRoundTrip()
@@ -4608,12 +4642,12 @@ void TestPrinting::startFromSettingsFiles()
     const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
     const PrintDocument document = markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path);
     // No files yet: from the last choices used, Defaults.
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
     QVERIFY(start);
     QCOMPARE(start->currentText(), QStringLiteral("Defaults"));
     QCOMPARE(dialog->startedFrom(), QString());
-    delete dialog;
+    dialog.reset();
 
     PrintSettings v0;
     v0.paper = QStringLiteral("Letter");
@@ -4624,7 +4658,7 @@ void TestPrinting::startFromSettingsFiles()
     v1.items = QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("table:1")}}};
     QVERIFY(writeSettingsFile(settingsFilePath(path, 0), v0));
     QVERIFY(writeSettingsFile(settingsFilePath(path, 1), v1));
-    dialog = openDialog(document);
+    dialog.reset(openDialog(document));
     start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
     // v1 (newest), v0, Defaults, a separator, Open Settings File….
     QCOMPARE(start->count(), 5);
@@ -4672,22 +4706,22 @@ void TestPrinting::startFromSettingsFiles()
     QVERIFY(!dialog->openSettingsFile(junk.fileName()));
     QVERIFY(text.contains(QStringLiteral("junk.vnprint")));
     QCOMPARE(dialog->startedFrom(), renamed);
-    delete dialog;
+    dialog.reset();
 
     // An untitled document has no files.
-    dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n")));
+    dialog.reset(openDialog(markdownDocument(QStringLiteral("# Notes\n"))));
     QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("startFrom")));
     QVERIFY(!dialog->savesSettingsFiles());
     dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
     QVERIFY(!boxShows(0) && dialog->saveSettingsIfChanged());
-    delete dialog;
+    dialog.reset();
 }
 
 void TestPrinting::askToSaveSettings()
 {
     QTemporaryDir dir;
     const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     // A change from what it started from.
@@ -4753,7 +4787,7 @@ void TestPrinting::askToSaveSettings()
     QCOMPARE(text, QStringLiteral("Save these print settings?"));
     QVERIFY(!QApplication::activeModalWidget());
     QVERIFY(dialog->isVisible());
-    delete dialog;
+    dialog.reset();
 }
 
 // Settings files are only ever written as the document's own versions, and
@@ -4788,7 +4822,7 @@ void TestPrinting::settingsFilesStayTheDocuments()
     const QString a = QDir(dir.path()).filePath(QStringLiteral("a.md"));
     const QString b = QDir(dir.path()).filePath(QStringLiteral("b.md"));
     QVERIFY(writeSettingsFile(settingsFilePath(b, 0), two));
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# A\n\nText.\n"), a));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# A\n\nText.\n"), a)));
     QVERIFY(dialog->openSettingsFile(settingsFilePath(b, 0)));
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
     QString text;
@@ -4802,14 +4836,14 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QVERIFY(!readSettingsFile(settingsFilePath(b, 0))->codeLineNumbers);
     QVERIFY(readSettingsFile(settingsFilePath(a, 0))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(a, 0));
-    delete dialog;
+    dialog.reset();
 
     // One of this document's names, but a link to another document's file:
     // that file is not replaced through it; a new version is saved.
     const QString c = QDir(dir.path()).filePath(QStringLiteral("c.md"));
     if (!makeSymLink(settingsFilePath(b, 0), settingsFilePath(c, 0)))
         QSKIP("No symbolic links here (Windows without the right to make them).");
-    dialog = openDialog(markdownDocument(QStringLiteral("# C\n\nText.\n"), c));
+    dialog.reset(openDialog(markdownDocument(QStringLiteral("# C\n\nText.\n"), c)));
     QCOMPARE(dialog->startedFrom(), settingsFilePath(c, 0)); // (Read through it.)
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
     detail.clear();
@@ -4825,7 +4859,7 @@ void TestPrinting::settingsFilesStayTheDocuments()
     // Nor written through by anything else.
     QVERIFY(!writeSettingsFile(settingsFilePath(c, 0), PrintSettings(), &error));
     QCOMPARE(readSettingsFile(settingsFilePath(b, 0))->columns, 2);
-    delete dialog;
+    dialog.reset();
 }
 
 // Only a file of print settings is read: not a FIFO beside the document
@@ -4907,9 +4941,9 @@ void TestPrinting::settingsFilesAreReadSafely()
         QCOMPARE(why, notSettings);
     }
     // The window starts from the last choices used, without waiting.
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n"), document));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n"), document)));
     QCOMPARE(dialog->startedFrom(), QString());
-    delete dialog;
+    dialog.reset();
 #endif
 }
 
@@ -4932,7 +4966,7 @@ void TestPrinting::newerSettingsFilesAreKept()
         file.write(QJsonDocument(newer).toJson());
     }
     const QByteArray before = fileBytes(v0);
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
     QCOMPARE(dialog->startedFrom(), v0);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
@@ -4946,7 +4980,7 @@ void TestPrinting::newerSettingsFilesAreKept()
     QCOMPARE(fileBytes(v0), before);
     QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
-    delete dialog;
+    dialog.reset();
 }
 
 // Nor one that became a newer version's while the questions were open
@@ -4960,7 +4994,7 @@ void TestPrinting::newerSettingsFileWrittenMeanwhileIsKept()
     PrintSettings two;
     two.columns = 2;
     QVERIFY(writeSettingsFile(v0, two));
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
     QCOMPARE(dialog->startedFrom(), v0);
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
     QJsonObject newer = two.toJson();
@@ -4968,7 +5002,7 @@ void TestPrinting::newerSettingsFileWrittenMeanwhileIsKept()
     newer.insert(QStringLiteral("somethingNew"), true);
     const QByteArray newerBytes = QJsonDocument(newer).toJson();
     QStringList asked;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         asked.append(box->text());
         if (asked.size() == 1) {
             // The newer version's file arrives while the question is open.
@@ -4991,7 +5025,7 @@ void TestPrinting::newerSettingsFileWrittenMeanwhileIsKept()
     QVERIFY(saved);
     QVERIFY(saved->codeLineNumbers);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
-    delete dialog;
+    dialog.reset();
 }
 
 // Settings the reader would refuse (a file over mostSettingsFileBytes, or
@@ -5062,7 +5096,7 @@ void TestPrinting::settingsVersionsRunOut()
     QVERIFY(writeSettingsFile(named(QString::number(INT_MAX)), PrintSettings()));
     QCOMPARE(settingsFiles(path).constFirst().version, INT_MAX);
     QCOMPARE(nextSettingsVersion(path), -1);
-    PrintDialog *dialog = openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path));
+    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, INT_MAX));
     auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
     start->setCurrentIndex(start->findText(QStringLiteral("Defaults")));
@@ -5073,7 +5107,7 @@ void TestPrinting::settingsVersionsRunOut()
     QVERIFY(!dialog->saveSettingsIfChanged());
     QVERIFY2(warning.contains(QStringLiteral("every version number")), qPrintable(warning));
     QCOMPARE(settingsFiles(path).size(), 3);
-    delete dialog;
+    dialog.reset();
 }
 
 // Save as PDF over a link does not write the file it leads to (it may be
@@ -5099,7 +5133,7 @@ void TestPrinting::pdfNotWrittenThroughLink()
         QFAIL("Could not make a symbolic link.");
 #endif
     }
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QString error;
     QVERIFY(!dialog->writePdf(link, &error));
     QVERIFY2(error.contains(QStringLiteral("link")), qPrintable(error));
@@ -5107,7 +5141,7 @@ void TestPrinting::pdfNotWrittenThroughLink()
     QVERIFY(QFileInfo(link).isSymbolicLink());
     // Another name still saves.
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("linked-report2.pdf"))));
-    delete dialog;
+    dialog.reset();
 }
 
 // Nor through a link put there while printing waited for a picture from
@@ -5136,14 +5170,14 @@ void TestPrinting::pdfNotWrittenThroughLinkMadeWhileWaiting()
     document.info.name = QStringLiteral("trip.md");
     document.markdown = true;
     document.remoteImages = true;
-    QPointer<PrintDialog> dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->setDownloadWait(300);
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QTRY_VERIFY(markdown->isComplete() && !markdown->downloading().isEmpty());
     bool linked = false;
     bool without = false;
-    answerBoxes(this, [&](QMessageBox *box) {
+    answerBoxes(dialog.get(), [&](QMessageBox *box) {
         // The link appears while the question waits.
         linked = makeSymLink(notes, pdf);
         without = printWithout(box);
@@ -5160,7 +5194,7 @@ void TestPrinting::pdfNotWrittenThroughLinkMadeWhileWaiting()
     // No stray temporary file is left beside it.
     QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("trip-link*")}, QDir::System | QDir::Files),
              QStringList{QStringLiteral("trip-link.pdf")});
-    delete dialog;
+    dialog.reset();
 }
 
 // The system print window's Print to file (Linux) is a PDF too: never
@@ -5184,7 +5218,7 @@ void TestPrinting::printToFileNotThroughLink()
         QFAIL("Could not make a symbolic link.");
 #endif
     }
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QTRY_VERIFY(dialog->source().isComplete());
     const int total = dialog->source().pageCount();
     QVERIFY(total > 3);
@@ -5212,7 +5246,7 @@ void TestPrinting::printToFileNotThroughLink()
     QCOMPARE(pdfPageCount(file), 4);
     QCOMPARE(QDir(m_dir.path()).entryList({QStringLiteral("job*")}, QDir::Files | QDir::System),
              QStringList({QStringLiteral("job-linked.pdf"), QStringLiteral("job-notes.md"), QStringLiteral("job.pdf")}));
-    delete dialog;
+    dialog.reset();
 }
 
 // A PDF written over an old one keeps its permissions; a new one gets those
@@ -5225,7 +5259,7 @@ void TestPrinting::pdfKeepsPermissions()
     PrintDocument document;
     document.text = numberedLines(10);
     document.info.name = QStringLiteral("perms.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     const QString old = m_dir.filePath(QStringLiteral("perms-old.pdf"));
     {
         QFile file(old);
@@ -5244,7 +5278,7 @@ void TestPrinting::pdfKeepsPermissions()
     const QString fresh = m_dir.filePath(QStringLiteral("perms-new.pdf"));
     QVERIFY(dialog->writePdf(fresh));
     QCOMPARE(QFileInfo(fresh).permissions(), QFileInfo(probe).permissions());
-    delete dialog;
+    dialog.reset();
 #endif
 }
 
@@ -5352,10 +5386,10 @@ void TestPrinting::replacingFile()
     PrintDocument document;
     document.text = numberedLines(10);
     document.info.name = QStringLiteral("replace.txt");
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     QVERIFY2(dialog->writePdf(old, &error), qPrintable(error));
     QCOMPARE(pdfPageCount(old), 1);
-    delete dialog;
+    dialog.reset();
 }
 
 // The window's parent deletes it while printing waits for a diagram (the
@@ -5406,7 +5440,7 @@ void TestPrinting::printWindowScreenshots()
     v0.codeLineNumbers = true;
     v0.numberEquations = true;
     QVERIFY(writeSettingsFile(settingsFilePath(path, 1), v0));
-    PrintDialog *dialog = openDialog(document);
+    TestDialog dialog(openDialog(document));
     dialog->resize(1000, 760);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
@@ -5438,18 +5472,18 @@ void TestPrinting::printWindowScreenshots()
         answerBoxWith(dialog, QStringLiteral("Cancel"), nullptr, nullptr, dir + QStringLiteral("/print-window-ask-replace.png"));
     });
     QVERIFY(!dialog->saveSettingsIfChanged());
-    delete dialog;
+    dialog.reset();
     // A plain-text file: one page.
     PrintDocument text;
     text.text = numberedLines(80);
     text.info.name = QStringLiteral("lines.txt");
-    dialog = openDialog(text);
+    dialog.reset(openDialog(text));
     dialog->resize(1000, 760);
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     QTest::qWait(100);
     QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-plain-text.png")));
-    delete dialog;
+    dialog.reset();
 }
 
 QTEST_MAIN(TestPrinting)
