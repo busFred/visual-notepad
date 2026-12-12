@@ -37,10 +37,12 @@
 #include <QPrintDialog>
 #include <QPointer>
 #include <QPrinter>
+#include <QProcess>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSignalSpy>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextLayout>
@@ -538,6 +540,8 @@ private Q_SLOTS:
     void printWithoutPicturesStillWaitsForDiagrams();
     void printingWaitsForDiagramsDrawnAgain();
     void printingStoppedWhileWaitingSendsNothing();
+    void stagedPagesPrintAsPainted();
+    void largePrinterJobsStayWithinTheLimit();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -2908,14 +2912,20 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
 }
 
 // Printing stopped while it waits for a page to be ready to paint (its
-// diagrams drawn again): nothing goes to the printer, whichever page waits.
-// (A printer job once begun is finished by ending it, the pages painted so
-// far printed; Qt's PDF and CUPS printers cannot abort one.)
+// diagrams drawn again): nothing goes to the printer, whichever page waits,
+// and nothing is left of the pages drawn ahead. (A printer job once begun is
+// finished by ending it; Qt's PDF and CUPS printers cannot abort one.)
 void TestPrinting::printingStoppedWhileWaitingSendsNothing()
 {
     PlainTextSource source(numberedLines(200), textOptions());
     source.paginate(letter().contentRect().size());
     QCOMPARE(source.pageCount() >= 2, true);
+    // (The temporary files where they can be counted.)
+    QTemporaryDir temp;
+    const QByteArray tmp = qgetenv("TMPDIR");
+    qputenv("TMPDIR", QFile::encodeName(temp.path()));
+    const auto reset = qScopeGuard([tmp] { qputenv("TMPDIR", tmp); });
+    QCOMPARE(QDir::tempPath(), QDir(temp.path()).canonicalPath());
     for (const int stop : {0, 1}) {
         QPrinter printer;
         printer.setOutputFormat(QPrinter::PdfFormat);
@@ -2930,19 +2940,124 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
         QVERIFY(!printed);
         QVERIFY2(!QFile::exists(file), qPrintable(QStringLiteral("%1: %2 pages").arg(stop).arg(pdfPageCount(file))));
         QCOMPARE(asked.constLast(), stop);
+        QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
     }
-    // Ready: printed, each page asked about again as it is painted.
+    // Ready: each page asked about once, before the job begins; printed in
+    // the order asked for, copies too.
     QPrinter printer;
     printer.setOutputFormat(QPrinter::PdfFormat);
     const QString file = m_dir.filePath(QStringLiteral("ready.pdf"));
+    QFile::remove(file);
     printer.setOutputFileName(file);
     QList<int> asked;
-    QVERIFY(printPages(printer, letter(), DocumentInfo(), source, {0, 1}, [&](int page) {
+    QVERIFY(printPages(printer, letter(), DocumentInfo(), source, {1, 0, 1}, [&](int page) {
         asked.append(page);
-        return true;
+        return !QFile::exists(file);
     }));
-    QCOMPARE(pdfPageCount(file), 2);
-    QCOMPARE(asked, QList<int>({0, 1, 0, 1}));
+    QCOMPARE(asked, QList<int>({1, 0}));
+    QCOMPARE(pdfPageCount(file), 3);
+    QVERIFY(printStagedBytes() > 0);
+    QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
+}
+
+// The pages drawn ahead print as painted directly (as far as a picture of
+// them at 150 dots an inch can tell; with pdftoppm): text, a diagram,
+// a table, a formula, code, a quote, header and footer.
+void TestPrinting::stagedPagesPrintAsPainted()
+{
+    const QString pdftoppm = QStandardPaths::findExecutable(QStringLiteral("pdftoppm"));
+    if (pdftoppm.isEmpty())
+        QSKIP("pdftoppm is not installed");
+    QString text = hutDiagram + QStringLiteral("\n## Notes\n\nSome *emphasis*, **bold**, `code` and a [link](https://example.org).\n\n")
+                   + QStringLiteral("- one\n- two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n$$\\frac{a}{b} = \\sqrt{x}$$\n\n")
+                   + QStringLiteral("```cpp\nint main() { return 0; }\n```\n\n> quoted\n\n");
+    text += table(14) + u'\n';
+    for (int i = 0; i < 30; ++i)
+        text += paragraph(i, 40) + QStringLiteral("\n\n");
+    MarkdownSource::Options o = markdownOptions();
+    o.numberFigures = true;
+    MarkdownSource source(text, o);
+    PageSetup setup = letter();
+    setup.header = Header::FileNameAndDate;
+    setup.footer = Footer::PageOfTotal;
+    QVERIFY(paginateWithDiagrams(source, setup.contentRect().size()));
+    QList<int> pages;
+    for (int page = 0; page < source.pageCount(); ++page)
+        pages.append(page);
+    QVERIFY(pages.size() >= 2);
+    DocumentInfo info;
+    info.name = QStringLiteral("notes.md");
+    const auto print = [&](const QString &name, bool staged) {
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setPageLayout(QPageLayout(setup.paper, setup.orientation, QMarginsF(), QPageLayout::Point));
+        const QString file = m_dir.filePath(name);
+        printer.setOutputFileName(file);
+        const bool printed = staged ? printPages(printer, setup, info, source, pages, [](int) { return true; })
+                                    : printPages(printer, setup, info, source, pages);
+        return printed ? file : QString();
+    };
+    const QString direct = print(QStringLiteral("direct.pdf"), false);
+    const QString staged = print(QStringLiteral("staged.pdf"), true);
+    QVERIFY(!direct.isEmpty() && !staged.isEmpty());
+    QCOMPARE(pdfPageCount(staged), pages.size());
+    for (const QString &file : {direct, staged})
+        QCOMPARE(QProcess::execute(pdftoppm, {QStringLiteral("-r"), QStringLiteral("150"), QStringLiteral("-png"), file, file}), 0);
+    for (int page = 1; page <= pages.size(); ++page) {
+        const auto image = [&](const QString &file) {
+            QDir dir(m_dir.path());
+            const QStringList found = dir.entryList({QFileInfo(file).fileName() + QStringLiteral("-*%1.png").arg(page)});
+            return found.size() == 1 ? QImage(dir.filePath(found.constFirst())) : QImage();
+        };
+        const QImage a = image(direct);
+        const QImage b = image(staged);
+        QVERIFY(!a.isNull());
+        QVERIFY2(a == b, qPrintable(QString::number(page)));
+    }
+}
+
+// A long document of large diagrams (more drawings than the pages may hold
+// at once) to a printer: each page waits for its diagrams and is drawn
+// ahead, the pictures held never past the limit, and the job begins only
+// after the last page is ready, waiting for nothing after that.
+void TestPrinting::largePrinterJobsStayWithinTheLimit()
+{
+    QString text;
+    for (int i = 0; i < 220; ++i)
+        text += QStringLiteral("```mermaid\nflowchart LR\n  A%1[\"%2\"] --> B%1\n```\n\n").arg(i).arg(QString(750, u'W'));
+    MarkdownSource source(text, markdownOptions());
+    QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
+    QList<int> pages;
+    for (int page = 0; page < source.pageCount(); ++page)
+        pages.append(page);
+    QPrinter printer;
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    const QString file = m_dir.filePath(QStringLiteral("large.pdf"));
+    QFile::remove(file);
+    printer.setOutputFileName(file);
+    qsizetype most = source.pictureBytes();
+    bool begun = false;
+    int waited = 0;
+    QElapsedTimer timer;
+    timer.start();
+    const bool printed = printPages(printer, letter(), DocumentInfo(), source, pages, [&](int page) {
+        begun = begun || QFile::exists(file);
+        most = qMax(most, source.pictureBytes());
+        while (source.pageWaits(page) && timer.elapsed() < 120000) {
+            ++waited;
+            most = qMax(most, source.pictureBytes());
+            QTest::qWait(5);
+        }
+        most = qMax(most, source.pictureBytes());
+        return !source.pageWaits(page);
+    });
+    most = qMax(most, source.pictureBytes());
+    qInfo("%d pages, %lld MiB of pictures at most (limit %lld), %lld MiB on disk; waited %d times", int(pages.size()),
+          qlonglong(most >> 20), qlonglong(MarkdownSource::pictureLimit >> 20), qlonglong(printStagedBytes() >> 20), waited);
+    QVERIFY(printed);
+    QVERIFY(!begun);
+    QCOMPARE(pdfPageCount(file), pages.size());
+    QVERIFY2(most <= MarkdownSource::pictureLimit, qPrintable(QString::number(most)));
 }
 
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()

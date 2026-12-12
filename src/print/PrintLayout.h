@@ -229,13 +229,23 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 // Prints the pages (indices from 0, in the order given, repeats allowed)
 // to a printer or a PDF writer. The device's paper and orientation must
 // match setup; its margins are set to none. Returns false if the device
-// could not start or take a new page, or `ready`, called before each page
-// is painted (to wait until it can be: MarkdownSource::pageWaits), says to
-// stop.
+// could not start or take a new page, or printing stopped.
+//
+// `ready` (none: every page is): called with a page's index, it returns
+// once that page can be painted as laid out (waiting meanwhile, as
+// PrintDialog::waitToPaint does for MarkdownSource::pageWaits), or false to
+// stop. To a printer, each page is drawn ahead into a file once ready, and
+// the job begins only when all are, printed from those files without any
+// wait (a job once begun is finished by ending it); so the first page goes
+// to the printer only after the last is ready, and stopped meanwhile,
+// nothing is sent. To a PDF writer (a file of our own, which the caller
+// keeps only if all is written), each page is painted once ready.
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready = {});
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                 const QList<int> &pages, const std::function<bool(int)> &ready = {});
+// For tests: the bytes of files the last printer job drawn ahead used.
+qint64 printStagedBytes();
 // The pages in the order to paint them: `pages` (ascending) last page first
 // if asked, and `copies` times, each copy whole (collated) or each page
 // `copies` times over.

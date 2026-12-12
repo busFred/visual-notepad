@@ -4,14 +4,17 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QImage>
 #include <QPageRanges>
 #include <QPagedPaintDevice>
 #include <QPainter>
+#include <QPicture>
 #include <QPrinter>
 #include <QPrinterInfo>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QTextLayout>
 
 #include <algorithm>
@@ -562,9 +565,67 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 }
 
 namespace {
-bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready);
-}
+
+// Paints page `index` with the painter in points from the page's corner.
+using PagePainter = std::function<void(QPainter &, int)>;
+
+bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const PageSource &source, const QList<int> &pages,
+                bool turnPages, const std::function<bool(int)> &ready, const PagePainter &paint);
+
+// Pages drawn ahead, each into a file of its own (a QPicture, recorded at
+// the resolution it is replayed at, so that it replays as painted: clips are
+// kept to its units), in a folder removed with it.
+class StagedPages
+{
+public:
+    StagedPages(qreal dpiX, qreal dpiY)
+        : m_dpiX(dpiX)
+        , m_dpiY(dpiY)
+    {
+    }
+    bool isValid() const { return m_dir.isValid() && m_dpiX > 0 && m_dpiY > 0; }
+    bool stage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index)
+    {
+        QPicture picture;
+        QPainter painter(&picture);
+        painter.scale(m_dpiX / 72, m_dpiY / 72);
+        paintPage(painter, setup, info, source, index);
+        painter.end();
+        return picture.save(fileOf(index));
+    }
+    // Painted where paintPage would paint it: the painter as for that.
+    bool replay(QPainter &painter, int index) const
+    {
+        QPicture picture;
+        if (!picture.load(fileOf(index)))
+            return false;
+        // (QPicture::play scales by the device's resolution over its own.)
+        const qreal deviceX = painter.device()->logicalDpiX();
+        const qreal deviceY = painter.device()->logicalDpiY();
+        painter.save();
+        painter.scale(72 * picture.logicalDpiX() / (m_dpiX * deviceX), 72 * picture.logicalDpiY() / (m_dpiY * deviceY));
+        painter.drawPicture(0, 0, picture);
+        painter.restore();
+        return true;
+    }
+    qint64 bytes() const
+    {
+        qint64 total = 0;
+        for (const QFileInfo &file : QDir(m_dir.path()).entryInfoList(QDir::Files))
+            total += file.size();
+        return total;
+    }
+
+private:
+    QString fileOf(int index) const { return m_dir.filePath(QString::number(index) + QStringLiteral(".page")); }
+    QTemporaryDir m_dir;
+    qreal m_dpiX;
+    qreal m_dpiY;
+};
+
+qint64 lastStagedBytes = 0;
+
+} // namespace
 
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                 const QList<int> &pages, const std::function<bool(int)> &ready)
@@ -572,15 +633,46 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     // Our own margins: the coordinates start at the paper's corner.
     printer.setFullPage(true);
     // A PDF turns its sideways pages; paper is drawn on turned (see paintPages).
-    return paintPages(printer, &printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat,
-                      ready);
+    const bool turnPages = printer.outputFormat() == QPrinter::PdfFormat;
+    const PagePainter direct = [&](QPainter &painter, int index) { paintPage(painter, setup, info, source, index); };
+    if (!ready)
+        return paintPages(printer, setup, source, pages, turnPages, {}, direct);
+    // A job once begun is finished by ending it, its pages printed (Qt's PDF
+    // and CUPS printers cannot abort one): every page is drawn ahead, as it
+    // is ready, into files, and only then printed, from them, waiting for
+    // nothing. Stopped meanwhile, nothing is sent. (Each page drawn is let
+    // go, as painting lets it go: the pictures held stay within the
+    // limit.)
+    StagedPages staged(printer.logicalDpiX(), printer.logicalDpiY());
+    if (!staged.isValid())
+        return false;
+    QSet<int> done;
+    for (const int index : pages) {
+        if (index < 0 || index >= source.pageCount() || done.contains(index))
+            continue;
+        if (!ready(index) || !staged.stage(setup, info, source, index))
+            return false;
+        done.insert(index);
+    }
+    lastStagedBytes = staged.bytes();
+    bool replayed = true;
+    const bool painted = paintPages(printer, setup, source, pages, turnPages, {}, [&](QPainter &painter, int index) {
+        replayed = staged.replay(painter, index) && replayed;
+    });
+    return painted && replayed;
+}
+
+qint64 printStagedBytes()
+{
+    return lastStagedBytes;
 }
 
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready)
 {
     device.setPageMargins(QMarginsF(), QPageLayout::Point);
-    return paintPages(device, nullptr, setup, info, source, pages, true, ready);
+    return paintPages(device, setup, source, pages, true, ready,
+                      [&](QPainter &painter, int index) { paintPage(painter, setup, info, source, index); });
 }
 
 namespace {
@@ -591,8 +683,8 @@ namespace {
 // setPageOrientation); on paper the page is drawn turned a quarter on the
 // paper as it is, since how a printer takes pages that change orientation
 // in the middle of a job is up to its driver.
-bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &setup, const DocumentInfo &info,
-                const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready)
+bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const PageSource &source, const QList<int> &pages,
+                bool turnPages, const std::function<bool(int)> &ready, const PagePainter &paint)
 {
     const QPageLayout::Orientation normal = setup.orientation;
     const QPageLayout::Orientation turned =
@@ -605,17 +697,6 @@ bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &s
     const auto orientationOf = [&](int index) {
         return turnPages && source.sidewaysMargins(index) ? turned : normal;
     };
-    // Every page ready before anything is painted: a job once begun is
-    // finished by ending it (its pages printed), and Qt's PDF and CUPS
-    // printers cannot abort one; stopped meanwhile, nothing is sent.
-    if (ready) {
-        QSet<int> asked;
-        for (const int index : std::as_const(shown)) {
-            if (!asked.contains(index) && !ready(index))
-                return false;
-            asked.insert(index);
-        }
-    }
     if (!shown.isEmpty() && turnPages)
         device.setPageOrientation(orientationOf(shown.constFirst()));
     QPainter painter;
@@ -624,12 +705,9 @@ bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &s
     const qreal scale = device.logicalDpiX() / 72.0;
     bool first = true;
     for (const int index : std::as_const(shown)) {
-        // (Ready again only if made again since: the diagrams' cache lost
-        // one of its drawings meanwhile, a long job's. Stopped then, the job
-        // is aborted where the printer can do that.)
+        // (A page that waits is not painted while it does. Used only for a
+        // file of our own: stopped, nothing of it is kept.)
         if (ready && !ready(index)) {
-            if (printer)
-                printer->abort();
             painter.end();
             return false;
         }
@@ -649,7 +727,7 @@ bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &s
             painter.translate(setup.paperSize().width(), 0);
             painter.rotate(90);
         }
-        paintPage(painter, setup, info, source, index);
+        paint(painter, index);
         painter.restore();
     }
     const bool done = painter.end();

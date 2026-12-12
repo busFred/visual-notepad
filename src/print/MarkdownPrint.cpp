@@ -3302,6 +3302,8 @@ bool MarkdownSource::pageWaits(int index) const
         const std::shared_ptr<const RenderedBlock> b = noteBlock(s.row);
         waits = waits || (b && m_notes[size_t(s.row)].madeIn && b->isPending());
     }
+    // (As painting the page: what is made beyond the limit goes.)
+    trimPictures();
     return waits;
 }
 
