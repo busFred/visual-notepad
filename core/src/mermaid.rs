@@ -165,13 +165,18 @@ fn layout_is_affordable(code: &str, graph: &Graph) -> bool {
     }
 }
 
-/// The elements mermaid-rs-renderer (0.3) writes. Others (`use`, `pattern`,
-/// `clipPath`, `mask`, `filter`, ...) can only come from a diagram's text that
-/// closed an attribute; some make usvg copy content many times.
+/// The elements mermaid-rs-renderer (0.3) and merman write. Others
+/// (`pattern`, `clipPath`, `mask`, `feImage`, ...) can only come from a
+/// diagram's text that closed an attribute; some make usvg copy content many
+/// times. merman's `use`, `filter` and `feDropShadow` are admitted only as
+/// merman writes them (see `check_markup`).
 const MERMAID_ELEMENTS: &[&str] = &[
     "svg", "g", "defs", "style", "title", "a", "rect", "path", "line", "circle", "ellipse", "polygon", "polyline", "text",
-    "tspan", "marker", "symbol", "stop", "linearGradient", "image",
+    "tspan", "marker", "symbol", "stop", "linearGradient", "image", "use", "filter", "feDropShadow",
 ];
+/// What a label merman draws by reference (`use`) may hold: its text, the
+/// box behind it, and the groups and viewport around them.
+const LABEL_ELEMENTS: &[&str] = &["g", "svg", "rect", "text", "tspan"];
 /// Most elements usvg may build from a diagram's SVG, with the copies of
 /// marker content that shapes draw. The 300-node flowchart below has
 /// about 4500 (Gantt charts of 2000 tasks 16 000).
@@ -315,11 +320,17 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// a `style` line), so it can add markup that multiplies: references
 /// (`use`) and markers that draw content at each point of a path, nested;
 /// usvg's own limit is a million elements per SVG, which is gigabytes.
-/// Mermaid writes neither `use` nor markers within markers, nor markers in
-/// CSS, so those are refused, and what markers copy is counted, outlines
-/// included (each copy carries all of a marker's). A shape's outline is
-/// counted from its data before usvg builds it: an arc's grows with its
-/// radius.
+/// Mermaid writes no markers within markers, nor sets markers in CSS, so
+/// those are refused, and what markers copy is counted, outlines included
+/// (each copy carries all of a marker's). A shape's outline is counted from
+/// its data before usvg builds it: an arc's grows with its radius.
+///
+/// merman draws each label once by reference: a `use` of a group in `defs`
+/// that holds only the label's text and box. Exactly that is admitted, each
+/// group drawn at most once and counted again where it is drawn; any other
+/// `use` is refused. Its drop shadows (`filter` in `defs` holding one
+/// `feDropShadow`, which only resvg would draw: the shapes leave filters
+/// out) are admitted, other filter content refused.
 ///
 /// Markers are followed as usvg follows them, and anything this cannot
 /// follow the same way is refused rather than guessed at: a reference is
@@ -336,7 +347,7 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     let refused = || String::from(MARKUP_ERROR);
     let too_large = || String::from("diagram too large");
     // CSS could add markers (or anything) where Mermaid has none.
-    let bad_css = |css: &str| css.contains('\\') || css.to_ascii_lowercase().contains("marker");
+    let bad_css = |css: &str| css.contains('\\') || css_sets_marker(css);
     // How many elements have each name; no attribute given twice.
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut given = std::collections::HashSet::new();
@@ -376,6 +387,28 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
             markers.insert(id, size);
         }
     }
+    // merman's labels, by name: what drawing one adds. A group in `defs`
+    // holding only what a label holds, named once.
+    let mut labels: HashMap<&str, Cost> = HashMap::new();
+    for group in doc.descendants().filter(|n| {
+        n.is_element() && element_name(n) == "g" && n.parent_element().is_some_and(|p| element_name(&p) == "defs")
+    }) {
+        let Some(id) = group.attribute("id").filter(|id| names.get(id) == Some(&1)) else { continue };
+        let mut size = Cost::default();
+        let mut label = true;
+        for node in group.descendants().filter(|n| n.is_element()) {
+            if !LABEL_ELEMENTS.contains(&element_name(&node)) || node.attributes().any(|a| a.name().starts_with("marker")) {
+                label = false;
+                break;
+            }
+            size.elements += 1;
+            size.points += shape_points(&node)?;
+        }
+        if label {
+            labels.insert(id, size);
+        }
+    }
+    let mut drawn_labels = std::collections::HashSet::new();
     // What a `marker-start` or `marker-end` value draws: nothing for `none`
     // (as usvg compares it), else the marker it names.
     let marker_of = |value: &str| -> Result<Option<Cost>, String> {
@@ -413,6 +446,27 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
             }
             here.in_marker = true;
         }
+        let parent_name = node.parent_element().map(|p| element_name(&p));
+        match name {
+            // A label, drawn once (not in a marker, which would copy it).
+            "use" => {
+                let href = node.attributes().find(|a| a.name() == "href").ok_or_else(refused)?.value();
+                let id = svgtypes::IRI::from_str(href).map_err(|_| refused())?.0;
+                let label = labels.get(id).copied().ok_or_else(refused)?;
+                if here.in_marker || !drawn_labels.insert(id) {
+                    return Err(refused());
+                }
+                total.add(label);
+            }
+            "filter" if parent_name != Some("defs") || node.attributes().any(|a| a.name() == "href") => {
+                return Err(refused());
+            }
+            "feDropShadow" if parent_name != Some("filter") => return Err(refused()),
+            "feDropShadow" => {}
+            // Nothing else in a filter, nor in its shadow.
+            _ if matches!(parent_name, Some("filter" | "feDropShadow")) => return Err(refused()),
+            _ => {}
+        }
         for attribute in node.attributes() {
             match attribute.name() {
                 "marker" | "marker-mid" => return Err(refused()),
@@ -440,6 +494,25 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
         state.insert(node.id().get_usize(), here);
     }
     Ok(total.points)
+}
+
+/// Whether CSS sets a marker property (`marker`, `marker-start`, `-mid`,
+/// `-end`), whatever comments it holds; a selector or class that mentions
+/// markers (merman's `.marker`) is fine. (Escapes are refused before.)
+fn css_sets_marker(css: &str) -> bool {
+    let mut plain = String::with_capacity(css.len());
+    let mut rest = css;
+    while let Some(start) = rest.find("/*") {
+        plain.push_str(&rest[..start]);
+        rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
+    }
+    plain.push_str(rest);
+    let plain = plain.to_ascii_lowercase();
+    plain.match_indices("marker").any(|(at, _)| {
+        let after = &plain[at + "marker".len()..];
+        let after = ["-start", "-mid", "-end"].iter().find_map(|p| after.strip_prefix(p)).unwrap_or(after);
+        after.trim_start().starts_with(':')
+    })
 }
 
 /// The kind of a picture from its first bytes, if it is one Qt draws:
@@ -1375,6 +1448,104 @@ pub(crate) mod tests {
         many.push_str("</marker></defs>");
         many.push_str(&"<path d=\"M0 0 L1 1\" marker-end=\"url(#m)\"/>".repeat(250));
         assert_eq!(drawing(&with_markup(&many), "default").err().as_deref(), Some("diagram too large"));
+    }
+
+    /// An SVG of `content`, 100 units square.
+    fn svg_of(content: &str) -> String {
+        format!("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>{content}</svg>")
+    }
+
+    /// merman's labels: a group in `defs` (text and the box behind it, in a
+    /// viewport) drawn once by `use`.
+    const LABEL: &str = "<defs><g id='l'><svg width='40' height='20'><rect width='40' height='20' fill='#eee'/><text y='15'>hi</text></svg></g></defs>";
+
+    /// What merman writes passes: labels drawn by reference, each once;
+    /// drop shadows; CSS about markers that sets none.
+    #[test]
+    fn merman_markup_is_admitted() {
+        for content in [
+            format!("{LABEL}<use x='5' y='5' href='#l' style='opacity:1;filter:none'/>"),
+            format!("{LABEL}<g><g><use href='#l'/></g></g>"),
+            // Not drawn at all.
+            LABEL.to_owned(),
+            String::from(
+                "<defs><filter id='s' width='130%' height='130%'><feDropShadow dx='4' dy='4' stdDeviation='0' flood-opacity='0.06' flood-color='#000'/></filter></defs><rect width='9' height='9' filter='url(#s)'/>",
+            ),
+            String::from("<style>#merman .marker{fill:#333;stroke:#333;}#merman .marker.cross{stroke:#333;}</style><path d='M0 0 L9 9'/>"),
+            String::from("<style>#merman .node rect{filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}</style><rect width='9' height='9' class='node'/>"),
+        ] {
+            let result = read_svg(&svg_of(&content), String::from("sans-serif"));
+            assert!(result.is_ok(), "{content}: {:?}", result.err());
+        }
+    }
+
+    /// Any other `use`, filter or marker CSS is refused, before usvg reads
+    /// it: references to other files or to `data:` documents, to what is not
+    /// a label, a label drawn twice or inside a marker, and filters that
+    /// could do more than a shadow.
+    #[test]
+    fn other_references_and_filters_are_refused() {
+        let refused = Some(MARKUP_ERROR);
+        for content in [
+            // Not this document's, or not a label.
+            format!("{LABEL}<use href='other.svg#l'/>"),
+            format!("{LABEL}<use href='file:///etc/passwd#l'/>"),
+            format!("{LABEL}<use href='https://example.com/a.svg#l'/>"),
+            format!("{LABEL}<use href='data:image/svg+xml;base64,PHN2Zy8+#l'/>"),
+            format!("{LABEL}<use/>"),
+            format!("{LABEL}<use href='#nothing'/>"),
+            String::from("<rect id='r' width='9' height='9'/><use href='#r'/>"),
+            String::from("<g id='g'><rect width='9' height='9'/></g><use href='#g'/>"),
+            String::from("<defs><g id='l'><path d='M0 0 L9 9'/></g></defs><use href='#l'/>"),
+            String::from("<defs><g id='l'><image width='9' height='9' href='a.png'/></g></defs><use href='#l'/>"),
+            String::from("<defs><g id='l'><text>x</text></g><g id='m'><use href='#l'/></g></defs><use href='#m'/>"),
+            String::from("<defs><g id='l'><rect width='9' height='9' marker-end='url(#m)'/></g></defs><use href='#l'/>"),
+            // Named twice, or drawn twice.
+            format!("{LABEL}<g id='l'/><use href='#l'/>"),
+            format!("{LABEL}<use href='#l'/><use href='#l'/>"),
+            format!("{LABEL}<use href='#l' xlink:href='#l' xmlns:xlink='http://www.w3.org/1999/xlink'/>"),
+            // Copied by a marker.
+            format!("{LABEL}<defs><marker id='m'><use href='#l'/></marker></defs><path d='M0 0 L9 9' marker-end='url(#m)'/>"),
+            // Filters: only a shadow, only in `defs`.
+            String::from("<filter id='s'><feDropShadow/></filter>"),
+            String::from("<defs><filter id='s'><feGaussianBlur stdDeviation='9'/></filter></defs>"),
+            String::from("<defs><filter id='s'><feImage href='a.png'/></filter></defs>"),
+            String::from("<defs><filter id='s'><rect width='9' height='9'/></filter></defs>"),
+            String::from("<defs><filter id='s'><feDropShadow><rect width='9' height='9'/></feDropShadow></filter></defs>"),
+            String::from("<defs><filter id='t'/><filter id='s' href='#t'/></defs>"),
+            String::from("<defs><feDropShadow/></defs>"),
+            // CSS that sets a marker, however written.
+            String::from("<style>path{marker-end:url(#m)}</style>"),
+            String::from("<style>path{MARKER-START : url(#m)}</style>"),
+            String::from("<style>path{marker:url(#m)}</style>"),
+            String::from("<style>path{marker-mid/* a comment */:url(#m)}</style>"),
+            String::from("<style>path{mar/**/ker-end:url(#m)}</style>"),
+            String::from("<path d='M0 0 L9 9' style='fill:none;marker-end:url(#m)'/>"),
+        ] {
+            assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
+        }
+    }
+
+    /// What a label holds is counted again where it is drawn: many big
+    /// labels are too large, as their copies would be.
+    #[test]
+    fn label_copies_are_counted() {
+        let labels = |count: usize, rects: usize| {
+            let mut content = String::from("<defs>");
+            for i in 0..count {
+                content.push_str(&format!("<g id='l{i}'><svg>{}</svg></g>", "<rect width='1' height='1'/>".repeat(rects)));
+            }
+            content.push_str("</defs>");
+            for i in 0..count {
+                content.push_str(&format!("<use href='#l{i}'/>"));
+            }
+            svg_of(&content)
+        };
+        assert!(read_svg(&labels(50, 100), String::from("sans-serif")).is_ok());
+        // 120 000 elements written, 240 000 with the copies.
+        let start = crate::cpu_time::Instant::now();
+        assert_eq!(read_svg(&labels(120, 1000), String::from("sans-serif")).err().as_deref(), Some("diagram too large"));
+        assert!(start.elapsed().as_secs_f64() < 2.0, "took {:?}", start.elapsed());
     }
 
     /// An SVG with a marker of `content` (repeated `copies` times) and
