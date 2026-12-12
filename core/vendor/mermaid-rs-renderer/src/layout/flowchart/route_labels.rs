@@ -5,9 +5,9 @@ use crate::ir::{DiagramKind, Direction, Graph};
 
 use super::super::label_placement;
 use super::super::routing::{
-    EdgePortInfo, Obstacle, anchor_point_for_node, compress_path, edge_label_anchor_from_points,
-    insert_label_via_point, is_horizontal, path_length, path_point_at_progress,
-    segment_intersects_rect,
+    EdgePortInfo, EdgeSide, Obstacle, anchor_point_for_node, compress_path,
+    edge_label_anchor_from_points, insert_label_via_point, is_horizontal, path_length,
+    path_point_at_progress, segment_intersects_rect,
 };
 use super::super::{NodeLayout, SubgraphLayout, TextBlock, anchor_layout_for_edge_towards};
 
@@ -160,8 +160,8 @@ fn provisional_route_label_center(
     let from = temp_from.as_ref().unwrap_or(from_layout);
     let to = temp_to.as_ref().unwrap_or(to_layout);
     let port_info = ctx.edge_ports.get(idx).copied().unwrap_or(EdgePortInfo {
-        start_side: super::super::routing::EdgeSide::Right,
-        end_side: super::super::routing::EdgeSide::Left,
+        start_side: EdgeSide::Right,
+        end_side: EdgeSide::Left,
         start_offset: 0.0,
         end_offset: 0.0,
     });
@@ -213,7 +213,67 @@ fn provisional_route_label_center(
             }
         };
         let needs_cross_axis_lift = label_main + margin * 2.0 >= main_span.max(1.0);
-        if needs_cross_axis_lift {
+        // The reserved box is an obstacle for this edge too: the router keeps
+        // the edge out of it, and `sync_route_label_plan_with_points` detours
+        // the finished path around it. When the edge's two ports face each
+        // other, upstream left the box on the straight route between them:
+        // whenever it fit in the rank gap, and also when the ports face
+        // across the main axis (there its lift moves the box along the
+        // route, not off it). So the edge was sent round its own label: out
+        // along the source's border, far to the side, into the target's
+        // side. Put it beside that route instead, lifted from
+        // whichever port is further out on that side, so it clears both legs
+        // of a jogging edge. Other edges (back edges and loops, whose ports
+        // face the same way, and L-shaped ones) keep upstream's placement.
+        let facing_route_is_horizontal = match (port_info.start_side, port_info.end_side) {
+            (EdgeSide::Left, EdgeSide::Right) | (EdgeSide::Right, EdgeSide::Left) => Some(true),
+            (EdgeSide::Top, EdgeSide::Bottom) | (EdgeSide::Bottom, EdgeSide::Top) => Some(false),
+            _ => None,
+        };
+        if let Some(route_horizontal) = facing_route_is_horizontal {
+            // (along the route, across it) for the ports and the label box.
+            let (start_along, start_across, end_along, end_across) = if route_horizontal {
+                (start.0, start.1, end.0, end.1)
+            } else {
+                (start.1, start.0, end.1, end.0)
+            };
+            let (box_along, box_across) = if route_horizontal {
+                (
+                    label.width + 2.0 * ctx.edge_label_pad_x,
+                    label.height + 2.0 * ctx.edge_label_pad_y,
+                )
+            } else {
+                (
+                    label.height + 2.0 * ctx.edge_label_pad_y,
+                    label.width + 2.0 * ctx.edge_label_pad_x,
+                )
+            };
+            let across = end_across - start_across;
+            let sign = if across.abs() > 2.0 {
+                across.signum()
+            } else if ctx.pair_index.get(idx).copied().unwrap_or_default() % 2 == 0 {
+                -1.0
+            } else {
+                1.0
+            };
+            let too_long_for_gap = box_along + margin * 2.0 >= (end_along - start_along).abs();
+            let multiline_lift = if too_long_for_gap && label.lines.len() > 1 {
+                box_across * 0.75
+            } else {
+                0.0
+            };
+            let clearance = box_across * 0.5 + margin + multiline_lift;
+            let lifted = if sign > 0.0 {
+                start_across.max(end_across) + clearance
+            } else {
+                start_across.min(end_across) - clearance
+            };
+            if route_horizontal {
+                center.1 = lifted;
+            } else {
+                center.0 = lifted;
+            }
+        } else if needs_cross_axis_lift {
             let multiline_lift = if label.lines.len() > 1 {
                 label_cross * 0.75
             } else {

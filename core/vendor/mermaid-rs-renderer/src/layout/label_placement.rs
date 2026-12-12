@@ -15,6 +15,8 @@ const LABEL_ANCHOR_DIR_EPS: f32 = 0.02;
 const LABEL_EXTRA_SEGMENT_ANCHORS: usize = 6;
 const FLOWCHART_LABEL_CLEARANCE_PAD: f32 = 1.5;
 const FLOWCHART_LABEL_SOFT_GAP: f32 = 6.0;
+/// Gaps (px) between a flowchart label and its own edge tried when placing it.
+const FLOWCHART_CLEARANCE_BAND_GAPS: [f32; 6] = [0.8, 1.4, 2.0, 3.0, 4.4, 6.2];
 
 type Rect = (f32, f32, f32, f32);
 type EdgeObstacle = (usize, Rect);
@@ -539,7 +541,7 @@ fn resolve_center_labels(
             // independent of label dimensions, so large labels can still hug paths.
             let (gap_targets, tangent_focus): (&[f32], &[f32]) = match kind {
                 DiagramKind::Flowchart => (
-                    &[0.8, 1.4, 2.0, 3.0, 4.4, 6.2],
+                    &FLOWCHART_CLEARANCE_BAND_GAPS,
                     &[0.0, 0.3, -0.3, 0.8, -0.8, 1.4, -1.4],
                 ),
                 DiagramKind::State => (
@@ -2481,7 +2483,13 @@ fn flowchart_pose_center_target(
     let half_h = label_h * 0.5 + label_pad_y;
     let oriented_extent = nx.abs() * half_w + ny.abs() * half_h;
     let base_extent = half_h;
-    let anisotropy_bonus = (oriented_extent - base_extent).max(0.0) * 0.45;
+    // The whole extra extent, not a share of it: with only 0.45 of it, the
+    // target for a wide label beside a near-vertical edge lies well inside
+    // the edge, so the de-overlap pass preferred labels lying across their
+    // own edge (cost about 96) to labels just clear of it (cost in the
+    // thousands), and `move_flowchart_labels_off_own_edges` then pushed them
+    // a fixed step away, onto nodes and other edges.
+    let anisotropy_bonus = (oriented_extent - base_extent).max(0.0);
     Some(edge_target_distance(DiagramKind::Flowchart, label_h, label_pad_y) + anisotropy_bonus)
 }
 
@@ -2727,9 +2735,25 @@ fn flowchart_center_label_candidates(
         } else {
             label_h + label_pad_y + step_tangent_pad
         };
+        // Beside a (near-)vertical segment the normal steps scale with the
+        // label's width, so for a wide label they jump from lying across the
+        // edge (0.45) to standing far off it (0.8). Add the clearance bands
+        // the first placement pass uses there, so the label can sit just
+        // clear of its own edge. (Beside horizontal segments the steps scale
+        // with the label's height and are left as they were.)
+        let beside_vertical = normal_x.abs() > normal_y.abs();
+        let normal_extent = normal_x.abs() * (label_w * 0.5 + label_pad_x)
+            + normal_y.abs() * (label_h * 0.5 + label_pad_y);
         for t in tangent_steps {
             let base_x = anchor_x + dir_x * step_t * *t;
             let base_y = anchor_y + dir_y * step_t * *t;
+            if beside_vertical {
+                for gap in FLOWCHART_CLEARANCE_BAND_GAPS {
+                    let offset = normal_extent + gap;
+                    push_candidate((base_x + normal_x * offset, base_y + normal_y * offset));
+                    push_candidate((base_x - normal_x * offset, base_y - normal_y * offset));
+                }
+            }
             for n in normal_steps {
                 let center = (
                     base_x + normal_x * step_n * *n,

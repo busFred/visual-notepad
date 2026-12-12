@@ -60,5 +60,47 @@ declared empty so `lib.rs` still compiles; do not enable it.
    is exported so that Graphviz labels (`core/src/graphviz.rs`) are measured
    the same way.
 
+3. **Labeled flowchart edges go straight to their target, with the label
+   beside them** (`src/layout/flowchart/route_labels.rs`,
+   `provisional_route_label_center`; `src/layout/label_placement.rs`,
+   `flowchart_pose_center_target` and `flowchart_center_label_candidates`).
+
+   Before routing, the crate reserves a box for each long or wide edge label,
+   and that box is an obstacle for the labeled edge itself: the router keeps
+   the edge out of it, and a later pass detours the finished path round it.
+   When the edge's two ports face each other (parent bottom to child top in a
+   top-down chart), the box was centred on the straight route between them
+   whenever it fit in the rank gap. So every such edge went round its own
+   label: out along the parent's border, far to the side, and into the child
+   from the side. Now the box sits beside that route, one margin out from
+   whichever port is further out on that side. Back edges and loops (ports on
+   the same side) and L-shaped edges keep the original placement.
+
+   The final label position is chosen later, and two things there put labels
+   for near-vertical edges across their own edge: the distance the cost aims
+   for between label centre and edge counted only 0.45 of the label's extra
+   width, so on the tree "across the edge" cost about 100 and "just clear of
+   it" several thousand; and the candidate offsets, which grow in steps of the
+   label's width, had nothing between "across the edge" and about 50 px away.
+   A last pass then pushed such labels a fixed step off, onto nodes and other
+   edges. Now the target counts the full width, and labels beside
+   near-vertical segments also get the same just-clear candidates the first
+   placement pass uses. Labels beside horizontal segments are unchanged.
+
+   Measured on the labeled binary tree in `core/tests/mermaid_layout.rs`
+   (same nodes): edge length 2074 to 834, 60% shorter; edges with a detour
+   6 to 0; every edge now leaves the parent's bottom and enters the child's
+   top, and each label sits within 24 px of its own edge, clear of other
+   edges and nodes. Across 35 flowcharts (upstream's fixtures and comparison
+   sources plus a few labeled ones), 19 changed and 16 came out
+   byte-identical (among them left-to-right charts whose labeled edges are
+   straight, such as `flowchart_labels`). Summed over all 35: edge length
+   47390 to 41917, and no chart got longer; edges with a detour 30 to 8;
+   labels touching a node 10 to 4; labels overlapping each other 2 to 0.
+   Labels lying on another edge went 3 to 5: these are crowded spots with no
+   clear place (a label on a neighbour's edge in a three-way fan-out, a
+   label crossed by an edge that no longer detours in
+   `flowchart_cross_subgraph_labels`, one more in `flowchart_opaque`).
+
 When a release fixes these, delete this folder and the `[patch.crates-io]`
 section.
