@@ -13,6 +13,9 @@ mod mermaid;
 mod pictures;
 mod render;
 mod table;
+// (Used by the Mermaid and Graphviz renderers from the next commits on.)
+#[cfg_attr(not(test), allow(dead_code))]
+mod text_width;
 
 use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, parse_document};

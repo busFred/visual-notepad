@@ -2133,6 +2133,7 @@ dependencies = [
  "resvg",
  "serde_json",
  "svgtypes",
+ "ttf-parser",
 ]
 
 [[package]]
