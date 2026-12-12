@@ -701,6 +701,9 @@ void TestFiles::saveOverAFileHeldForGoodFails()
     const HANDLE held = holdOpen(path, share);
     QVERIFY(held != INVALID_HANDLE_VALUE);
     const auto close = qScopeGuard([held] { CloseHandle(held); });
+    // On the clock, generously: what is timed is waiting (a save that tried
+    // again and again would sleep between tries), which processor time
+    // does not count.
     QElapsedTimer timer;
     timer.start();
     QVERIFY(!tab.save(path));

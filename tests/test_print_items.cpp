@@ -12,6 +12,7 @@
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
+#include "ThreadCpuTime.h"
 
 #include <QAbstractButton>
 #include <QApplication>
@@ -1375,8 +1376,7 @@ void TestPrintItems::manyItemChoicesAreFast()
 
     MarkdownSource source(text, options);
     source.paginate(QSizeF(468, 648));
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     int found = 0;
     for (int i = 0; i < source.items().size(); ++i) {
         QString foundId;

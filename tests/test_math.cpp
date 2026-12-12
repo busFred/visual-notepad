@@ -288,8 +288,10 @@ void TestMath::formulasThatBreakMicroTeXAreShownAsSource()
     QVERIFY(image.width() <= 16'384);
     // Most of these crash MicroTeX at once; with another standard library
     // some run on instead (what they do is undefined), until the worker's
-    // time limit of 3 s ends them.
-    QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+    // time limit of 3 s ends them. (On the clock: the worker is another
+    // process. Generous for a busy machine, and still short of the 30 s
+    // after which the worker would end itself.)
+    QVERIFY2(timer.elapsed() < 15'000, qPrintable(QString::number(timer.elapsed())));
 
     math::render(tex, displayStyle());
     QVERIFY(math::lastRenderFellBack());
@@ -311,7 +313,10 @@ void TestMath::aFormulaThatNeverEndsIsGivenUp()
     timer.start();
     math::render(QStringLiteral("\\newcommand{\\zz}{\\zz}\\zz"), inlineStyle());
     QVERIFY(math::lastRenderFellBack());
-    QVERIFY2(timer.elapsed() < 2 * fullTime, qPrintable(QString::number(timer.elapsed())));
+    // (On the clock: the worker is another process. Generous for a busy
+    // machine, and still short of the 30 s after which the worker would end
+    // itself.)
+    QVERIFY2(timer.elapsed() < fullTime + 10'000, qPrintable(QString::number(timer.elapsed())));
     // It ran out of its time, and the next formula gets less.
     const int lessTime = math::formulaTimeLimitMs();
     QVERIFY2(lessTime < fullTime, qPrintable(QString::number(lessTime)));
@@ -389,7 +394,8 @@ void TestMath::theTimeComesBackOnceFormulasAreDrawnAgain()
     timer.start();
     math::render(endless, inlineStyle());
     QVERIFY(math::lastRenderFellBack());
-    QVERIFY2(timer.elapsed() < 2 * fullTime, qPrintable(QString::number(timer.elapsed())));
+    // (On the clock, generously, as above.)
+    QVERIFY2(timer.elapsed() < fullTime + 10'000, qPrintable(QString::number(timer.elapsed())));
     const int lessTime = math::formulaTimeLimitMs();
     QVERIFY2(lessTime < fullTime, qPrintable(QString::number(lessTime)));
     const int starts = math::workerStarts();

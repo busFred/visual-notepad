@@ -4304,8 +4304,7 @@ void TestPrinting::settingsFilesAreReadSafely()
         QVERIFY(file.open(QIODevice::WriteOnly));
         QVERIFY(file.resize(qint64(1) << 30));
     }
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time, reading included: a busy machine does not stretch it.)
     QVERIFY(!readSettingsFile(huge, &error));
     QCOMPARE(error, notSettings);
     QVERIFY2(timer.elapsed() < 100, qPrintable(QString::number(timer.elapsed())));

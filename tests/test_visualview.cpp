@@ -1678,8 +1678,7 @@ void TestVisualView::unclosedMarkupDoesNotSlowTheMapping()
         hidden += QStringLiteral("![");
     const QString source = QStringLiteral("a <!-- ") + hidden + QStringLiteral(" --> $x$ end");
     const QString rendered = QStringLiteral("a ") + object + QStringLiteral(" end");
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     for (int k = 0; k <= rendered.size(); ++k)
         caretSourceOffset(rendered, source, k);
     QVERIFY2(timer.elapsed() < 200, qPrintable(QString::number(timer.elapsed())));

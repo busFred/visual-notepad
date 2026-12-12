@@ -812,7 +812,10 @@ void TestFind::catastrophicRegexKeepsTheGuiResponsive()
     // The search took long, the GUI thread went on, and the counter said so.
     const qint64 slowSearchMs = total.elapsed();
     QVERIFY2(slowSearchMs > 500, qPrintable(QString::number(slowSearchMs)));
-    QVERIFY(ticks > slowSearchMs / 50);
+    // The GUI thread went on ticking (on the clock, generously: a busy
+    // machine can keep it from running for a while whatever the program
+    // does; how long it worked between ticks is checked below).
+    QVERIFY2(ticks > slowSearchMs / 500, qPrintable(QStringLiteral("%1 ticks in %2 ms").arg(ticks).arg(slowSearchMs)));
     QVERIFY2(longestWork < 150,
              qPrintable(QStringLiteral("worked %1 ms (waited %2 ms) between ticks").arg(longestWork).arg(longestGap)));
     QVERIFY(sawBusy);

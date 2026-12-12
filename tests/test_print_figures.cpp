@@ -13,12 +13,12 @@
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
+#include "ThreadCpuTime.h"
 
 #include <QBuffer>
 #include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QPainter>
@@ -1554,8 +1554,10 @@ void TestPrintFigures::largeDocumentStaysFast()
     o.mentionMoved = true;
     o.wrapNarrow = true;
     o.footnotesAtPageBottom = true;
-    QElapsedTimer timer;
-    timer.start();
+    // This thread's processor time: the layout's own work, which a busy
+    // machine does not stretch. (Formulas are drawn by the math worker,
+    // another process, and waited for: not counted.)
+    ThreadCpuTimer timer;
     MarkdownSource source(text, o);
     source.beginPaginate(content);
     source.paginateMore(40);
