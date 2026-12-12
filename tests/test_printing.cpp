@@ -431,6 +431,24 @@ void answerBoxes(QObject *context, std::function<bool(QMessageBox *)> answer)
     timer->start();
 }
 
+// Answers the question about pictures still downloading with Print
+// Without: its one destructive button, clicked if there is exactly one (and
+// true); else the box is cancelled.
+bool printWithout(QMessageBox *box)
+{
+    QList<QAbstractButton *> destructive;
+    for (QAbstractButton *button : box->buttons()) {
+        if (box->buttonRole(button) == QMessageBox::DestructiveRole)
+            destructive.append(button);
+    }
+    if (destructive.size() != 1 || !destructive.constFirst()->text().startsWith(QStringLiteral("Print Without"))) {
+        box->reject();
+        return false;
+    }
+    destructive.constFirst()->click();
+    return true;
+}
+
 QAbstractButton *buttonNamed(QMessageBox *box, const QString &text)
 {
     for (QAbstractButton *button : box->buttons()) {
@@ -2823,14 +2841,17 @@ void TestPrinting::printWithoutPicturesStillWaitsForDiagrams()
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     int asked = 0;
     int drawing = -1;
+    bool without = false;
     answerBoxes(this, [&](QMessageBox *box) {
         ++asked;
         drawing = markdown->diagramsDrawing();
-        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        without = printWithout(box);
         QTimer::singleShot(300, dialog, [&] { held.release(); });
         return false;
     });
-    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("without.pdf"))));
+    const bool written = dialog->writePdf(m_dir.filePath(QStringLiteral("without.pdf")));
+    QVERIFY(without);
+    QVERIFY(written);
     QCOMPARE(asked, 1);
     QCOMPARE(drawing, 1);
     QCOMPARE(markdown->diagramsDrawing(), 0);
@@ -3071,12 +3092,15 @@ void TestPrinting::waitingLaysOutOnlyOnArrival()
     QTRY_VERIFY(markdown->isComplete() && !markdown->downloading().isEmpty());
     const int before = markdown->renderCount();
     int atAsk = -1;
+    bool without = false;
     answerBoxes(this, [&](QMessageBox *box) {
         atAsk = markdown->renderCount();
-        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        without = printWithout(box);
         return false;
     });
-    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("waiting.pdf"))));
+    const bool written = dialog->writePdf(m_dir.filePath(QStringLiteral("waiting.pdf")));
+    QVERIFY(without);
+    QVERIFY(written);
     QVERIFY(atAsk >= 0);
     QCOMPARE(atAsk - before, 0);
     delete dialog;
@@ -4871,14 +4895,16 @@ void TestPrinting::pdfNotWrittenThroughLinkMadeWhileWaiting()
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QTRY_VERIFY(markdown->isComplete() && !markdown->downloading().isEmpty());
     bool linked = false;
+    bool without = false;
     answerBoxes(this, [&](QMessageBox *box) {
         // The link appears while the question waits.
         linked = makeSymLink(notes, pdf);
-        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        without = printWithout(box);
         return false;
     });
     QString error;
     const bool written = dialog->writePdf(pdf, &error);
+    QVERIFY(without);
     QVERIFY(linked);
     QCOMPARE(fileBytes(notes), QByteArray("their notes"));
     QVERIFY(!written);
