@@ -985,6 +985,7 @@ struct DiagramStyle
     folding::DiagramLanguage language = folding::DiagramLanguage::Mermaid;
     QByteArray mermaidTheme; // (Mermaid only.)
     qreal fontSize = 0;      // Units (pixels at 100 %); 0: automatic.
+    bool onPaper = false;    // (Mermaid only: see RenderContext::diagramsOnPaper.)
 
     // For the diagrams' cache. (The size to the hundredth of a unit: no
     // setting or screen needs more.)
@@ -993,13 +994,13 @@ struct DiagramStyle
         const QString size = QString::number(fontSize, 'f', 2);
         if (language == folding::DiagramLanguage::Graphviz)
             return QStringLiteral("dot|") + size;
-        return QString::fromUtf8(mermaidTheme) + u'|' + size;
+        return QString::fromUtf8(mermaidTheme) + u'|' + size + (onPaper ? QStringLiteral("|paper") : QString());
     }
 };
 
 DiagramStyle diagramStyle(folding::DiagramLanguage language, const RenderContext &context)
 {
-    return {language, context.mermaidTheme.toUtf8(), context.diagramFontSize};
+    return {language, context.mermaidTheme.toUtf8(), context.diagramFontSize, context.diagramsOnPaper};
 }
 
 // A diagram drawn (any thread).
@@ -1015,7 +1016,7 @@ Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style)
             style.language == folding::DiagramLanguage::Graphviz
                 ? core::graphviz_drawing(code, float(style.fontSize))
                 : core::mermaid_drawing(code, rust::Str(style.mermaidTheme.constData(), style.mermaidTheme.size()),
-                                        float(style.fontSize));
+                                        float(style.fontSize), style.onPaper);
         diagram.drawing = DiagramDrawing::make(drawing);
         if (!diagram.drawing)
             diagram.error = QObject::tr("diagram too large");

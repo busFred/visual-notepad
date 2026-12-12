@@ -3196,6 +3196,17 @@ void TestPrinting::darkDiagramsPrintLight()
     const auto [darkest, mean] = greys(page, rect);
     QVERIFY2(darkest < 120, qPrintable(QString::number(darkest))); // The diagram is there,
     QVERIFY2(mean > 200, qPrintable(QString::number(mean)));      // on white.
+    // So does a diagram that picks the dark theme itself.
+    settings.setValue(key::mermaidTheme, QStringLiteral("auto"));
+    QString own = hutDiagram;
+    own.replace(QStringLiteral("```mermaid\n"), QStringLiteral("```mermaid\n%%{init: {'theme': 'dark'}}%%\n"));
+    MarkdownSource ownSource(own, markdownOptions());
+    QVERIFY(paginateWithDiagrams(ownSource, setup.contentRect().size()));
+    const QRect ownRect = diagramRect(ownSource, setup, 612);
+    QVERIFY(!ownRect.isEmpty());
+    const auto [ownDarkest, ownMean] = greys(renderPage(setup, DocumentInfo(), ownSource, 0, 612), ownRect);
+    QVERIFY2(ownDarkest < 120, qPrintable(QString::number(ownDarkest)));
+    QVERIFY2(ownMean > 200, qPrintable(QString::number(ownMean)));
     settings.setValue(key::mermaidTheme, mermaid);
 }
 

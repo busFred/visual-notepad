@@ -311,8 +311,9 @@ mod ffi {
         /// A Mermaid diagram as shapes; throws with the parse error, or
         /// "diagram too large". `font_size` is the text size in the
         /// diagram's units (pixels at 100 %); 0 is the theme's own. The
-        /// diagram's own `%%{init: …}%%` line overrides it.
-        fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<DiagramDrawing>;
+        /// diagram's own `%%{init: …}%%` line overrides it. `on_paper`: for
+        /// printing, where a diagram's own dark theme is drawn light.
+        fn mermaid_drawing(code: &str, theme: &str, font_size: f32, on_paper: bool) -> Result<DiagramDrawing>;
         /// A Graphviz (DOT) diagram as shapes, its text `font_size` pixels
         /// high at 100 % (0: automatic); throws with the parse error, or
         /// "diagram too large".
@@ -398,8 +399,8 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
     )
 }
 
-fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    guarded(|| mermaid::drawing(code, theme, font_size), || Err("The diagram renderer failed.".to_owned()))
+fn mermaid_drawing(code: &str, theme: &str, font_size: f32, on_paper: bool) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| mermaid::drawing(code, theme, font_size, on_paper), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn set_mermaid_renderer(name: &str) {

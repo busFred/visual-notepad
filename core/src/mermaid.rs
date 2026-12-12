@@ -685,14 +685,15 @@ struct Read {
 }
 
 /// The diagram's SVG from `renderer`, read by usvg; the limits on size and
-/// layout time apply. `font_size` is the setting for `effective_font_size`.
-fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32) -> Result<Read, String> {
+/// layout time apply. `font_size` is the setting for `effective_font_size`;
+/// `on_paper`, see `drawing`.
+fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32, on_paper: bool) -> Result<Read, String> {
     if code.len() > MAX_SOURCE_BYTES || directive_nesting(code) > MAX_DIRECTIVE_NESTING {
         return Err(String::from("diagram too large"));
     }
     match renderer {
         Renderer::Merman => {
-            let (svg, font_size, background) = crate::merman_svg::svg(code, theme_name, font_size)?;
+            let (svg, font_size, background) = crate::merman_svg::svg_for(code, theme_name, font_size, on_paper)?;
             let tree = svg_tree(&svg, String::from(FONT_FAMILY))?;
             // merman lays text out at the sizes a diagram's `style` and
             // `classDef` lines give, which no setting limits.
@@ -793,18 +794,34 @@ pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, Str
 /// The diagram as shapes for Qt (see `ffi::DiagramDrawing`). `font_size` is
 /// the user's text size in diagram units (pixels at 100 %), 0 for the
 /// theme's own; a diagram's own init line overrides it.
-pub fn drawing(code: &str, theme_name: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    drawing_by(renderer(), code, theme_name, font_size)
+///
+/// `on_paper`: for printing, where a dark diagram would waste ink, and the
+/// caller passes the light theme for the dark one: a diagram that picks the
+/// dark theme itself is drawn in Mermaid's default one too.
+pub fn drawing(code: &str, theme_name: &str, font_size: f32, on_paper: bool) -> Result<ffi::DiagramDrawing, String> {
+    drawing_for(renderer(), code, theme_name, font_size, on_paper)
 }
 
-/// `drawing`, by `renderer`.
+/// `drawing`, by `renderer`, not for paper.
+#[cfg(test)]
 pub(crate) fn drawing_by(
     renderer: Renderer,
     code: &str,
     theme_name: &str,
     font_size: f32,
 ) -> Result<ffi::DiagramDrawing, String> {
-    let read = tree(renderer, code, theme_name, font_size)?;
+    drawing_for(renderer, code, theme_name, font_size, false)
+}
+
+/// `drawing`, by `renderer`.
+fn drawing_for(
+    renderer: Renderer,
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+    on_paper: bool,
+) -> Result<ffi::DiagramDrawing, String> {
+    let read = tree(renderer, code, theme_name, font_size, on_paper)?;
     let mut drawing = drawing_on(&read.tree, read.background)?;
     drawing.font_size = read.font_size;
     Ok(drawing)
@@ -1340,7 +1357,7 @@ pub(crate) mod tests {
     /// resvg's picture of a diagram, as the app drew diagrams before, on its
     /// background.
     fn raster(renderer: Renderer, code: &str, theme_name: &str, scale: f32) -> Pixmap {
-        let read = super::tree(renderer, code, theme_name, 0.0).expect("render");
+        let read = super::tree(renderer, code, theme_name, 0.0, false).expect("render");
         let size = read.tree.size();
         let mut pixmap =
             Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");

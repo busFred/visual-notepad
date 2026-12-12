@@ -125,6 +125,21 @@ fn site_config(look: &Look, own_theme: bool, font_size: f32) -> SourcePresentati
     }))
 }
 
+/// Whether a diagram's settings ask for dark colours (`darkMode` in its
+/// theme variables).
+fn dark_mode(own: &serde_json::Value) -> bool {
+    own.get("themeVariables").and_then(|v| v.get("darkMode")).is_some_and(|v| v.as_bool() == Some(true))
+}
+
+/// `config`, with `keys` added to what a diagram cannot set (`secure`).
+fn lock(config: SourcePresentationConfig, keys: &[&str]) -> SourcePresentationConfig {
+    let mut value = config.as_value().clone();
+    if let Some(secure) = value.get_mut("secure").and_then(serde_json::Value::as_array_mut) {
+        secure.extend(keys.iter().map(|key| serde_json::Value::from(*key)));
+    }
+    SourcePresentationConfig::from_value(value)
+}
+
 /// Text widths as they will be drawn: in the font and weight asked for.
 fn measurement() -> TextMeasurementPolicy {
     let measurer = DeterministicTextMeasurer::default().with_width_callback(|text: &str, style: &TextStyle| {
@@ -176,15 +191,35 @@ fn own_config(code: &str, deadline: Instant) -> Result<serde_json::Value, String
 /// A Mermaid diagram as SVG for usvg, with the text size it was drawn with
 /// and the background it is to be drawn on (ARGB). `theme_name` and
 /// `font_size` are the user's settings (see `mermaid::drawing`).
+#[cfg(test)]
 pub(crate) fn svg(code: &str, theme_name: &str, font_size: f32) -> Result<(String, f32, Option<u32>), String> {
+    svg_for(code, theme_name, font_size, false)
+}
+
+/// `svg`, `on_paper` (for printing): a diagram that picks the dark theme
+/// itself is drawn in the default one, as the caller does for the setting.
+pub(crate) fn svg_for(
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+    on_paper: bool,
+) -> Result<(String, f32, Option<u32>), String> {
     let deadline = Instant::now() + DEADLINE;
     let own = own_config(code, deadline)?;
     // A diagram that picks its own theme gets that theme's colours,
-    // background and text size.
-    let own_theme = own.get("theme").and_then(serde_json::Value::as_str);
+    // background and text size; on paper, not the dark one.
+    let mut own_theme = own.get("theme").and_then(serde_json::Value::as_str);
+    let darkened = on_paper && (own_theme.is_some_and(|t| t.trim().eq_ignore_ascii_case("dark")) || dark_mode(&own));
+    if darkened {
+        own_theme = Some("default");
+    }
     let look = look(own_theme.unwrap_or(theme_name));
     let font_size = crate::mermaid::effective_font_size(font_size, Some(&own), look.font_size);
-    let config = site_config(&look, own_theme.is_some(), font_size);
+    let mut config = site_config(&look, own_theme.is_some(), font_size);
+    if darkened {
+        // The diagram's own choice is kept from it.
+        config = lock(config, &["theme", "darkMode"]);
+    }
     let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
     let request = SvgRequest {
         environment: SvgEnvironment::deterministic().with_text_measurement_policy(measurement()),
@@ -746,6 +781,28 @@ mod tests {
         let (svg_text, size, _) = svg(&huge, "auto", 0.0).unwrap();
         assert_eq!(size, crate::mermaid::MAX_FONT_SIZE);
         assert!(!svg_text.contains("10000px"));
+    }
+
+    /// On paper (printing), a diagram that picks the dark theme itself is
+    /// drawn in the default one, as the dark setting is; on screen it stays
+    /// dark. Other themes it picks stay its own.
+    #[test]
+    fn a_diagrams_own_dark_theme_prints_light() {
+        let default = svg_for(&format!("%%{{init: {{'theme': 'default'}}}}%%\n{TREE}"), "auto", 0.0, true).unwrap();
+        for own in ["%%{init: {'theme': 'dark'}}%%", "%%{init: {'theme': 'Dark'}}%%", "%%{init: {'themeVariables': {'darkMode': true}}}%%"] {
+            let code = format!("{own}\n{TREE}");
+            let screen = svg_for(&code, "auto", 0.0, false).unwrap();
+            let paper = svg_for(&code, "auto", 0.0, true).unwrap();
+            // On paper, as the default theme; on screen, dark.
+            assert_eq!(paper, default, "{own}");
+            assert_ne!(screen.0, paper.0, "{own}");
+            if !own.contains("darkMode") {
+                assert_eq!(screen.2, Some(0xff33_3333), "{own}");
+                assert!(screen.0.to_ascii_lowercase().contains("#1f2020"), "{own}");
+            }
+        }
+        let forest = format!("%%{{init: {{'theme': 'forest'}}}}%%\n{TREE}");
+        assert_eq!(svg_for(&forest, "auto", 0.0, true).unwrap().0, svg_for(&forest, "auto", 0.0, false).unwrap().0);
     }
 
     /// Every kind of diagram, and the largest legitimate ones, stay well

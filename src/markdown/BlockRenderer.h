@@ -85,6 +85,9 @@ struct RenderContext
     qreal width = 600;
     qreal devicePixelRatio = 1;
     QString mermaidTheme;
+    // For printing: a diagram's own dark theme is drawn light (the setting's
+    // is swapped by the caller, in mermaidTheme).
+    bool diagramsOnPaper = false;
     // The text size of diagrams, in the diagram's units (pixels at 100 %): what
     // the user's setting is in the units this context lays out in, 0 for the
     // diagram theme's own size. A diagram's own init line overrides it.
