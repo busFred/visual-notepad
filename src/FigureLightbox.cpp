@@ -173,6 +173,10 @@ void FigureLightbox::updateTitle()
     if (text.isEmpty() && m_item)
         text = m_item->title();
     m_title->setToolTip(text);
+    // For a screen reader: what its tab would be called, and what the viewer
+    // calls it.
+    m_card->setAccessibleName(m_item ? m_item->title() : QString());
+    m_card->setAccessibleDescription(m_item ? m_item->description() : QString());
     m_title->setText(m_title->fontMetrics().elidedText(text, Qt::ElideRight, qMax(0, m_title->width())));
 }
 

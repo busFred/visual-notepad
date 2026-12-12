@@ -275,6 +275,9 @@ void TestFigureLightbox::clickFloatsTheFigure()
     auto *title = box->findChild<QLabel *>(QStringLiteral("LightboxTitle"));
     QVERIFY(title);
     QCOMPARE(title->toolTip(), item->description());
+    // A screen reader calls the card what its tab would be called.
+    QCOMPARE(box->card()->accessibleName(), item->title());
+    QCOMPARE(box->card()->accessibleDescription(), item->description());
 }
 
 void TestFigureLightbox::escapeClosesIt()
@@ -630,6 +633,9 @@ void TestFigureLightbox::itFollowsTheSource()
     settle();
     QVERIFY(item);
     QCOMPARE(item->image().size(), QSize(200, 500));
+    // What it is called follows.
+    QVERIFY(item->description().contains(QStringLiteral("blue")));
+    QCOMPARE(window->lightbox()->card()->accessibleDescription(), item->description());
     // Deleted: it keeps the last picture, with the note.
     QTextCursor gone(doc->findBlockByNumber(4));
     gone.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
