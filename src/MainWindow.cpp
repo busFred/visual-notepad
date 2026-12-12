@@ -2412,9 +2412,18 @@ void MainWindow::moveItemToNewWindow(ItemTab *item, std::optional<QPoint> global
 {
     if (!item || item->isWindow())
         return;
-    // Where the tab's page was, as big; or under the pointer for a drag.
-    const QPoint at = globalPos ? *globalPos - QPoint(60, 14) : item->mapToGlobal(QPoint(0, 0));
-    const QSize size = item->isVisible() ? item->size() : QSize(800, 600);
+    // Where the tab's page was, as big; or under the pointer for a drag, on
+    // the screen and no bigger than most of it (a page of a maximized window
+    // is nearly as big as the screen).
+    QPoint at = item->mapToGlobal(QPoint(0, 0));
+    QSize size = item->isVisible() ? item->size() : QSize(800, 600);
+    if (globalPos) {
+        const QScreen *screen = QGuiApplication::screenAt(*globalPos);
+        const QRect available = screen ? screen->availableGeometry() : QRect();
+        if (!available.isEmpty())
+            size = size.boundedTo(available.size() * 0.8);
+        at = dragGeometry::newWindowPos(*globalPos, size, available);
+    }
     if (auto *owner = qobject_cast<MainWindow *>(item->window()))
         owner->detachItem(item);
     item->makeWindow(at, size);
@@ -2911,8 +2920,10 @@ MainWindow *MainWindow::moveTabsToNewWindow(const QList<DocumentTab *> &tabs, st
             window->adoptTab(tab);
         }
     }
-    if (globalPos)
-        window->move(*globalPos - QPoint(60, 14));
+    if (globalPos) {
+        const QScreen *screen = QGuiApplication::screenAt(*globalPos);
+        window->move(dragGeometry::newWindowPos(*globalPos, window->size(), screen ? screen->availableGeometry() : QRect()));
+    }
     window->show();
     // A move is no close: the preference for the last tab doesn't apply, and
     // the window goes only when asked (a tab dragged out), as before it.

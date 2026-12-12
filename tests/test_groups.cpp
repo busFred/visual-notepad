@@ -538,6 +538,21 @@ void TestGroups::screenshot()
                          Qt::LeftButton, Qt::NoModifier);
     QCoreApplication::sendEvent(side, &strip);
     QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("groups-drop-strip.png"))));
+
+    // A second tab of the left group dragged to that group's middle: torn
+    // off into a new window.
+    QDragLeaveEvent leave;
+    QCoreApplication::sendEvent(side, &leave);
+    EditorGroup *main = window.mainGroup();
+    window.activateGroup(main);
+    window.newFile();
+    std::unique_ptr<QMimeData> own(EditorGroup::mimeForTab(main->tab(1)));
+    QDragEnterEvent ownEnter(QPointF(bodyPos(main)), Qt::MoveAction, own.get(), Qt::LeftButton, Qt::NoModifier);
+    QDragMoveEvent ownMove(QPointF(bodyPos(main)), Qt::MoveAction, own.get(), Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(main, &ownEnter);
+    QCoreApplication::sendEvent(main, &ownMove);
+    QVERIFY(ownMove.isAccepted());
+    QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("groups-drop-tear-off.png"))));
 }
 
 // Keep tests away from the user's settings file.

@@ -103,4 +103,20 @@ inline QRect overlayRect(SplitDirection zone, const QRect &body)
     return body;
 }
 
+// Where a window made from tabs dropped at `cursor` goes: its top-left a
+// little up and left of the cursor, so the cursor is over its tab strip,
+// then moved back inside `available` (the screen's work area) as far as a
+// window of `size` fits. A tab torn off in the middle of a maximized window
+// would otherwise open half below the screen. An empty `available` (no
+// screen known) leaves the first position.
+inline QPoint newWindowPos(const QPoint &cursor, const QSize &size, const QRect &available)
+{
+    QPoint at = cursor - QPoint(60, 14);
+    if (available.isEmpty())
+        return at;
+    at.setX(qBound(available.left(), at.x(), qMax(available.left(), available.right() + 1 - size.width())));
+    at.setY(qBound(available.top(), at.y(), qMax(available.top(), available.bottom() + 1 - size.height())));
+    return at;
+}
+
 } // namespace vn::dragGeometry

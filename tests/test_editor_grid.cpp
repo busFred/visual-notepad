@@ -53,6 +53,10 @@ private Q_SLOTS:
     void dropOnEdgeSplits();
     void altDropMerges();
     void ownOnlyTabCannotSplitItsGroup();
+    void ownTabsDroppedInTheMiddleTearOff();
+    void copyTornOffKeepsSources();
+    void onlyTabOfASplitGroupTearsOff();
+    void tornOffWindowStaysOnScreen();
     void ctrlDropCopies();
     void copyIntoGroupShowingFileActivates();
     void ctrlDropInOwnStripMoves();
@@ -502,6 +506,100 @@ void TestEditorGrid::ownOnlyTabCannotSplitItsGroup()
     QCOMPARE(window->groups().size(), 2);
     QCOMPARE(main->tab(0), tab);
     QCOMPARE(window->groups().value(1)->tab(0)->file(), tab->file());
+}
+
+// Tabs dropped in the middle of their own group open in a new window there,
+// the way out of a maximized window; the edges still split.
+void TestEditorGrid::ownTabsDroppedInTheMiddleTearOff()
+{
+    MainWindow *window = makeWindow();
+    for (int i = 0; i < 3; ++i)
+        window->newFile();
+    EditorGroup *main = window->activeGroup();
+    DocumentTab *a = main->tab(0);
+    DocumentTab *b = main->tab(1);
+    main->clickTab(0, Qt::NoModifier);
+    main->clickTab(1, Qt::ControlModifier);
+    main->releaseTab();
+    const auto before = SessionManager::instance().windows();
+    QVERIFY(drop(main, {a, b}, bodyPoint(main, 0.5, 0.5)));
+    const auto after = SessionManager::instance().windows();
+    QCOMPARE(after.size(), before.size() + 1);
+    MainWindow *created = after.last();
+    m_made.append(created);
+    QCOMPARE(created->tabs(), (QList<DocumentTab *>{a, b}));
+    QCOMPARE(window->tabCount(), 1);
+    QCOMPARE(window->groups(), QList<EditorGroup *>{main});
+    // The same with Alt held, which turns the edge splits off.
+    DocumentTab *c = created->activeGroup()->tab(1);
+    QVERIFY(drop(created->activeGroup(), {c}, bodyPoint(created->activeGroup(), 0.5, 0.5), noSplitModifier()));
+    QCOMPARE(created->tabs(), QList<DocumentTab *>{a});
+    QCOMPARE(SessionManager::instance().windows().size(), before.size() + 2);
+    m_made.append(SessionManager::instance().windows().last());
+    // An edge still splits, in the same window.
+    window->newFile();
+    DocumentTab *d = main->tab(1);
+    QVERIFY(drop(main, {d}, bodyPoint(main, 0.98, 0.5)));
+    QCOMPARE(window->groups().size(), 2);
+    QCOMPARE(SessionManager::instance().windows().size(), before.size() + 2);
+}
+
+void TestEditorGrid::copyTornOffKeepsSources()
+{
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(write(QStringLiteral("a.txt"), "alpha\n")));
+    window->newFile();
+    EditorGroup *main = window->activeGroup();
+    DocumentTab *a = main->tab(0);
+    const auto before = SessionManager::instance().windows();
+    QVERIFY(drop(main, {a}, bodyPoint(main, 0.5, 0.5), copyModifier()));
+    const auto after = SessionManager::instance().windows();
+    QCOMPARE(after.size(), before.size() + 1);
+    MainWindow *created = after.last();
+    m_made.append(created);
+    QCOMPARE(window->tabCount(), 2);
+    QCOMPARE(main->tab(0), a);
+    QCOMPARE(created->tabCount(), 1);
+    QCOMPARE(created->tabs().at(0)->file(), a->file());
+}
+
+// A group's only tab can be torn off when the window has another group; the
+// emptied group goes.
+void TestEditorGrid::onlyTabOfASplitGroupTearsOff()
+{
+    MainWindow *window = makeWindow();
+    window->newFile();
+    EditorGroup *main = window->activeGroup();
+    EditorGroup *right = window->addGroup(main, Split::Right);
+    window->activateGroup(right);
+    window->newFile();
+    DocumentTab *tab = right->tab(0);
+    const auto before = SessionManager::instance().windows();
+    QVERIFY(drop(right, {tab}, bodyPoint(right, 0.5, 0.5)));
+    const auto after = SessionManager::instance().windows();
+    QCOMPARE(after.size(), before.size() + 1);
+    MainWindow *created = after.last();
+    m_made.append(created);
+    QCOMPARE(created->tabs(), QList<DocumentTab *>{tab});
+    QCOMPARE(window->groups(), QList<EditorGroup *>{main});
+    QVERIFY(window->isVisible());
+}
+
+void TestEditorGrid::tornOffWindowStaysOnScreen()
+{
+    const QRect screen(0, 0, 1920, 1040);
+    const QSize size(1100, 720);
+    // Room enough: up and left of the cursor, so it is over the tab strip.
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(300, 200), size, screen), QPoint(240, 186));
+    // In the middle of a maximized window: moved up and left to fit.
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(1500, 900), size, screen), QPoint(820, 320));
+    // Off the top left, and on a screen that does not start at 0.
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(10, 5), size, screen), QPoint(0, 0));
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(1930, 10), size, QRect(1920, 0, 1280, 1000)), QPoint(1920, 0));
+    // Bigger than the screen: its top left stays on it.
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(500, 500), QSize(3000, 2000), screen), QPoint(0, 0));
+    // No screen known: only the offset.
+    QCOMPARE(dragGeometry::newWindowPos(QPoint(500, 500), size, QRect()), QPoint(440, 486));
 }
 
 void TestEditorGrid::ctrlDropCopies()

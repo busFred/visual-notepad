@@ -156,7 +156,7 @@ private:
     QStackedWidget *m_body;
     QStackedWidget *m_tabs;
     WelcomeView *m_empty = nullptr; // created by updateEmpty() when first needed
-    QWidget *m_dropOverlay;
+    QWidget *m_dropOverlay; // A DropOverlay (EditorGroup.cpp)
     QWidget *m_dropMarker;
     QPointer<QWidget> m_pressedTab;
     QPoint m_pressPos; // In tab bar coordinates, where m_pressedTab was pressed.

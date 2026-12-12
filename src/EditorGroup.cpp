@@ -66,13 +66,43 @@ public:
         hide();
     }
 
+    // Shown in the middle of the shade, e.g. what a drop there will do.
+    void setCaption(const QString &caption)
+    {
+        if (caption == m_caption)
+            return;
+        m_caption = caption;
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent *) override
     {
+        QPainter painter(this);
         QColor color = theme::color(theme::Role::selection);
         color.setAlphaF(0.4);
-        QPainter(this).fillRect(rect(), color);
+        painter.fillRect(rect(), color);
+        if (m_caption.isEmpty())
+            return;
+        QFont font = painter.font();
+        font.setPointSizeF(font.pointSizeF() * 1.3);
+        painter.setFont(font);
+        const QFontMetrics metrics(font);
+        const QSize text = metrics.size(Qt::TextSingleLine, m_caption);
+        const int padX = metrics.height();
+        const int padY = metrics.height() / 2;
+        QRect box(QPoint(0, 0), text + QSize(2 * padX, 2 * padY));
+        box.moveCenter(rect().center());
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(theme::color(theme::Role::accentBorder));
+        painter.setBrush(theme::color(theme::Role::surface));
+        painter.drawRoundedRect(box, padY, padY);
+        painter.setPen(theme::color(theme::Role::text));
+        painter.drawText(box, Qt::AlignCenter, m_caption);
     }
+
+private:
+    QString m_caption;
 };
 
 // Insertion marker between tabs.
@@ -714,15 +744,39 @@ void EditorGroup::handleTabDrag(QDropEvent *event, const QPoint &pos)
     const QList<DocumentTab *> dragged = tabsForMime(event->mimeData());
     QWidget *item = dragged.isEmpty() ? itemForMime(event->mimeData()) : nullptr;
     QWidget *first = item ? item : dragged.value(0);
+    const bool own = first && indexOfPage(first) >= 0;
+    // Tearing off: tabs dropped in the middle of their own group's body,
+    // where VS Code does nothing, open in a new window there, as if dropped
+    // outside every window. In a maximized window that is the only way out
+    // short of the taskbar or another screen. The middle is the same with Alt
+    // held (no splits). Not for every page of a window's only group: the new
+    // window would just replace this one.
+    const QRect body = m_body->geometry();
+    const int draggedCount = item ? 1 : int(dragged.size());
+    const bool onlyGroup = window()->findChildren<EditorGroup *>().size() == 1;
+    const bool tearOff = own && !onStrip
+                         && dragGeometry::dropZone(pos - body.topLeft(), body.size()) == dragGeometry::SplitDirection::None
+                         && !(onlyGroup && draggedCount >= count());
     // editorDropTarget.ts onDragOver(): moving a group's only tab onto its
     // own body would leave the group empty, so it is not a drop target.
     // (An item tab always moves.)
-    const bool refused = !first || (!onStrip && (!copy || item) && indexOfPage(first) >= 0 && count() < 2);
+    const bool refused = !first || (!tearOff && !onStrip && (!copy || item) && own && count() < 2);
 
     if (event->type() == QEvent::Drop) {
         hideDropHints();
         if (refused) {
             event->ignore();
+            return;
+        }
+        if (tearOff) {
+            event->setDropAction(copy && !item ? Qt::CopyAction : Qt::MoveAction);
+            event->accept();
+            s_tabDropTaken = true;
+            const QPoint at = mapToGlobal(pos);
+            if (item)
+                Q_EMIT itemDroppedOutside(item, at);
+            else
+                Q_EMIT tabsDroppedOutside(dragged, at, copy);
             return;
         }
         event->setDropAction(copy && !item ? Qt::CopyAction : Qt::MoveAction);
@@ -743,7 +797,11 @@ void EditorGroup::handleTabDrag(QDropEvent *event, const QPoint &pos)
     }
     event->setDropAction(copy ? Qt::CopyAction : Qt::MoveAction);
     event->accept();
-    m_dropOverlay->setGeometry(dragGeometry::overlayRect(zone, m_body->geometry()));
+    m_dropOverlay->setGeometry(tearOff ? body : dragGeometry::overlayRect(zone, body));
+    static_cast<DropOverlay *>(m_dropOverlay)
+        ->setCaption(!tearOff               ? QString()
+                     : copy && !item ? tr("Copy to New Window")
+                                     : tr("Move to New Window"));
     m_dropOverlay->setVisible(!onStrip && !refused);
     m_dropOverlay->raise();
     if (onStrip) {
