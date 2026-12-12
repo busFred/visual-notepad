@@ -710,11 +710,13 @@ mod tests {
         }
     }
 
-    /// merman's own limits and the deadline answer "diagram too large",
-    /// soon, for every slow shape the old renderer's cost model knew, at
-    /// 1000 edges: Mermaid's edge limit (500) refuses flowcharts while
-    /// parsing; others are laid out or refused for their work. On a thread
-    /// with a 1 MB stack (a GUI thread on Windows) nothing overflows.
+    /// With the app's deadline, every slow shape the old renderer's cost
+    /// model knew, at 1000 edges, is drawn or is "diagram too large", soon:
+    /// Mermaid's edge limit (500) refuses flowcharts while parsing; others
+    /// are laid out or refused for their work or the deadline. On a thread
+    /// with a 1 MB stack (a GUI thread on Windows) nothing overflows. The
+    /// time is the thread's processor time, which a busy machine does not
+    /// stretch (the deadline, on the wall clock, only comes sooner).
     #[test]
     fn slow_diagrams_are_refused_or_drawn_in_time() {
         let mut cases: Vec<(String, String)> = SHAPES.iter().map(|&(name, make)| (name.to_owned(), make(1000))).collect();
@@ -741,10 +743,11 @@ mod tests {
         let results = std::thread::Builder::new()
             .stack_size(1 << 20)
             .spawn(move || {
+                TEST_DEADLINE.set(Some(DEADLINE));
                 cases
                     .into_iter()
                     .map(|(name, code)| {
-                        let start = std::time::Instant::now();
+                        let start = crate::cpu_time::Instant::now();
                         let result = drawing_by(Renderer::Merman, &code, "auto", 0.0).map(|d| d.shapes.len());
                         (name, result, start.elapsed())
                     })
@@ -759,7 +762,9 @@ mod tests {
             // The deadline is 1.5 s; drawing the shapes comes after it.
             let limit = if cfg!(debug_assertions) { 8.0 } else { 4.0 };
             assert!(took.as_secs_f64() < limit, "{name} took {took:?}");
-            if name == "labeled ring 300" || name.ends_with("flowchart edges") {
+            // Refused for limits that do not depend on time.
+            let flowchart = ["diamonds", "bipartite", "complete", "fan", "tree", "ring", "pipeline", "labeled ring 300"];
+            if flowchart.contains(&name.as_str()) {
                 assert_eq!(result.err().as_deref(), Some(TOO_LARGE), "{name}");
             }
         }
