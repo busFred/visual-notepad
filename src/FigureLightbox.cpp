@@ -72,8 +72,8 @@ FigureLightbox::FigureLightbox(ItemTab *item, QWidget *window)
         row->addWidget(b);
         return b;
     };
-    m_toTab = button(tr("Open as Tab"), QStringLiteral("LightboxToTab"), tr("Open it in a tab beside the document"));
-    m_toWindow = button(tr("Open in New Window"), QStringLiteral("LightboxToWindow"),
+    m_toTab = button(tr("Open as &Tab"), QStringLiteral("LightboxToTab"), tr("Open it in a tab beside the document"));
+    m_toWindow = button(tr("Open in &New Window"), QStringLiteral("LightboxToWindow"),
                         tr("Open it in a window of its own"));
     m_close = new QToolButton(header);
     m_close->setObjectName(QStringLiteral("LightboxClose"));

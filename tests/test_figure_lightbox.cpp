@@ -88,6 +88,7 @@ private:
     // The window's action for command `id`.
     static QAction *actionFor(MainWindow *window, const QString &id);
     static void settle();
+    static void releaseModifiers();
 
     QTemporaryDir m_dir;
     QList<QPointer<MainWindow>> m_made;
@@ -106,8 +107,13 @@ void TestFigureLightbox::init()
     QVERIFY(QDir().mkpath(dir));
     Settings::instance().useFile(dir + QStringLiteral("/settings.ini"));
     SessionManager::setDataDir(dir + QStringLiteral("/data"));
-    // QTest leaves Ctrl down after a Ctrl key click, for the mouse events
-    // after it: a key without it lets go.
+    releaseModifiers();
+}
+
+void TestFigureLightbox::releaseModifiers()
+{
+    // QTest leaves Ctrl or Alt down after a key click with it, for the mouse
+    // events after it: a key without it lets go.
     QWidget sink;
     QTest::keyClick(&sink, Qt::Key_A);
 }
@@ -260,8 +266,9 @@ void TestFigureLightbox::clickFloatsTheFigure()
     const QPoint corner(10, window->height() - 10);
     QCOMPARE(window->childAt(corner), box);
     // The buttons say what they do.
-    QCOMPARE(box->tabButton()->text(), QStringLiteral("Open as Tab"));
-    QCOMPARE(box->windowButton()->text(), QStringLiteral("Open in New Window"));
+    // With their keys: Alt+T and Alt+N (no menu's).
+    QCOMPARE(box->tabButton()->text(), QStringLiteral("Open as &Tab"));
+    QCOMPARE(box->windowButton()->text(), QStringLiteral("Open in &New Window"));
     QVERIFY(!box->tabButton()->toolTip().isEmpty());
     QVERIFY(!box->windowButton()->toolTip().isEmpty());
     QVERIFY(box->closeButton()->toolTip().contains(QStringLiteral("Esc")));
@@ -437,9 +444,12 @@ void TestFigureLightbox::openAsTabIsTheTabOfOld()
     auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
     const qreal scale = viewer->scale();
     QVERIFY(scale * viewer->devicePixelRatioF() > 1.4);
-    QTest::mouseClick(box->tabButton(), Qt::LeftButton);
+    // Alt+T.
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::AltModifier);
+    // (The button is pressed as for a click, a moment long.)
+    QTRY_VERIFY(!box);
     settle();
-    QVERIFY(!box);
     QVERIFY(!window->lightbox());
     // The same item, where the tab preference (and every click before the
     // floating view) puts it: a group split off to the right, not current.
@@ -500,6 +510,22 @@ void TestFigureLightbox::openInNewWindowMakesAWindow()
     QVERIFY(!item);
 
     // View > Move to New Window does the same for a floating figure.
+    window->activateWindow();
+    QVERIFY(clickPicture(notes));
+    settle();
+    item = onlyItem();
+    QVERIFY(window->lightbox() && item);
+    // Alt+N.
+    QTRY_VERIFY(QApplication::focusWidget() && window->lightbox()->isAncestorOf(QApplication::focusWidget()));
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_N, Qt::AltModifier);
+    QTRY_VERIFY(!window->lightbox());
+    settle();
+    QVERIFY(item && item->isWindow());
+    item->close();
+    settle();
+    QVERIFY(!item);
+
+    releaseModifiers();
     QVERIFY(clickPicture(notes));
     settle();
     item = onlyItem();
