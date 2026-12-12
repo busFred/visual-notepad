@@ -3032,7 +3032,7 @@ void TestPrinting::diagramShapesDrawnInsideTheirClips()
     QCOMPARE(image.pixelColor(80, 80), QColor(Qt::transparent));
     // Without the yellow, the clipped shapes show.
     const QImage drawn = clipped->toImage(1);
-    const auto near = [](const QColor &a, const QColor &b) {
+    const auto similar = [](const QColor &a, const QColor &b) {
         return qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2
                && qAbs(a.alpha() - b.alpha()) <= 2;
     };
@@ -3043,7 +3043,7 @@ void TestPrinting::diagramShapesDrawnInsideTheirClips()
     QVERIFY2(overBlue.blue() > 100 && overBlue.red() < 10 && overBlue.alpha() == 255, qPrintable(overBlue.name(QColor::HexArgb)));
     QVERIFY2(overRed.red() > 100 && overRed.blue() < 10 && overRed.alpha() == 255, qPrintable(overRed.name(QColor::HexArgb)));
     for (const QPoint outside : {QPoint(5, 5), QPoint(20, 35), QPoint(55, 20), QPoint(70, 80)})
-        QVERIFY2(near(drawn.pixelColor(outside), halfGreen), qPrintable(drawn.pixelColor(outside).name(QColor::HexArgb)));
+        QVERIFY2(similar(drawn.pixelColor(outside), halfGreen), qPrintable(drawn.pixelColor(outside).name(QColor::HexArgb)));
 }
 
 // A diagram's pictures are decoded once each, however often they are
