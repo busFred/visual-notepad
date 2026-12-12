@@ -253,8 +253,9 @@ void ItemTab::look()
         return;
     m_source = now;
     m_waiting = false;
-    // Its whole text was deleted.
+    // Its whole text was deleted: what it waited for is not wanted.
     if (m_end.position() <= m_start.position()) {
+        m_wanted.reset();
         setOrphaned(true);
         return;
     }

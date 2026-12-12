@@ -71,6 +71,7 @@ private Q_SLOTS:
     void typingBesideAPictureKeepsItsFile();
     void diagramTabRedrawsOnAWorkerAndOnlyWhenShown();
     void diagramTabWaitsForItsDrawingInSource();
+    void orphanedDiagramTabLetsItsDrawingGo();
     void pictureWithANewAddressKeepsItsTab();
     void hiddenPictureTabWithANewAddressKeepsItsTab();
     void aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab();
@@ -802,6 +803,47 @@ void TestItemTabs::diagramTabWaitsForItsDrawingInSource()
     notes->file()->markdownModel()->flush();
     QTRY_VERIFY_WITH_TIMEOUT(item->image().size() != first, 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels);
+}
+
+// The same, but the diagram's whole text is then deleted while it is drawn:
+// the tab, orphaned, no longer wants the drawing, which is called off.
+void TestItemTabs::orphanedDiagramTabLetsItsDrawingGo()
+{
+    const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
+    MainWindow *window =
+        makeWindow(write(QStringLiteral("gone.md"), "# Flow\n\n```mermaid\ngraph TD\n  Hut-->Ridge\n```\n\nAfter.\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item && item->isVisible() && !item->isOrphaned());
+    window->activateGroup(window->mainGroup());
+    notes->setViewMode(DocumentTab::ViewMode::Source);
+    settle();
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    const int cancels = DiagramNotifier::cancelledCount();
+    const int renders = DiagramNotifier::renderCount();
+    // A heavy diagram (some 0.4 s of merman's work), which the tab waits for.
+    QString code;
+    for (int i = 0; i < 300; ++i)
+        code += QStringLiteral("  G%1[Gone %1] -->|go %1| G%2\n").arg(i).arg(i + 1);
+    QTextCursor edit(notes->document()->findBlockByNumber(4));
+    edit.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    edit.insertText(code.trimmed());
+    notes->file()->markdownModel()->flush();
+    // Its whole text deleted, fence and all, while it is drawn.
+    QTextCursor all(notes->document()->findBlockByNumber(2));
+    QVERIFY(all.block().text().startsWith(QStringLiteral("```mermaid")));
+    all.setPosition(notes->document()->find(QStringLiteral("After.")).selectionStart(), QTextCursor::KeepAnchor);
+    all.removeSelectedText();
+    notes->file()->markdownModel()->flush();
+    settle();
+    QVERIFY(item);
+    QVERIFY(item->isOrphaned());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
 }
 
 // The picture's address changed to another picture: the tab shows that one,
