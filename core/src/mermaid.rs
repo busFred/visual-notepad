@@ -1,10 +1,11 @@
-//! Mermaid diagrams: mermaid-rs-renderer lays the diagram out as SVG, usvg
+//! Mermaid diagrams: a renderer lays the diagram out as SVG (merman, with
+//! Mermaid's Dagre layout, see merman_svg.rs; or mermaid-rs-renderer), usvg
 //! reads that (turning its text into outlines, with the fonts it was laid
 //! out with) and it is handed to Qt as shapes, which stay sharp at any zoom
 //! and print as vector graphics.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use mermaid_rs_renderer::{DiagramKind, Graph, LayoutConfig, Theme, compute_layout, parse_mermaid_strict, render_svg};
@@ -42,6 +43,32 @@ pub(crate) fn fonts() -> Arc<fontdb::Database> {
             db
         })
         .clone()
+}
+
+/// The font family list of diagram text: the bundled font, then (for what
+/// it lacks) the "modern" theme's list.
+pub(crate) const FONT_FAMILY: &str = "Selawik, Inter, ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", \"DejaVu Sans\", \"Liberation Sans\", sans-serif, \"Noto Color Emoji\", \"Apple Color Emoji\", \"Segoe UI Emoji\"";
+
+/// Which library lays a Mermaid diagram out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renderer {
+    /// merman, with Mermaid's own Dagre layout (merman_svg.rs).
+    Merman,
+    /// mermaid-rs-renderer (the patched copy in `vendor/`).
+    Legacy,
+}
+
+/// Whether diagrams are laid out by merman rather than mermaid-rs-renderer.
+static USE_MERMAN: AtomicBool = AtomicBool::new(false);
+
+/// The renderer `drawing` uses from now on.
+#[allow(dead_code)] // (Not switched from the app yet.)
+pub fn set_renderer(renderer: Renderer) {
+    USE_MERMAN.store(renderer == Renderer::Merman, Ordering::Relaxed);
+}
+
+fn renderer() -> Renderer {
+    if USE_MERMAN.load(Ordering::Relaxed) { Renderer::Merman } else { Renderer::Legacy }
 }
 
 /// `theme` with the bundled font first in its family list.
@@ -607,13 +634,35 @@ pub(crate) fn effective_font_size(setting: f32, init: Option<&serde_json::Value>
     size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
 }
 
-/// The diagram's SVG, read by usvg; the limits on size and layout time
-/// apply. `font_size` is the setting for `effective_font_size`.
-/// Also gives the diagram's text size, as `effective_font_size` made it.
-fn tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32), String> {
+/// A diagram read by usvg, with the text size it was drawn with (as
+/// `effective_font_size` made it) and the colour (ARGB) it is drawn on, if
+/// any.
+struct Read {
+    tree: usvg::Tree,
+    font_size: f32,
+    background: Option<u32>,
+}
+
+/// The diagram's SVG from `renderer`, read by usvg; the limits on size and
+/// layout time apply. `font_size` is the setting for `effective_font_size`.
+fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32) -> Result<Read, String> {
     if code.len() > MAX_SOURCE_BYTES || directive_nesting(code) > MAX_DIRECTIVE_NESTING {
         return Err(String::from("diagram too large"));
     }
+    match renderer {
+        Renderer::Merman => {
+            let (svg, font_size, background) = crate::merman_svg::svg(code, theme_name, font_size)?;
+            Ok(Read { tree: svg_tree(&svg, String::from(FONT_FAMILY))?, font_size, background })
+        }
+        Renderer::Legacy => {
+            let (tree, font_size) = legacy_tree(code, theme_name, font_size)?;
+            Ok(Read { tree, font_size, background: None })
+        }
+    }
+}
+
+/// `tree` by mermaid-rs-renderer, its background drawn in the SVG.
+fn legacy_tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32), String> {
     // The same steps as `render_with_options`, with a look at the diagram
     // between parsing and the layout, which cannot be interrupted.
     let parsed = parse_mermaid_strict(code).map_err(|e| e.to_string())?;
@@ -698,16 +747,40 @@ pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, Str
 /// the user's text size in diagram units (pixels at 100 %), 0 for the
 /// theme's own; a diagram's own init line overrides it.
 pub fn drawing(code: &str, theme_name: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    let (tree, text_size) = tree(code, theme_name, font_size)?;
-    let mut drawing = tree_drawing(&tree)?;
-    drawing.font_size = text_size;
+    drawing_by(renderer(), code, theme_name, font_size)
+}
+
+/// `drawing`, by `renderer`.
+pub(crate) fn drawing_by(
+    renderer: Renderer,
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+) -> Result<ffi::DiagramDrawing, String> {
+    let read = tree(renderer, code, theme_name, font_size)?;
+    let mut drawing = drawing_on(&read.tree, read.background)?;
+    drawing.font_size = read.font_size;
     Ok(drawing)
 }
 
 /// What `tree` draws, as shapes for Qt; the limits on shapes apply. Its
 /// text size is left to the caller (0: not known).
 pub(crate) fn tree_drawing(tree: &usvg::Tree) -> Result<ffi::DiagramDrawing, String> {
-    let mut flat = Flattener::new(tree.size().width(), tree.size().height());
+    drawing_on(tree, None)
+}
+
+/// `tree_drawing`, on a rectangle of `background` (ARGB) if there is one.
+fn drawing_on(tree: &usvg::Tree, background: Option<u32>) -> Result<ffi::DiagramDrawing, String> {
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let mut flat = Flattener::new(width, height);
+    if let Some(color) = background
+        && let Some(rect) = resvg::tiny_skia::Rect::from_xywh(0.0, 0.0, width, height)
+    {
+        let path = resvg::tiny_skia::PathBuilder::from_rect(rect);
+        let mut shape = flat.shape(0, Some(&path), Transform::identity(), 1.0)?;
+        shape.color = color;
+        flat.drawing.shapes.push(shape);
+    }
     flat.group(tree.root(), Transform::identity(), 1.0)?;
     Ok(flat.drawing)
 }
@@ -1001,6 +1074,8 @@ pub(crate) mod tests {
             let family = theme(name).font_family;
             assert!(family.starts_with("Selawik, "), "{name}: {family}");
         }
+        // merman's text is in the same family list.
+        assert_eq!(theme("auto").font_family, FONT_FAMILY);
         // Found by name in every weight, and it is the bundled file, not a
         // system font of the same name.
         for weight in [fontdb::Weight::NORMAL, fontdb::Weight::SEMIBOLD, fontdb::Weight::BOLD] {
@@ -1026,25 +1101,28 @@ pub(crate) mod tests {
         let deep = |open: &str, close: &str, depth: usize| {
             format!("%%{{init: {}1{} }}%%\nflowchart TD\n a-->b", open.repeat(depth), close.repeat(depth))
         };
-        let refused = std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                [deep("{a:", "}", 3000), deep("[", "]", 3000), format!("%%{{init: {} }}%%\nflowchart TD\n a-->b", "[".repeat(3000))]
-                    .iter()
-                    .map(|code| super::drawing(code, "auto", 0.0).err())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        for error in refused {
-            assert_eq!(error.as_deref(), Some("diagram too large"));
+        for renderer in RENDERERS {
+            let refused = std::thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    [deep("{a:", "}", 3000), deep("[", "]", 3000), format!("%%{{init: {} }}%%\nflowchart TD\n a-->b", "[".repeat(3000))]
+                        .iter()
+                        .map(|code| super::drawing_by(renderer, code, "auto", 0.0).err())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+            for error in refused {
+                assert_eq!(error.as_deref(), Some("diagram too large"), "{renderer:?}");
+            }
+            // Settings nested as deep as allowed are read as before.
+            let nested = deep("{a:", "}", MAX_DIRECTIVE_NESTING - 2);
+            assert_eq!(directive_nesting(&nested), MAX_DIRECTIVE_NESTING - 1);
+            assert!(super::drawing_by(renderer, &nested, "auto", 0.0).is_ok(), "{renderer:?}");
+            let sized = "%%{init: {'themeVariables': {'fontSize': '18px'}}}%%\nflowchart TD\n a-->b";
+            assert!(super::drawing_by(renderer, sized, "auto", 0.0).is_ok(), "{renderer:?}");
         }
-        // Settings nested as deep as allowed are read as before.
-        let nested = deep("{a:", "}", MAX_DIRECTIVE_NESTING - 2);
-        assert_eq!(directive_nesting(&nested), MAX_DIRECTIVE_NESTING - 1);
-        assert!(super::drawing(&nested, "auto", 0.0).is_ok());
-        assert!(super::drawing("%%{init: {'themeVariables': {'fontSize': '18px'}}}%%\nflowchart TD\n a-->b", "auto", 0.0).is_ok());
     }
 
     #[test]
@@ -1055,7 +1133,9 @@ pub(crate) mod tests {
         let braces = "{".repeat(100);
         let quoted = format!("%%{{init: {{'themeVariables': {{'fontFamily': \"{braces}\"}}}}}}%%\nflowchart TD\n a-->b");
         assert_eq!(directive_nesting(&quoted), 3);
-        assert!(super::drawing(&quoted, "auto", 0.0).is_ok());
+        for renderer in RENDERERS {
+            assert!(super::drawing_by(renderer, &quoted, "auto", 0.0).is_ok(), "{renderer:?}");
+        }
         let single = format!("%%{{init: {{'fontFamily': '{braces}\\'{braces}'}}}}%%");
         assert_eq!(directive_nesting(&single), 2);
         let closers = format!("%%{{init: {{a: '}}}}}}}}', b: {}1{} }}}}%%", "[".repeat(100), "]".repeat(100));
@@ -1067,10 +1147,15 @@ pub(crate) mod tests {
         assert_eq!(directive_nesting(&line_comment), 81);
     }
 
-    /// A diagram at the theme's own text size, as before there was a setting.
+    /// A diagram by mermaid-rs-renderer at the theme's own text size, as
+    /// before there was a setting. (Its SVG carries a diagram's text as
+    /// written in places, which the tests of the SVG check use.)
     fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
-        super::drawing(code, theme_name, 0.0)
+        super::drawing_by(Renderer::Legacy, code, theme_name, 0.0)
     }
+
+    /// Both renderers, for the tests that hold for either.
+    pub(crate) const RENDERERS: [Renderer; 2] = [Renderer::Legacy, Renderer::Merman];
 
     use resvg::tiny_skia::{
         Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Shader,
@@ -1088,7 +1173,7 @@ pub(crate) mod tests {
 
     /// Draws a drawing as the GUI does (DiagramDrawing.cpp), with tiny-skia,
     /// to compare it with resvg's own picture. Pictures are left out.
-    fn paint_drawing(d: &ffi::DiagramDrawing, scale: f32) -> Pixmap {
+    pub(crate) fn paint_drawing(d: &ffi::DiagramDrawing, scale: f32) -> Pixmap {
         let mut pixmap =
             Pixmap::new((d.width * scale).ceil().max(1.0) as u32, (d.height * scale).ceil().max(1.0) as u32).unwrap();
         let (mut verb, mut point) = (0usize, 0usize);
@@ -1190,13 +1275,20 @@ pub(crate) mod tests {
         pixmap
     }
 
-    /// resvg's picture of a diagram, as the app drew diagrams before.
-    fn raster(code: &str, theme_name: &str, scale: f32) -> Pixmap {
-        let (tree, _) = super::tree(code, theme_name, 0.0).expect("render");
-        let size = tree.size();
+    /// resvg's picture of a diagram, as the app drew diagrams before, on its
+    /// background.
+    fn raster(renderer: Renderer, code: &str, theme_name: &str, scale: f32) -> Pixmap {
+        let read = super::tree(renderer, code, theme_name, 0.0).expect("render");
+        let size = read.tree.size();
         let mut pixmap =
             Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");
-        resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        if let Some(background) = read.background {
+            let rect = resvg::tiny_skia::Rect::from_xywh(0.0, 0.0, size.width(), size.height()).expect("rect");
+            let mut paint = Paint::default();
+            paint.set_color(color(background, 1.0));
+            pixmap.fill_rect(rect, &paint, Transform::from_scale(scale, scale), None);
+        }
+        resvg::render(&read.tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
         pixmap
     }
 
@@ -1213,7 +1305,7 @@ pub(crate) mod tests {
     }
 
     /// One diagram of each kind Mermaid has, small.
-    const KINDS: &[(&str, &str)] = &[
+    pub(crate) const KINDS: &[(&str, &str)] = &[
         ("flowchart", "flowchart TD\n  A[Start] --> B{Is it?}\n  B -->|Yes| C[OK]\n  C --> D[Rethink]\n  D --> B\n  B ---->|No| E((End))\n  E -.-> F>flag]\n  F ==> G[(Database)]\n"),
         ("sequence", "sequenceDiagram\n  participant Alice\n  participant Bob\n  Alice->>Bob: Hello Bob\n  Bob-->>Alice: Fine!\n  Note over Alice,Bob: A note\n  loop Every minute\n    Alice-)Bob: ping\n  end\n  alt ok\n    Bob->>Alice: yes\n  else no\n    Bob-xAlice: no\n  end\n"),
         ("class", "classDiagram\n  Animal <|-- Duck\n  Animal : +int age\n  class Duck{\n    +String beakColor\n    +swim()\n  }\n  Duck ..> Fish : eats\n  Duck *-- Egg\n  Duck o-- Pond\n"),
@@ -1236,32 +1328,40 @@ pub(crate) mod tests {
 
     #[test]
     fn renders_flowchart() {
-        let d = drawing("flowchart LR; A-->B", "auto").expect("render");
-        assert!(d.width > 0.0 && d.height > 0.0);
-        assert!(d.shapes.iter().any(|s| s.kind == 0) && d.shapes.iter().any(|s| s.kind == 1));
-        assert_eq!(d.shapes.last().unwrap().points_end as usize, d.points.len());
-        assert_eq!(d.shapes.last().unwrap().verbs_end as usize, d.verbs.len());
+        for renderer in RENDERERS {
+            let d = drawing_by(renderer, "flowchart LR; A-->B", "auto", 0.0).expect("render");
+            assert!(d.width > 0.0 && d.height > 0.0);
+            assert!(d.shapes.iter().any(|s| s.kind == 0) && d.shapes.iter().any(|s| s.kind == 1));
+            assert_eq!(d.shapes.last().unwrap().points_end as usize, d.points.len());
+            assert_eq!(d.shapes.last().unwrap().verbs_end as usize, d.verbs.len());
+        }
     }
 
     /// The shapes draw what resvg drew (the app's diagrams until they were
     /// handed over as shapes), for every kind of diagram and theme.
     #[test]
     fn shapes_draw_what_resvg_drew() {
-        for theme in ["auto", "dark", "forest"] {
-            for &(name, code) in KINDS {
-                let d = drawing(code, theme).unwrap_or_else(|e| panic!("{name}: {e}"));
-                for scale in [1.0, 3.0] {
-                    let (painted, expected) = (paint_drawing(&d, scale), raster(code, theme, scale));
-                    let diff = difference(&painted, &expected);
-                    if diff >= 0.002 {
-                        // Both pictures, to look at.
-                        let dir = std::env::temp_dir();
-                        let _ = painted.save_png(dir.join(format!("vn-{name}-{theme}-{scale}-shapes.png")));
-                        let _ = expected.save_png(dir.join(format!("vn-{name}-{theme}-{scale}-resvg.png")));
+        for renderer in RENDERERS {
+            for theme in ["auto", "dark", "forest"] {
+                for &(name, code) in KINDS {
+                    let d = drawing_by(renderer, code, theme, 0.0).unwrap_or_else(|e| panic!("{renderer:?} {name}: {e}"));
+                    for scale in [1.0, 3.0] {
+                        let (painted, expected) = (paint_drawing(&d, scale), raster(renderer, code, theme, scale));
+                        let diff = difference(&painted, &expected);
+                        if diff >= 0.002 {
+                            // Both pictures, to look at.
+                            let dir = std::env::temp_dir();
+                            let _ = painted.save_png(dir.join(format!("vn-{renderer:?}-{name}-{theme}-{scale}-shapes.png")));
+                            let _ = expected.save_png(dir.join(format!("vn-{renderer:?}-{name}-{theme}-{scale}-resvg.png")));
+                        }
+                        // What differs is a few antialiased edge pixels: group
+                        // opacity on shapes drawn on their own, rounding.
+                        assert!(
+                            diff < 0.002,
+                            "{renderer:?} {name} ({theme}) at {scale}: {:.3} % of pixels differ",
+                            diff * 100.0
+                        );
                     }
-                    // What differs is a few antialiased edge pixels: group
-                    // opacity on shapes drawn on their own, rounding.
-                    assert!(diff < 0.002, "{name} ({theme}) at {scale}: {:.3} % of pixels differ", diff * 100.0);
                 }
             }
         }
@@ -1271,9 +1371,12 @@ pub(crate) mod tests {
     /// for the GUI to lay out again.
     #[test]
     fn text_is_outlines() {
-        let plain = drawing("flowchart LR\n  A[ ] --> B[ ]\n", "auto").expect("render");
-        let labelled = drawing("flowchart LR\n  A[Hut] --> B[East trail]\n", "auto").expect("render");
-        assert!(labelled.verbs.iter().filter(|&&v| v >= 2).count() > plain.verbs.iter().filter(|&&v| v >= 2).count() + 20);
+        for renderer in RENDERERS {
+            let plain = drawing_by(renderer, "flowchart LR\n  A[ ] --> B[ ]\n", "auto", 0.0).expect("render");
+            let labelled = drawing_by(renderer, "flowchart LR\n  A[Hut] --> B[East trail]\n", "auto", 0.0).expect("render");
+            let curves = |d: &ffi::DiagramDrawing| d.verbs.iter().filter(|&&v| v >= 2).count();
+            assert!(curves(&labelled) > curves(&plain) + 20, "{renderer:?}");
+        }
     }
 
     /// A `style` value that closes its attribute and adds an <image> of a
@@ -1305,14 +1408,17 @@ pub(crate) mod tests {
                 file.display()
             )
         };
-        let svg = drawing(&injected(&target), "default");
-        let raster_file = drawing(&injected(&png), "default");
+        let mut results = Vec::new();
+        for renderer in RENDERERS {
+            results.push((renderer, drawing_by(renderer, &injected(&target), "default", 0.0)));
+            results.push((renderer, drawing_by(renderer, &injected(&png), "default", 0.0)));
+        }
         let _ = std::fs::remove_dir_all(&dir);
-        for result in [svg, raster_file] {
+        for (renderer, result) in results {
             // The diagram still renders (so the test sees what would be drawn).
-            let d = result.expect("render");
-            assert!(d.pictures.is_empty(), "the injected file was read");
-            assert!(!d.shapes.iter().any(|s| s.color & 0xffffff == 0xff0000), "the injected file was drawn");
+            let d = result.unwrap_or_else(|e| panic!("{renderer:?}: {e}"));
+            assert!(d.pictures.is_empty(), "{renderer:?}: the injected file was read");
+            assert!(!d.shapes.iter().any(|s| s.color & 0xffffff == 0xff0000), "{renderer:?}: the injected file was drawn");
         }
     }
 
@@ -1383,7 +1489,7 @@ pub(crate) mod tests {
 
     /// Markup adding `pictures` (width, height) as data: PNGs, each `copies`
     /// times.
-    fn pictures_markup(pictures: &[(u32, u32)], copies: usize) -> String {
+    pub(crate) fn pictures_markup(pictures: &[(u32, u32)], copies: usize) -> String {
         let mut markup = String::new();
         for &(w, h) in pictures {
             let data = base64(&png_header(w, h));
@@ -1771,14 +1877,14 @@ pub(crate) mod tests {
 
     /// A diagram whose text adds `markup` to its SVG (through a sequence
     /// diagram's box colour, which reaches the SVG as written).
-    fn with_markup(markup: &str) -> String {
+    pub(crate) fn with_markup(markup: &str) -> String {
         format!("sequenceDiagram\nbox '#fff\"/>{markup}<rect fill=\"#fff' G\nparticipant A\nend\nA->>A: x\n")
     }
 
     /// SVG pictures inside SVG pictures, `levels` deep, each drawn `copies`
     /// times by reference: usvg reads a nested picture again for every
     /// reference, so the work multiplies with each level.
-    fn nested_svg_pictures(levels: usize, copies: usize) -> String {
+    pub(crate) fn nested_svg_pictures(levels: usize, copies: usize) -> String {
         let picture = |svg: &str| {
             format!(
                 "<image id='q' width='10' height='10' href='data:image/svg+xml;base64,{}'/>{}",
@@ -1796,7 +1902,7 @@ pub(crate) mod tests {
 
     /// Markers whose shapes carry markers, `levels` deep, each with
     /// `vertices` points: every vertex draws the next marker's content.
-    fn nested_markers(levels: usize, vertices: usize) -> String {
+    pub(crate) fn nested_markers(levels: usize, vertices: usize) -> String {
         let line: String = (0..vertices).map(|i| format!("L{} {} ", i % 7, i % 5)).collect();
         let mut markup = String::from("<defs>");
         markup.push_str("<marker id=\"m0\" markerWidth=\"4\" markerHeight=\"4\"><rect width=\"1\" height=\"1\"/></marker>");
@@ -1834,11 +1940,13 @@ pub(crate) mod tests {
 
     #[test]
     fn reports_syntax_errors() {
-        assert!(drawing("not a diagram %%%", "default").is_err());
+        for renderer in RENDERERS {
+            assert!(drawing_by(renderer, "not a diagram %%%", "default", 0.0).is_err(), "{renderer:?}");
+        }
     }
 
     /// A chain of `n` boxes, each with a `words`-word label.
-    fn chain(n: usize, words: usize) -> String {
+    pub(crate) fn chain(n: usize, words: usize) -> String {
         let label = "label ".repeat(words);
         let mut code = String::from("flowchart LR\n");
         for i in 0..n {
@@ -1849,12 +1957,14 @@ pub(crate) mod tests {
 
     #[test]
     fn oversized_source_is_rejected_quickly() {
-        let start = crate::cpu_time::Instant::now();
-        let label = format!("flowchart LR\nA[\"{}\"] --> B\n", "x".repeat(200_000));
-        assert_eq!(drawing(&label, "auto").err().as_deref(), Some("diagram too large"));
-        let blob = format!("flowchart LR\n{}", "A-->B\n".repeat(50_000));
-        assert_eq!(drawing(&blob, "auto").err().as_deref(), Some("diagram too large"));
-        assert!(start.elapsed().as_secs() < 2, "took {:?}", start.elapsed());
+        for renderer in RENDERERS {
+            let start = crate::cpu_time::Instant::now();
+            let label = format!("flowchart LR\nA[\"{}\"] --> B\n", "x".repeat(200_000));
+            assert_eq!(drawing_by(renderer, &label, "auto", 0.0).err().as_deref(), Some("diagram too large"));
+            let blob = format!("flowchart LR\n{}", "A-->B\n".repeat(50_000));
+            assert_eq!(drawing_by(renderer, &blob, "auto", 0.0).err().as_deref(), Some("diagram too large"));
+            assert!(start.elapsed().as_secs() < 2, "{renderer:?} took {:?}", start.elapsed());
+        }
     }
 
     #[test]
@@ -1862,28 +1972,34 @@ pub(crate) mod tests {
         // About 20 KB of source: bigger than anyone draws by hand.
         let code = chain(120, 3);
         assert!(code.len() < MAX_SOURCE_BYTES);
-        let d = drawing(&code, "auto").expect("render");
-        assert!(d.points.len() <= MAX_POINT_FLOATS);
-        assert!(d.width > 120.0 * 50.0);
+        for renderer in RENDERERS {
+            let d = drawing_by(renderer, &code, "auto", 0.0).unwrap_or_else(|e| panic!("{renderer:?}: {e}"));
+            assert!(d.points.len() <= MAX_POINT_FLOATS);
+            assert!(d.width > 120.0 * 50.0, "{renderer:?}: {}", d.width);
+        }
     }
 
     #[test]
     fn long_labels_still_render() {
         // Within the limits however wide: shapes have no pixels to run out of.
         let code = chain(60, 20);
-        let d = drawing(&code, "auto").expect("render");
-        eprintln!("60 boxes of 20 words: {} x {}, {} floats", d.width, d.height, d.points.len());
-        assert!(d.points.len() <= MAX_POINT_FLOATS);
+        for renderer in RENDERERS {
+            let d = drawing_by(renderer, &code, "auto", 0.0).unwrap_or_else(|e| panic!("{renderer:?}: {e}"));
+            eprintln!("{renderer:?}: 60 boxes of 20 words: {} x {}, {} floats", d.width, d.height, d.points.len());
+            assert!(d.points.len() <= MAX_POINT_FLOATS);
+        }
     }
 
     #[test]
     fn huge_diagrams_fail_without_allocating_gigabytes() {
-        let start = crate::cpu_time::Instant::now();
-        // Within the source limit, but too much to lay out or to draw.
-        let code = chain(700, 20);
-        assert!(code.len() <= MAX_SOURCE_BYTES, "{}", code.len());
-        assert_eq!(drawing(&code, "auto").err().as_deref(), Some("diagram too large"));
-        assert!(start.elapsed().as_secs() < 20, "took {:?}", start.elapsed());
+        for renderer in RENDERERS {
+            let start = crate::cpu_time::Instant::now();
+            // Within the source limit, but too much to lay out or to draw.
+            let code = chain(700, 20);
+            assert!(code.len() <= MAX_SOURCE_BYTES, "{}", code.len());
+            assert_eq!(drawing_by(renderer, &code, "auto", 0.0).err().as_deref(), Some("diagram too large"), "{renderer:?}");
+            assert!(start.elapsed().as_secs() < 20, "{renderer:?} took {:?}", start.elapsed());
+        }
     }
 
     #[test]
@@ -1899,6 +2015,9 @@ pub(crate) mod tests {
 
     #[test]
     fn the_steps_are_those_of_render_with_options() {
+        // (Text is measured in the bundled fonts from the first call on; were
+        // it made by another test between the two layouts, they would differ.)
+        fonts();
         let code = "flowchart LR\n A[Start] --> B{Is it?}\n B -->|Yes| C[OK]\n B -->|No| D[End]\n";
         let options = mermaid_rs_renderer::RenderOptions { theme: theme("auto"), ..Default::default() };
         let expected = mermaid_rs_renderer::render_with_options(code, options.clone()).expect("render");
@@ -1909,7 +2028,7 @@ pub(crate) mod tests {
 
     /// Diagrams of one kind and shape with about `n` edges. The shapes are the
     /// slowest ones found when measuring (see `estimated_layout_ms`).
-    type Shape = (&'static str, fn(usize) -> String);
+    pub(crate) type Shape = (&'static str, fn(usize) -> String);
 
     fn diamonds(n: usize) -> String {
         let mut code = String::from("flowchart LR\n");
@@ -1980,7 +2099,7 @@ pub(crate) mod tests {
         code
     }
 
-    fn class_dense(n: usize) -> String {
+    pub(crate) fn class_dense(n: usize) -> String {
         dense("classDiagram", "-->", n)
     }
 
@@ -2016,7 +2135,7 @@ pub(crate) mod tests {
         (0..n).fold(String::from("packet\n"), |code, i| code + &format!("  {}-{}: \"F{i}\"\n", i * 4, i * 4 + 3))
     }
 
-    fn messages(n: usize) -> String {
+    pub(crate) fn messages(n: usize) -> String {
         let mut code = String::from("sequenceDiagram\n");
         for i in 0..10 {
             code.push_str(&format!("participant P{i}\n"));
@@ -2045,7 +2164,7 @@ pub(crate) mod tests {
         code
     }
 
-    const SHAPES: &[Shape] = &[
+    pub(crate) const SHAPES: &[Shape] = &[
         ("diamonds", diamonds),
         ("bipartite", bipartite),
         ("complete", complete),
@@ -2135,16 +2254,25 @@ pub(crate) mod tests {
                 code.push_str(&format!("N{i}[Step {i}] --> N{}\n", i + 1));
             }
         }
-        let start = crate::cpu_time::Instant::now();
-        let d = drawing(&code, "auto").expect("render");
-        eprintln!("300 nodes: {} x {}, {} floats, {} shapes in {:?}", d.width, d.height, d.points.len(), d.shapes.len(), start.elapsed());
-        assert!(d.points.len() <= MAX_POINT_FLOATS);
-        // About 3 s here, 6-7 s on GitHub's Intel Macs and more when one is
-        // slow that day: the bound catches a layout that blows up (that takes
-        // minutes; such diagrams are refused first, see the test above), not
-        // a slow machine. As above, unoptimised builds get more time.
-        let limit = if cfg!(debug_assertions) { 20.0 } else { 10.0 };
-        assert!(start.elapsed().as_secs_f64() < limit, "took {:?}", start.elapsed());
+        for renderer in RENDERERS {
+            let start = crate::cpu_time::Instant::now();
+            let d = drawing_by(renderer, &code, "auto", 0.0).unwrap_or_else(|e| panic!("{renderer:?}: {e}"));
+            eprintln!(
+                "{renderer:?}, 300 nodes: {} x {}, {} floats, {} shapes in {:?}",
+                d.width,
+                d.height,
+                d.points.len(),
+                d.shapes.len(),
+                start.elapsed()
+            );
+            assert!(d.points.len() <= MAX_POINT_FLOATS);
+            // About 3 s here, 6-7 s on GitHub's Intel Macs and more when one is
+            // slow that day: the bound catches a layout that blows up (that takes
+            // minutes; such diagrams are refused first, see the test above), not
+            // a slow machine. As above, unoptimised builds get more time.
+            let limit = if cfg!(debug_assertions) { 20.0 } else { 10.0 };
+            assert!(start.elapsed().as_secs_f64() < limit, "{renderer:?} took {:?}", start.elapsed());
+        }
     }
 
     #[test]
@@ -2181,73 +2309,85 @@ pub(crate) mod tests {
 
     const SIZED: &str = "flowchart LR\n  A[Start here] --> B[And then this]\n";
 
-    fn size_of(code: &str, font_size: f32) -> (f32, f32) {
-        let d = super::drawing(code, "auto", font_size).expect("render");
+    fn size_of(renderer: Renderer, code: &str, font_size: f32) -> (f32, f32) {
+        let d = super::drawing_by(renderer, code, "auto", font_size).unwrap_or_else(|e| panic!("{renderer:?}: {e}"));
         (d.width, d.height)
     }
 
     #[test]
     fn automatic_size_is_the_themes_own() {
-        // 14 is the modern theme's font size.
-        assert_eq!(size_of(SIZED, 0.0), size_of(SIZED, 14.0));
-        // Nonsense counts as "automatic" too.
-        for setting in [f32::NAN, -3.0, f32::INFINITY] {
-            assert_eq!(size_of(SIZED, setting), size_of(SIZED, 0.0), "{setting}");
+        for r in RENDERERS {
+            // 14 is the "Match app" theme's font size.
+            assert_eq!(size_of(r, SIZED, 0.0), size_of(r, SIZED, 14.0), "{r:?}");
+            // Nonsense counts as "automatic" too.
+            for setting in [f32::NAN, -3.0, f32::INFINITY] {
+                assert_eq!(size_of(r, SIZED, setting), size_of(r, SIZED, 0.0), "{r:?} {setting}");
+            }
         }
     }
 
     #[test]
     fn a_bigger_text_size_gives_a_bigger_diagram() {
-        let (w14, h14) = size_of(SIZED, 14.0);
-        let (w28, h28) = size_of(SIZED, 28.0);
-        // The boxes grow with the text, so the whole diagram does (not just
-        // the text in the same boxes); padding and gaps do not, hence "over".
-        assert!(w28 > 1.3 * w14, "{w28} vs {w14}");
-        assert!(h28 > 1.2 * h14, "{h28} vs {h14}");
-        assert!(size_of(SIZED, 10.0).0 < w14);
+        for r in RENDERERS {
+            let (w14, h14) = size_of(r, SIZED, 14.0);
+            let (w28, h28) = size_of(r, SIZED, 28.0);
+            // The boxes grow with the text, so the whole diagram does (not just
+            // the text in the same boxes); padding and gaps do not, hence "over".
+            assert!(w28 > 1.3 * w14, "{r:?}: {w28} vs {w14}");
+            assert!(h28 > 1.2 * h14, "{r:?}: {h28} vs {h14}");
+            assert!(size_of(r, SIZED, 10.0).0 < w14, "{r:?}");
+        }
     }
 
     #[test]
     fn the_diagrams_own_init_line_overrides_the_setting() {
         let own = "%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n".to_owned() + SIZED;
-        let plain = size_of(SIZED, 28.0);
-        for setting in [0.0, 10.0, 14.0, 40.0] {
-            assert_eq!(size_of(&own, setting), plain, "setting {setting}");
+        for r in RENDERERS {
+            let plain = size_of(r, SIZED, 28.0);
+            for setting in [0.0, 10.0, 14.0, 40.0] {
+                assert_eq!(size_of(r, &own, setting), plain, "{r:?} setting {setting}");
+            }
         }
     }
 
     #[test]
     fn init_font_sizes_are_read_in_every_form() {
-        let plain = size_of(SIZED, 24.0);
-        for value in ["24", "\"24\"", "'24px'", "\" 24 px \"", "'18pt'", "24.0"] {
-            let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
-            assert_eq!(size_of(&code, 0.0), plain, "{value}");
+        for r in RENDERERS {
+            let plain = size_of(r, SIZED, 24.0);
+            for value in ["24", "\"24\"", "'24px'", "\" 24 px \"", "'18pt'", "24.0"] {
+                let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
+                assert_eq!(size_of(r, &code, 0.0), plain, "{r:?} {value}");
+            }
         }
     }
 
     #[test]
     fn unusable_init_font_sizes_fall_back_to_the_setting() {
-        let setting = size_of(SIZED, 20.0);
-        for value in ["'big'", "'-5px'", "0", "'1em'", "true", "null", "[]", "{}", "'NaNpx'"] {
-            let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
-            assert_eq!(size_of(&code, 20.0), setting, "{value}");
+        for r in RENDERERS {
+            let setting = size_of(r, SIZED, 20.0);
+            for value in ["'big'", "'-5px'", "0", "'1em'", "true", "null", "[]", "{}", "'NaNpx'"] {
+                let code = format!("%%{{init: {{'themeVariables': {{'fontSize': {value}}}}}}}%%\n{SIZED}");
+                assert_eq!(size_of(r, &code, 20.0), setting, "{r:?} {value}");
+            }
+            // Another variable, or no theme variables at all, changes nothing.
+            let other = format!("%%{{init: {{'themeVariables': {{'primaryColor': '#ff0000'}}}}}}%%\n{SIZED}");
+            assert_eq!(size_of(r, &other, 20.0), setting, "{r:?}");
+            let flowchart_only = format!("%%{{init: {{'flowchart': {{'curve': 'basis'}}}}}}%%\n{SIZED}");
+            assert_eq!(size_of(r, &flowchart_only, 20.0), setting, "{r:?}");
         }
-        // Another variable, or no theme variables at all, changes nothing.
-        let other = format!("%%{{init: {{'themeVariables': {{'primaryColor': '#ff0000'}}}}}}%%\n{SIZED}");
-        assert_eq!(size_of(&other, 20.0), setting);
-        let flowchart_only = format!("%%{{init: {{'flowchart': {{'curve': 'basis'}}}}}}%%\n{SIZED}");
-        assert_eq!(size_of(&flowchart_only, 20.0), setting);
     }
 
     #[test]
     fn the_drawing_tells_its_text_size() {
         // The app keeps a wide diagram's text readable by it (see
         // RenderedBlock: a diagram is not shrunk below a text size).
-        let text_size = |code: &str, setting: f32| super::drawing(code, "auto", setting).expect("render").font_size;
-        assert_eq!(text_size(SIZED, 0.0), 14.0);
-        assert_eq!(text_size(SIZED, 24.0), 24.0);
-        let own = "%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n".to_owned() + SIZED;
-        assert_eq!(text_size(&own, 18.0), 28.0);
+        for r in RENDERERS {
+            let text_size = |code: &str, setting: f32| super::drawing_by(r, code, "auto", setting).expect("render").font_size;
+            assert_eq!(text_size(SIZED, 0.0), 14.0, "{r:?}");
+            assert_eq!(text_size(SIZED, 24.0), 24.0, "{r:?}");
+            let own = "%%{init: {'themeVariables': {'fontSize': '28px'}}}%%\n".to_owned() + SIZED;
+            assert_eq!(text_size(&own, 18.0), 28.0, "{r:?}");
+        }
     }
 
     #[test]
@@ -2262,6 +2402,8 @@ pub(crate) mod tests {
         assert_eq!(effective_font_size(0.0, Some(&init), 14.0), 20.0);
         // A huge size in a diagram is a modest picture, not a hang.
         let huge = "%%{init: {'themeVariables': {'fontSize': '99999999px'}}}%%\n".to_owned() + SIZED;
-        assert!(size_of(&huge, 0.0).0 < 4000.0);
+        for r in RENDERERS {
+            assert!(size_of(r, &huge, 0.0).0 < 4000.0, "{r:?}");
+        }
     }
 }

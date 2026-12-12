@@ -1,0 +1,766 @@
+//! Mermaid diagrams laid out by merman, with Mermaid's own Dagre layout:
+//! the look of Mermaid 11 (slanted curved edges, each label on its edge).
+//! merman writes SVG that usvg can draw (`SvgPipeline::resvg_safe`), with
+//! text measured here, in the fonts it will be drawn with (text_width.rs).
+//! mermaid.rs checks and draws that SVG as it does any diagram's.
+
+use std::time::{Duration, Instant};
+
+use merman::svg::{
+    DeterministicTextMeasurer, MeasurementProfileId, SvgPipeline, TextMeasurementPolicy, TextMeasurementProfile,
+    TextMeasurementProfileIdentity, TextStyle,
+};
+use merman::{
+    MermaidEngine, OperationControl, RenderError, RenderOutput, RenderRequest, Renderer, SourcePresentationConfig,
+    SvgEnvironment, SvgRequest,
+};
+
+use crate::text_width;
+
+/// The longest merman may take over a diagram (parsing, layout and SVG),
+/// as long as the old renderer's layouts were allowed (`MAX_LAYOUT_MS` in
+/// mermaid.rs). merman's own limits on work (500 flowchart edges, layout
+/// work units, SVG size) refuse most slow diagrams long before; this is the
+/// last resort. merman checks the time as it goes and stops.
+const DEADLINE: Duration = Duration::from_millis(1500);
+
+const TOO_LARGE: &str = "diagram too large";
+
+/// A diagram's colours, background and text size, from the user's theme
+/// setting (and the diagram's own choice of theme).
+struct Look {
+    /// Mermaid's theme name.
+    theme: &'static str,
+    /// Colours for `themeVariables`, over the theme's.
+    variables: &'static [(&'static str, &'static str)],
+    /// What the diagram is drawn on: `None` for nothing (the page shows
+    /// through), as for "Match app".
+    background: Option<u32>,
+    /// Text size (diagram units) when neither the setting nor the diagram
+    /// gives one.
+    font_size: f32,
+}
+
+/// "Match app" (and an unknown name): the light look of the app's pages,
+/// slate on white, transparent, as mermaid-rs-renderer's "modern" theme
+/// drew it.
+const MODERN: &[(&str, &str)] = &[
+    ("primaryColor", "#F8FAFC"),
+    ("primaryTextColor", "#0F172A"),
+    ("primaryBorderColor", "#94A3B8"),
+    ("secondaryColor", "#E2E8F0"),
+    ("tertiaryColor", "#FFFFFF"),
+    ("lineColor", "#64748B"),
+    ("textColor", "#0F172A"),
+    ("mainBkg", "#F8FAFC"),
+    ("nodeBorder", "#94A3B8"),
+    ("clusterBkg", "#F1F5F9"),
+    ("clusterBorder", "#CBD5E1"),
+    ("edgeLabelBackground", "#FFFFFF"),
+    ("titleColor", "#0F172A"),
+    ("actorBkg", "#F8FAFC"),
+    ("actorBorder", "#94A3B8"),
+    ("actorTextColor", "#0F172A"),
+    ("actorLineColor", "#64748B"),
+    ("signalColor", "#334155"),
+    ("signalTextColor", "#0F172A"),
+    ("labelBoxBkgColor", "#F8FAFC"),
+    ("labelBoxBorderColor", "#94A3B8"),
+    ("labelTextColor", "#0F172A"),
+    ("loopTextColor", "#0F172A"),
+    ("noteBkgColor", "#FFF7ED"),
+    ("noteBorderColor", "#FDBA74"),
+    ("noteTextColor", "#0F172A"),
+    ("activationBkgColor", "#E2E8F0"),
+    ("activationBorderColor", "#94A3B8"),
+];
+
+fn look(name: &str) -> Look {
+    let named = |theme, background| Look { theme, variables: &[], background: Some(background), font_size: 16.0 };
+    match name.trim().to_ascii_lowercase().as_str() {
+        "base" => named("base", 0xffff_ffff),
+        "default" | "mermaid" => named("default", 0xffff_ffff),
+        "forest" => named("forest", 0xffff_ffff),
+        "neutral" => named("neutral", 0xffff_ffff),
+        "dark" => named("dark", 0xff33_3333),
+        _ => Look { theme: "base", variables: MODERN, background: None, font_size: 14.0 },
+    }
+}
+
+/// The site configuration: Mermaid's defaults but for the look, the font,
+/// Dagre for every kind of diagram (Mermaid 12 lays flowcharts, state,
+/// class, ER and requirement diagrams out with ELK by default), and text
+/// size and font that a diagram cannot change (`secure`), so that the text
+/// is measured and drawn in the bundled font at the size the app chose.
+fn site_config(look: &Look, own_theme: bool, font_size: f32) -> SourcePresentationConfig {
+    let family = crate::mermaid::FONT_FAMILY;
+    let mut variables = serde_json::Map::new();
+    if !own_theme {
+        for (name, value) in look.variables {
+            variables.insert((*name).to_owned(), (*value).into());
+        }
+    }
+    variables.insert("fontFamily".to_owned(), family.into());
+    variables.insert("fontSize".to_owned(), format!("{font_size}px").into());
+    let mut secure: Vec<serde_json::Value> = merman::default_site_config()
+        .as_value()
+        .get("secure")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    secure.extend(["fontSize", "fontFamily"].map(serde_json::Value::from));
+    SourcePresentationConfig::from_value(serde_json::json!({
+        "theme": look.theme,
+        "look": "classic",
+        "layout": "dagre",
+        "fontFamily": family,
+        "fontSize": font_size,
+        "themeVariables": variables,
+        // Mermaid 11's sizes: labels wrap at 200 pixels, boxes fit their
+        // labels. (Mermaid 12 wraps at 120 and makes boxes at least 120
+        // wide, so at a large text size every label wraps.)
+        "flowchart": { "wrappingWidth": 200, "minNodeWidth": 0 },
+        "state": { "wrappingWidth": 200, "minNodeWidth": 0 },
+        "secure": secure,
+    }))
+}
+
+/// Text widths as they will be drawn: in the font and weight asked for.
+fn measurement() -> TextMeasurementPolicy {
+    let measurer = DeterministicTextMeasurer::default().with_width_callback(|text: &str, style: &TextStyle| {
+        let family = style.font_family.as_deref().filter(|f| !f.trim().is_empty());
+        let width = text_width::text_width(
+            text,
+            style.font_size as f32,
+            family.unwrap_or(crate::mermaid::FONT_FAMILY),
+            text_width::css_weight(style.font_weight.as_deref()),
+        );
+        f64::from(width)
+    });
+    let identity = TextMeasurementProfileIdentity::new(
+        MeasurementProfileId::new("visual-notepad.bundled-fonts").expect("a valid id"),
+        "1".to_owned(),
+    )
+    .expect("a valid identity");
+    TextMeasurementPolicy::uniform(TextMeasurementProfile::new(identity, measurer))
+}
+
+/// What merman's error means to the user: "diagram too large" for its
+/// limits and the deadline, else its own message.
+fn error_text(error: RenderError) -> String {
+    match error {
+        RenderError::ResourceLimitExceeded(_) | RenderError::Cancelled(_) => TOO_LARGE.to_owned(),
+        // Mermaid's `maxEdges` (500) is checked by the parser.
+        other if other.to_string().contains("edge limit exceeded") => TOO_LARGE.to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// The time left until `deadline`, or "too large" when it has passed.
+fn control(deadline: Instant) -> Result<OperationControl, String> {
+    let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
+    left.map(|left| OperationControl::new().with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
+}
+
+/// The diagram's own settings (`%%{init: …}%%` lines and front matter), as
+/// merman reads them.
+fn own_config(code: &str, deadline: Instant) -> Result<serde_json::Value, String> {
+    let renderer = Renderer::new();
+    match renderer.prepare_presentation(code, control(deadline)?) {
+        Ok(Some(artifact)) => Ok(artifact.metadata().config.as_value().clone()),
+        Ok(None) => Err(String::from("no Mermaid diagram")),
+        Err(error) => Err(error_text(error)),
+    }
+}
+
+/// A Mermaid diagram as SVG for usvg, with the text size it was drawn with
+/// and the background it is to be drawn on (ARGB). `theme_name` and
+/// `font_size` are the user's settings (see `mermaid::drawing`).
+pub(crate) fn svg(code: &str, theme_name: &str, font_size: f32) -> Result<(String, f32, Option<u32>), String> {
+    let deadline = Instant::now() + DEADLINE;
+    let own = own_config(code, deadline)?;
+    // A diagram that picks its own theme gets that theme's colours,
+    // background and text size.
+    let own_theme = own.get("theme").and_then(serde_json::Value::as_str);
+    let look = look(own_theme.unwrap_or(theme_name));
+    let font_size = crate::mermaid::effective_font_size(font_size, Some(&own), look.font_size);
+    let config = site_config(&look, own_theme.is_some(), font_size);
+    let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
+    let request = SvgRequest {
+        environment: SvgEnvironment::deterministic().with_text_measurement_policy(measurement()),
+        pipeline: Some(SvgPipeline::resvg_safe()),
+        ..Default::default()
+    };
+    match renderer.render(RenderRequest::svg(code, control(deadline)?, request)) {
+        Ok(RenderOutput::Svg(Some(svg))) => Ok((svg.svg().to_owned(), font_size, look.background)),
+        Ok(_) => Err(String::from("no Mermaid diagram")),
+        Err(error) => Err(error_text(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mermaid::tests::{KINDS, SHAPES, chain, class_dense, messages, paint_drawing, with_markup};
+    use crate::mermaid::{Renderer, drawing_by};
+    use kurbo::{ParamCurve, ParamCurveNearest};
+    use resvg::usvg::roxmltree;
+
+    fn svg_of(code: &str, theme: &str) -> String {
+        svg(code, theme, 0.0).unwrap_or_else(|e| panic!("{e}: {code}")).0
+    }
+
+    fn parse(svg: &str) -> roxmltree::Document<'_> {
+        roxmltree::Document::parse_with_options(svg, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
+            .expect("xml")
+    }
+
+    /// A CSS declaration from a `style` attribute.
+    fn style<'a>(node: &roxmltree::Node<'a, '_>, property: &str) -> Option<&'a str> {
+        node.attribute("style")?.split(';').find_map(|d| {
+            let (name, value) = d.split_once(':')?;
+            (name.trim() == property).then_some(value.trim())
+        })
+    }
+
+    /// Where a `translate(x, y)` transform moves to.
+    fn translation(node: &roxmltree::Node) -> (f64, f64) {
+        let transform = node.attribute("transform").unwrap_or_default();
+        let inner = transform.trim().strip_prefix("translate(").and_then(|t| t.strip_suffix(')')).unwrap_or("0,0");
+        let mut numbers = inner.split(|c: char| c == ',' || c.is_whitespace()).filter(|n| !n.is_empty());
+        let mut next = || numbers.next().and_then(|n| n.parse().ok()).unwrap_or(0.0);
+        (next(), next())
+    }
+
+    /// Every label merman draws by reference fits the viewport it is
+    /// clipped to, as text_width measures it in the face it is drawn with:
+    /// no letter is cut off (bold titles lost their last one when bold was
+    /// measured as regular). Gives how many lines were checked.
+    fn labels_fit(svg: &str) -> usize {
+        let doc = parse(svg);
+        let mut checked = 0;
+        for label in doc.descendants().filter(|n| n.attribute("id").is_some_and(|id| id.contains("foreignobject-label"))) {
+            let Some(viewport) = label.children().find(|n| n.has_tag_name("svg")) else { continue };
+            let width: f64 = viewport.attribute("width").and_then(|w| w.parse().ok()).expect("label width");
+            for text in viewport.descendants().filter(|n| n.has_tag_name("text")) {
+                let content: String = text.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+                let size: f32 = style(&text, "font-size").and_then(|s| s.trim_end_matches("px").parse().ok()).unwrap_or(16.0);
+                let family = style(&text, "font-family").unwrap_or(crate::mermaid::FONT_FAMILY).replace("&quot;", "\"");
+                let weight = text_width::css_weight(style(&text, "font-weight"));
+                let measured = f64::from(text_width::text_width(&content, size, &family, weight));
+                assert!(measured <= width + 0.5, "{content:?} ({weight}): {measured} in {width}");
+                checked += 1;
+            }
+        }
+        checked
+    }
+
+    /// The diagram drawn as the app draws it (its shapes), twice as large,
+    /// saved to `$VN_MERMAID_PNG_DIR/<name>.png` when that is set.
+    fn save_png(name: &str, code: &str, theme: &str) {
+        let d = drawing_by(Renderer::Merman, code, theme, 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(d.width > 0.0 && d.height > 0.0 && !d.shapes.is_empty(), "{name}");
+        if let Some(dir) = std::env::var_os("VN_MERMAID_PNG_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("png dir");
+            let mut pixmap = paint_drawing(&d, 2.0);
+            if theme == "auto" {
+                // (Transparent: on white, as the page shows it.)
+                let mut white = resvg::tiny_skia::Pixmap::new(pixmap.width(), pixmap.height()).expect("pixmap");
+                white.fill(resvg::tiny_skia::Color::WHITE);
+                white.draw_pixmap(0, 0, pixmap.as_ref(), &Default::default(), resvg::tiny_skia::Transform::identity(), None);
+                pixmap = white;
+            }
+            pixmap.save_png(dir.join(format!("{name}.png"))).expect("save");
+        }
+    }
+
+    pub(crate) const TREE: &str = "flowchart TD
+    S0[\"s0: parent count = 100\"] -->|\"left: 70 visits\"| S1[\"s1: parent count = 69\"]
+    S0 -->|\"right: 30 visits\"| S2[\"s2: parent count = 29\"]
+    S1 -->|\"left: 45 visits\"| S3[\"s3\"]
+    S1 -->|\"right: 24 visits\"| S4[\"s4\"]
+    S2 -->|\"left: 20 visits\"| S5[\"s5\"]
+    S2 -->|\"right: 9 visits\"| S6[\"s6\"]
+";
+
+    /// The labeled tree in Mermaid 11's look: each edge leaves its parent
+    /// slanted toward its child, curves into it, and carries its label (no
+    /// quotes) across it, halfway between the two ranks; children sit a rank below their parent, and
+    /// no label is clipped or overlaps another.
+    #[test]
+    fn tree_labels_sit_on_their_slanted_edges() {
+        for theme in ["auto", "dark"] {
+            let svg = svg_of(TREE, theme);
+            let doc = parse(&svg);
+            let data_id = |n: &roxmltree::Node, id: &str| n.attribute("data-id") == Some(id);
+            let node_at = |id: &str| {
+                let node = doc.descendants().find(|n| n.has_tag_name("g") && data_id(n, id) && n.attribute("data-et") == Some("node"));
+                translation(&node.unwrap_or_else(|| panic!("node {id}")))
+            };
+            let mut label_boxes = Vec::new();
+            for (from, to, label) in [
+                ("S0", "S1", "left: 70 visits"),
+                ("S0", "S2", "right: 30 visits"),
+                ("S1", "S3", "left: 45 visits"),
+                ("S1", "S4", "right: 24 visits"),
+                ("S2", "S5", "left: 20 visits"),
+                ("S2", "S6", "right: 9 visits"),
+            ] {
+                let edge_id = format!("L_{from}_{to}_0");
+                let path = doc
+                    .descendants()
+                    .find(|n| n.has_tag_name("path") && data_id(n, &edge_id))
+                    .unwrap_or_else(|| panic!("edge {edge_id}"));
+                let bez = kurbo::BezPath::from_svg(path.attribute("d").expect("d")).expect("path data");
+                let mut points = Vec::new();
+                kurbo::flatten(&bez, 0.1, |el| match el {
+                    kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => points.push(p),
+                    _ => {}
+                });
+                let (start, end) = (points[0], *points.last().unwrap());
+                // Slanted: the edge ends well to the side of where it starts.
+                assert!((end.x - start.x).abs() > 20.0, "{edge_id} is not slanted: {start:?} to {end:?}");
+                // From parent down to child.
+                let (parent, child) = (node_at(from), node_at(to));
+                assert!(child.1 > parent.1 + 50.0, "{to} is not below {from}");
+                assert!(start.y < end.y && (end.x - child.0).abs() < 1.0 && (start.x - parent.0).abs() < 150.0, "{edge_id}");
+                // The label: centred on the edge, near the middle of its length.
+                let group = doc
+                    .descendants()
+                    .find(|n| n.has_tag_name("g") && n.attribute("class") == Some("edgeLabel") && n.children().any(|c| data_id(&c, &edge_id)))
+                    .unwrap_or_else(|| panic!("label of {edge_id}"));
+                let centre = kurbo::Point::from(translation(&group));
+                let lengths: Vec<f64> = points.windows(2).map(|w| w[0].distance(w[1])).collect();
+                let total: f64 = lengths.iter().sum();
+                let (mut along, mut nearest, mut at) = (0.0, f64::MAX, 0.0);
+                for (segment, length) in points.windows(2).zip(&lengths) {
+                    let line = kurbo::Line::new(segment[0], segment[1]);
+                    let t = line.nearest(centre, 0.01).t;
+                    let distance = line.eval(t).distance(centre);
+                    if distance < nearest {
+                        (nearest, at) = (distance, along + t * length);
+                    }
+                    along += length;
+                }
+                // On the edge: Mermaid's curve (a B-spline through the
+                // label's point as a control point) crosses the label's box.
+                assert!(nearest < 12.0, "{label}: {nearest} from its edge");
+                // Halfway between the ranks, where Mermaid puts it (the
+                // edge's length is not split evenly: it bends there).
+                let middle = (start.y + end.y) / 2.0;
+                assert!((centre.y - middle).abs() <= 0.15 * (end.y - start.y), "{label}: at {} between {} and {}", centre.y, start.y, end.y);
+                assert!(at > 0.0 && at < total, "{label}");
+                let text: String = doc
+                    .descendants()
+                    .filter(|n| n.has_tag_name("text") && n.descendants().filter(|t| t.is_text()).filter_map(|t| t.text()).collect::<String>() == label)
+                    .map(|_| label.to_owned())
+                    .collect();
+                assert_eq!(text, label, "{label} drawn without quotes");
+                let width = f64::from(text_width::text_width(label, 14.0, crate::mermaid::FONT_FAMILY, 400));
+                label_boxes.push(kurbo::Rect::from_center_size(centre, (width, 20.0)));
+            }
+            for (i, a) in label_boxes.iter().enumerate() {
+                for b in &label_boxes[i + 1..] {
+                    assert!(a.intersect(*b).area() == 0.0, "labels overlap: {a:?} {b:?}");
+                }
+            }
+            assert!(labels_fit(&svg) >= 13);
+            save_png(&format!("tree-{theme}"), TREE, theme);
+        }
+    }
+
+    const LOSS: &str = "flowchart TD
+  S[State s] --> E[Shared encoder]
+  E --> P[Policy prediction p]
+  E --> V[Value prediction v]
+  T[MCTS policy target] --> CE[Cross-entropy]
+  P --> CE
+  V --> SE[Squared error]
+  R[Observed return target] --> SE
+  CE --> L[Weighted total loss]
+  SE --> L
+  L2[L2 parameter penalty] --> L
+";
+
+    /// The loss function (core/tests/mermaid_layout.rs): each source sits
+    /// one rank above its target, as Mermaid puts it (what the vendored
+    /// renderer's first patch does by hand), not in the top rank.
+    #[test]
+    fn sources_sit_one_rank_above_their_targets() {
+        let svg = svg_of(LOSS, "auto");
+        let doc = parse(&svg);
+        let y = |id: &str| {
+            let node = doc.descendants().find(|n| n.attribute("data-et") == Some("node") && n.attribute("data-id") == Some(id));
+            translation(&node.unwrap_or_else(|| panic!("{id}"))).1
+        };
+        assert_eq!(y("T"), y("P"), "T beside P, above CE");
+        assert_eq!(y("R"), y("V"), "R beside V, above SE");
+        assert_eq!(y("L2"), y("CE"), "L2 beside CE, above L");
+        assert!(y("S") < y("E") && y("E") < y("P") && y("P") < y("CE") && y("CE") < y("L"));
+        labels_fit(&svg);
+        save_png("loss", LOSS, "auto");
+    }
+
+    const SUBGRAPHS: &str = "flowchart TD
+  A[Start] --> B{Valid?}
+  B -->|yes| C
+  B -->|no| X[Reject]
+  subgraph Build[Build stage]
+    direction LR
+    C[Compile] --> D[Link] --> E[Package]
+  end
+  subgraph Test[Test stage]
+    F[Unit tests] --> G[Integration tests]
+  end
+  E --> F
+  G --> H[(Release store)]
+  X --> H
+";
+
+    const OWN_DIRECTION: &str = "flowchart TD
+  A[Source] --> Side
+  subgraph Side[Side by side]
+    direction LR
+    X[One] --> Y[Two] --> Z[Three]
+  end
+  Side --> B[Sink]
+";
+
+    /// Subgraphs are drawn as boxes with their titles around their nodes.
+    /// One with its own direction keeps it when no edge leaves it from
+    /// inside; when one does, Mermaid ignores the direction (documented
+    /// rule), and so does merman.
+    #[test]
+    fn subgraphs_and_their_direction() {
+        for (name, code) in [("subgraphs", SUBGRAPHS), ("subgraph-direction", OWN_DIRECTION)] {
+            let svg = svg_of(code, "auto");
+            let doc = parse(&svg);
+            let text: Vec<String> = doc.descendants().filter(|n| n.has_tag_name("text")).map(|n| n.descendants().filter(|t| t.is_text()).filter_map(|t| t.text()).collect()).collect();
+            let clusters = doc.descendants().filter(|n| n.attribute("class").is_some_and(|c| c.split(' ').any(|c| c == "cluster"))).count();
+            assert!(clusters >= 1, "{name}: no subgraph box");
+            if name == "subgraphs" {
+                assert!(text.iter().any(|t| t == "Build stage") && text.iter().any(|t| t == "Test stage"), "{name}: {text:?}");
+            } else {
+                let at = |id: &str| {
+                    let node = doc.descendants().find(|n| n.attribute("data-et") == Some("node") && n.attribute("data-id") == Some(id));
+                    translation(&node.unwrap_or_else(|| panic!("{id}")))
+                };
+                // Left to right inside a top-down chart.
+                let (x, y, z) = (at("X"), at("Y"), at("Z"));
+                assert!((x.1 - y.1).abs() < 1.0 && (y.1 - z.1).abs() < 1.0 && x.0 < y.0 && y.0 < z.0, "{x:?} {y:?} {z:?}");
+                assert!(at("A").1 < x.1 && x.1 < at("B").1);
+            }
+            labels_fit(&svg);
+            save_png(name, code, "auto");
+        }
+    }
+
+    const STATE: &str = "stateDiagram-v2
+  [*] --> Idle
+  Idle --> Running : start
+  state Running {
+    [*] --> Loading
+    Loading --> Ready : loaded
+    Ready --> Loading : reload
+  }
+  Running --> Idle : stop
+  Running --> [*] : quit
+  note right of Idle : waits for a job
+  note left of Running
+    two sub-states
+  end note
+";
+    const CLASS: &str = "classDiagram
+  class Animal {
+    +String name
+    +int age
+    +makeSound() void
+  }
+  class Dog {
+    +fetch() bool
+  }
+  class Cat
+  Animal <|-- Dog
+  Animal <|-- Cat
+  Dog \"1\" --> \"*\" Toy : plays with
+  class Toy {
+    +String kind
+  }
+";
+    const ER: &str = "erDiagram
+  CUSTOMER ||--o{ ORDER : places
+  ORDER ||--|{ LINE_ITEM : contains
+  PRODUCT ||--o{ LINE_ITEM : \"ordered in\"
+  CUSTOMER {
+    string name
+    string email PK
+  }
+  ORDER {
+    int id PK
+    date placed
+  }
+";
+    pub(crate) const REQUIREMENT: &str = "requirementDiagram
+  requirement fast_render {
+    id: 1
+    text: Diagrams render within one second.
+    risk: medium
+    verifymethod: test
+  }
+  element renderer {
+    type: module
+  }
+  element bench {
+    type: test suite
+  }
+  renderer - satisfies -> fast_render
+  bench - verifies -> fast_render
+";
+    const SEQUENCE: &str = "sequenceDiagram
+  participant U as User
+  participant A as App
+  participant C as Core
+  U->>A: Open document
+  A->>C: Parse diagram
+  activate C
+  C-->>A: Shapes
+  deactivate C
+  Note over A,C: layout happens off the GUI thread
+  alt too large
+    A->>U: Show placeholder
+  else fine
+    A->>U: Draw diagram
+  end
+";
+    const PIE: &str = "pie title Time spent
+  \"Layout\" : 45
+  \"Parsing\" : 15
+  \"Drawing\" : 40
+";
+    const GANTT: &str = "gantt
+  title Release plan
+  dateFormat YYYY-MM-DD
+  section Core
+  Spike           :done, a1, 2026-12-01, 5d
+  Integrate       :active, a2, after a1, 7d
+  section App
+  Settings UI     :b1, after a1, 4d
+  Release         :milestone, after a2, 0d
+";
+
+    /// The text of every `text` element.
+    fn texts(svg: &str) -> Vec<String> {
+        let doc = parse(svg);
+        doc.descendants()
+            .filter(|n| n.has_tag_name("text"))
+            .map(|n| n.descendants().filter(|t| t.is_text()).filter_map(|t| t.text()).collect::<String>().trim().to_owned())
+            .collect()
+    }
+
+    /// One diagram of each kind the app's users write most: drawn, all
+    /// their text there (state notes, the ER label without its quotes, bold
+    /// requirement titles), no label clipped.
+    #[test]
+    fn diagrams_of_each_kind() {
+        for (name, code, expected) in [
+            ("state", STATE, &["Idle", "Running", "Loading", "Ready", "waits for a job", "two sub-states", "start", "loaded"][..]),
+            ("class", CLASS, &["Animal", "Dog", "Cat", "Toy", "+makeSound()", "plays with"][..]),
+            ("er", ER, &["CUSTOMER", "ORDER", "LINE_ITEM", "PRODUCT", "places", "ordered in", "email"][..]),
+            ("requirement", REQUIREMENT, &["fast_render", "renderer", "bench", "<<satisfies>>", "<<verifies>>"][..]),
+            ("sequence", SEQUENCE, &["User", "App", "Core", "Open document", "layout happens off the GUI thread", "too large"][..]),
+            ("pie", PIE, &["Time spent", "Layout", "Parsing", "Drawing"][..]),
+            ("gantt", GANTT, &["Release plan", "Spike", "Integrate", "Settings UI", "Core", "App"][..]),
+        ] {
+            for theme in ["auto", "dark"] {
+                let svg = svg_of(code, theme);
+                let found = texts(&svg);
+                for text in expected {
+                    assert!(found.iter().any(|t| t == text || t.contains(text)), "{name}: no {text:?} in {found:?}");
+                }
+                assert!(!found.iter().any(|t| t.contains('"')), "{name}: quotes drawn: {found:?}");
+                labels_fit(&svg);
+                save_png(&format!("{name}-{theme}"), code, theme);
+            }
+        }
+    }
+
+    /// Requirement titles are bold; measured as bold they fit their box
+    /// (measured as regular, they were clipped by a letter).
+    #[test]
+    fn bold_titles_are_measured_bold() {
+        let svg = svg_of(REQUIREMENT, "auto");
+        let doc = parse(&svg);
+        let title = doc
+            .descendants()
+            .find(|n| n.has_tag_name("text") && n.text() == Some("fast_render") && style(n, "font-weight") == Some("bold"))
+            .expect("bold title");
+        let viewport: f64 = title.parent().and_then(|v| v.attribute("width")).and_then(|w| w.parse().ok()).expect("width");
+        let size: f32 = style(&title, "font-size").and_then(|s| s.trim_end_matches("px").parse().ok()).expect("size");
+        assert_eq!(size, 14.0);
+        let bold = f64::from(text_width::text_width("fast_render", size, crate::mermaid::FONT_FAMILY, 700));
+        let regular = f64::from(text_width::text_width("fast_render", size, crate::mermaid::FONT_FAMILY, 400));
+        assert!(bold <= viewport + 0.01 && regular < bold - 2.0, "{regular} / {bold} in {viewport}");
+    }
+
+    /// A diagram's text that tries to close an attribute and add markup
+    /// stays text: merman escapes it (the vendored renderer did not, which
+    /// the SVG check's own tests use). Whatever it gives, nothing injected is
+    /// drawn, and quickly.
+    #[test]
+    fn diagram_text_cannot_add_markup() {
+        let red_image = "<image href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12P4z8AAAAMBAQAY3Y2wAAAAAElFTkSuQmCC\" width=\"99\" height=\"99\"/><rect width=\"99\" height=\"99\" fill=\"#ff0000\"/>";
+        for code in [
+            with_markup(red_image),
+            with_markup("<use href=\"#merman-foreignobject-label-0\"/><use href=\"#merman-foreignobject-label-0\"/>"),
+            crate::mermaid::tests::nested_svg_pictures(4, 60),
+            crate::mermaid::tests::nested_markers(3, 30),
+            format!("flowchart LR\nA[\"{}\"] --> B\nstyle A fill:#fff\"/>{red_image}<rect fill=\"#fff\n", "x"),
+            format!("flowchart LR\nA[\"</text>{red_image}<text>\"] --> B\n"),
+            format!("classDiagram\nclass A {{\n  +{red_image}\n}}\n"),
+        ] {
+            let start = std::time::Instant::now();
+            let result = drawing_by(Renderer::Merman, &code, "default", 0.0);
+            let took = start.elapsed();
+            if let Ok(d) = &result {
+                assert!(d.pictures.is_empty(), "{code}: a picture was added");
+                assert!(!d.shapes.iter().any(|s| s.color & 0xffffff == 0xff0000), "{code}: red was drawn");
+            }
+            assert!(took.as_secs_f64() < 2.0, "{code}: took {took:?}");
+        }
+    }
+
+    /// merman's own limits and the deadline answer "diagram too large",
+    /// soon, for every slow shape the old renderer's cost model knew, at
+    /// 1000 edges: Mermaid's edge limit (500) refuses flowcharts while
+    /// parsing; others are laid out or refused for their work. On a thread
+    /// with a 1 MB stack (a GUI thread on Windows) nothing overflows.
+    #[test]
+    fn slow_diagrams_are_refused_or_drawn_in_time() {
+        let mut cases: Vec<(String, String)> = SHAPES.iter().map(|&(name, make)| (name.to_owned(), make(1000))).collect();
+        // A ring of 300 labeled edges with 100 back edges: refused by a fixed
+        // budget of merman's (`MAX_SELECTOR_MATCH_WORK`, not a setting) when it
+        // turns the labels into SVG text.
+        let mut ring = String::from("flowchart TD\n");
+        for i in 0..300 {
+            ring += &format!("N{i} -->|edge {i}| N{}\n", (i + 1) % 300);
+            if i % 3 == 0 {
+                ring += &format!("N{i} -->|back {i}| N{}\n", i / 2);
+            }
+        }
+        cases.push((String::from("labeled ring 300"), ring));
+        let mut complete = String::from("flowchart TD\n");
+        for i in 0..25 {
+            for j in i + 1..25 {
+                complete += &format!("K{i} --> K{j}\n");
+            }
+        }
+        cases.push((String::from("complete 25 (300 edges)"), complete));
+        cases.push((String::from("messages 500"), messages(500)));
+        cases.push((String::from("class 100"), class_dense(100)));
+        let results = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                cases
+                    .into_iter()
+                    .map(|(name, code)| {
+                        let start = std::time::Instant::now();
+                        let result = drawing_by(Renderer::Merman, &code, "auto", 0.0).map(|d| d.shapes.len());
+                        (name, result, start.elapsed())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        for (name, result, took) in results {
+            eprintln!("{name}: {result:?} in {took:?}");
+            assert!(result.is_ok() || result.as_ref().err().map(String::as_str) == Some(TOO_LARGE), "{name}: {result:?}");
+            // The deadline is 1.5 s; drawing the shapes comes after it.
+            let limit = if cfg!(debug_assertions) { 8.0 } else { 4.0 };
+            assert!(took.as_secs_f64() < limit, "{name} took {took:?}");
+            if name == "labeled ring 300" || name.ends_with("flowchart edges") {
+                assert_eq!(result.err().as_deref(), Some(TOO_LARGE), "{name}");
+            }
+        }
+    }
+
+    /// Past the deadline nothing more is done, and that is "too large";
+    /// Mermaid's edge limit is too, not a syntax error.
+    #[test]
+    fn limits_read_as_too_large() {
+        assert_eq!(control(Instant::now()).err().as_deref(), Some(TOO_LARGE));
+        let edges: String = (0..501).map(|i| format!("N{i} --> N{}\n", i + 1)).collect();
+        assert_eq!(svg(&format!("flowchart TD\n{edges}"), "auto", 0.0).err().as_deref(), Some(TOO_LARGE));
+        assert!(svg("flowchart TD\n A --> B\n", "auto", 0.0).is_ok());
+        // A syntax error is still one.
+        let error = svg("sequenceDiagram\n  A ->> : nothing\n  ]]]", "auto", 0.0).err().unwrap_or_default();
+        assert!(!error.is_empty() && error != TOO_LARGE, "{error}");
+    }
+
+    /// The theme setting: "Match app" is transparent in the app's colours,
+    /// the named themes are Mermaid's on their own background, and a
+    /// diagram that names its theme gets it.
+    #[test]
+    fn themes() {
+        let (auto, _, background) = svg(TREE, "auto", 0.0).unwrap();
+        assert_eq!(background, None);
+        assert!(auto.contains("#F8FAFC") || auto.to_ascii_lowercase().contains("#f8fafc"));
+        assert_eq!(svg(TREE, "dark", 0.0).unwrap().2, Some(0xff33_3333));
+        assert_eq!(svg(TREE, "forest", 0.0).unwrap().2, Some(0xffff_ffff));
+        let own = format!("%%{{init: {{'theme': 'dark'}}}}%%\n{TREE}");
+        let (dark, size, background) = svg(&own, "auto", 0.0).unwrap();
+        assert_eq!((size, background), (16.0, Some(0xff33_3333)));
+        assert!(!dark.to_ascii_lowercase().contains("#f8fafc"));
+        // A diagram cannot change the font, nor the text size past the
+        // limits (the size is the app's, see `effective_font_size`).
+        let font = format!("%%{{init: {{'fontFamily': 'Comic Sans MS', 'themeVariables': {{'fontFamily': 'Comic Sans MS'}}}}}}%%\n{TREE}");
+        assert!(!svg(&font, "auto", 0.0).unwrap().0.contains("Comic"));
+        let huge = format!("%%{{init: {{'themeVariables': {{'fontSize': '10000px'}}, 'fontSize': 10000}}}}%%\n{TREE}");
+        let (svg_text, size, _) = svg(&huge, "auto", 0.0).unwrap();
+        assert_eq!(size, crate::mermaid::MAX_FONT_SIZE);
+        assert!(!svg_text.contains("10000px"));
+    }
+
+    /// Every kind of diagram, and the largest legitimate ones, stay well
+    /// within the limits on the SVG and the shapes; usvg reads the largest
+    /// in well under a second (timed for the 300-node chart).
+    #[test]
+    fn merman_diagrams_are_within_the_markup_limits() {
+        let mut codes: Vec<(String, String)> = KINDS.iter().map(|&(name, code)| (name.to_owned(), code.to_owned())).collect();
+        codes.push((String::from("chain 120"), chain(120, 3)));
+        codes.push((String::from("messages 500"), messages(500)));
+        codes.push((String::from("class 100"), class_dense(100)));
+        codes.push((String::from("gantt 2000"), format!("gantt\ndateFormat YYYY-MM-DD\n{}", "T :t, 2024-01-01, 1d\n".repeat(2000))));
+        codes.push((String::from("c4"), String::from("C4Context\n  Person(a, \"Customer\", \"A customer\")\n  System(b, \"Bank\", \"The bank\")\n  Rel(a, b, \"Uses\")\n")));
+        let mut pipeline = String::from("flowchart TD\n");
+        for i in 0..300 {
+            if i % 10 == 9 {
+                pipeline.push_str(&format!("N{i}{{Check {i}?}} -->|yes| N{}[Step {}]\nN{i} -->|no| E{i}([Failed {i}])\n", i + 1, i + 1));
+            } else {
+                pipeline.push_str(&format!("N{i}[Step {i}] --> N{}\n", i + 1));
+            }
+        }
+        codes.push((String::from("300 nodes"), pipeline));
+        for (name, code) in &codes {
+            let start = std::time::Instant::now();
+            let (svg, ..) = svg(code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let made = start.elapsed();
+            let xml = parse(&svg);
+            let elements = xml.descendants().filter(|n| n.is_element()).count();
+            let depth = xml.descendants().map(|n| n.ancestors().count()).max().unwrap_or(0);
+            let start = std::time::Instant::now();
+            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let read = start.elapsed();
+            drop(tree);
+            let d = drawing_by(Renderer::Merman, code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            eprintln!(
+                "{name}: {} KB, {elements} elements, depth {depth}, {} shapes; merman {made:?}, check + usvg {read:?}",
+                svg.len() / 1024,
+                d.shapes.len()
+            );
+            assert!(elements * 4 < 200_000 && depth * 2 < 64 && d.shapes.len() * 10 < 200_000, "{name}");
+            assert!(read.as_secs_f64() < if cfg!(debug_assertions) { 3.0 } else { 1.0 }, "{name}: usvg took {read:?}");
+        }
+    }
+}
