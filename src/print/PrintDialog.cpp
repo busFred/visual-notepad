@@ -203,8 +203,6 @@ QPageRanges toRanges(const QList<int> &pages)
 // the window's events.
 constexpr int firstLayoutStep = 40;
 constexpr int layoutStep = 25;
-// How long printing waits for diagrams.
-constexpr int diagramWait = 20000;
 
 QList<int> allPages(const PageSource &source)
 {
@@ -916,7 +914,8 @@ void PrintDialog::updateSizes()
 
 // The window while printing waits for diagrams: no input (so neither a
 // second Save nor a change of the pages being printed), and no closing (it
-// would be deleted inside the wait's event loop: WA_DeleteOnClose).
+// would be deleted inside the wait's event loop: WA_DeleteOnClose); Cancel,
+// or closing it, stops the wait and closes it after (stopWaiting).
 class PrintDialog::Busy
 {
 public:
@@ -963,15 +962,27 @@ void PrintDialog::done(int result)
 {
     if (!m_busy)
         QDialog::done(result);
+    else if (m_printWaiting)
+        stopWaiting(result);
 }
 
 void PrintDialog::closeEvent(QCloseEvent *event)
 {
     if (m_busy) {
+        if (m_printWaiting)
+            stopWaiting(QDialog::Rejected);
         event->ignore();
         return;
     }
     QDialog::closeEvent(event);
+}
+
+void PrintDialog::stopWaiting(int result)
+{
+    m_stopWaiting = true;
+    m_doneAfterWait = result;
+    if (m_waitLoop)
+        m_waitLoop->quit();
 }
 
 int PrintDialog::firstLineOf(const PageSource &source) const
@@ -997,6 +1008,22 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
     }
     QPointer<PrintDialog> self(this);
     const Busy busy(this);
+    // Waiting, however long diagrams take to draw (each stops at its own
+    // deadline, drawn or not), Cancel and closing the window stop it; and
+    // then close the window, once it is no longer busy.
+    m_printWaiting = true;
+    m_stopWaiting = false;
+    m_cancelButton->setEnabled(true);
+    const auto waited = qScopeGuard([self] {
+        if (self)
+            self->m_printWaiting = false;
+    });
+    const auto stopped = [this] {
+        if (!m_stopWaiting)
+            return false;
+        QTimer::singleShot(0, this, [this, result = m_doneAfterWait] { done(result); });
+        return true;
+    };
     QElapsedTimer timer;
     timer.start();
     qint64 deadline = m_downloadWait;
@@ -1007,15 +1034,14 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
             QCoreApplication::processEvents();
             if (!self)
                 return Wait::Gone;
+            if (stopped())
+                return Wait::Cancelled;
             continue;
         }
         updateStatus();
         if (!markdown->isPending())
             break;
-        if (const QList<QUrl> loading = markdown->downloading(); loading.isEmpty()) {
-            if (timer.elapsed() >= diagramWait)
-                break; // Diagrams print as their source.
-        } else if (timer.elapsed() >= deadline) {
+        if (const QList<QUrl> loading = markdown->downloading(); !loading.isEmpty() && timer.elapsed() >= deadline) {
             const Answer answer = askAboutDownloads(loading, timer.elapsed());
             if (answer == Answer::Gone || !self)
                 return Wait::Gone;
@@ -1034,9 +1060,13 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         connect(&RemoteImages::instance(), &RemoteImages::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         QTimer::singleShot(200, &loop, &QEventLoop::quit);
+        m_waitLoop = &loop;
         loop.exec();
         if (!self)
             return Wait::Gone;
+        m_waitLoop = nullptr;
+        if (stopped())
+            return Wait::Cancelled;
         // Laid out again only if something came in: the window's handler
         // marked the arrivals of its own sources (marking them here as well
         // laid all out again every 200 ms whether or not one did).
@@ -2878,6 +2908,8 @@ void PrintDialog::updateStatus()
     if (!laidOut())
         parts.append(tr("Laying out pages…"));
     if (const auto *markdown = dynamic_cast<const MarkdownSource *>(&source())) {
+        if (const int count = markdown->diagramsDrawing(); count > 0)
+            parts.append(count == 1 ? tr("Drawing 1 diagram…") : tr("Drawing %1 diagrams…").arg(count));
         if (const qsizetype count = markdown->downloading().size(); count > 0)
             parts.append(count == 1 ? tr("Downloading 1 picture…") : tr("Downloading %1 pictures…").arg(count));
     }

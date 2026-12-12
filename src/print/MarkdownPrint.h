@@ -191,6 +191,8 @@ public:
     // Options::remoteImages, the pictures the user agreed to are requested
     // when their blocks are rendered).
     QList<QUrl> downloading() const;
+    // How many of its diagrams are being drawn (on workers).
+    int diagramsDrawing() const;
 
     // What a selection of `document` (characters from..to) prints from: its
     // text, then what it needs from the rest of the document. Those are the

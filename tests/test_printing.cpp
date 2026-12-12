@@ -7,6 +7,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "editor/TextView.h"
+#include "markdown/BlockRenderer.h"
 #include "markdown/DiagramDrawing.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
@@ -308,6 +309,20 @@ QString freshDiagram()
     return QStringLiteral("```mermaid\nflowchart LR\n  Fresh%1-->Paper%2\n```\n").arg(++n).arg(QDateTime::currentMSecsSinceEpoch());
 }
 
+// A Mermaid diagram no earlier test drew that takes merman a while (some
+// 0.5 s of work in a Debug build).
+QString slowDiagram()
+{
+    static int n = 0;
+    const QString tag = QStringLiteral("S%1x%2").arg(++n).arg(QDateTime::currentMSecsSinceEpoch());
+    QString code = QStringLiteral("```mermaid\nflowchart TD\n");
+    for (int i = 0; i < 400; ++i)
+        code += QStringLiteral("  %1n%2[Step %2] -->|go %2| %1n%3\n").arg(tag).arg(i).arg(i + 1);
+    return code + QStringLiteral("```\n");
+}
+
+PrintDocument markdownDocument(const QString &text, const QString &path = {});
+
 // 2,000 blocks: headings, paragraphs with inline math, lists, code, tables, equations.
 QString largeMarkdown()
 {
@@ -497,6 +512,8 @@ private Q_SLOTS:
     void markdownLinkAddressesRenderOnlyLinks();
     void markdownWindowLaysOutInSteps();
     void webPicturesDownloadForPrinting();
+    void printingWaitsForDiagrams();
+    void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
     void waitingLaysOutOnlyOnArrival();
@@ -1941,34 +1958,53 @@ void TestPrinting::waitKeepsWindowSafe()
 {
     // Saving waits for diagrams in a loop of its own: the window may be
     // closed (Esc, Cancel, its close button) or its buttons pressed meanwhile.
+    // Closing it stops the wait and closes it once saving has returned (not
+    // inside the wait: it is deleted on close); nothing else can be pressed.
     PrintDocument document;
     document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
     document.info.name = QStringLiteral("flow.md");
     document.markdown = true;
+    for (const int how : {0, 1, 2}) {
+        document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
+        QPointer<PrintDialog> dialog = openDialog(document);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        // (Shown without waiting: the diagram would come in meanwhile.)
+        dialog->show();
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+        QVERIFY(markdown && markdown->isPending());
+        auto *pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
+        auto *next = dialog->findChild<QPushButton *>(QStringLiteral("next"));
+        bool tried = false;
+        bool buttonsEnabled = true;
+        QTimer::singleShot(0, dialog, [&] {
+            tried = true;
+            buttonsEnabled = pdf->isEnabled() || next->isEnabled();
+            if (how == 0)
+                QTest::keyClick(dialog, Qt::Key_Escape);
+            else if (how == 1)
+                dialog->reject();
+            else
+                dialog->close();
+        });
+        const QString file = m_dir.filePath(QStringLiteral("wait.pdf"));
+        QFile::remove(file);
+        QVERIFY(!dialog->writePdf(file));
+        QVERIFY(tried);
+        QVERIFY2(dialog, "the window was deleted while saving");
+        QVERIFY(!buttonsEnabled);
+        QVERIFY(!QFile::exists(file));
+        QTRY_VERIFY2(!dialog, qPrintable(QString::number(how)));
+    }
+    // Not closed: it saves once the diagram is in.
+    document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
     QPointer<PrintDialog> dialog = openDialog(document);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    // (Shown without waiting: the diagram would come in meanwhile.)
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
-    QVERIFY(markdown && markdown->isPending());
     auto *pdf = dialog->findChild<QPushButton *>(QStringLiteral("pdf"));
     auto *next = dialog->findChild<QPushButton *>(QStringLiteral("next"));
-    bool tried = false;
-    bool buttonsEnabled = true;
-    QTimer::singleShot(0, dialog, [&] {
-        tried = true;
-        buttonsEnabled = pdf->isEnabled() || next->isEnabled();
-        QTest::keyClick(dialog, Qt::Key_Escape);
-        if (dialog)
-            dialog->reject();
-        if (dialog)
-            dialog->close();
-    });
     const QString file = m_dir.filePath(QStringLiteral("wait.pdf"));
     QVERIFY(dialog->writePdf(file));
-    QVERIFY(tried);
-    QVERIFY2(dialog, "the window was deleted while saving");
-    QVERIFY(!buttonsEnabled);
     QVERIFY(dialog->isVisible());
     QVERIFY(!markdown->isPending());
     QCOMPARE(pdfPageCount(file), 1);
@@ -2686,6 +2722,65 @@ void TestPrinting::webPicturesDownloadForPrinting()
     delete dialog;
 }
 
+// A diagram drawn on a worker while the window shows the pages: the window
+// says so, and printing waits for it (it never prints as its source), the
+// window's thread working on meanwhile, not drawing it.
+void TestPrinting::printingWaitsForDiagrams()
+{
+    PrintDocument document = markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram() + QStringLiteral("\nAfter.\n"));
+    PrintDialog *dialog = openDialog(document);
+    dialog->show();
+    auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
+    QVERIFY(status);
+    QTRY_COMPARE(status->text(), QStringLiteral("Drawing 1 diagram…"));
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown->isPending());
+    // How long this thread worked between two ticks of a 5 ms timer while
+    // printing waited (in its own processor time: on the clock a busy
+    // machine can keep it from running whatever it does).
+    double longestWork = 0;
+    double cpuAtTick = threadCpuMs();
+    QTimer ticker;
+    ticker.setInterval(5);
+    connect(&ticker, &QTimer::timeout, this, [&] {
+        const double cpu = threadCpuMs();
+        longestWork = qMax(longestWork, cpu - cpuAtTick);
+        cpuAtTick = cpu;
+    });
+    ticker.start();
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("plan.pdf"))));
+    ticker.stop();
+    QVERIFY(!markdown->isPending());
+    QVERIFY2(longestWork < 150, qPrintable(QStringLiteral("worked %1 ms between ticks").arg(longestWork)));
+    QTRY_VERIFY(!status->isVisible());
+    delete dialog;
+}
+
+// Cancel while printing waits for a diagram: the wait stops, nothing is
+// written, the window closes, and the diagram's drawing is called off.
+void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
+{
+    const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    QPointer<PrintDialog> dialog = openDialog(markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram()));
+    dialog->setAttribute(Qt::WA_DeleteOnClose); // (As the app opens it.)
+    dialog->show();
+    const int cancels = DiagramNotifier::cancelledCount();
+    auto *cancel = dialog->findChild<QPushButton *>(QStringLiteral("cancel"));
+    QVERIFY(cancel);
+    bool enabled = false;
+    QTimer::singleShot(100, cancel, [&] {
+        enabled = cancel->isEnabled();
+        cancel->click();
+    });
+    const QString file = m_dir.filePath(QStringLiteral("cancelled.pdf"));
+    QVERIFY(!dialog->writePdf(file));
+    QVERIFY(enabled);
+    QVERIFY(!QFile::exists(file));
+    QTRY_VERIFY(!dialog);
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+}
+
 void TestPrinting::webPicturesWaitAsks()
 {
     RemoteImages::setAllowLocalHostsForTests(true);
@@ -3370,7 +3465,7 @@ bool boxShows(int ms = 300)
     return shown;
 }
 
-PrintDocument markdownDocument(const QString &text, const QString &path = {})
+PrintDocument markdownDocument(const QString &text, const QString &path)
 {
     PrintDocument document;
     document.text = text;

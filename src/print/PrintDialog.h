@@ -16,6 +16,7 @@
 #include <QHash>
 #include <QIcon>
 #include <QJsonArray>
+#include <QEventLoop>
 #include <QPointer>
 #include <QTextDocument>
 #include <QUrl>
@@ -180,6 +181,8 @@ Q_SIGNALS:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    // Stops printing's wait, to finish with `result` (see m_printWaiting).
+    void stopWaiting(int result);
 
 private:
     class Busy;
@@ -315,6 +318,13 @@ private:
     QList<int> m_pages;
     bool m_busy = false;
     bool m_cancelled = false; // The last print was cancelled while it waited
+    // Printing waits for diagrams or pictures (layOutForPrinting): Cancel and
+    // closing the window stop the wait (m_stopWaiting), and then close it
+    // with m_doneAfterWait.
+    bool m_printWaiting = false;
+    bool m_stopWaiting = false;
+    int m_doneAfterWait = QDialog::Rejected;
+    QPointer<QEventLoop> m_waitLoop;
     int m_downloadWait = 15000;
     QTimer *m_layoutTimer = nullptr;
     // The selection's text for printing rendered (MarkdownSource::selectionText),

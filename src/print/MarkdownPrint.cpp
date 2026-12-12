@@ -379,6 +379,14 @@ void MarkdownSource::picturesArrived()
         m_arrived = true;
 }
 
+int MarkdownSource::diagramsDrawing() const
+{
+    // (A row waiting for its diagram is never let go: block() only reads it.)
+    return int(std::count_if(m_rows.begin(), m_rows.end(), [this](const Row &row) {
+        return row.pending && row.made && block(row)->diagramWanted();
+    }));
+}
+
 QList<QUrl> MarkdownSource::downloading() const
 {
     QList<QUrl> result;
