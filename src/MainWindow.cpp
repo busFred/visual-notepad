@@ -1624,6 +1624,10 @@ void MainWindow::newFile()
 
 bool MainWindow::openFile(const QString &path, std::function<void(DocumentTab *)> opened)
 {
+    // A file opened here (from the file manager, say) is to be seen: not
+    // behind a floating figure, with the keys.
+    if (FigureLightbox *box = lightbox())
+        box->dismiss();
     // Open files are registered under their canonical path: one lookup
     // instead of resolving every open tab's path.
     std::shared_ptr<TextFile> file = TextFile::find(path);
@@ -2632,6 +2636,11 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *event)
 
 void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 {
+    // Under a floating figure it would open out of sight, with the keys.
+    if (lightbox()) {
+        event->ignore();
+        return;
+    }
     // A tab dropped beside the groups (menu bar, outline) joins the active one.
     if (event->mimeData()->hasFormat(EditorGroup::tabMimeType())) {
         event->acceptProposedAction();
@@ -2644,6 +2653,10 @@ void MainWindow::dragMoveEvent(QDragMoveEvent *event)
 
 void MainWindow::dropEvent(QDropEvent *event)
 {
+    if (lightbox()) {
+        event->ignore();
+        return;
+    }
     if (event->mimeData()->hasFormat(EditorGroup::tabMimeType())) {
         const bool copy = dragGeometry::isCopyOperation(event->modifiers());
         dropTabs(EditorGroup::tabsForMime(event->mimeData()), m_activeGroup, -1, SplitDirection::None, copy);

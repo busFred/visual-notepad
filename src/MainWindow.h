@@ -66,7 +66,7 @@ public:
     // (tabs of such files appear in the order they were asked for; a failure
     // is reported then). `opened` is called with the tab when it shows the
     // file, at once for a small file; never if the load fails or the window
-    // closes first.
+    // closes first. A figure floating over the window closes first.
     bool openFile(const QString &path, std::function<void(DocumentTab *)> opened = {});
     // Whether files are still loading in the background.
     bool isOpening() const { return !m_pendingOpens.isEmpty(); }

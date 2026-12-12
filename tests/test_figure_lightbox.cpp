@@ -6,6 +6,7 @@
 #include "Commands.h"
 #include "DocumentTab.h"
 #include "EditorGroup.h"
+#include "ExternalFiles.h"
 #include "FigureLightbox.h"
 #include "ItemTab.h"
 #include "MainWindow.h"
@@ -26,7 +27,10 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QFrame>
+#include <QDropEvent>
+#include <QMimeData>
 #include <QImage>
 #include <QKeySequence>
 #include <QLabel>
@@ -85,6 +89,8 @@ private Q_SLOTS:
     void windowCommandsUnderItDoNothing();
     void ctrlWClosesItNotTheDocument();
     void titleFromTheDocumentIsPlainText();
+    void dropsWaitTillItCloses();
+    void aFileOpenedFromOutsideClosesIt();
     void buttonsWithoutMnemonicsAsOnMacOS();
     void screenshots();
 
@@ -1086,6 +1092,72 @@ void TestFigureLightbox::titleFromTheDocumentIsPlainText()
     QVERIFY(title->toolTip().contains(QStringLiteral("&lt;img")));
     // As does a screen reader (names are plain text).
     QCOMPARE(box->card()->accessibleDescription(), viewerTitle);
+}
+
+// Files and tabs dropped on the window would open behind it, out of sight,
+// with the keys: it takes none.
+void TestFigureLightbox::dropsWaitTillItCloses()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    const QString other = write(QStringLiteral("other.md"), "# Other\n");
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    // A file.
+    QMimeData file;
+    file.setUrls({QUrl::fromLocalFile(other)});
+    const QPointF at(window->width() / 2, window->height() / 2);
+    QDragEnterEvent enter(at, Qt::CopyAction, &file, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &enter);
+    QVERIFY(!enter.isAccepted());
+    QDropEvent dropped(at, Qt::CopyAction, &file, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &dropped);
+    QVERIFY(!dropped.isAccepted());
+    settle();
+    QCOMPARE(window->tabs(), QList<DocumentTab *>{notes});
+    QVERIFY(box && box->isVisible());
+    // A tab (from another window).
+    std::unique_ptr<QMimeData> tab(EditorGroup::mimeForTabs({notes}));
+    QDragEnterEvent tabEnter(at, Qt::MoveAction, tab.get(), Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &tabEnter);
+    QVERIFY(!tabEnter.isAccepted());
+    QVERIFY(box && box->isVisible());
+    // Closed, the window takes them again.
+    box->dismiss();
+    settle();
+    QDragEnterEvent again(at, Qt::CopyAction, &file, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(window, &again);
+    QVERIFY(again.isAccepted());
+}
+
+// A file opened from outside (the file manager, another launch) in this
+// window is shown: the floating figure closes for it.
+void TestFigureLightbox::aFileOpenedFromOutsideClosesIt()
+{
+    ExternalFiles router(*qApp);
+    Settings::instance().reset(key::externalFilesWindow);
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    const QString other = write(QStringLiteral("other.md"), "# Other\n");
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    QEvent activate(QEvent::WindowActivate);
+    QCoreApplication::sendEvent(window, &activate);
+    router.finishStartup();
+    router.request({other});
+    settle();
+    QVERIFY(!box);
+    QVERIFY(!window->lightbox());
+    QCOMPARE(window->tabCount(), 2);
+    QCOMPARE(window->currentTab()->path(), QFileInfo(other).absoluteFilePath());
+    QVERIFY(window->menuBar()->isEnabled());
+    // The keys are the opened document's, and Escape is its own again.
+    QWidget *focus = QApplication::focusWidget();
+    QVERIFY(focus && window->currentTab()->isAncestorOf(focus));
 }
 
 void TestFigureLightbox::screenshots()
