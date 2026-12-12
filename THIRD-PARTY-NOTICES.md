@@ -19,6 +19,7 @@ texts of every bundled library in their `licenses/` folder.
 | KaTeX fonts (20 faces, built into the executable unmodified by RaTeX for formulas) | SIL Open Font License 1.1; copyright Design Science, Inc. and Khan Academy (`licenses/ratex/KaTeX-fonts-NOTICE.txt`, `KaTeX-fonts-OFL.txt`) | <https://github.com/KaTeX/KaTeX> |
 | cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5 (used by merman), unmodified | MPL-2.0; their source is at the links | <https://github.com/servo/rust-cssparser>, <https://github.com/upsuper/dtoa-short>; also on crates.io |
 | mermaid-rs-renderer 0.3.1, a modified copy in `core/vendor/mermaid-rs-renderer` | MIT (`core/vendor/mermaid-rs-renderer/LICENSE`); the changes are listed in the README there | <https://github.com/1jehuang/mermaid-rs-renderer/tree/v0.3.1> |
+| merman-render-core 0.12.3 (part of merman, above), a modified copy in `core/vendor/merman-render-core` | MIT OR Apache-2.0 (`core/vendor/merman-render-core/LICENSE-MIT`, `LICENSE-APACHE`); the changes are listed in the README there | <https://github.com/Latias94/merman/tree/v0.12.3> |
 
 Qt is linked dynamically. You may replace the bundled Qt libraries with your
 own build of the same version; the source for the version in a package is

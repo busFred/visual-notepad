@@ -57,3 +57,4 @@ codegen-units = 1
 # upstream.
 [patch.crates-io]
 mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
+merman-render-core = { path = "vendor/merman-render-core" }
