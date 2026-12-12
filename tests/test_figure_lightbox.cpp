@@ -11,6 +11,7 @@
 #include "MainWindow.h"
 #include "Session.h"
 #include "Settings.h"
+#include "PlainText.h"
 #include "TextFile.h"
 #include "editor/FindBar.h"
 #include "editor/TextView.h"
@@ -39,6 +40,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QToolButton>
+#include <QUrl>
 #include <QClipboard>
 #include <QMenu>
 #include <QMenuBar>
@@ -82,6 +84,7 @@ private Q_SLOTS:
     void undoDoesNotReachTheDocumentUnderIt();
     void windowCommandsUnderItDoNothing();
     void ctrlWClosesItNotTheDocument();
+    void titleFromTheDocumentIsPlainText();
     void buttonsWithoutMnemonicsAsOnMacOS();
     void screenshots();
 
@@ -309,7 +312,7 @@ void TestFigureLightbox::clickFloatsTheFigure()
     // Its title is what the viewer calls it.
     auto *title = box->findChild<QLabel *>(QStringLiteral("LightboxTitle"));
     QVERIFY(title);
-    QCOMPARE(title->toolTip(), item->description());
+    QCOMPARE(title->toolTip(), plainToolTip(item->description(), 4096));
     // A screen reader calls the card what its tab would be called.
     QCOMPARE(box->card()->accessibleName(), item->title());
     QCOMPARE(box->card()->accessibleDescription(), item->description());
@@ -1035,6 +1038,54 @@ void TestFigureLightbox::buttonsWithoutMnemonicsAsOnMacOS()
     QVERIFY(item && item->isWindow());
     item->close();
     settle();
+}
+
+// Its title comes from the document (a table's or an equation's heading,
+// a picture's file): shown as written, never as markup, so that an <img>
+// in a heading opens no picture.
+void TestFigureLightbox::titleFromTheDocumentIsPlainText()
+{
+    const QString probe = writePicture(QStringLiteral("probe.png"), QSize(300, 300), Qt::magenta);
+    const QString heading = QStringLiteral("<b>Example</b> <img src=\"%1\">").arg(QUrl::fromLocalFile(probe).toString());
+    MainWindow *window = makeWindow(write(QStringLiteral("heading.md"),
+                                          "# " + heading.toUtf8() + "\n\n| Run | Score |\n|-----|-------|\n| one | 1 |\n"));
+    DocumentTab *notes = window->currentTab();
+    MarkdownModel *model = notes->file()->markdownModel();
+    const int index = model->blockAt(2);
+    QVERIFY(index >= 0);
+    // The table as read mode's Open asks for it: titled with the heading
+    // above it, as VisualView::openWideBlock titles it.
+    const QString viewerTitle = QStringLiteral("%1 — table").arg(heading);
+    ItemRequest request;
+    request.kind = ItemRequest::Kind::Table;
+    request.firstLine = 2;
+    request.lastLine = 4;
+    const core::Block &block = model->parsedBlock(index);
+    const QString source = model->sourceText(2, 4);
+    request.make = [&block, source, viewerTitle](QWidget *parent) -> QDialog * {
+        RenderContext ctx;
+        ctx.font = theme::textFont();
+        ctx.codeFont = theme::editorFont();
+        ctx.overflow = true;
+        return new BlockViewer(RenderedBlock::create(block, source, ctx), viewerTitle, parent);
+    };
+    ItemTab *item = window->openItem(notes, request);
+    QVERIFY(item);
+    settle();
+    FigureLightbox *box = window->lightbox();
+    QVERIFY(box);
+    QCOMPARE(item->description(), viewerTitle);
+    auto *title = box->findChild<QLabel *>(QStringLiteral("LightboxTitle"));
+    QVERIFY(title);
+    QCOMPARE(title->textFormat(), Qt::PlainText);
+    // As written (cut to its width), tags and all.
+    QVERIFY(title->text().startsWith(QStringLiteral("<b>Example</b> <img")));
+    QCOMPARE(title->text(), title->fontMetrics().elidedText(viewerTitle, Qt::ElideRight, title->width()));
+    // Its tooltip shows the text as written too.
+    QCOMPARE(title->toolTip(), plainToolTip(viewerTitle, 4096));
+    QVERIFY(title->toolTip().contains(QStringLiteral("&lt;img")));
+    // As does a screen reader (names are plain text).
+    QCOMPARE(box->card()->accessibleDescription(), viewerTitle);
 }
 
 void TestFigureLightbox::screenshots()

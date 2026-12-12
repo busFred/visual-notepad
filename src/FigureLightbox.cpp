@@ -2,6 +2,7 @@
 
 #include "DocumentTab.h"
 #include "ItemTab.h"
+#include "PlainText.h"
 
 #include <QApplication>
 #include <QDialog>
@@ -57,6 +58,9 @@ FigureLightbox::FigureLightbox(ItemTab *item, QWidget *window)
     row->setSpacing(8);
     m_title = new QLabel(header);
     m_title->setObjectName(QStringLiteral("LightboxTitle"));
+    // The document's text (a heading, a file name): shown as written, never
+    // read as markup (an <img> in it would load the picture it names).
+    m_title->setTextFormat(Qt::PlainText);
     m_title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_title->installEventFilter(this);
     row->addWidget(m_title, 1);
@@ -175,7 +179,7 @@ void FigureLightbox::updateTitle()
     QString text = m_item ? m_item->description() : QString();
     if (text.isEmpty() && m_item)
         text = m_item->title();
-    m_title->setToolTip(text);
+    m_title->setToolTip(plainToolTip(text, 4096));
     // For a screen reader: what its tab would be called, and what the viewer
     // calls it.
     m_card->setAccessibleName(m_item ? m_item->title() : QString());
