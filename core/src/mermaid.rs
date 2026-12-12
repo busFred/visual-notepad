@@ -363,9 +363,10 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// merman draws each label once by reference: a `use` of a group in `defs`
 /// that holds only the label's text and box. Exactly that is admitted, each
 /// group drawn at most once and counted again where it is drawn, under no
-/// marker property its box would inherit; any other `use` is refused. Its drop shadows (`filter` in `defs` holding one
-/// `feDropShadow`, which only resvg would draw: the shapes leave filters
-/// out) are admitted, other filter content refused.
+/// marker property its box would inherit; any other `use` is refused. Its
+/// drop shadows (`filter` in `defs` holding exactly one `feDropShadow`,
+/// which only resvg would draw: the shapes leave filters out) are admitted,
+/// other filter content refused.
 ///
 /// Markers are followed as usvg follows them, and anything this cannot
 /// follow the same way is refused rather than guessed at: a reference is
@@ -494,7 +495,13 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
                 }
                 total.add(label);
             }
-            "filter" if parent_name != Some("defs") || node.attributes().any(|a| a.name() == "href") => {
+            // In `defs`, holding exactly one shadow: usvg copies a filter's
+            // primitives for every element that uses it.
+            "filter"
+                if parent_name != Some("defs")
+                    || node.attributes().any(|a| a.name() == "href")
+                    || node.children().filter(|n| n.is_element()).count() != 1 =>
+            {
                 return Err(refused());
             }
             "feDropShadow" if parent_name != Some("filter") => return Err(refused()),
@@ -1649,6 +1656,10 @@ pub(crate) mod tests {
             String::from("<defs><filter id='s'><feDropShadow><rect width='9' height='9'/></feDropShadow></filter></defs>"),
             String::from("<defs><filter id='t'/><filter id='s' href='#t'/></defs>"),
             String::from("<defs><feDropShadow/></defs>"),
+            // One shadow, as merman writes: usvg copies a filter's
+            // primitives for every element that uses it.
+            String::from("<defs><filter id='s'><feDropShadow/><feDropShadow/></filter></defs>"),
+            format!("<defs><filter id='s'>{}</filter></defs>", "<feDropShadow dx='1'/>".repeat(1000)),
             // CSS that sets a marker, however written.
             String::from("<style>path{marker-end:url(#m)}</style>"),
             String::from("<style>path{MARKER-START : url(#m)}</style>"),
