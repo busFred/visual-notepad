@@ -203,11 +203,11 @@ fn layout_is_affordable(code: &str, graph: &Graph) -> bool {
 /// The elements mermaid-rs-renderer (0.3) and merman write. Others
 /// (`pattern`, `clipPath`, `mask`, `feImage`, ...) can only come from a
 /// diagram's text that closed an attribute; some make usvg copy content many
-/// times. merman's `use`, `filter` and `feDropShadow` are admitted only as
-/// merman writes them (see `check_markup`).
+/// times. merman's `use`, `filter`, `feDropShadow`, `desc` and `clipPath` are
+/// admitted only as merman writes them (see `check_markup`).
 const MERMAID_ELEMENTS: &[&str] = &[
     "svg", "g", "defs", "style", "title", "a", "rect", "path", "line", "circle", "ellipse", "polygon", "polyline", "text",
-    "tspan", "marker", "symbol", "stop", "linearGradient", "image", "use", "filter", "feDropShadow",
+    "tspan", "marker", "symbol", "stop", "linearGradient", "image", "use", "filter", "feDropShadow", "desc", "clipPath",
 ];
 /// What a label merman draws by reference (`use`) may hold: its text, the
 /// box behind it, and the groups and viewport around them.
@@ -366,7 +366,10 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// marker property its box would inherit; any other `use` is refused. Its
 /// drop shadows (`filter` in `defs` holding exactly one `feDropShadow`,
 /// which only resvg would draw: the shapes leave filters out) are admitted,
-/// other filter content refused.
+/// other filter content refused. So are its accessible description (`desc`,
+/// text only, at the top) and its treemap labels' clipping: a `clipPath`
+/// named once, of one plain rectangle at most, which usvg builds once
+/// however many labels use it (by default it caches clip paths by name).
 ///
 /// Markers are followed as usvg follows them, and anything this cannot
 /// follow the same way is refused rather than guessed at: a reference is
@@ -485,6 +488,12 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
         }
         let parent_name = node.parent_element().map(|p| element_name(&p));
         match name {
+            // A clip's one rectangle: where it is, and no more.
+            _ if parent_name == Some("clipPath")
+                && (name != "rect" || node.attributes().any(|a| !["x", "y", "width", "height"].contains(&a.name()))) =>
+            {
+                return Err(refused());
+            }
             // A label, drawn once (not in a marker, which would copy it).
             "use" => {
                 let href = node.attributes().find(|a| a.name() == "href").ok_or_else(refused)?.value();
@@ -506,6 +515,15 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
             }
             "feDropShadow" if parent_name != Some("filter") => return Err(refused()),
             "feDropShadow" => {}
+            "desc" if node.parent_element().is_none_or(|p| p.parent_element().is_some()) => return Err(refused()),
+            "desc" if node.children().any(|n| n.is_element()) => return Err(refused()),
+            "clipPath"
+                if here.in_marker
+                    || node.attributes().any(|a| a.name() != "id")
+                    || node.children().filter(|n| n.is_element()).count() > 1 =>
+            {
+                return Err(refused());
+            }
             // Nothing else in a filter, nor in its shadow.
             _ if matches!(parent_name, Some("filter" | "feDropShadow")) => return Err(refused()),
             _ => {}
@@ -1712,6 +1730,45 @@ pub(crate) mod tests {
             String::from("<path d='M0 0 L9 9' style='fill:none;marker-end:url(#m)'/>"),
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
+        }
+    }
+
+    /// merman's accessible description (`desc`, at the top) and treemap
+    /// labels' clipping (a `clipPath` of one rectangle, by id) are admitted;
+    /// any other description or clipping is refused.
+    #[test]
+    fn descriptions_and_label_clips_are_admitted_as_merman_writes_them() {
+        let clip = "<g><clipPath id='c'><rect width='90' height='25'/></clipPath><text x='5' y='12' clip-path='url(#c)'>label</text></g>";
+        for content in [
+            String::from("<desc>A tree of visits</desc><rect width='9' height='9'/>"),
+            String::from(clip),
+            String::from("<g><clipPath id='c'/><text clip-path='url(#c)'>label</text></g>"),
+        ] {
+            let result = read_svg(&svg_of(&content), String::from("sans-serif"));
+            assert!(result.is_ok(), "{content}: {:?}", result.err());
+        }
+        for content in [
+            String::from("<g><desc>nested</desc></g>"),
+            String::from("<desc><rect width='9' height='9'/></desc>"),
+            String::from("<clipPath id='c'><path d='M0 0 L9 9'/></clipPath>"),
+            String::from("<clipPath id='c'><text>x</text></clipPath>"),
+            String::from("<clipPath id='c'><rect width='9' height='9'/><rect width='9' height='9'/></clipPath>"),
+            String::from("<clipPath id='c'><rect width='9' height='9' transform='scale(9)'/></clipPath>"),
+            String::from("<clipPath id='c'><rect width='9' height='9' clip-path='url(#d)'/></clipPath>"),
+            String::from("<clipPath id='c' clipPathUnits='objectBoundingBox'><rect width='1' height='1'/></clipPath>"),
+            String::from("<clipPath id='c' clip-path='url(#d)'><rect width='9' height='9'/></clipPath>"),
+            format!("{LABEL}<clipPath id='c'><use href='#l'/></clipPath>"),
+            String::from("<defs><marker id='m'><clipPath id='c'><rect width='9' height='9'/></clipPath></marker></defs>"),
+        ] {
+            assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{content}");
+        }
+        // Through merman: a treemap, and a diagram with a description.
+        for code in [
+            "treemap-beta\n\"Section\"\n    \"Leaf A\": 10\n    \"Leaf B\": 20\n",
+            "flowchart TD\n  accTitle: Visits\n  accDescr: A tree of visits\n  A --> B\n",
+        ] {
+            let result = drawing_by(Renderer::Merman, code, "auto", 0.0);
+            assert!(result.is_ok(), "{code}: {:?}", result.err());
         }
     }
 
