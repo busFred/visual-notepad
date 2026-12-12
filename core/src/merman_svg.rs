@@ -171,15 +171,35 @@ fn error_text(error: RenderError) -> String {
     }
 }
 
-/// The time left until `deadline`, or "too large" when it has passed.
-fn control(deadline: Instant) -> Result<OperationControl, String> {
+/// How long merman may take over a diagram: `DEADLINE`.
+#[cfg(not(test))]
+fn time_allowed() -> Option<Duration> {
+    Some(DEADLINE)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// In tests, no time limit unless a test sets one for its thread: what
+    /// a diagram looks like must not depend on how busy the machine is.
+    pub(crate) static TEST_DEADLINE: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn time_allowed() -> Option<Duration> {
+    TEST_DEADLINE.get()
+}
+
+/// The time left until `deadline` (none: no limit), or "too large" when it
+/// has passed.
+fn control(deadline: Option<Instant>) -> Result<OperationControl, String> {
+    let Some(deadline) = deadline else { return Ok(OperationControl::new()) };
     let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
     left.map(|left| OperationControl::new().with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
 }
 
 /// The diagram's own settings (`%%{init: …}%%` lines and front matter), as
 /// merman reads them.
-fn own_config(code: &str, deadline: Instant) -> Result<serde_json::Value, String> {
+fn own_config(code: &str, deadline: Option<Instant>) -> Result<serde_json::Value, String> {
     let renderer = Renderer::new();
     match renderer.prepare_presentation(code, control(deadline)?) {
         Ok(Some(artifact)) => Ok(artifact.metadata().config.as_value().clone()),
@@ -204,7 +224,7 @@ pub(crate) fn svg_for(
     font_size: f32,
     on_paper: bool,
 ) -> Result<(String, f32, Option<u32>), String> {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = time_allowed().map(|allowed| Instant::now() + allowed);
     let own = own_config(code, deadline)?;
     // A diagram that picks its own theme gets that theme's colours,
     // background and text size; on paper, not the dark one.
@@ -220,14 +240,20 @@ pub(crate) fn svg_for(
         // The diagram's own choice is kept from it.
         config = lock(config, &["theme", "darkMode"]);
     }
+    let svg = render(code, config, control(deadline)?)?;
+    Ok((svg, font_size, look.background))
+}
+
+/// The SVG merman makes of `code` with `config`, under `control`.
+fn render(code: &str, config: SourcePresentationConfig, control: OperationControl) -> Result<String, String> {
     let renderer = Renderer::new().with_presentation_engine(MermaidEngine::new().with_site_config(config));
     let request = SvgRequest {
         environment: SvgEnvironment::deterministic().with_text_measurement_policy(measurement()),
         pipeline: Some(SvgPipeline::resvg_safe()),
         ..Default::default()
     };
-    match renderer.render(RenderRequest::svg(code, control(deadline)?, request)) {
-        Ok(RenderOutput::Svg(Some(svg))) => Ok((svg.svg().to_owned(), font_size, look.background)),
+    match renderer.render(RenderRequest::svg(code, control, request)) {
+        Ok(RenderOutput::Svg(Some(svg))) => Ok(svg.svg().to_owned()),
         Ok(_) => Err(String::from("no Mermaid diagram")),
         Err(error) => Err(error_text(error)),
     }
@@ -720,11 +746,40 @@ mod tests {
         }
     }
 
+    /// A diagram of 300 nodes (some 0.3 s of merman's work), with 1 ms left:
+    /// merman stops partway, at once, and that is "too large", through the
+    /// whole path too. With the app's time limit, it draws.
+    #[test]
+    fn the_deadline_stops_merman_partway() {
+        let mut code = String::from("flowchart TD\n");
+        for i in 0..300 {
+            code.push_str(&format!("N{i}[Step {i}] -->|go {i}| N{}\n", i + 1));
+        }
+        let config = || site_config(&look("auto"), false, 14.0);
+        let start = Instant::now();
+        assert!(render(&code, config(), OperationControl::new()).is_ok());
+        let whole = start.elapsed();
+        let start = Instant::now();
+        let stopped = render(&code, config(), OperationControl::new().with_deadline(Duration::from_millis(1)));
+        let partway = start.elapsed();
+        eprintln!("whole {whole:?}, stopped after {partway:?}");
+        assert_eq!(stopped.err().as_deref(), Some(TOO_LARGE));
+        // Stopped, not finished and then refused.
+        assert!(partway < whole / 2, "{partway:?} of {whole:?}");
+        TEST_DEADLINE.set(Some(Duration::from_millis(1)));
+        let short = svg(&code, "auto", 0.0).map(|_| ());
+        TEST_DEADLINE.set(Some(DEADLINE));
+        let small = svg(TREE, "auto", 0.0).map(|_| ());
+        TEST_DEADLINE.set(None);
+        assert_eq!(short.err().as_deref(), Some(TOO_LARGE));
+        assert!(small.is_ok());
+    }
+
     /// Past the deadline nothing more is done, and that is "too large";
     /// Mermaid's edge limit is too, not a syntax error.
     #[test]
     fn limits_read_as_too_large() {
-        assert_eq!(control(Instant::now()).err().as_deref(), Some(TOO_LARGE));
+        assert_eq!(control(Some(Instant::now())).err().as_deref(), Some(TOO_LARGE));
         let edges: String = (0..501).map(|i| format!("N{i} --> N{}\n", i + 1)).collect();
         assert_eq!(svg(&format!("flowchart TD\n{edges}"), "auto", 0.0).err().as_deref(), Some(TOO_LARGE));
         assert!(svg("flowchart TD\n A --> B\n", "auto", 0.0).is_ok());
