@@ -698,6 +698,32 @@ mod tests {
         assert!(!error.is_empty() && error != TOO_LARGE, "{error}");
     }
 
+    /// A diagram's own text sizes (`style`, `classDef`, in any unit) stay
+    /// within the limits: merman lays a node out at whatever size it is
+    /// given (100000 px made a drawing 230 000 units wide), so a diagram with
+    /// text larger than titles at the largest setting (twice the text size)
+    /// is too large. Those titles still draw.
+    #[test]
+    fn diagram_text_sizes_are_limited() {
+        for code in [
+            "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:100000px\n",
+            "flowchart TD\nA[hi]:::big --> B[there]\nclassDef big font-size:5000px\n",
+            "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:1000em\n",
+            "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:300pt\n",
+            "classDiagram\nclass A\nstyle A font-size:100000px\n",
+        ] {
+            let result = drawing_by(Renderer::Merman, code, "auto", 0.0).map(|d| (d.width, d.height));
+            assert_eq!(result, Err(String::from(TOO_LARGE)), "{code}");
+        }
+        // Up to the largest setting, titles included.
+        for &(name, code) in KINDS {
+            let d = drawing_by(Renderer::Merman, code, "auto", crate::mermaid::MAX_FONT_SIZE).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(d.width < 5000.0 && d.height < 5000.0, "{name}: {} x {}", d.width, d.height);
+        }
+        let own = "flowchart TD\nA[hi] --> B[there]\nstyle B font-size:40px\n";
+        assert!(drawing_by(Renderer::Merman, own, "auto", 0.0).is_ok());
+    }
+
     /// The theme setting: "Match app" is transparent in the app's colours,
     /// the named themes are Mermaid's on their own background, and a
     /// diagram that names its theme gets it.

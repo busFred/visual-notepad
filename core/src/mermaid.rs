@@ -617,6 +617,26 @@ fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
 pub(crate) const MIN_FONT_SIZE: f32 = 4.0;
 pub(crate) const MAX_FONT_SIZE: f32 = 128.0;
 
+/// Largest text (diagram units) a merman diagram may draw: its titles are
+/// up to twice its text size (journey, timeline), which may be as large as
+/// `MAX_FONT_SIZE`.
+const MAX_DRAWN_FONT_SIZE: f32 = 2.0 * MAX_FONT_SIZE;
+
+/// The size of the largest text in `group`, as usvg resolved it.
+fn largest_text(group: &usvg::Group) -> f32 {
+    group
+        .children()
+        .iter()
+        .map(|node| match node {
+            usvg::Node::Group(group) => largest_text(group),
+            usvg::Node::Text(text) => {
+                text.chunks().iter().flat_map(|chunk| chunk.spans()).map(|span| span.font_size().get()).fold(0.0, f32::max)
+            }
+            _ => 0.0,
+        })
+        .fold(0.0, f32::max)
+}
+
 /// A CSS-like length from a diagram's init line (`18`, `"18"`, `"18px"`,
 /// `"13.5pt"`) in diagram units, or `None` if it is not one.
 fn font_size_units(value: &serde_json::Value) -> Option<f32> {
@@ -673,7 +693,13 @@ fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32) -> Res
     match renderer {
         Renderer::Merman => {
             let (svg, font_size, background) = crate::merman_svg::svg(code, theme_name, font_size)?;
-            Ok(Read { tree: svg_tree(&svg, String::from(FONT_FAMILY))?, font_size, background })
+            let tree = svg_tree(&svg, String::from(FONT_FAMILY))?;
+            // merman lays text out at the sizes a diagram's `style` and
+            // `classDef` lines give, which no setting limits.
+            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE {
+                return Err(String::from("diagram too large"));
+            }
+            Ok(Read { tree, font_size, background })
         }
         Renderer::Legacy => {
             let (tree, font_size) = legacy_tree(code, theme_name, font_size)?;
