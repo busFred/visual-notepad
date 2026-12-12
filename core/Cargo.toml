@@ -29,6 +29,9 @@ resvg = "0.47"
 serde_json = "1"
 # Already built for usvg; reads marker references exactly as usvg does.
 svgtypes = "0.16"
+# Already built for usvg (its CSS reader); reads diagram CSS exactly as usvg
+# does. Pinned to usvg's: the check must find the declarations usvg finds.
+simplecss = "=0.2.2"
 # Already built for usvg; reads arcs exactly as usvg draws them.
 kurbo = "0.13"
 # Already built for usvg; reads glyph widths from the fonts usvg draws with.

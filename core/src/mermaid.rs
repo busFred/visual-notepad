@@ -418,8 +418,10 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     let refused = || String::from(MARKUP_ERROR);
     let too_large = || String::from("diagram too large");
     // CSS could add markers (or anything) where Mermaid has none, or clip
-    // what it does not.
-    let bad_css = |css: &str| css.contains('\\') || css_sets_marker(css) || css_sets_clip(css);
+    // what it does not: in a `style` attribute, or a style sheet.
+    let bad_css = |css: &str, sheet: bool| {
+        css.contains('\\') || css_sets_marker(css) || css_sets_clip(css) || css_declares_unadmitted(css, sheet)
+    };
     // How many elements have each name; no attribute given twice.
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut given = std::collections::HashSet::new();
@@ -575,12 +577,12 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
                 "marker-start" | "marker-end" if here.in_marker => return Err(refused()),
                 "marker-start" => here.start = marker_of(attribute.value())?,
                 "marker-end" => here.end = marker_of(attribute.value())?,
-                "style" if bad_css(attribute.value()) => return Err(refused()),
+                "style" if bad_css(attribute.value(), false) => return Err(refused()),
                 "href" if name == "image" => total.picture_data += attribute.value().len(),
                 _ => {}
             }
         }
-        if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
+        if name == "style" && node.descendants().filter_map(|n| n.text()).any(|css| bad_css(css, true)) {
             return Err(refused());
         }
         if name == "text"
@@ -607,6 +609,25 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
         state.insert(node.id().get_usize(), here);
     }
     Ok(total.points)
+}
+
+/// Whether CSS declares, as usvg reads it, a marker property, a clip rule
+/// or a clip path other than `none`: the declarations of a `style`
+/// attribute, or of a style sheet's rules (`sheet`), found by simplecss as
+/// usvg finds them (a `*` before a name, say, is skipped). Names are
+/// matched in any case (usvg takes only lower case): only ever more is
+/// refused. With css_sets_marker and css_sets_clip, which read the text.
+fn css_declares_unadmitted(css: &str, sheet: bool) -> bool {
+    let unadmitted = |declaration: &simplecss::Declaration| match declaration.name.to_ascii_lowercase().as_str() {
+        "marker" | "marker-start" | "marker-mid" | "marker-end" | "clip-rule" => true,
+        "clip-path" => !declaration.value.eq_ignore_ascii_case("none"),
+        _ => false,
+    };
+    if sheet {
+        simplecss::StyleSheet::parse(css).rules.iter().flat_map(|rule| &rule.declarations).any(unadmitted)
+    } else {
+        simplecss::DeclarationTokenizer::from(css).any(|declaration| unadmitted(&declaration))
+    }
 }
 
 /// CSS without its comments, in lower case.
@@ -1986,6 +2007,9 @@ pub(crate) mod tests {
             String::from("<style>path{marker-mid/* a comment */:url(#m)}</style>"),
             String::from("<style>path{mar/**/ker-end:url(#m)}</style>"),
             String::from("<path d='M0 0 L9 9' style='fill:none;marker-end:url(#m)'/>"),
+            // As simplecss reads it: a `*` before a name is skipped.
+            String::from("<style>path{*marker-end:url(#m)}</style>"),
+            String::from("<path d='M0 0 L9 9' style='*marker:url(#m)'/>"),
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
         }
@@ -2133,6 +2157,13 @@ pub(crate) mod tests {
             format!("{clip}<g style='clip-path:url(#c)'>{label}</g>"),
             format!("{clip}<g style='fill:red;clip-path: url(#d)'>{label}</g>"),
             format!("{clip}<text style='clip-rule: nonzero'>x</text>"),
+            // As simplecss reads it (usvg's CSS reader): a `*` before a
+            // name is skipped, a comment before the colon too.
+            format!("<style>rect{{*clip-rule:evenodd}}</style>{clip}{label}"),
+            format!("<style>#c{{ *clip-path : url(#d) }}</style>{clip}{label}"),
+            format!("{clip}<g style='*clip-path:url(#c)'>{label}</g>"),
+            format!("{clip}<text style='fill:red; *clip-rule:evenodd'>x</text>"),
+            format!("{clip}<g style='clip-path/* x */:url(#c)'>{label}</g>"),
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{content}");
         }

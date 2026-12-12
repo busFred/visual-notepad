@@ -2415,6 +2415,7 @@ dependencies = [
  "resvg",
  "rustybuzz",
  "serde_json",
+ "simplecss",
  "svgtypes",
  "ttf-parser",
  "unicode-bidi",
