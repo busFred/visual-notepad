@@ -249,6 +249,7 @@ void TestFigureLightbox::clickFloatsTheFigure()
     QVERIFY(!box->tabButton()->toolTip().isEmpty());
     QVERIFY(!box->windowButton()->toolTip().isEmpty());
     QVERIFY(box->closeButton()->toolTip().contains(QStringLiteral("Esc")));
+    QCOMPARE(box->closeButton()->accessibleName(), QStringLiteral("Close"));
     // Fingers can hit them.
     QVERIFY(box->tabButton()->height() >= 32);
     QVERIFY(box->closeButton()->height() >= 32 && box->closeButton()->width() >= 32);

@@ -77,6 +77,7 @@ FigureLightbox::FigureLightbox(ItemTab *item, QWidget *window)
     m_close->setObjectName(QStringLiteral("LightboxClose"));
     m_close->setText(QStringLiteral("×"));
     m_close->setToolTip(tr("Close (Esc)"));
+    m_close->setAccessibleName(tr("Close"));
     m_close->setCursor(Qt::PointingHandCursor);
     m_close->setFocusPolicy(Qt::StrongFocus);
     m_close->setFixedSize(buttonHeight, buttonHeight);
