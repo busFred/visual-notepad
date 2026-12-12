@@ -537,6 +537,7 @@ private Q_SLOTS:
     void webPicturesDownloadForPrinting();
     void printingWaitsForDiagrams();
     void textBesideADiagramWaitsForItsPicture();
+    void picturesInAreLaidOutBeforeTheyAreAnnounced();
     void printWithoutPicturesStillWaitsForDiagrams();
     void printingWaitsForDiagramsDrawnAgain();
     void printingStoppedWhileWaitingSendsNothing();
@@ -2822,6 +2823,40 @@ void TestPrinting::textBesideADiagramWaitsForItsPicture()
     QVERIFY(!markdown->isPending());
     QCOMPARE(markdown->diagramsDrawing(), 0);
     QVERIFY(markdown->downloading().isEmpty());
+    delete dialog;
+}
+
+// A picture in, its arrival not announced yet (RemoteImages says so a
+// little later): printing lays the pages out again for it, rather than
+// taking the page still waiting for it as stuck and printing it missing.
+// (Announcements held back for the whole wait, so that it always happens.)
+void TestPrinting::picturesInAreLaidOutBeforeTheyAreAnnounced()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    server.delay = 500;
+    const QString picture = server.url(QStringLiteral("/slow/later.jpg"));
+    PrintDocument document = markdownDocument(QStringLiteral("# Trip\n\n![Summit](%1)\n\nText.\n").arg(picture));
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown->isPending());
+    {
+        const QSignalBlocker quiet(&RemoteImages::instance());
+        QTimer::singleShot(30000, dialog, [&] { dialog->reject(); });
+        QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("later.pdf"))));
+    }
+    QCOMPARE(RemoteImages::instance().state(QUrl(picture)), RemoteImages::State::Loaded);
+    QVERIFY(!markdown->isPending());
+    // The picture is on the page: dark blue under the heading.
+    const QImage page = renderPage(dialog->pageSetup(), document.info, *markdown, 0, 612);
+    QVERIFY(greys(page, QRect(80, 120, 300, 150)).first < 60);
     delete dialog;
 }
 

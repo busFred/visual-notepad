@@ -1077,6 +1077,7 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
     timer.start();
     qint64 deadline = m_downloadWait;
     bool withoutDownloads = false; // "Print Without It": diagrams only
+    int laidOutForPictures = 0;
     while (true) {
         // The rest of the pages, a part at a time between the window's events.
         if (!markdown->isComplete()) {
@@ -1089,10 +1090,18 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         updateStatus();
         if (!markdown->isPending())
             break;
-        // (Nothing left that would end the wait: no diagram being drawn, no
-        // picture downloading. Not expected; the pages print as they are.)
-        if (markdown->diagramsDrawing() == 0 && (withoutDownloads || markdown->downloading().isEmpty()))
+        // Nothing left that would end the wait: no diagram being drawn, no
+        // picture downloading. A picture in, not announced yet (it is, a
+        // little later): laid out again for it, now. Else (not expected)
+        // the pages print as they are.
+        if (markdown->diagramsDrawing() == 0 && (withoutDownloads || markdown->downloading().isEmpty())) {
+            if (!withoutDownloads && markdown->picturesIn() && laidOutForPictures++ < 2) {
+                markdown->picturesArrived();
+                beginPaginate(source, firstLineOf(source), content);
+                continue;
+            }
             break;
+        }
         if (const QList<QUrl> loading = withoutDownloads ? QList<QUrl>() : markdown->downloading();
             !loading.isEmpty() && timer.elapsed() >= deadline) {
             QPointer<PrintDialog> self(this);

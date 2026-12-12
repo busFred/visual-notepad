@@ -193,6 +193,10 @@ public:
     QList<QUrl> downloading() const;
     // How many of its diagrams are being drawn (on workers).
     int diagramsDrawing() const;
+    // Whether a web picture a block waits for is in (or failed) but the
+    // block is not laid out again yet: RemoteImages says it is in a little
+    // later (see picturesArrived).
+    bool picturesIn() const;
     // Whether page `index` would be painted with a diagram not drawn yet: a
     // block let go and made again (as painting it makes it) once the
     // diagrams' cache had lost its drawing, which is drawn again on a

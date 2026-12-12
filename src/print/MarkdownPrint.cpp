@@ -399,6 +399,21 @@ int MarkdownSource::diagramsDrawing() const
     return count;
 }
 
+bool MarkdownSource::picturesIn() const
+{
+    if (!m_options.remoteImages)
+        return false;
+    bool in = false;
+    const RemoteImages &remote = RemoteImages::instance();
+    forEachWaitingBlock([&](const RenderedBlock &b) {
+        for (const QString &address : b.remoteUrls()) {
+            const RemoteImages::State state = remote.state(QUrl(address));
+            in = in || state == RemoteImages::State::Loaded || state == RemoteImages::State::Failed;
+        }
+    });
+    return in;
+}
+
 QList<QUrl> MarkdownSource::downloading() const
 {
     QList<QUrl> result;
