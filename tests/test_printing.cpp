@@ -2733,6 +2733,8 @@ void TestPrinting::webPicturesDownloadForPrinting()
 // window's thread working on meanwhile, not drawing it.
 void TestPrinting::printingWaitsForDiagrams()
 {
+    // (Its diagram drawn only once the pool is let go, half a second on.)
+    HeldPool held;
     PrintDocument document = markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram() + QStringLiteral("\nAfter.\n"));
     PrintDialog *dialog = openDialog(document);
     dialog->show();
@@ -2742,9 +2744,11 @@ void TestPrinting::printingWaitsForDiagrams()
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
     QVERIFY(markdown->isPending());
     // How long this thread worked between two ticks of a 5 ms timer while
-    // printing waited (in its own processor time: on the clock a busy
-    // machine can keep it from running whatever it does).
+    // printing waited, and after the last one until it was done (in its own
+    // processor time: on the clock a busy machine can keep it from running
+    // whatever it does).
     double longestWork = 0;
+    int ticks = 0;
     double cpuAtTick = threadCpuMs();
     QTimer ticker;
     ticker.setInterval(5);
@@ -2752,18 +2756,20 @@ void TestPrinting::printingWaitsForDiagrams()
         const double cpu = threadCpuMs();
         longestWork = qMax(longestWork, cpu - cpuAtTick);
         cpuAtTick = cpu;
+        ++ticks;
     });
     ticker.start();
+    QTimer::singleShot(500, dialog, [&] { held.release(); });
     QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("plan.pdf"))));
+    longestWork = qMax(longestWork, threadCpuMs() - cpuAtTick);
     ticker.stop();
     QVERIFY(!markdown->isPending());
+    QVERIFY2(ticks >= 5, qPrintable(QString::number(ticks)));
     QVERIFY2(longestWork < 150, qPrintable(QStringLiteral("worked %1 ms between ticks").arg(longestWork)));
     QTRY_VERIFY(!status->isVisible());
     delete dialog;
 }
 
-// Cancel while printing waits for a diagram: the wait stops, nothing is
-// written, the window closes, and the diagram's drawing is called off.
 // A narrow diagram with a paragraph beside it whose picture is still
 // downloading: once the diagram is in (the paragraph made again beside it),
 // printing waits for the picture, and then prints, not for ever.
@@ -2883,14 +2889,18 @@ void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
 {
     const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
     DiagramNotifier::setAbandonedRenderGraceMs(0);
+    // The diagram waits behind the held pool: printing is still waiting for
+    // it when Cancel is pressed, whatever the machine.
+    HeldPool held;
     QPointer<PrintDialog> dialog = openDialog(markdownDocument(QStringLiteral("# Plan\n\n") + slowDiagram()));
     dialog->setAttribute(Qt::WA_DeleteOnClose); // (As the app opens it.)
     dialog->show();
     const int cancels = DiagramNotifier::cancelledCount();
+    const int renders = DiagramNotifier::renderCount();
     auto *cancel = dialog->findChild<QPushButton *>(QStringLiteral("cancel"));
     QVERIFY(cancel);
     bool enabled = false;
-    QTimer::singleShot(100, cancel, [&] {
+    QTimer::singleShot(0, cancel, [&] {
         enabled = cancel->isEnabled();
         cancel->click();
     });
@@ -2899,7 +2909,11 @@ void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
     QVERIFY(enabled);
     QVERIFY(!QFile::exists(file));
     QTRY_VERIFY(!dialog);
+    QTest::qWait(50); // (The window's diagram called off, as no one's.)
+    // Its one render, let go now, is the one called off.
+    held.release();
     QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
 }
 
 void TestPrinting::webPicturesWaitAsks()
