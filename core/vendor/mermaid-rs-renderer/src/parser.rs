@@ -5641,7 +5641,27 @@ fn split_edge_chain(line: &str) -> Option<Vec<String>> {
     Some(statements)
 }
 
+/// An edge line's parts, with a label written as one quoted string
+/// (`-->|"text"|`) unquoted, as mermaid.js reads it (its STR token).
+/// (Changed from upstream, which drew the quotes.)
 fn parse_edge_line(line: &str) -> Option<(String, Option<String>, String, EdgeMeta)> {
+    let (left, label, right, meta) = parse_edge_line_raw(line)?;
+    // `|""|` leaves no label at all.
+    let label = label.and_then(|label| {
+        let inner = label
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .filter(|inner| !inner.contains('"'));
+        match inner {
+            Some(inner) if inner.trim().is_empty() => None,
+            Some(inner) => Some(inner.trim().to_string()),
+            None => Some(label),
+        }
+    });
+    Some((left, label, right, meta))
+}
+
+fn parse_edge_line_raw(line: &str) -> Option<(String, Option<String>, String, EdgeMeta)> {
     // Mask bracket content to prevent matching dashes inside labels like A[wi-fi]
     let masked = mask_bracket_content(line);
 

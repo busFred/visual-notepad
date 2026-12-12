@@ -246,3 +246,18 @@ fn a_labeled_left_to_right_tree_routes_each_edge_straight_to_its_child() {
     let code = LABELED_TREE.replace("flowchart TD", "flowchart LR");
     assert_tree_routes_cleanly(&layout(&code, true), true);
 }
+
+/// A label written as one quoted string is drawn without its quotes, as
+/// mermaid.js draws it; quotes inside a label are kept.
+#[test]
+fn quoted_edge_labels_lose_their_quotes() {
+    let label = |code: &str| {
+        let parsed = parse_mermaid_strict(code).expect("parse");
+        parsed.graph.edges[0].label.clone()
+    };
+    assert_eq!(label("flowchart TD\nA -->|\"left: 70 visits\"| B"), Some("left: 70 visits".into()));
+    assert_eq!(label("flowchart TD\nA -->|plain| B"), Some("plain".into()));
+    assert_eq!(label("flowchart TD\nA -->|say \"hi\" now| B"), Some("say \"hi\" now".into()));
+    assert_eq!(label("flowchart TD\nA -- \"quoted\" --> B"), Some("quoted".into()));
+    assert_eq!(label("flowchart TD\nA -->|\"\"| B"), None);
+}

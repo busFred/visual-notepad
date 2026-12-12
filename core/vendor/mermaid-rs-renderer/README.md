@@ -102,5 +102,14 @@ declared empty so `lib.rs` still compiles; do not enable it.
    label crossed by an edge that no longer detours in
    `flowchart_cross_subgraph_labels`, one more in `flowchart_opaque`).
 
+4. **A quoted edge label is drawn without its quotes** (`src/parser.rs`,
+   `parse_edge_line`, which now wraps the original as `parse_edge_line_raw`).
+
+   mermaid.js reads `-->|"left: 70 visits"|` as one quoted string and draws
+   `left: 70 visits`; the crate kept and drew the quotes. Now a label that is
+   exactly one double-quoted string loses them; quotes inside a label
+   (`|say "hi" now|`) stay, and `|""|` gives no label. Tested in
+   `core/tests/mermaid_layout.rs`.
+
 When a release fixes these, delete this folder and the `[patch.crates-io]`
 section.
