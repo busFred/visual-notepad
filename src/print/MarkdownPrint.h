@@ -39,6 +39,7 @@
 #include <vector>
 
 namespace vn {
+class KeptDiagrams;
 class KeptDownloads;
 class RenderedBlock;
 struct RenderContext;
@@ -399,9 +400,6 @@ private:
     std::shared_ptr<const RenderedBlock> block(const Row &row) const;
     std::shared_ptr<const RenderedBlock> noteBlock(int note) const;
     bool remakeable(const RenderedBlock &block) const;
-    // The context a block is made again in: its own, its diagram drawn now
-    // if the diagrams' cache has lost it.
-    static RenderContext remaking(const RenderContext &context);
     const Kept &kept(int key) const;
     template<typename F>
     void forEachBlock(int key, F &&f) const;
@@ -489,6 +487,7 @@ private:
     QSizeF m_size;
     qreal m_columnWidth = 0;
     std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
+    std::shared_ptr<KeptDiagrams> m_diagrams;   // Of the rows' diagrams
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for

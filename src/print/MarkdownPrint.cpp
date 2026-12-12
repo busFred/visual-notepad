@@ -341,6 +341,7 @@ MarkdownSource::MarkdownSource(const QString &text, const Options &options, int 
     , m_addedLine(addedLine)
     , m_source(std::make_unique<Rows>(this))
     , m_downloads(std::make_shared<KeptDownloads>(downloadLimit))
+    , m_diagrams(std::make_shared<KeptDiagrams>())
     , m_context(std::make_unique<RenderContext>())
 {
     m_lineStarts.push_back(0);
@@ -945,8 +946,7 @@ qsizetype MarkdownSource::pictureBytes() const
 bool MarkdownSource::remakeable(const RenderedBlock &block) const
 {
     // Waiting for a picture or diagram: made again when it comes. Diagrams
-    // are drawn again if the diagrams' cache has lost them (drawDiagramsNow);
-    // files are read again.
+    // are kept as drawn (RenderContext::keptDiagrams); files are read again.
     if (block.isPending())
         return false;
     // A web picture shows as it was only if what was downloaded is kept.
@@ -954,13 +954,6 @@ bool MarkdownSource::remakeable(const RenderedBlock &block) const
         return true;
     const QStringList urls = block.remoteUrls();
     return std::all_of(urls.begin(), urls.end(), [this](const QString &url) { return m_downloads->contains(url); });
-}
-
-RenderContext MarkdownSource::remaking(const RenderContext &context)
-{
-    RenderContext c = context;
-    c.drawDiagramsNow = true;
-    return c;
 }
 
 
@@ -2233,7 +2226,7 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
     bool remade = false;
     if (!row.rendered) {
         Q_ASSERT(row.madeIn);
-        const RenderContext context = remaking(*row.madeIn);
+        const RenderContext &context = *row.madeIn;
         const core::Block b = preparedBlock(row, nullptr);
         row.rendered = row.tail ? RenderedBlock::createFrom(b, sourceOf(row), context, row.tailFrom)
                                 : RenderedBlock::create(b, sourceOf(row), context);
@@ -2248,7 +2241,7 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
             const Row &text = m_rows[size_t(b.row)];
             if (b.block || text.gap)
                 continue;
-            b.block = RenderedBlock::create(preparedBlock(text, nullptr), sourceOf(text), remaking(*row.besideIn));
+            b.block = RenderedBlock::create(preparedBlock(text, nullptr), sourceOf(text), *row.besideIn);
             remade = true;
         }
     }
@@ -2272,7 +2265,7 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::noteBlock(int index) const
         Q_ASSERT(n.madeIn);
         const core::Block block = n.row >= 0 ? m_rows[size_t(n.row)].block : htmlBlock(n.html);
         n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(),
-                                           remaking(*n.madeIn));
+                                           *n.madeIn);
         ++m_remadeCount;
         touchPictures(-1 - index);
     }
@@ -2392,6 +2385,7 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
     const int columnHeight = qMax(1, qFloor(size.height() * scale));
     ctx = context(m_options, qFloor(width * scale), columnHeight, &scale);
     ctx.keptDownloads = m_downloads;
+    ctx.keptDiagrams = m_diagrams;
 
     // What has to be rendered again. (Front matter and footnotes are parsed
     // differently; page breaks before headings change only the layout.)

@@ -2103,7 +2103,9 @@ void TestPrintFigures::notePicturesHeldAreBounded()
 // Figures, their captions, text beside them, notes and tables with
 // pictures: rendered blocks kept within the limit like the others (they
 // were kept for good), made again when painted; the pages the same.
-// Diagrams too, drawn again if the diagrams' cache has lost them.
+// Diagrams too, with the drawings they were laid out with, even when the
+// diagrams' cache has lost them: never drawn again, on this thread, as a
+// page is painted.
 void TestPrintFigures::figureBlocksKeptAreBounded()
 {
     QString text;
@@ -2147,7 +2149,7 @@ void TestPrintFigures::figureBlocksKeptAreBounded()
     settle(whole);
     QVERIFY(whole.blocksKept() > 300);
     MarkdownSource::setBlockLimit(limit);
-    // The diagrams' cache emptied: drawn again when made again.
+    // The diagrams' cache emptied: not drawn again when made again.
     DiagramNotifier::setCacheLimitKiB(0);
     DiagramNotifier::setCacheLimitKiB(64 * 1024);
     const int drawn = DiagramNotifier::renderCount();
@@ -2159,7 +2161,7 @@ void TestPrintFigures::figureBlocksKeptAreBounded()
         QVERIFY2(a == b, qPrintable(QString::number(page)));
     }
     QVERIFY(source.remadeCount() > 0);
-    QVERIFY(DiagramNotifier::renderCount() > drawn);
+    QCOMPARE(DiagramNotifier::renderCount(), drawn);
     QVERIFY2(source.blocksKept() <= 2 * limit, qPrintable(QString::number(source.blocksKept())));
     for (int i = 0; i < source.items().size(); ++i)
         QCOMPARE(source.items()[i].rect, whole.items()[i].rect);

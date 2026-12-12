@@ -3028,11 +3028,14 @@ void TestVisualView::diagramsRenderInBackground()
     Settings::instance().setValue(key::mermaidTheme, theme);
 }
 
-// The width of the one diagram in `source`, as a context makes it.
-static qreal diagramWidth(RenderContext ctx, const core::Block &block, const QString &source)
+// The width of the one diagram in `source`, as a context makes it (once
+// it is drawn).
+static qreal diagramWidth(const RenderContext &ctx, const core::Block &block, const QString &source)
 {
-    ctx.drawDiagramsNow = true;
-    const auto figures = RenderedBlock::create(block, source, ctx)->figures();
+    std::unique_ptr<RenderedBlock> made = RenderedBlock::create(block, source, ctx);
+    if (made->isPending() && QTest::qWaitFor([&] { return !RenderedBlock::create(block, source, ctx)->isPending(); }, 60000))
+        made = RenderedBlock::create(block, source, ctx);
+    const auto figures = made->figures();
     return figures.size() == 1 ? figures[0].rect.width() : 0;
 }
 

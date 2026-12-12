@@ -1108,22 +1108,26 @@ struct RenderInterest
     }
 };
 
-// True with the diagram if it is rendered; otherwise starts rendering it
-// (once) on the thread pool and returns false, with what to hold while
-// waiting for it in `wanted` (RenderContext::drawDiagramsNow: renders it now).
-// A render called off is neither cached nor shown.
+// True with the diagram if it is rendered (or kept: RenderContext::
+// keptDiagrams); otherwise starts rendering it (once) on the thread pool
+// and returns false, with what to hold while waiting for it in `wanted`.
+// Never renders on this thread. A render called off is neither cached nor
+// shown.
 bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result,
                      std::shared_ptr<void> *wanted)
 {
     const QString key = style.key() + u'|' + code;
+    KeptDiagrams *kept = context.keptDiagrams.get();
+    if (kept) {
+        if (const auto found = kept->diagrams.constFind(key); found != kept->diagrams.cend()) {
+            *result = {found->drawing, found->error};
+            return true;
+        }
+    }
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
-        return true;
-    }
-    if (context.drawDiagramsNow) {
-        // (One being drawn on a worker meanwhile replaces this one, the same.)
-        const rust::Box<core::RenderCancel> never = core::new_render_cancel();
-        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), style, *never));
+        if (kept)
+            kept->diagrams.insert(key, {hit->drawing, hit->error});
         return true;
     }
     QHash<QString, PendingRender> &pending = pendingRenders();

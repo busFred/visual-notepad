@@ -72,6 +72,22 @@ private:
     int m_id = 0; // For the fitted pictures' cache
 };
 
+// Diagrams as they were drawn for the blocks made with a context, kept for
+// making those blocks again (printing lets blocks go, and the diagrams'
+// cache may have lost them since): such a block finds its diagram here, the
+// same as before, and nothing is drawn again, on the GUI thread, as a page
+// is painted. GUI thread only.
+class KeptDiagrams
+{
+public:
+    struct Diagram
+    {
+        std::shared_ptr<const DiagramDrawing> drawing;
+        QString error;
+    };
+    QHash<QString, Diagram> diagrams; // By the diagram's style and code
+};
+
 // Heading sizes, times the body text's, for levels 1, 2, 3 and 4 to 6: the
 // style sheet's, which headings are given (over Qt's own larger steps).
 inline constexpr qreal headingScale[4] = {1.55, 1.2, 1.07, 1.0};
@@ -126,10 +142,8 @@ struct RenderContext
     // (RenderedBlock::isPending), and DiagramNotifier::ready says when it is
     // in. Otherwise they are read when the block is made.
     bool picturesLater = false;
-    // A Mermaid diagram not in the diagrams' cache is drawn now, on this
-    // thread, rather than on a worker (the block is never pending for it):
-    // for making a block again as it was made (printing lets blocks go).
-    bool drawDiagramsNow = false;
+    // Diagrams kept for making the block again (printing); null: none.
+    std::shared_ptr<KeptDiagrams> keptDiagrams;
     // Downloads kept for making the block again (printing); null: none.
     std::shared_ptr<KeptDownloads> keptDownloads;
 
