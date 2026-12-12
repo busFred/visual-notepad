@@ -173,6 +173,7 @@ private Q_SLOTS:
     void modeButtonsFollowTheActiveGroup();
     void nonMarkdownTabsShowNoModeButtons();
     void modeScreenshots();
+    void mermaidScreenshots();
     void columnsMenuItemMirrorsTheSwitch();
     void columnsArePerTabAndNotSaved();
     void lockNoLongerForcesColumns();
@@ -2213,6 +2214,36 @@ void TestMainWindow::modeScreenshots()
         QTest::qWait(200);
         QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("mode-%1.png").arg(names.at(i)))));
     }
+}
+
+// A labeled Mermaid tree in the Visual view, in "Match app" and Mermaid's
+// dark theme, for a look; only with VN_SCREENSHOT_DIR set.
+void TestMainWindow::mermaidScreenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("VN_SCREENSHOT_DIR not set");
+    QVERIFY(QDir().mkpath(dir));
+    const QByteArray tree = "# Tree\n\n```mermaid\nflowchart TD\n"
+                            "    S0[\"s0: parent count = 100\"] -->|\"left: 70 visits\"| S1[\"s1: parent count = 69\"]\n"
+                            "    S0 -->|\"right: 30 visits\"| S2[\"s2: parent count = 29\"]\n"
+                            "    S1 -->|\"left: 45 visits\"| S3[\"s3\"]\n"
+                            "    S1 -->|\"right: 24 visits\"| S4[\"s4\"]\n"
+                            "    S2 -->|\"left: 20 visits\"| S5[\"s5\"]\n"
+                            "    S2 -->|\"right: 9 visits\"| S6[\"s6\"]\n```\n";
+    const QString theme = vn::Settings::instance().text(vn::key::mermaidTheme);
+    for (const QString &name : {QStringLiteral("auto"), QStringLiteral("dark")}) {
+        vn::Settings::instance().setValue(vn::key::mermaidTheme, name);
+        vn::MainWindow window;
+        window.resize(1200, 800);
+        QVERIFY(window.openFile(write(QStringLiteral("tree-%1.md").arg(name), tree)));
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        modeButtons(window).at(2)->click(); // Visual
+        QTest::qWait(1500); // (The diagram is drawn on a worker.)
+        QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("mermaid-tree-%1.png").arg(name))));
+    }
+    vn::Settings::instance().setValue(vn::key::mermaidTheme, theme);
 }
 
 // View > Columns (checkable, no shortcut, between Word Wrap and Status

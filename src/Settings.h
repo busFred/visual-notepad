@@ -63,6 +63,9 @@ inline constexpr char mermaidTheme[] = "markdown/mermaidTheme"; // "auto" | "bas
 // Text size in diagrams, points as body text of that size has; 0 = the diagram
 // theme's own (about 10.5 pt). A diagram's own %%{init}%% line overrides it.
 inline constexpr char diagramFontSize[] = "markdown/diagramFontSize";
+// Not in Preferences: "merman" (Mermaid's own layout) or "legacy" for the
+// renderer before it (mermaid-rs-renderer), as a fallback; read at start.
+inline constexpr char mermaidRenderer[] = "markdown/mermaidRenderer";
 inline constexpr char remoteImages[] = "markdown/remoteImages"; // "ask" | "never"
 inline constexpr char pasteImageFolder[] = "markdown/pasteImageFolder";
 inline constexpr char updateLinksOnPaste[] = "markdown/updateLinksOnPaste";

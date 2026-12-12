@@ -29,7 +29,7 @@ servers, completion, diagnostics and other IDE features.
 | UI | Qt 6 Widgets (C++20), Fusion style | Qt shipped as shared libraries (LGPLv3) |
 | Highlighting | KSyntaxHighlighting (KDE Frameworks 6) | Code blocks and text files |
 | Markdown parsing | comrak, in the Rust `vn-core` crate | GFM, math, front matter, source positions |
-| Mermaid | mermaid-rs-renderer (Rust), a patched copy in `core/vendor/`; usvg turns its SVG into shapes (text as outlines) that Qt draws | Flowchart sources sit one rank above their targets (the crate put all in rank 0). Text size: see below |
+| Mermaid | merman (Rust) with Mermaid's own Dagre layout, the look of Mermaid 11 (`core/src/merman_svg.rs`); usvg turns its SVG into shapes (text as outlines) that Qt draws. The earlier renderer, mermaid-rs-renderer (a patched copy in `core/vendor/`), stays for a release as a fallback: hidden setting `markdown/mermaidRenderer` = `legacy`, read at start | Dagre everywhere (Mermaid 12 defaults to ELK); Mermaid 11's label wrapping (200 px, no minimum box width). Text size: see below |
 | Graphviz (DOT) | layout-rs (Rust) parses and lays out; drawn as SVG in Mermaid's modern look, then the same shapes as Mermaid | Fences `dot` and `graphviz`. Text size: see below |
 | Math | MicroTeX, Qt backend, in a worker process (`visnotepad --math-worker`): it is not safe on formulas from strangers. The worker sends each formula back as shapes (glyph outlines, rules), checked by the app and drawn at any zoom on the text's baseline | User macros via `\newcommand` |
 | Formatter | comrak | Edit > Format Document |
@@ -117,8 +117,8 @@ fonts they are drawn in are bundled with the app, not taken from the system:
 - Interface text keeps the system's font so the app looks native; where its
   font lacks a script, Segoe UI and then Selawik stand behind it.
 - The fonts are registered once: with Qt on first use (`addBundledFonts`),
-  and in the diagram font database, which Mermaid's text measuring also uses
-  (a patch in `core/vendor/mermaid-rs-renderer`, see its README).
+  and in the diagram font database, which diagram text is measured with
+  (`core/src/text_width.rs`: in the face usvg will draw it with, by weight).
 
 ## Layout
 
@@ -455,8 +455,9 @@ conversion, 96/72 at 96 dpi; on a page, 1/96 inch units, so 96/72 too), so N
 points of diagram text is as big as N points of body text at 100 % zoom,
 unless the diagram is shrunk to fit its figure box. A diagram that says
 `%%{init: {'themeVariables': {'fontSize': '18px'}}}%%` (a number, or
-`px` or `pt` units) uses that instead; mermaid-rs-renderer parses the line
-but never applies it, so `core/src/mermaid.rs` does (`effective_font_size`).
+`px` or `pt` units) uses that instead, within the limits below
+(`effective_font_size` in `core/src/mermaid.rs`); merman is then given that
+size and kept from changing it.
 Sizes are kept between 4 and 128 units. Cached diagrams are keyed by the
 size, and printing uses the same setting. Graphviz diagrams take the same size
 (`core/src/graphviz.rs`); DOT has no init line, and a node's or edge's own

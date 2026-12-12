@@ -58,11 +58,19 @@ pub enum Renderer {
     Legacy,
 }
 
-/// Whether diagrams are laid out by merman rather than mermaid-rs-renderer.
-static USE_MERMAN: AtomicBool = AtomicBool::new(false);
+impl Renderer {
+    /// The renderer the app's hidden setting names: "legacy" for
+    /// mermaid-rs-renderer, anything else (and nothing) for merman.
+    pub fn named(name: &str) -> Renderer {
+        if name.trim().eq_ignore_ascii_case("legacy") { Renderer::Legacy } else { Renderer::Merman }
+    }
+}
+
+/// Whether diagrams are laid out by merman rather than mermaid-rs-renderer
+/// (kept for a release as a fallback, see `set_mermaid_renderer`).
+static USE_MERMAN: AtomicBool = AtomicBool::new(true);
 
 /// The renderer `drawing` uses from now on.
-#[allow(dead_code)] // (Not switched from the app yet.)
 pub fn set_renderer(renderer: Renderer) {
     USE_MERMAN.store(renderer == Renderer::Merman, Ordering::Relaxed);
 }
@@ -1152,6 +1160,21 @@ pub(crate) mod tests {
     /// written in places, which the tests of the SVG check use.)
     fn drawing(code: &str, theme_name: &str) -> Result<ffi::DiagramDrawing, String> {
         super::drawing_by(Renderer::Legacy, code, theme_name, 0.0)
+    }
+
+    #[test]
+    fn the_setting_names_a_renderer() {
+        for (name, renderer) in [
+            ("merman", Renderer::Merman),
+            ("", Renderer::Merman),
+            ("anything", Renderer::Merman),
+            ("legacy", Renderer::Legacy),
+            (" Legacy ", Renderer::Legacy),
+        ] {
+            assert_eq!(Renderer::named(name), renderer, "{name:?}");
+        }
+        // merman by default.
+        assert_eq!(renderer(), Renderer::Merman);
     }
 
     /// Both renderers, for the tests that hold for either.

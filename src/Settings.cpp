@@ -56,6 +56,7 @@ const QHash<QString, QVariant> &defaults()
         {key::mathMacros, QVariantMap()},
         {key::mermaidTheme, QStringLiteral("auto")},
         {key::diagramFontSize, 0},
+        {key::mermaidRenderer, QStringLiteral("merman")},
         {key::remoteImages, QStringLiteral("ask")},
         {key::pasteImageFolder, QString()},
         {key::updateLinksOnPaste, true},

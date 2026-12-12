@@ -317,6 +317,10 @@ mod ffi {
         /// high at 100 % (0: automatic); throws with the parse error, or
         /// "diagram too large".
         fn graphviz_drawing(code: &str, font_size: f32) -> Result<DiagramDrawing>;
+        /// Which library lays Mermaid diagrams out from now on: "legacy"
+        /// for mermaid-rs-renderer (the fallback, for a release), anything
+        /// else for merman (the default).
+        fn set_mermaid_renderer(name: &str);
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
         /// Why the algorithm `code` (the text of a fenced `pseudocode` or
@@ -396,6 +400,10 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
 
 fn mermaid_drawing(code: &str, theme: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
     guarded(|| mermaid::drawing(code, theme, font_size), || Err("The diagram renderer failed.".to_owned()))
+}
+
+fn set_mermaid_renderer(name: &str) {
+    mermaid::set_renderer(mermaid::Renderer::named(name));
 }
 
 fn graphviz_drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
