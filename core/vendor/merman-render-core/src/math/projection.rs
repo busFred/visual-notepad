@@ -265,6 +265,24 @@ pub fn project_prepared_math_with_checkpoints(
         definitions.push_str(projection.svg());
         definitions.push_str("</g>");
         output.push_str(&svg[cursor..replacement.start]);
+        // Visual Notepad: an edge label keeps its box (`labelBkg`), which the
+        // edge would otherwise run through. The label stays, its formula
+        // replaced by a zero-width space (text the foreignObject fallback
+        // finds the box's colour by, as for a plain label, and draws as
+        // nothing); the formula is drawn over it.
+        let label_box = foreign_object.range();
+        if replacement == label_box
+            && foreign_object.descendants().any(|node| {
+                attribute(node, "class").is_some_and(|classes| {
+                    classes.split_ascii_whitespace().any(|class| class == "labelBkg")
+                })
+            })
+        {
+            let formula = occurrence.range();
+            output.push_str(&svg[label_box.start..formula.start]);
+            output.push_str("&#8203;");
+            output.push_str(&svg[formula.end..label_box.end]);
+        }
         output.push_str(r#"<use class=""#);
         output.push_str(PREPARED_MATH_NATIVE_CLASS);
         output.push_str(r#"" data-merman-prepared-math-occurrence=""#);

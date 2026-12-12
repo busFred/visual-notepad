@@ -37,3 +37,18 @@ Each change is marked `Visual Notepad:` in the source.
    formula beside it, in the drawing and in the label's size, as inline text
    would have it. White space alone between two formulas is one space. The
    browser HTML (merman's other outputs) is left as it was.
+
+2. **An edge label with a formula keeps its box**
+   (`src/math/projection.rs`, `project_prepared_math_with_checkpoints`).
+
+   A flowchart edge label is a `foreignObject` holding
+   `<div class="labelBkg"><span class="edgeLabel">…</span></div>`, whose
+   background (`.edgeLabel`, the theme's `edgeLabelBackground`) is the box
+   the edge line stops at; the foreignObject fallback draws it as a
+   `<rect>`. For a label with a formula, the projection put the formula's
+   `<use>` in place of the whole `foreignObject`, box and all, so the edge
+   ran through the formula. In Mermaid the formula sits inside that span and
+   has the box like any label. Here the `foreignObject` of a label with a
+   `labelBkg` stays, its formula replaced by a zero-width space (text, so
+   the fallback resolves the box's colour exactly as for a plain label, and
+   draws nothing), and the formula's `<use>` follows it, drawn over the box.

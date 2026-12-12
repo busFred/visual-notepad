@@ -1077,6 +1077,53 @@ mod tests {
         }
     }
 
+    /// An edge label with a formula has the box behind it that a plain edge
+    /// label has, in the same colour, so the edge does not run through it.
+    /// (merman put the formula in place of the whole label, box and all;
+    /// core/vendor/merman-render-core keeps the box.) Gives the PNGs to
+    /// look at too.
+    #[test]
+    fn formulas_in_edge_labels_have_their_box() {
+        let cases = [
+            ("math-edge-box", "flowchart LR\n  A -->|\"$$x^2$$\"| B\n  C -->|plain| D\n"),
+            ("math-edge-box-mixed", "flowchart LR\n  A -->|\"Cost $$x^2$$ each\"| B\n  C -->|plain| D\n"),
+        ];
+        for (name, code) in cases {
+            for theme in ["auto", "dark"] {
+                let (svg, ..) = svg(code, theme, 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+                let doc = parse(&svg);
+                // Each edge label: the fill of its box (a rect in a colour, not
+                // "none"), and whether a formula is drawn after it.
+                let mut boxes = Vec::new();
+                for label in doc.descendants().filter(|n| n.attribute("class") == Some("edgeLabel")) {
+                    let mut fill = None;
+                    let mut formula_after = false;
+                    for node in label.descendants().filter(|n| n.is_element()) {
+                        let referenced = node
+                            .attribute("href")
+                            .and_then(|href| doc.descendants().find(|d| d.attribute("id") == href.strip_prefix('#')));
+                        for drawn in std::iter::once(node).chain(referenced.into_iter().flat_map(|r| r.descendants())) {
+                            if drawn.has_tag_name("rect")
+                                && let Some(colour) = drawn.attribute("fill").filter(|f| *f != "none")
+                            {
+                                fill.get_or_insert(colour.to_owned());
+                            }
+                        }
+                        formula_after |= fill.is_some() && node.attribute("class") == Some("merman-prepared-math-native");
+                    }
+                    let has_formula = label.descendants().any(|n| n.attribute("class") == Some("merman-prepared-math-native"));
+                    boxes.push((has_formula, fill, formula_after));
+                }
+                assert_eq!(boxes.len(), 2, "{name} ({theme}): {boxes:?}");
+                let plain = boxes.iter().find(|b| !b.0).and_then(|b| b.1.clone()).expect("a plain label's box");
+                let math = boxes.iter().find(|b| b.0).expect("a formula label");
+                assert_eq!(math.1.as_deref(), Some(plain.as_str()), "{name} ({theme}): {boxes:?}");
+                assert!(math.2, "{name} ({theme}): the formula is not drawn over its box");
+                save_png(&format!("{name}-{theme}"), code, theme);
+            }
+        }
+    }
+
     /// A formula is as large as the label's text: the text size setting,
     /// the diagram's own init line, within the limits; one a `style` makes
     /// larger than any text may be is too large, as such text is.
