@@ -368,6 +368,7 @@ private Q_SLOTS:
     void notePicturesHeldAreBounded();
     void figureBlocksKeptAreBounded();
     void diagramDrawingsHeldAreBounded();
+    void pageReadyStaysReady();
     void downloadedPicturesHeldAreBounded();
 
 private:
@@ -2225,9 +2226,45 @@ void TestPrintFigures::diagramDrawingsHeldAreBounded()
     QVERIFY2(held <= qsizetype(limitKiB) * 1024 + all / 24, qPrintable(QString::number(held)));
 }
 
-namespace {
+// A page found ready to paint stays ready (nothing changing meanwhile):
+// what is let go to keep within the limit on pictures is other pages'
+// blocks, not the blocks of the page just found ready, even ones made
+// before the other pages'.
+void TestPrintFigures::pageReadyStaysReady()
+{
+    QString text;
+    for (int i = 0; i < 60; ++i)
+        text += QStringLiteral("```mermaid\nflowchart LR\n  A%1[\"%2\"] --> B%1\n```\n\n").arg(i).arg(QString(750, u'W'));
+    const auto emptyCache = [] {
+        DiagramNotifier::setCacheLimitKiB(0);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    };
+    const auto reset = qScopeGuard([] { MarkdownSource::setPictureLimitKiB(-1); });
+    MarkdownSource source(text, options());
+    source.paginate(content);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                 source.picturesArrived();
+                                 source.paginate(content);
+                                 return !source.isPending();
+                             }()),
+                             60000);
+    QVERIFY(source.pageCount() >= 3);
+    // Room for a page and a half of pictures (all of them held as laid out),
+    // and none in the diagrams' cache.
+    const qsizetype page = source.pictureBytes() / source.pageCount();
+    QVERIFY(page > 0);
+    MarkdownSource::setPictureLimitKiB(int(page * 3 / 2 / 1024));
+    emptyCache();
+    // Page 2 is ready as laid out; what goes is the oldest: page 0, and
+    // the start of page 1.
+    QVERIFY(!source.pageWaits(2));
+    // Page 1's start drawn again: ready. Its end, made before page 2,
+    // stays (page 2 goes), so page 1 is still ready, nothing drawn since.
+    QTRY_VERIFY_WITH_TIMEOUT(!source.pageWaits(1), 30000);
+    QVERIFY(!source.pageWaits(1));
+}
 
-// Pictures on 127.0.0.1:namespace {
+namespace {
 
 // Pictures on 127.0.0.1: /N.png is a 900 x 700 PNG of a colour of its own.
 class PictureServer : public QObject

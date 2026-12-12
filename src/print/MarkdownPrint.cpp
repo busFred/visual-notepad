@@ -3285,10 +3285,16 @@ bool MarkdownSource::pageWaits(int index) const
     bool waits = false;
     // (A block that waits from the first, not made again, is laid out
     // again when its diagram comes: isPending.)
+    // Each block of the page touched, as painting touches it: what is let go
+    // past the limit is other pages' (else a block of this page found made
+    // could go, and be made again waiting, the cache having lost its
+    // drawing: the page waiting again as it is painted).
     const auto rowWaits = [&](int r) {
         const Row &row = m_rows[size_t(r)];
         const std::shared_ptr<const RenderedBlock> b = block(row);
         waits = waits || (b && row.madeIn && b->isPending());
+        if (b)
+            touchPictures(r);
     };
     for (const Piece &piece : page.pieces)
         rowWaits(piece.row);
@@ -3301,6 +3307,8 @@ bool MarkdownSource::pageWaits(int index) const
     for (const md::Segment &s : page.notes) {
         const std::shared_ptr<const RenderedBlock> b = noteBlock(s.row);
         waits = waits || (b && m_notes[size_t(s.row)].madeIn && b->isPending());
+        if (b)
+            touchPictures(-1 - s.row);
     }
     // (As painting the page: what is made beyond the limit goes.)
     trimPictures();
