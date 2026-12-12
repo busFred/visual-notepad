@@ -2,9 +2,9 @@
 //! with (`mermaid::fonts`), so that a diagram's boxes fit their text.
 //!
 //! usvg picks a face for a text's family list and weight with fontdb's
-//! query, and for each character that face lacks, the first other face of
-//! the database that has it, of the same style, weight or stretch
-//! (`usvg::FontResolver::default_fallback_selector`). The same choices are
+//! query, and for the characters that face lacks, the first other face of
+//! the database that has the first of them, of the same style, weight or
+//! stretch (`usvg::FontResolver::default_fallback_selector`), and so on. The same choices are
 //! made here, so bold text is measured in Selawik Bold and Chinese in the
 //! system font that will draw it. Widths are the glyphs' advances without
 //! kerning, as mermaid-rs-renderer measured (with the same arithmetic, so
@@ -73,36 +73,86 @@ fn base_face(db: &fontdb::Database, families: &str, weight: u16) -> Option<fontd
     })
 }
 
-/// The advance of `c` (`.notdef`'s for `None`) in `face`, in font units,
-/// with the face's units per em; `None` if the face has no glyph for it.
-fn advance(db: &fontdb::Database, face: fontdb::ID, c: Option<char>) -> Option<(u16, u16)> {
-    db.with_face_data(face, |data, index| {
-        let parsed = ttf_parser::Face::parse(data, index).ok()?;
-        let glyph = match c {
-            Some(c) => parsed.glyph_index(c)?,
-            None => ttf_parser::GlyphId(0),
-        };
-        Some((parsed.glyph_hor_advance(glyph).unwrap_or(0), parsed.units_per_em().max(1)))
-    })
-    .flatten()
+/// Faces a text may fall back to besides its own, at most: each is found by
+/// reading the database's faces in turn (hundreds on a desktop), so text in
+/// many scripts would otherwise take that many times as long. Text in more
+/// scripts than this, all missing from Selawik, is measured with `.notdef`'s
+/// width for the rest.
+const MAX_FALLBACK_FACES: usize = 8;
+
+/// The advances of `chars` in `face` (font units, with the face's units per
+/// em), `None` for those it has no glyph for: the face's data is read once
+/// for all of them, and what was found kept.
+fn advances(db: &fontdb::Database, face: fontdb::ID, chars: &[char]) -> Vec<Option<(u16, u16)>> {
+    type Cache = Mutex<HashMap<(fontdb::ID, char), Option<(u16, u16)>>>;
+    static ADVANCES: OnceLock<Cache> = OnceLock::new();
+    let cache = ADVANCES.get_or_init(Default::default);
+    let mut found: Vec<Option<Option<(u16, u16)>>> = match cache.lock() {
+        Ok(cache) => chars.iter().map(|c| cache.get(&(face, *c)).copied()).collect(),
+        Err(_) => vec![None; chars.len()],
+    };
+    let unknown: Vec<usize> = (0..chars.len()).filter(|&i| found[i].is_none()).collect();
+    if !unknown.is_empty() {
+        let read = db
+            .with_face_data(face, |data, index| {
+                let parsed = ttf_parser::Face::parse(data, index).ok();
+                unknown
+                    .iter()
+                    .map(|&i| {
+                        let parsed = parsed.as_ref()?;
+                        let glyph = parsed.glyph_index(chars[i])?;
+                        Some((parsed.glyph_hor_advance(glyph).unwrap_or(0), parsed.units_per_em().max(1)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| vec![None; unknown.len()]);
+        if let Ok(mut cache) = cache.lock() {
+            if cache.len() + unknown.len() > MAX_CACHED {
+                cache.clear();
+            }
+            for (&i, advance) in unknown.iter().zip(&read) {
+                cache.insert((face, chars[i]), *advance);
+            }
+        }
+        for (&i, advance) in unknown.iter().zip(read) {
+            found[i] = Some(advance);
+        }
+    }
+    found.into_iter().map(Option::flatten).collect()
 }
 
-/// The advance `c` is drawn with when text is set in `base`: from `base`,
-/// else from the face usvg falls back to, else `base`'s `.notdef` (which
-/// usvg draws for a character no face has).
-fn char_advance(db: &fontdb::Database, base: fontdb::ID, c: char) -> (u16, u16) {
-    static ADVANCES: OnceLock<Mutex<HashMap<(fontdb::ID, char), (u16, u16)>>> = OnceLock::new();
-    cached(ADVANCES.get_or_init(Default::default), (base, c), || {
-        advance(db, base, Some(c))
-            .or_else(|| {
-                let base = db.face(base)?;
-                db.faces()
-                    .filter(|face| face.id != base.id)
-                    .filter(|face| !(face.style != base.style && face.weight != base.weight && face.stretch != base.stretch))
-                    .find_map(|face| advance(db, face.id, Some(c)))
+/// The advance of `.notdef` in `face`, which usvg draws for a character no
+/// face has.
+fn notdef(db: &fontdb::Database, face: fontdb::ID) -> (u16, u16) {
+    static NOTDEF: OnceLock<Mutex<HashMap<fontdb::ID, (u16, u16)>>> = OnceLock::new();
+    cached(NOTDEF.get_or_init(Default::default), face, || {
+        db.with_face_data(face, |data, index| {
+            let parsed = ttf_parser::Face::parse(data, index).ok()?;
+            Some((parsed.glyph_hor_advance(ttf_parser::GlyphId(0)).unwrap_or(0), parsed.units_per_em().max(1)))
+        })
+        .flatten()
+        .unwrap_or((0, 1))
+    })
+}
+
+/// The face usvg falls back to for `c` in text set in `used[0]`, when the
+/// faces in `used` lack it: the first other face of the database, of the
+/// same style, weight or stretch as `used[0]`, that has it.
+fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontdb::ID> {
+    type Cache = Mutex<HashMap<(Vec<fontdb::ID>, char), Option<fontdb::ID>>>;
+    static FALLBACKS: OnceLock<Cache> = OnceLock::new();
+    cached(FALLBACKS.get_or_init(Default::default), (used.to_vec(), c), || {
+        let base = db.face(*used.first()?)?;
+        db.faces()
+            .filter(|face| !used.contains(&face.id))
+            .filter(|face| !(face.style != base.style && face.weight != base.weight && face.stretch != base.stretch))
+            .find(|face| {
+                db.with_face_data(face.id, |data, index| {
+                    ttf_parser::Face::parse(data, index).ok().and_then(|parsed| parsed.glyph_index(c)).is_some()
+                })
+                .unwrap_or(false)
             })
-            .or_else(|| advance(db, base, None))
-            .unwrap_or((0, 1))
+            .map(|face| face.id)
     })
 }
 
@@ -110,6 +160,11 @@ fn char_advance(db: &fontdb::Database, base: fontdb::ID, c: char) -> (u16, u16) 
 /// family list) at CSS `weight`. Line breaks take no room (lines are
 /// measured one at a time); a tab is four spaces, as mermaid-rs-renderer
 /// measured.
+///
+/// Characters the text's face lacks are measured as usvg draws them: in the
+/// face it falls back to for the first of them, which then serves every
+/// other one it has; then in the next face for the first still missing,
+/// and so on; once no face has one, the rest take `.notdef`'s room.
 pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16) -> f32 {
     if text.is_empty() || !(font_size > 0.0) {
         return 0.0;
@@ -120,15 +175,41 @@ pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16
         // load): about Selawik's average width.
         return text.chars().count() as f32 * font_size * 0.56;
     };
+    let drawn = |c: char| match c {
+        '\n' => None,
+        '\t' => Some(' '),
+        c => Some(c),
+    };
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<char> = text.chars().filter_map(drawn).filter(|c| seen.insert(*c)).collect();
+    let mut found: HashMap<char, (u16, u16)> = HashMap::new();
+    let mut missing = Vec::new();
+    for (c, advance) in unique.iter().zip(advances(&db, base, &unique)) {
+        match advance {
+            Some(advance) => _ = found.insert(*c, advance),
+            None => missing.push(*c),
+        }
+    }
+    let mut used = vec![base];
+    while let Some(&first) = missing.first() {
+        if used.len() > MAX_FALLBACK_FACES {
+            break;
+        }
+        let Some(face) = fallback(&db, &used, first) else { break };
+        for (c, advance) in missing.iter().zip(advances(&db, face, &missing)) {
+            if let Some(advance) = advance {
+                found.insert(*c, advance);
+            }
+        }
+        missing.retain(|c| !found.contains_key(c));
+        used.push(face);
+    }
+    let notdef = notdef(&db, base);
     let mut width = 0.0f32;
     for c in text.chars() {
-        let (c, times) = match c {
-            '\n' => continue,
-            '\t' => (' ', 4),
-            c => (c, 1),
-        };
-        let (units, per_em) = char_advance(&db, base, c);
-        for _ in 0..times {
+        let Some(drawn_as) = drawn(c) else { continue };
+        let (units, per_em) = found.get(&drawn_as).copied().unwrap_or(notdef);
+        for _ in 0..if c == '\t' { 4 } else { 1 } {
             width += f32::from(units) * (font_size / f32::from(per_em));
         }
     }
@@ -165,6 +246,21 @@ mod tests {
         let regular = text_width("fast_renderer", 16.0, FAMILY, 400);
         let bold = text_width("fast_renderer", 16.0, FAMILY, 700);
         assert!(bold > regular * 1.03, "{bold} vs {regular}");
+    }
+
+    /// Characters no face has cost one search of the faces for the text,
+    /// as usvg does, not one each: 2000 of them took 43 s (debug build, a busy
+    /// machine with 669 faces), now a fraction of a second.
+    #[test]
+    fn missing_characters_are_searched_for_once() {
+        // (Private use, which no other test measures: not yet cached.)
+        let text: String = (0xF8000u32..0xF8000 + 2000).filter_map(char::from_u32).collect();
+        let start = crate::cpu_time::Instant::now();
+        let width = text_width(&text, 16.0, FAMILY, 400);
+        let took = start.elapsed();
+        eprintln!("2000 characters no font has: {width} in {took:?}");
+        assert!(width > 0.0);
+        assert!(took.as_secs_f64() < 1.0, "took {took:?}");
     }
 
     #[test]
