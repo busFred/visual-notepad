@@ -1296,8 +1296,7 @@ void TestPrinting::largeFileIsFast()
                 + QStringLiteral("%1 the quick brown fox jumps over the lazy dog; the quick brown fox jumps over it again\n")
                       .arg(i);
     }
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     PlainTextSource source(text, textOptions(true, true));
     source.paginate(letter().contentRect().size());
     const qint64 wrapped = timer.restart();
@@ -1848,8 +1847,7 @@ void TestPrinting::markdownLargeIsFast()
         text += i % 5 == 0 ? QStringLiteral("$$\n\\sum_{k=1}^{%1} k = \\frac{n(n+1)}{2}\n$$\n\n").arg(i)
                            : paragraph(i + 1000, 25) + QStringLiteral("\n\n");
     }
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     MarkdownSource source(text, markdownOptions());
     source.paginate(letter().contentRect().size());
     const qint64 laidOut = timer.restart();
@@ -2506,8 +2504,7 @@ void TestPrinting::markdownHeightChangeKeepsBlocks()
     source.paginate(size);
     const int rendered = source.renderCount();
     const QSizeF shorter(size.width(), size.height() - 144);
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     source.paginate(shorter);
     const qint64 elapsed = timer.elapsed();
     QCOMPARE(source.renderCount() - rendered, 1);
@@ -2560,8 +2557,7 @@ void TestPrinting::markdownWindowLaysOutInSteps()
         warm.paginate(letter().contentRect().size());
     }
     // All of it laid out at once, on this machine, for comparison.
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     MarkdownSource all(text, markdownOptions());
     all.paginate(letter().contentRect().size());
     const qint64 allTime = timer.elapsed();
@@ -2598,7 +2594,7 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     QCOMPARE(footerText(Footer::PageOfTotal, document.info, 1, 0), QStringLiteral("Page 1 of …"));
 
     // Choices answer at once as well, the window never held up long.
-    QElapsedTimer longest;
+    ThreadCpuTimer longest;
     qint64 worst = 0;
     QTimer probe;
     probe.setInterval(0);
@@ -2887,8 +2883,7 @@ void TestPrinting::selectionOfManyNotesAndItemsIsQuick()
     for (int i = 0; i < n; ++i)
         text += QStringLiteral("[^%1]: Note %1.\n\n").arg(i);
     int added = 0;
-    QElapsedTimer timer;
-    timer.start();
+    ThreadCpuTimer timer; // (This thread's processor time: a busy machine does not stretch it.)
     const QString selection = MarkdownSource::selectionText(text, 0, int(text.indexOf(QStringLiteral("\n\n"))), &added);
     const qint64 notes = timer.elapsed();
     QCOMPARE(added, 1);
