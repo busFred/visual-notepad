@@ -46,10 +46,12 @@
 #include <QTextCursor>
 #include <QTextDocumentFragment>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <QTcpServer>
 
 #include "vn_core_bridge/lib.h"
@@ -428,6 +430,38 @@ void answerBoxes(QObject *context, std::function<bool(QMessageBox *)> answer)
     timer->start();
 }
 
+// Holds the thread pool's one worker (the pool cut to one) until released:
+// diagrams to draw wait behind it, for as long as a test needs.
+class HeldPool
+{
+public:
+    HeldPool()
+        : m_threads(QThreadPool::globalInstance()->maxThreadCount())
+    {
+        QThreadPool::globalInstance()->waitForDone();
+        QThreadPool::globalInstance()->setMaxThreadCount(1);
+        QThreadPool::globalInstance()->start([this] { m_gate.acquire(); });
+    }
+    ~HeldPool()
+    {
+        release();
+        QThreadPool::globalInstance()->waitForDone();
+        QThreadPool::globalInstance()->setMaxThreadCount(m_threads);
+    }
+    HeldPool(const HeldPool &) = delete;
+    HeldPool &operator=(const HeldPool &) = delete;
+    void release()
+    {
+        if (!std::exchange(m_released, true))
+            m_gate.release();
+    }
+
+private:
+    int m_threads;
+    QSemaphore m_gate;
+    bool m_released = false;
+};
+
 QAbstractButton *buttonNamed(QMessageBox *box, const QString &text)
 {
     for (QAbstractButton *button : box->buttons()) {
@@ -514,6 +548,7 @@ private Q_SLOTS:
     void webPicturesDownloadForPrinting();
     void printingWaitsForDiagrams();
     void textBesideADiagramWaitsForItsPicture();
+    void printWithoutPicturesStillWaitsForDiagrams();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -2787,6 +2822,42 @@ void TestPrinting::textBesideADiagramWaitsForItsPicture()
     QVERIFY(!markdown->isPending());
     QCOMPARE(markdown->diagramsDrawing(), 0);
     QVERIFY(markdown->downloading().isEmpty());
+    delete dialog;
+}
+
+// A picture that never comes, printed without: printing still waits for the
+// diagram (drawn only after the answer), which prints drawn, not as source.
+void TestPrinting::printWithoutPicturesStillWaitsForDiagrams()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    HeldPool held;
+    PrintDocument document =
+        markdownDocument(QStringLiteral("![Missing](%1)\n\n").arg(server.url(QStringLiteral("/hang/missing.jpg"))) + freshDiagram());
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->setDownloadWait(0);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    int asked = 0;
+    int drawing = -1;
+    answerBoxes(this, [&](QMessageBox *box) {
+        ++asked;
+        drawing = markdown->diagramsDrawing();
+        buttonNamed(box, QStringLiteral("Print Without It"))->click();
+        QTimer::singleShot(300, dialog, [&] { held.release(); });
+        return false;
+    });
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("without.pdf"))));
+    QCOMPARE(asked, 1);
+    QCOMPARE(drawing, 1);
+    QCOMPARE(markdown->diagramsDrawing(), 0);
+    QCOMPARE(markdown->downloading().size(), 1);
     delete dialog;
 }
 

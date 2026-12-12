@@ -1027,6 +1027,7 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
     QElapsedTimer timer;
     timer.start();
     qint64 deadline = m_downloadWait;
+    bool withoutDownloads = false; // "Print Without It": diagrams only
     while (true) {
         // The rest of the pages, a part at a time between the window's events.
         if (!markdown->isComplete()) {
@@ -1043,20 +1044,22 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
             break;
         // (Nothing left that would end the wait: no diagram being drawn, no
         // picture downloading. Not expected; the pages print as they are.)
-        if (markdown->diagramsDrawing() == 0 && markdown->downloading().isEmpty())
+        if (markdown->diagramsDrawing() == 0 && (withoutDownloads || markdown->downloading().isEmpty()))
             break;
-        if (const QList<QUrl> loading = markdown->downloading(); !loading.isEmpty() && timer.elapsed() >= deadline) {
+        if (const QList<QUrl> loading = withoutDownloads ? QList<QUrl>() : markdown->downloading();
+            !loading.isEmpty() && timer.elapsed() >= deadline) {
             const Answer answer = askAboutDownloads(loading, timer.elapsed());
             if (answer == Answer::Gone || !self)
                 return Wait::Gone;
             if (answer == Answer::Cancel)
                 return Wait::Cancelled;
             if (answer == Answer::PrintWithout) {
-                // What came in meanwhile prints; the rest as missing.
+                // What came in meanwhile prints, the rest as missing; the
+                // diagrams are still waited for, laid out as before.
+                withoutDownloads = true;
                 markdown->picturesArrived();
                 beginPaginate(source, firstLineOf(source), content);
-                source.paginateMore(-1);
-                break;
+                continue;
             }
             deadline = timer.elapsed() + m_downloadWait;
         }
