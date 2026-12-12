@@ -2131,9 +2131,11 @@ dependencies = [
  "mermaid-rs-renderer",
  "merman",
  "resvg",
+ "rustybuzz",
  "serde_json",
  "svgtypes",
  "ttf-parser",
+ "unicode-bidi",
 ]
 
 [[package]]

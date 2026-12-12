@@ -1,15 +1,16 @@
-//! How wide diagram text is drawn, measured in the font usvg will draw it
-//! with (`mermaid::fonts`), so that a diagram's boxes fit their text.
+//! How wide diagram text is drawn, measured as usvg will draw it with the
+//! app's fonts (`mermaid::fonts`), so that a diagram's boxes fit their text.
 //!
 //! usvg picks a face for a text's family list and weight with fontdb's
-//! query, and for the characters that face lacks, the first other face of
-//! the database that has the first of them, of the same style, weight or
-//! stretch (`usvg::FontResolver::default_fallback_selector`), and so on. The same choices are
-//! made here, so bold text is measured in Selawik Bold and Chinese in the
-//! system font that will draw it. Widths are the glyphs' advances without
-//! kerning, as mermaid-rs-renderer measured (with the same arithmetic, so
-//! Graphviz diagrams keep their sizes); Selawik's kerning only brings
-//! letters closer, so text never ends up wider than its box.
+//! query and shapes the text with rustybuzz (kerning, ligatures, accents
+//! composed or placed). For the characters that face lacks it shapes the
+//! whole text again in the first other face of the database that has the
+//! first of them, of the same style, weight or stretch
+//! (`usvg::FontResolver::default_fallback_selector`), and takes that face's
+//! glyphs where the first had none, and so on. The same is done here, with
+//! the same crates, so bold text is measured in Selawik Bold, Greek or
+//! Chinese in the system font that will draw it, and every width is the
+//! advance usvg lays the text out with.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -80,59 +81,110 @@ fn base_face(db: &fontdb::Database, families: &str, weight: u16) -> Option<fontd
 /// width for the rest.
 const MAX_FALLBACK_FACES: usize = 8;
 
-/// The advances of `chars` in `face` (font units, with the face's units per
-/// em), `None` for those it has no glyph for: the face's data is read once
-/// for all of them, and what was found kept.
-fn advances(db: &fontdb::Database, face: fontdb::ID, chars: &[char]) -> Vec<Option<(u16, u16)>> {
-    type Cache = Mutex<HashMap<(fontdb::ID, char), Option<(u16, u16)>>>;
-    static ADVANCES: OnceLock<Cache> = OnceLock::new();
-    let cache = ADVANCES.get_or_init(Default::default);
-    let mut found: Vec<Option<Option<(u16, u16)>>> = match cache.lock() {
-        Ok(cache) => chars.iter().map(|c| cache.get(&(face, *c)).copied()).collect(),
-        Err(_) => vec![None; chars.len()],
-    };
-    let unknown: Vec<usize> = (0..chars.len()).filter(|&i| found[i].is_none()).collect();
-    if !unknown.is_empty() {
-        let read = db
-            .with_face_data(face, |data, index| {
-                let parsed = ttf_parser::Face::parse(data, index).ok();
-                unknown
-                    .iter()
-                    .map(|&i| {
-                        let parsed = parsed.as_ref()?;
-                        let glyph = parsed.glyph_index(chars[i])?;
-                        Some((parsed.glyph_hor_advance(glyph).unwrap_or(0), parsed.units_per_em().max(1)))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|| vec![None; unknown.len()]);
-        if let Ok(mut cache) = cache.lock() {
-            if cache.len() + unknown.len() > MAX_CACHED {
-                cache.clear();
-            }
-            for (&i, advance) in unknown.iter().zip(&read) {
-                cache.insert((face, chars[i]), *advance);
-            }
-        }
-        for (&i, advance) in unknown.iter().zip(read) {
-            found[i] = Some(advance);
-        }
-    }
-    found.into_iter().map(Option::flatten).collect()
+/// A glyph as shaped: its id (0: none in the face), its advance in font
+/// units, its face's units per em, and where in the text its characters
+/// start (bytes).
+#[derive(Clone, Copy)]
+struct Glyph {
+    id: u32,
+    advance: i32,
+    per_em: u16,
+    cluster: usize,
 }
 
-/// The advance of `.notdef` in `face`, which usvg draws for a character no
-/// face has.
-fn notdef(db: &fontdb::Database, face: fontdb::ID) -> (u16, u16) {
-    static NOTDEF: OnceLock<Mutex<HashMap<fontdb::ID, (u16, u16)>>> = OnceLock::new();
-    cached(NOTDEF.get_or_init(Default::default), face, || {
-        db.with_face_data(face, |data, index| {
-            let parsed = ttf_parser::Face::parse(data, index).ok()?;
-            Some((parsed.glyph_hor_advance(ttf_parser::GlyphId(0)).unwrap_or(0), parsed.units_per_em().max(1)))
-        })
-        .flatten()
-        .unwrap_or((0, 1))
+/// How text is set, besides its face: CSS weight and size (pixels), which
+/// usvg also hands to variable fonts' `wght` and `opsz` axes.
+#[derive(Clone, Copy)]
+struct Setting {
+    weight: u16,
+    font_size: f32,
+}
+
+/// `text` shaped in `face` as usvg shapes it (`shape_text_with_font`):
+/// rustybuzz, kerning on, a variable font at the weight (unless normal) and,
+/// if it has the axis, the optical size, in the left-to-right or
+/// right-to-left runs the Unicode bidirectional algorithm finds.
+fn shape(db: &fontdb::Database, face: fontdb::ID, text: &str, setting: Setting) -> Option<Vec<Glyph>> {
+    db.with_face_data(face, |data, index| {
+        let mut font = rustybuzz::Face::from_slice(data, index)?;
+        let mut variations = Vec::new();
+        if setting.weight != 400 {
+            variations.push(rustybuzz::Variation { tag: ttf_parser::Tag::from_bytes(b"wght"), value: f32::from(setting.weight) });
+        }
+        let opsz = ttf_parser::Tag::from_bytes(b"opsz");
+        if font.tables().fvar.is_some_and(|fvar| fvar.axes.into_iter().any(|axis| axis.tag == opsz)) {
+            variations.push(rustybuzz::Variation { tag: opsz, value: setting.font_size });
+        }
+        if !variations.is_empty() {
+            font.set_variations(&variations);
+        }
+        let per_em = u16::try_from(font.units_per_em()).unwrap_or(1).max(1);
+        let bidi = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
+        let paragraph = bidi.paragraphs.first()?;
+        let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+        let mut glyphs = Vec::new();
+        for run in runs {
+            let part = &text[run.clone()];
+            if part.is_empty() {
+                continue;
+            }
+            let mut buffer = rustybuzz::UnicodeBuffer::new();
+            buffer.push_str(part);
+            buffer.set_direction(if levels[run.start].is_ltr() {
+                rustybuzz::Direction::LeftToRight
+            } else {
+                rustybuzz::Direction::RightToLeft
+            });
+            let shaped = rustybuzz::shape(&font, &[], buffer);
+            glyphs.extend(
+                shaped
+                    .glyph_infos()
+                    .iter()
+                    .zip(shaped.glyph_positions())
+                    .map(|(info, position)| Glyph {
+                        id: info.glyph_id,
+                        advance: position.x_advance,
+                        per_em,
+                        cluster: run.start + info.cluster as usize,
+                    }),
+            );
+        }
+        Some(glyphs)
     })
+    .flatten()
+}
+
+/// `text` shaped as usvg draws it when set in `base`: in `base`, then where
+/// glyphs are missing in the face it falls back to for the first of them
+/// (the whole text shaped again: all of it if that face has every glyph,
+/// else its glyphs where `base` had none, unless it makes a different
+/// number of glyphs, when usvg stops), and so on; what is still missing is
+/// `.notdef`, as usvg draws it.
+fn shaped(db: &fontdb::Database, base: fontdb::ID, text: &str, setting: Setting) -> Vec<Glyph> {
+    let mut glyphs = shape(db, base, text, setting).unwrap_or_default();
+    let mut used = vec![base];
+    while used.len() <= MAX_FALLBACK_FACES {
+        // The first character of the first missing glyph's cluster, as usvg
+        // finds it.
+        let Some(missing) = glyphs.iter().find(|glyph| glyph.id == 0) else { break };
+        let Some(c) = text.get(missing.cluster..).and_then(|rest| rest.chars().next()) else { break };
+        let Some(face) = fallback(db, &used, c) else { break };
+        let again = shape(db, face, text, setting).unwrap_or_default();
+        if again.iter().all(|glyph| glyph.id != 0) {
+            glyphs = again;
+            break;
+        }
+        if again.len() != glyphs.len() {
+            break;
+        }
+        for (glyph, other) in glyphs.iter_mut().zip(&again) {
+            if glyph.id == 0 && other.id != 0 {
+                *glyph = *other;
+            }
+        }
+        used.push(face);
+    }
+    glyphs
 }
 
 /// The face usvg falls back to for `c` in text set in `used[0]`, when the
@@ -157,14 +209,9 @@ fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontd
 }
 
 /// How wide `text` is drawn at `font_size` pixels in `families` (a CSS
-/// family list) at CSS `weight`. Line breaks take no room (lines are
-/// measured one at a time); a tab is four spaces, as mermaid-rs-renderer
-/// measured.
-///
-/// Characters the text's face lacks are measured as usvg draws them: in the
-/// face it falls back to for the first of them, which then serves every
-/// other one it has; then in the next face for the first still missing,
-/// and so on; once no face has one, the rest take `.notdef`'s room.
+/// family list) at CSS `weight`: the advances of its glyphs as usvg shapes
+/// it (see `shaped`). Line breaks take no room (lines are measured one at a
+/// time); a tab is four spaces, as mermaid-rs-renderer measured.
 pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16) -> f32 {
     if text.is_empty() || !(font_size > 0.0) {
         return 0.0;
@@ -175,43 +222,32 @@ pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16
         // load): about Selawik's average width.
         return text.chars().count() as f32 * font_size * 0.56;
     };
-    let drawn = |c: char| match c {
-        '\n' => None,
-        '\t' => Some(' '),
-        c => Some(c),
-    };
-    let mut seen = std::collections::HashSet::new();
-    let unique: Vec<char> = text.chars().filter_map(drawn).filter(|c| seen.insert(*c)).collect();
-    let mut found: HashMap<char, (u16, u16)> = HashMap::new();
-    let mut missing = Vec::new();
-    for (c, advance) in unique.iter().zip(advances(&db, base, &unique)) {
-        match advance {
-            Some(advance) => _ = found.insert(*c, advance),
-            None => missing.push(*c),
-        }
-    }
-    let mut used = vec![base];
-    while let Some(&first) = missing.first() {
-        if used.len() > MAX_FALLBACK_FACES {
-            break;
-        }
-        let Some(face) = fallback(&db, &used, first) else { break };
-        for (c, advance) in missing.iter().zip(advances(&db, face, &missing)) {
-            if let Some(advance) = advance {
-                found.insert(*c, advance);
+    let text = text.replace('\n', "").replace('\t', "    ");
+    // merman measures the same labels many times over (and their parts as
+    // it wraps them): shaped texts are kept, the short ones.
+    type Cache = Mutex<HashMap<(fontdb::ID, u16, u32, String), std::sync::Arc<Vec<Glyph>>>>;
+    static SHAPED: OnceLock<Cache> = OnceLock::new();
+    let cache = SHAPED.get_or_init(Default::default);
+    let setting = Setting { weight, font_size };
+    let key = (base, weight, font_size.to_bits(), text);
+    let glyphs = match cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        Some(glyphs) => glyphs,
+        None => {
+            let glyphs = std::sync::Arc::new(shaped(&db, base, &key.3, setting));
+            if key.3.len() <= 1024
+                && let Ok(mut cache) = cache.lock()
+            {
+                if cache.len() >= MAX_CACHED / 16 {
+                    cache.clear();
+                }
+                cache.insert(key, glyphs.clone());
             }
+            glyphs
         }
-        missing.retain(|c| !found.contains_key(c));
-        used.push(face);
-    }
-    let notdef = notdef(&db, base);
+    };
     let mut width = 0.0f32;
-    for c in text.chars() {
-        let Some(drawn_as) = drawn(c) else { continue };
-        let (units, per_em) = found.get(&drawn_as).copied().unwrap_or(notdef);
-        for _ in 0..if c == '\t' { 4 } else { 1 } {
-            width += f32::from(units) * (font_size / f32::from(per_em));
-        }
+    for glyph in glyphs.iter() {
+        width += glyph.advance as f32 * (font_size / f32::from(glyph.per_em));
     }
     width.max(0.0)
 }
@@ -289,27 +325,37 @@ mod tests {
         assert_eq!(text_width("a\tb", 16.0, FAMILY, 400), text_width("a    b", 16.0, FAMILY, 400));
     }
 
-    /// A character Selawik lacks is measured in the face usvg draws it with
-    /// (whatever the system has), not left at a guess; one no font has takes
-    /// `.notdef`'s room. usvg's width of a text (its layout box) is the
-    /// reference: the same for Selawik's own characters; close for those of
-    /// fallback faces, which usvg shapes a run at a time (it may compose
-    /// accents, or pick another face for the rest of a run: 4 % wider for
-    /// the Greek here), and which depend on the system's fonts.
+    /// Text is as wide as usvg draws it (its layout box), shaped the same:
+    /// Latin with Selawik's kerning, Greek, Vietnamese, and accents written
+    /// as combining marks in the face usvg falls back to (the Greek measured
+    /// 4 % narrow by summing each character's advance), Japanese and Arabic
+    /// (right to left) in the system's fonts.
     #[test]
-    fn missing_characters_fall_back_as_usvg_draws_them() {
+    fn widths_are_as_usvg_draws_them() {
         let db = mermaid::fonts();
-        let svg = |text: &str| {
-            format!("<svg xmlns='http://www.w3.org/2000/svg' width='800' height='100'><text x='0' y='50' font-family=\"{}\" font-size='40'>{text}</text></svg>", FAMILY.replace('"', "&quot;"))
+        let svg = |text: &str, weight: u16| {
+            format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='800' height='100'><text x='0' y='50' font-family=\"{}\" font-size='40' font-weight='{weight}'>{text}</text></svg>",
+                FAMILY.replace('"', "&quot;")
+            )
         };
-        for (text, tolerance) in [("Visual Notepad", 0.001), ("Größe – “naïve” café", 0.001), ("日本語のテキスト", 0.1), ("Ωμέγα", 0.1)] {
-            let options = resvg::usvg::Options { fontdb: db.clone(), ..Default::default() };
-            let tree = resvg::usvg::Tree::from_str(&svg(text), &options).unwrap();
-            let drawn = tree.root().abs_bounding_box().width();
-            let measured = text_width(text, 40.0, FAMILY, 400);
-            eprintln!("{text}: measured {measured}, drawn {drawn}");
-            if drawn > 0.0 {
-                assert!((measured - drawn).abs() <= tolerance * drawn, "{text}: {measured} vs {drawn}");
+        for text in [
+            "Visual Notepad",
+            "AVATAR, Tower, Yoyo, WAVE",
+            "Größe – “naïve” café",
+            "Ωμέγα, αβγδ",
+            "Tiếng Việt có dấu",
+            "e\u{301}a\u{308}n\u{303}o\u{302} combined",
+            "日本語のテキスト",
+            "مرحبا بالعالم",
+        ] {
+            for weight in [400, 700] {
+                let options = resvg::usvg::Options { fontdb: db.clone(), ..Default::default() };
+                let tree = resvg::usvg::Tree::from_str(&svg(text, weight), &options).unwrap();
+                let drawn = tree.root().abs_bounding_box().width();
+                let measured = text_width(text, 40.0, FAMILY, weight);
+                eprintln!("{text} ({weight}): measured {measured}, drawn {drawn}");
+                assert!((measured - drawn).abs() < 0.01, "{text} ({weight}): {measured} vs {drawn}");
             }
         }
         // Private use: no face has it; still room for something.
