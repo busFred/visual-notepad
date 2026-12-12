@@ -244,8 +244,11 @@ bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const Documen
                 const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready = {});
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,
                 const QList<int> &pages, const std::function<bool(int)> &ready = {});
-// For tests: the bytes of files the last printer job drawn ahead used.
+// For tests: the bytes of files the last printer job drawn ahead used; and
+// the folder pages are drawn ahead into (empty: a temporary one of their
+// own, removed with them; else only the files are).
 qint64 printStagedBytes();
+void setPrintStagingDirectoryForTests(const QString &directory);
 // The pages in the order to paint them: `pages` (ascending) last page first
 // if asked, and `copies` times, each copy whole (collated) or each page
 // `copies` times over.

@@ -542,6 +542,7 @@ private Q_SLOTS:
     void printingStoppedWhileWaitingSendsNothing();
     void stagedPagesPrintAsPainted();
     void largePrinterJobsStayWithinTheLimit();
+    void printingSendsNothingWhenAPageCannotBeDrawnAhead();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -3058,6 +3059,34 @@ void TestPrinting::largePrinterJobsStayWithinTheLimit()
     QVERIFY(!begun);
     QCOMPARE(pdfPageCount(file), pages.size());
     QVERIFY2(most <= MarkdownSource::pictureLimit, qPrintable(QString::number(most)));
+}
+
+// A page drawn ahead that cannot be written (the disk full): nothing is
+// sent to the printer, and nothing drawn ahead is left.
+void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("Needs /dev/full (Linux)");
+#else
+    if (!QFileInfo::exists(QStringLiteral("/dev/full")))
+        QSKIP("Needs /dev/full");
+    PlainTextSource source(numberedLines(300), textOptions());
+    source.paginate(letter().contentRect().size());
+    QVERIFY(source.pageCount() >= 3);
+    QTemporaryDir staging;
+    // (The second page's file: a disk with no room left.)
+    QVERIFY(QFile::link(QStringLiteral("/dev/full"), staging.filePath(QStringLiteral("1.page"))));
+    setPrintStagingDirectoryForTests(staging.path());
+    const auto reset = qScopeGuard([] { setPrintStagingDirectoryForTests({}); });
+    QPrinter printer;
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    const QString file = m_dir.filePath(QStringLiteral("full.pdf"));
+    QFile::remove(file);
+    printer.setOutputFileName(file);
+    QVERIFY(!printPages(printer, letter(), DocumentInfo(), source, {0, 1, 2}, [](int) { return true; }));
+    QVERIFY2(!QFile::exists(file), qPrintable(QStringLiteral("%1 pages").arg(pdfPageCount(file))));
+    QCOMPARE(QDir(staging.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System), QStringList());
+#endif
 }
 
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
