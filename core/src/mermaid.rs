@@ -400,7 +400,8 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// other filter content refused. So are its accessible description (`desc`,
 /// text only, at the top) and its treemap labels' clipping: a `clipPath`
 /// named once, of one plain rectangle at most, which usvg builds once
-/// however many labels use it (by default it caches clip paths by name).
+/// however many labels use it (by default it caches clip paths by name);
+/// no CSS may set a clip path (but `none`) or rule.
 ///
 /// Markers are followed as usvg follows them, and anything this cannot
 /// follow the same way is refused rather than guessed at: a reference is
@@ -416,8 +417,9 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     }
     let refused = || String::from(MARKUP_ERROR);
     let too_large = || String::from("diagram too large");
-    // CSS could add markers (or anything) where Mermaid has none.
-    let bad_css = |css: &str| css.contains('\\') || css_sets_marker(css);
+    // CSS could add markers (or anything) where Mermaid has none, or clip
+    // what it does not.
+    let bad_css = |css: &str| css.contains('\\') || css_sets_marker(css) || css_sets_clip(css);
     // How many elements have each name; no attribute given twice.
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut given = std::collections::HashSet::new();
@@ -607,10 +609,8 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     Ok(total.points)
 }
 
-/// Whether CSS sets a marker property (`marker`, `marker-start`, `-mid`,
-/// `-end`), whatever comments it holds; a selector or class that mentions
-/// markers (merman's `.marker`) is fine. (Escapes are refused before.)
-fn css_sets_marker(css: &str) -> bool {
+/// CSS without its comments, in lower case.
+fn plain_css(css: &str) -> String {
     let mut plain = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -618,7 +618,31 @@ fn css_sets_marker(css: &str) -> bool {
         rest = rest[start + 2..].find("*/").map_or("", |end| &rest[start + 2 + end + 2..]);
     }
     plain.push_str(rest);
-    let plain = plain.to_ascii_lowercase();
+    plain.to_ascii_lowercase()
+}
+
+/// Whether CSS sets a clip path other than `none` (merman's fallback
+/// labels set that) or a clip rule, whatever comments it holds; merman sets
+/// them only as attributes, which the markup check sees. (Escapes are
+/// refused before.) Anything that reads as such a declaration counts, a
+/// selector too: only ever more is refused.
+fn css_sets_clip(css: &str) -> bool {
+    plain_css(css).split(['{', '}', ';']).filter_map(|part| part.split_once(':')).any(|(name, value)| {
+        let value = value.trim();
+        let value = value.strip_suffix("!important").unwrap_or(value).trim();
+        match name.trim() {
+            "clip-rule" => true,
+            "clip-path" => value != "none",
+            _ => false,
+        }
+    })
+}
+
+/// Whether CSS sets a marker property (`marker`, `marker-start`, `-mid`,
+/// `-end`), whatever comments it holds; a selector or class that mentions
+/// markers (merman's `.marker`) is fine. (Escapes are refused before.)
+fn css_sets_marker(css: &str) -> bool {
+    let plain = plain_css(css);
     plain.match_indices("marker").any(|(at, _)| {
         let after = &plain[at + "marker".len()..];
         let after = ["-start", "-mid", "-end"].iter().find_map(|p| after.strip_prefix(p)).unwrap_or(after);
@@ -1021,17 +1045,18 @@ impl Flattener {
         result
     }
 
-    /// Makes `clip_path` (and the one it is clipped to in turn, if any) the
-    /// clip, inside the current one. Only a rectangle (or nothing: all is
-    /// cut away) is a clip here: anything else is refused, not drawn
-    /// unclipped (the markup check admits only merman's rectangles).
+    /// Makes `clip_path` the clip, inside the current one. Only what merman
+    /// writes is a clip here: one plain rectangle, or nothing (a rectangle
+    /// of no size: all is cut away), neither moved nor clipped in turn.
+    /// Anything else (which CSS could still make of it) is refused, not
+    /// drawn some other way.
     fn clip(&mut self, clip_path: &usvg::ClipPath, transform: Transform) -> Result<(), String> {
-        if let Some(outer) = clip_path.clip_path() {
-            self.clip(outer, transform)?;
+        if clip_path.clip_path().is_some() || !clip_path.transform().is_identity() {
+            return Err(String::from(MARKUP_ERROR));
         }
         let rect = match clip_path.root().children() {
             [] => [0.0; 4],
-            [usvg::Node::Path(path)] if path.is_visible() && path.fill().is_some() => {
+            [usvg::Node::Path(path)] if path.is_visible() => {
                 let bounds = path.data().bounds();
                 let corners = [
                     (bounds.left(), bounds.top()),
@@ -1047,17 +1072,12 @@ impl Flattener {
                 }
                 [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
             }
-            [usvg::Node::Path(_)] => [0.0; 4],
             _ => return Err(String::from(MARKUP_ERROR)),
         };
         if self.drawing.clips.len() >= MAX_SHAPES {
             return Err(String::from("diagram too large"));
         }
-        self.drawing.clips.push(ffi::DiagramClip {
-            rect,
-            transform: matrix(transform.pre_concat(clip_path.transform())),
-            parent: self.clip,
-        });
+        self.drawing.clips.push(ffi::DiagramClip { rect, transform: matrix(transform), parent: self.clip });
         self.clip = self.drawing.clips.len() as i32 - 1;
         Ok(())
     }
@@ -2084,6 +2104,47 @@ pub(crate) mod tests {
         ] {
             let result = drawing_by(Renderer::Merman, code, "auto", 0.0);
             assert!(result.is_ok(), "{code}: {:?}", result.err());
+        }
+    }
+
+    /// CSS cannot change what a clip is: no clip paths or clip rules set by
+    /// it (merman's only one is `clip-path: none`), and a clip moved, put on
+    /// a clip, or with anything but one plain rectangle in it, however that
+    /// came about, is refused when it is turned into shapes, not drawn some
+    /// other way.
+    #[test]
+    fn css_cannot_change_label_clips() {
+        let drawn = |content: &str| read_svg(&svg_of(content), String::from("sans-serif")).and_then(|t| tree_drawing(&t));
+        let clip = "<clipPath id='c'><rect width='90' height='25'/></clipPath><clipPath id='d'><rect width='9' height='9'/></clipPath>";
+        let label = "<text x='5' y='12' clip-path='url(#c)'>label</text>";
+        for content in [
+            format!("{clip}{label}<text style='clip-path: none'>x</text><g style='CLIP-PATH:none !important'/>"),
+            format!("{clip}<style>.treemapLabel{{fill:red}}</style>{label}"),
+        ] {
+            let result = drawn(&content);
+            assert!(result.is_ok(), "{content}: {:?}", result.err());
+        }
+        // Refused as markup.
+        for content in [
+            format!("<style>#c{{clip-path:url(#d)}}</style>{clip}{label}"),
+            format!("<style>#c rect {{ CLIP-PATH : url(#d) }}</style>{clip}{label}"),
+            format!("<style>rect{{clip-path:/* none */url(#d)}}</style>{clip}{label}"),
+            format!("<style>rect{{clip-rule:evenodd}}</style>{clip}{label}"),
+            format!("{clip}<g style='clip-path:url(#c)'>{label}</g>"),
+            format!("{clip}<g style='fill:red;clip-path: url(#d)'>{label}</g>"),
+            format!("{clip}<text style='clip-rule: nonzero'>x</text>"),
+        ] {
+            assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{content}");
+        }
+        // Admitted as markup, refused as shapes. (Paint does not count: usvg
+        // fills a clip's content black, and never strokes it.)
+        for content in [
+            format!("<style>#c{{transform:scale(2)}}</style>{clip}{label}"),
+            format!("<style>rect{{transform:scale(2)}}</style>{clip}{label}"),
+            format!("<style>rect{{visibility:hidden}}</style>{clip}{label}"),
+        ] {
+            assert!(read_svg(&svg_of(&content), String::from("sans-serif")).is_ok(), "{content}");
+            assert_eq!(drawn(&content).err().as_deref(), Some(MARKUP_ERROR), "{content}");
         }
     }
 
