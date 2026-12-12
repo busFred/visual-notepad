@@ -20,4 +20,20 @@ The crate as published: `src/`, `assets/`, `tests/`, the normalized
 
 ## What was changed, and why
 
-(None yet: this is the crate as published.)
+Each change is marked `Visual Notepad:` in the source.
+
+1. **Text beside a formula keeps the space between them**
+   (`src/math/prepared.rs`, `prepare_compiled_ratex_mixed_html_label`;
+   `Line::append_space` in `src/math/prepared/mixed_projection.rs`).
+
+   In a label that mixes text and a formula, such as
+   `A["Area $$\pi r^2$$ of a circle"]`, each piece of text is measured and
+   drawn trimmed, so the label read "Areaπr²of a circle". Mermaid sets such a
+   line in a `display: flex` row (`renderKatexUnsanitized` in
+   `packages/mermaid/src/diagrams/common/common.ts`), where each run of text
+   is a flex item whose end spaces the browser drops, and merman copies that
+   on purpose. Here one space's width (of the label's font) is put back
+   wherever the source has white space between a piece of text and the
+   formula beside it, in the drawing and in the label's size, as inline text
+   would have it. White space alone between two formulas is one space. The
+   browser HTML (merman's other outputs) is left as it was.

@@ -66,6 +66,11 @@ impl Line {
         self.descent = self.descent.max(line.descent);
     }
 
+    /// Visual Notepad: the width of a space between two parts of the row.
+    pub(super) fn append_space(&mut self, width: f64) {
+        self.width += width;
+    }
+
     pub(super) fn append_formula(
         &mut self,
         rendered: CompiledRatexFormula,

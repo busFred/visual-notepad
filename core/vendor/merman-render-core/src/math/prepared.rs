@@ -1883,9 +1883,43 @@ fn prepare_compiled_ratex_mixed_html_label(
             browser_html.len().saturating_add(FORMULA_ROW_OPEN.len()),
         )?;
         browser_html.push_str(FORMULA_ROW_OPEN);
-        for segment in line.segments {
+        // Visual Notepad: text beside a formula keeps the space between them,
+        // as inline text does ("Area $$\pi r^2$$ of a circle"). Each piece of
+        // text is measured and drawn trimmed, as Mermaid's flex row (and
+        // merman, after it) lays it out, which loses them; one space's width
+        // is put back wherever the source has white space between a piece
+        // and its neighbour. (In the native drawing and the label's size;
+        // the browser HTML is left as it was.)
+        let last_segment = line.segments.len().saturating_sub(1);
+        let space_px = {
+            let style = TextStyle {
+                font_size: font_size_px,
+                ..request.style.clone()
+            };
+            let space = text_measurer.measure_svg_text_computed_length_px("a a", &style)
+                - text_measurer.measure_svg_text_computed_length_px("aa", &style);
+            if space.is_finite() && space > 0.0 {
+                space
+            } else {
+                0.0
+            }
+        };
+        for (segment_index, segment) in line.segments.into_iter().enumerate() {
             match segment {
                 ClassifiedMathSegment::Text(text) => {
+                    let collapsible = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+                    let space_before = segment_index > 0 && text.starts_with(collapsible);
+                    // (White space alone between two formulas is one space.)
+                    let space_after = segment_index < last_segment
+                        && text.ends_with(collapsible)
+                        && !(space_before && text.trim_matches(collapsible).is_empty());
+                    if space_before {
+                        line_width_px += space_px;
+                        #[cfg(feature = "styled-html-labels")]
+                        if let Some(row) = native_row.as_mut() {
+                            row.append_space(space_px);
+                        }
+                    }
                     if !text.is_empty() {
                         #[cfg(feature = "styled-html-labels")]
                         let mut native_prose = native_row.as_ref().map(|_| Vec::new());
@@ -1916,6 +1950,13 @@ fn prepare_compiled_ratex_mixed_html_label(
                                 }
                             }
                             _ => native_row = None,
+                        }
+                    }
+                    if space_after {
+                        line_width_px += space_px;
+                        #[cfg(feature = "styled-html-labels")]
+                        if let Some(row) = native_row.as_mut() {
+                            row.append_space(space_px);
                         }
                     }
                     preflight_raw_math_output(

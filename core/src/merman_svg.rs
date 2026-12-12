@@ -1028,6 +1028,55 @@ mod tests {
         }
     }
 
+    /// Text beside a formula keeps the spaces between them, as inline text
+    /// does: "Area πr² of a circle", not "Areaπr²of a circle". (Mermaid sets
+    /// such a line in a flex row, where they are lost, and merman copies
+    /// that; core/vendor/merman-render-core puts them back.) Gives the PNGs
+    /// to look at too.
+    #[test]
+    fn text_beside_a_formula_keeps_its_spaces() {
+        let cases = [
+            ("math-spaces-node", "flowchart LR\n  A[\"Area $$\\pi r^2$$ of a circle\"]\n"),
+            ("math-spaces-edge", "flowchart LR\n  A -->|\"Cost $$x^2$$ each\"| B\n"),
+            ("math-spaces-two", "flowchart LR\n  A[\"$$a$$ and $$b$$\"]\n"),
+        ];
+        for (name, code) in cases {
+            let (svg, ..) = svg(code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let doc = parse(&svg);
+            let formula = doc
+                .descendants()
+                .find(|n| n.attribute("id").is_some_and(|id| id.starts_with("merman-prepared-math-")))
+                .expect("formula");
+            // Its pieces in a row, left to right: text, and formulas (each an
+            // svg of its own), with where each starts and ends.
+            let mut pieces = Vec::new();
+            let mut space = 0.0;
+            for node in formula.descendants().filter(|n| n.is_element()) {
+                let x: f64 = node.attribute("x").and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                if node.has_tag_name("text") {
+                    let span = node.descendants().find(|n| n.has_tag_name("tspan")).unwrap_or(node);
+                    let size: f32 = style(&span, "font-size").and_then(|s| s.trim_end_matches("!important").trim_end_matches("px").parse().ok()).expect("size");
+                    let family = style(&span, "font-family").unwrap_or(crate::mermaid::FONT_FAMILY).replace("!important", "").replace("&quot;", "\"");
+                    let content: String = node.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+                    space = f64::from(text_width::text_width("a a", size, &family, 400) - text_width::text_width("aa", size, &family, 400));
+                    pieces.push((x, x + f64::from(text_width::text_width(&content, size, &family, 400)), content));
+                } else if node.has_tag_name("svg") {
+                    let width: f64 = node.attribute("width").and_then(|w| w.parse().ok()).expect("width");
+                    pieces.push((x, x + width, String::from("$$")));
+                }
+            }
+            pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert_eq!(pieces.len(), 3, "{name}: {pieces:?}");
+            assert!(space > 2.0, "{name}: a space of {space}");
+            for pair in pieces.windows(2) {
+                let gap = pair[1].0 - pair[0].1;
+                assert!((gap - space).abs() < 0.5, "{name}: {gap} between {:?} and {:?}, a space is {space}", pair[0].2, pair[1].2);
+            }
+            labels_fit(&svg);
+            save_png(name, code, "auto");
+        }
+    }
+
     /// A formula is as large as the label's text: the text size setting,
     /// the diagram's own init line, within the limits; one a `style` makes
     /// larger than any text may be is too large, as such text is.
