@@ -240,6 +240,9 @@ const MERMAID_ELEMENTS: &[&str] = &[
 /// formula (`$$…$$`), its glyphs as paths (counted where they are drawn, as
 /// all of a label is).
 const LABEL_ELEMENTS: &[&str] = &["g", "svg", "rect", "text", "tspan", "path"];
+/// Most characters one text may have: usvg lays a text out in time that
+/// grows with the square of its length (88 000 characters took 12 s).
+const MAX_TEXT_CHARS: usize = 10_000;
 /// Most elements usvg may build from a diagram's SVG, with the copies of
 /// marker content that shapes draw. The 300-node flowchart below has
 /// about 4500 (Gantt charts of 2000 tasks 16 000).
@@ -569,6 +572,12 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
         }
         if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
             return Err(refused());
+        }
+        if name == "text"
+            && node.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).map(|t| t.chars().count()).sum::<usize>()
+                > MAX_TEXT_CHARS
+        {
+            return Err(too_large());
         }
         // usvg draws markers on a label's box too (its `rect`), with those
         // it inherits from the `use`, which are not counted.
@@ -1816,6 +1825,27 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
         }
+    }
+
+    /// usvg lays a text out in time that grows with the square of its length
+    /// (88 000 characters on one line took 12 s, 10 000 0.2 s): a text
+    /// longer than `MAX_TEXT_CHARS` is too large, before usvg reads it.
+    /// Wrapped labels are many short lines; only an unbreakable run is long.
+    #[test]
+    fn long_texts_are_refused_before_usvg_lays_them_out() {
+        let text = |chars: usize| svg_of(&format!("<text><tspan>{}</tspan>{}</text>", "a".repeat(chars / 2), "b".repeat(chars - chars / 2)));
+        assert!(read_svg(&text(MAX_TEXT_CHARS), String::from("sans-serif")).is_ok());
+        assert_eq!(read_svg(&text(MAX_TEXT_CHARS + 1), String::from("sans-serif")).err().as_deref(), Some("diagram too large"));
+        for renderer in RENDERERS {
+            let code = format!("flowchart TD\n  A[\"{}\"]\n", "a+b+".repeat(3000));
+            let start = crate::cpu_time::Instant::now();
+            assert_eq!(drawing_by(renderer, &code, "auto", 0.0).err().as_deref(), Some("diagram too large"), "{renderer:?}");
+            let huge = format!("flowchart TD\n  A[\"{}\"]\n", "a+b+".repeat(22000));
+            assert_eq!(drawing_by(renderer, &huge, "auto", 0.0).err().as_deref(), Some("diagram too large"), "{renderer:?}");
+            assert!(start.elapsed().as_secs_f64() < 3.0, "{renderer:?}: {:?}", start.elapsed());
+        }
+        // Many lines of a long label are fine.
+        assert!(drawing_by(Renderer::Merman, &chain(60, 20), "auto", 0.0).is_ok());
     }
 
     /// merman's formulas (Mermaid's `$$…$$`) are labels too: a group in
