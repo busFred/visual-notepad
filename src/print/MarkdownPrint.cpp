@@ -946,9 +946,14 @@ void MarkdownSource::touchPictures(const Row &row) const
 void MarkdownSource::trimPictures() const
 {
     while (m_heldBytes > pictureLimitBytes && !m_holding.empty()) {
-        const int key = m_holding.front();
+        // (The page being checked is held whole, past the limit if it must
+        // be, until it is painted: see pageWaits.)
+        const auto it = std::find_if(m_holding.begin(), m_holding.end(), [this](int key) { return !m_pinned.contains(key); });
+        if (it == m_holding.end())
+            break;
+        const int key = *it;
         const Kept &k = kept(key);
-        m_holding.pop_front();
+        m_holding.erase(it);
         k.holding = false;
         // (Rendered for printing only: no one else holds the blocks.)
         forEachBlock(key, [](RenderedBlock &b) { b.releasePictures(); });
@@ -2391,9 +2396,14 @@ void MarkdownSource::letGo(int key) const
 
 void MarkdownSource::trimBlocks() const
 {
-    // (Not the last used: it is in use.)
-    while (m_blockCount > blockLimitCount && m_blocks.size() > 1)
-        letGo(m_blocks.front());
+    // (Not the last used: it is in use; nor the page being checked.)
+    while (m_blockCount > blockLimitCount && m_blocks.size() > 1) {
+        const auto last = std::prev(m_blocks.end());
+        const auto it = std::find_if(m_blocks.begin(), last, [this](int key) { return !m_pinned.contains(key); });
+        if (it == last)
+            break;
+        letGo(*it);
+    }
 }
 
 int MarkdownSource::blocksKept() const
@@ -3348,9 +3358,14 @@ bool MarkdownSource::pageWaits(int index) const
     // touched, as painting touches it: what is let go past the limit is
     // other pages' (else a block of this page found made could go, and be
     // made again waiting, the cache having lost its drawing: the page
-    // waiting again as it is painted).
+    // waiting again as it is painted). And the page is held whole while it
+    // is checked, whatever the limits: a page whose blocks alone are past
+    // them, let go as they were made, would wait for ever.
+    const QList<int> keys = pageKeys(index);
+    m_pinned = QSet<int>(keys.begin(), keys.end());
+    const auto unpin = qScopeGuard([this] { m_pinned.clear(); });
     bool waits = false;
-    for (const int key : pageKeys(index)) {
+    for (const int key : keys) {
         if (key >= 0) {
             const Row &row = m_rows[size_t(key)];
             const std::shared_ptr<const RenderedBlock> b = block(row);

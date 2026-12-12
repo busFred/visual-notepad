@@ -2909,7 +2909,7 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
     const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
     QString text;
     for (int i = 0; i < 6; ++i)
-        text += freshDiagram() + QStringLiteral("\nText %1.\n\n").arg(i);
+        text += freshDiagram() + u'\n' + paragraph(i, 120) + QStringLiteral("\n\n");
     QPointer<PrintDialog> dialog = openDialog(markdownDocument(text));
     dialog->show();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
@@ -2932,7 +2932,9 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
     }
     QVERIFY(DiagramNotifier::renderCount() > drawn);
     QCOMPARE(pdfPageCount(file), pages);
-    // The preview.
+    // The preview (its page's blocks let go, another page painted).
+    QVERIFY(markdown->pageCount() >= 2);
+    renderPage(dialog->pageSetup(), {}, *markdown, markdown->pageCount() - 1, 100);
     emptyCache();
     drawn = DiagramNotifier::renderCount();
     QSignalSpy redrawn(dialog.data(), &PrintDialog::previewChanged);

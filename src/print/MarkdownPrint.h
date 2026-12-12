@@ -29,6 +29,7 @@
 #include <QList>
 #include <QMarginsF>
 #include <QRectF>
+#include <QSet>
 #include <QSizeF>
 #include <QString>
 #include <QUrl>
@@ -507,6 +508,7 @@ private:
     qreal m_columnWidth = 0;
     std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
     mutable QList<int> *m_recording = nullptr; // paintedKeys
+    mutable QSet<int> m_pinned;                // The page pageWaits checks: not let go
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for

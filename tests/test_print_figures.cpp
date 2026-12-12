@@ -370,6 +370,7 @@ private Q_SLOTS:
     void diagramDrawingsHeldAreBounded();
     void pageReadyStaysReady();
     void bottomAndFootnoteDiagramsAreWaitedFor();
+    void pagePastTheLimitsIsStillReady();
     void downloadedPicturesHeldAreBounded();
 
 private:
@@ -2328,6 +2329,41 @@ void TestPrintFigures::bottomAndFootnoteDiagramsAreWaitedFor()
         for (const int key : source.paintedKeys(0))
             QVERIFY2(keys.contains(key), qPrintable(QString::number(key)));
     }
+}
+
+// A page whose diagrams alone are past the limits on blocks and pictures
+// kept (and on the diagrams' cache): held whole while it is checked, so
+// that it is ready once its diagrams are drawn, not let go as they come
+// and waited for for ever.
+void TestPrintFigures::pagePastTheLimitsIsStillReady()
+{
+    QString text;
+    for (int i = 0; i < 8; ++i)
+        text += QStringLiteral("```mermaid\nflowchart LR\n  A%1[\"%2\"] --> B%1\n```\n\n").arg(i).arg(QString(300, u'W'));
+    const auto reset = qScopeGuard([] {
+        MarkdownSource::setBlockLimit(-1);
+        MarkdownSource::setPictureLimitKiB(-1);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    });
+    MarkdownSource source(text, options());
+    source.paginate(content);
+    QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                 source.picturesArrived();
+                                 source.paginate(content);
+                                 return !source.isPending();
+                             }()),
+                             60000);
+    QCOMPARE(source.pageCount(), 1);
+    const qsizetype one = source.pictureBytes() / 8;
+    QVERIFY(one > 0);
+    // Room for one block, one drawing's pictures, and a drawing and a half
+    // in the cache, which is emptied.
+    MarkdownSource::setBlockLimit(1);
+    MarkdownSource::setPictureLimitKiB(int(one / 1024));
+    DiagramNotifier::setCacheLimitKiB(0);
+    DiagramNotifier::setCacheLimitKiB(int(one * 3 / 2 / 1024));
+    QTRY_VERIFY_WITH_TIMEOUT(!source.pageWaits(0), 30000);
+    QVERIFY(!source.pageWaits(0));
 }
 
 namespace {
