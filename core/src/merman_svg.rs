@@ -19,12 +19,14 @@ use merman::{
 
 use crate::text_width;
 
-/// The longest merman may take over a diagram (parsing, layout and SVG),
-/// as long as the old renderer's layouts were allowed (`MAX_LAYOUT_MS` in
-/// mermaid.rs). merman's own limits on work (500 flowchart edges, layout
-/// work units, SVG size) refuse most slow diagrams long before; this is the
-/// last resort. merman checks the time as it goes and stops.
-const DEADLINE: Duration = Duration::from_millis(1500);
+/// The longest a diagram may take: merman (parsing, layout and SVG) and
+/// the steps after it (usvg reading the SVG, the shapes: see `Stop` in
+/// mermaid.rs), as long as the old renderer's layouts were allowed
+/// (`MAX_LAYOUT_MS` in mermaid.rs). merman's own limits on work (500
+/// flowchart edges, layout work units, SVG size) refuse most slow diagrams
+/// long before; this is the last resort. merman checks the time as it goes
+/// and stops, and so do the steps after it.
+pub(crate) const DEADLINE: Duration = Duration::from_millis(1500);
 
 const TOO_LARGE: &str = "diagram too large";
 /// What a render called off by the app gives (never shown: see lib.rs).
@@ -269,10 +271,16 @@ pub(crate) fn svg(code: &str, theme_name: &str, font_size: f32) -> Result<(Strin
     svg_for(code, theme_name, font_size, false, &OperationControl::new())
 }
 
+/// When a render that starts now must be done by: `DEADLINE` from now.
+pub(crate) fn deadline() -> Option<Instant> {
+    time_allowed().map(|allowed| Instant::now() + allowed)
+}
+
 /// `svg`, `on_paper` (for printing: a diagram that picks the dark theme
 /// itself is drawn in the default one, as the caller does for the setting),
 /// and called off when `cancel` is (then "cancelled", soon: merman stops at
 /// its next check).
+#[cfg(test)]
 pub(crate) fn svg_for(
     code: &str,
     theme_name: &str,
@@ -280,7 +288,18 @@ pub(crate) fn svg_for(
     on_paper: bool,
     cancel: &OperationControl,
 ) -> Result<(String, f32, Option<u32>), String> {
-    let deadline = time_allowed().map(|allowed| Instant::now() + allowed);
+    svg_until(code, theme_name, font_size, on_paper, cancel, deadline())
+}
+
+/// `svg_for`, stopped at `deadline` (as "too large"; none: no limit).
+pub(crate) fn svg_until(
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+    on_paper: bool,
+    cancel: &OperationControl,
+    deadline: Option<Instant>,
+) -> Result<(String, f32, Option<u32>), String> {
     let own = stopped(own_config(code, deadline, cancel), deadline, cancel)?;
     // A diagram that picks its own theme gets that theme's colours,
     // background and text size; on paper, not the dark one.
@@ -718,7 +737,7 @@ mod tests {
         for theme in ["auto", "dark", "default", "forest", "neutral", "base"] {
             save_png(&format!("gantt-grid-{theme}"), GANTT, theme);
             let (svg, ..) = svg(GANTT, theme, 0.0).unwrap();
-            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY)).unwrap();
+            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY), &Default::default()).unwrap();
             let mut lines = Vec::new();
             thin_strokes(tree.root(), &mut lines);
             assert!(lines.len() >= 10, "{theme}: {} grid lines", lines.len());
@@ -1298,7 +1317,7 @@ mod tests {
             let elements = xml.descendants().filter(|n| n.is_element()).count();
             let depth = xml.descendants().map(|n| n.ancestors().count()).max().unwrap_or(0);
             let start = crate::cpu_time::Instant::now();
-            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY)).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let tree = crate::mermaid::svg_tree(&svg, String::from(crate::mermaid::FONT_FAMILY), &Default::default()).unwrap_or_else(|e| panic!("{name}: {e}"));
             let read = start.elapsed();
             drop(tree);
             let d = drawing_by(Renderer::Merman, code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));

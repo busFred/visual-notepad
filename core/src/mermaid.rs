@@ -68,9 +68,9 @@ impl Renderer {
 
 /// A render the app may call off from another thread: when the diagram's
 /// block changed, or its view or print closed, before it was done. merman
-/// stops at its next check (see `merman_svg::svg_for`); the other steps are
-/// not interrupted, but nothing more is done after them. A render called
-/// off gives "cancelled", which the app throws away.
+/// stops at its next check (see `merman_svg::svg_for`), the steps after it
+/// at theirs (see `Stop`). A render called off gives "cancelled", which the
+/// app throws away.
 pub struct RenderCancel(merman::OperationControl);
 
 impl RenderCancel {
@@ -85,12 +85,46 @@ impl RenderCancel {
     pub fn is_cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
+}
 
-    /// "cancelled" once called off.
+/// When the steps after the layout stop (reading the SVG, the checks on
+/// it, usvg's tree, the shapes): once the render is called off, and at the
+/// deadline merman had (`merman_svg::deadline`), which covers them too. Each
+/// checks it as it goes, as merman does: an SVG merman finished just in time
+/// (3000 journey tasks: 2.9 MB) took usvg and the rest about as long again.
+/// The default stops never.
+#[derive(Clone, Default)]
+pub(crate) struct Stop {
+    deadline: Option<std::time::Instant>,
+    cancel: Option<merman::OperationControl>,
+}
+
+impl Stop {
+    fn new(deadline: Option<std::time::Instant>, cancel: &RenderCancel) -> Self {
+        Stop { deadline, cancel: Some(cancel.0.clone()) }
+    }
+
+    /// Whether it is time to stop.
+    fn reached(&self) -> bool {
+        self.cancel.as_ref().is_some_and(merman::OperationControl::is_cancelled)
+            || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    }
+
+    /// "cancelled" once called off, else "diagram too large" past the
+    /// deadline.
     fn check(&self) -> Result<(), String> {
-        if self.is_cancelled() { Err(String::from(crate::merman_svg::CANCELLED)) } else { Ok(()) }
+        if self.cancel.as_ref().is_some_and(merman::OperationControl::is_cancelled) {
+            Err(String::from(crate::merman_svg::CANCELLED))
+        } else if self.reached() {
+            Err(String::from("diagram too large"))
+        } else {
+            Ok(())
+        }
     }
 }
+
+/// How many elements, or shapes, between checks of a `Stop`.
+const STOP_CHECK_INTERVAL: usize = 1024;
 
 /// Whether diagrams are laid out by merman rather than mermaid-rs-renderer
 /// (kept for a release as a fallback, see `set_mermaid_renderer`).
@@ -411,7 +445,7 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 /// a name, which may be one it leaves out of its tree); and no element may
 /// give an attribute twice (usvg reads `marker-end` and `xml:marker-end`
 /// alike, and takes the first).
-fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
+fn check_markup(doc: &usvg::roxmltree::Document, stop: &Stop) -> Result<usize, String> {
     fn element_name<'a>(node: &usvg::roxmltree::Node<'a, '_>) -> &'a str {
         node.tag_name().name()
     }
@@ -425,7 +459,10 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     // How many elements have each name; no attribute given twice.
     let mut names: HashMap<&str, usize> = HashMap::new();
     let mut given = std::collections::HashSet::new();
-    for node in doc.descendants().filter(|n| n.is_element()) {
+    for (index, node) in doc.descendants().filter(|n| n.is_element()).enumerate() {
+        if index % STOP_CHECK_INTERVAL == 0 {
+            stop.check()?;
+        }
         given.clear();
         if !node.attributes().all(|a| given.insert(a.name())) {
             return Err(refused());
@@ -441,6 +478,7 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     // and the rectangle it is clipped to. (Text, laid out again for each
     // copy, Mermaid does not put in markers.)
     let mut markers: HashMap<&str, Cost> = HashMap::new();
+    stop.check()?;
     for marker in doc.descendants().filter(|n| n.is_element() && element_name(n) == "marker") {
         let mut size = Cost { points: MARKER_CLIP_POINTS, ..Cost::default() };
         for node in marker.descendants() {
@@ -464,6 +502,7 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     // merman's labels, by name: what drawing one adds. A group in `defs`
     // holding only what a label holds, named once.
     let mut labels: HashMap<&str, Cost> = HashMap::new();
+    stop.check()?;
     for group in doc.descendants().filter(|n| {
         n.is_element() && element_name(n) == "g" && n.parent_element().is_some_and(|p| element_name(&p) == "defs")
     }) {
@@ -512,7 +551,11 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     }
     let mut state: HashMap<usize, Inherited> = HashMap::new();
     let mut total = Cost::default();
-    for node in doc.descendants().filter(|n| n.is_element()) {
+    stop.check()?;
+    for (index, node) in doc.descendants().filter(|n| n.is_element()).enumerate() {
+        if index % STOP_CHECK_INTERVAL == STOP_CHECK_INTERVAL - 1 {
+            stop.check()?;
+        }
         let name = element_name(&node);
         if !MERMAID_ELEMENTS.contains(&name) {
             return Err(refused());
@@ -692,7 +735,11 @@ fn raster_kind(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
 /// share on Windows, just by being opened. And only a raster picture (the C4
 /// icons are PNGs), up to `MAX_PICTURE_DATA` bytes in all: what passes is
 /// added to `decoded`.
-fn svg_options(font_family: String, decoded: Arc<AtomicUsize>) -> usvg::Options<'static> {
+///
+/// Text is laid out, the slowest of what usvg does, only until `stop`: past
+/// it, usvg finds no font, and leaves the rest of the text out (quickly); the
+/// tree is then refused (see `read_svg`).
+fn svg_options(font_family: String, decoded: Arc<AtomicUsize>, stop: &Stop) -> usvg::Options<'static> {
     let image_href_resolver = usvg::ImageHrefResolver {
         resolve_data: Box::new(move |_, data, _| {
             if decoded.fetch_add(data.len(), Ordering::Relaxed) + data.len() > MAX_PICTURE_DATA {
@@ -702,10 +749,18 @@ fn svg_options(font_family: String, decoded: Arc<AtomicUsize>) -> usvg::Options<
         }),
         resolve_string: Box::new(|_, _| None),
     };
+    let (select_font, select_fallback) =
+        (usvg::FontResolver::default_font_selector(), usvg::FontResolver::default_fallback_selector());
+    let (font_stop, fallback_stop) = (stop.clone(), stop.clone());
+    let font_resolver = usvg::FontResolver {
+        select_font: Box::new(move |font, db| if font_stop.reached() { None } else { select_font(font, db) }),
+        select_fallback: Box::new(move |c, used, db| if fallback_stop.reached() { None } else { select_fallback(c, used, db) }),
+    };
     usvg::Options {
         fontdb: fonts(),
         font_family,
         image_href_resolver,
+        font_resolver,
         style_sheet: Some(String::from(NO_FILTERS)),
         ..Default::default()
     }
@@ -719,14 +774,19 @@ fn svg_options(font_family: String, decoded: Arc<AtomicUsize>) -> usvg::Options<
 /// important declaration from this sheet, which it reads first, stand.
 const NO_FILTERS: &str = "* { filter: none !important; }";
 
-/// Reads `svg` (Mermaid's) with usvg, after `check_markup`.
-fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
+/// Reads `svg` (Mermaid's) with usvg, after `check_markup`; until `stop`.
+fn read_svg(svg: &str, font_family: String, stop: &Stop) -> Result<usvg::Tree, String> {
+    stop.check()?;
     // As `usvg::Tree::from_str`.
     let options = usvg::roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     let xml = usvg::roxmltree::Document::parse_with_options(svg, options).map_err(|e| e.to_string())?;
-    check_markup(&xml)?;
+    check_markup(&xml, stop)?;
+    stop.check()?;
     let decoded = Arc::new(AtomicUsize::new(0));
-    let tree = usvg::Tree::from_xmltree(&xml, &svg_options(font_family, decoded.clone())).map_err(|e| e.to_string())?;
+    let tree =
+        usvg::Tree::from_xmltree(&xml, &svg_options(font_family, decoded.clone(), stop)).map_err(|e| e.to_string())?;
+    // (Its text may be cut short.)
+    stop.check()?;
     if decoded.load(Ordering::Relaxed) > MAX_PICTURE_DATA {
         return Err(String::from("diagram too large"));
     }
@@ -823,6 +883,8 @@ struct Read {
     tree: usvg::Tree,
     font_size: f32,
     background: Option<u32>,
+    /// When the steps after this one stop.
+    stop: Stop,
 }
 
 /// The diagram's SVG from `renderer`, read by usvg; the limits on size and
@@ -841,27 +903,34 @@ fn tree(
     }
     match renderer {
         Renderer::Merman => {
+            // One deadline for merman and the steps after it.
+            let deadline = crate::merman_svg::deadline();
+            let stop = Stop::new(deadline, cancel);
             let (svg, font_size, background) =
-                crate::merman_svg::svg_for(code, theme_name, font_size, on_paper, &cancel.0)?;
-            cancel.check()?;
-            let tree = svg_tree(&svg, String::from(FONT_FAMILY))?;
+                crate::merman_svg::svg_until(code, theme_name, font_size, on_paper, &cancel.0, deadline)?;
+            let tree = svg_tree(&svg, String::from(FONT_FAMILY), &stop)?;
             // merman lays text and formulas out at the sizes a diagram's
             // `style` and `classDef` lines give, which no setting limits.
-            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE || largest_formula(&svg) > MAX_DRAWN_FONT_SIZE {
+            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE {
                 return Err(String::from("diagram too large"));
             }
-            Ok(Read { tree, font_size, background })
+            stop.check()?;
+            if largest_formula(&svg) > MAX_DRAWN_FONT_SIZE {
+                return Err(String::from("diagram too large"));
+            }
+            Ok(Read { tree, font_size, background, stop })
         }
         Renderer::Legacy => {
-            let (tree, font_size) = legacy_tree(code, theme_name, font_size)?;
-            cancel.check()?;
-            Ok(Read { tree, font_size, background: None })
+            // (Its layout is refused beforehand if it would be slow.)
+            let stop = Stop::new(None, cancel);
+            let (tree, font_size) = legacy_tree(code, theme_name, font_size, &stop)?;
+            Ok(Read { tree, font_size, background: None, stop })
         }
     }
 }
 
 /// `tree` by mermaid-rs-renderer, its background drawn in the SVG.
-fn legacy_tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tree, f32), String> {
+fn legacy_tree(code: &str, theme_name: &str, font_size: f32, stop: &Stop) -> Result<(usvg::Tree, f32), String> {
     // The same steps as `render_with_options`, with a look at the diagram
     // between parsing and the layout, which cannot be interrupted.
     let parsed = parse_mermaid_strict(code).map_err(|e| e.to_string())?;
@@ -876,7 +945,7 @@ fn legacy_tree(code: &str, theme_name: &str, font_size: f32) -> Result<(usvg::Tr
     drop(parsed);
     let svg = render_svg(&layout, &theme, &layout_config);
     drop(layout);
-    Ok((svg_tree(&svg, theme.font_family.clone())?, theme.font_size))
+    Ok((svg_tree(&svg, theme.font_family.clone(), stop)?, theme.font_size))
 }
 
 /// The deepest nesting of braces and brackets in any line the parser reads
@@ -934,12 +1003,12 @@ fn directive_nesting(code: &str) -> usize {
 }
 
 /// A diagram's SVG (Mermaid's, or one written in its manner, as
-/// graphviz.rs does), read by usvg; the limits on the SVG apply.
-pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
+/// graphviz.rs does), read by usvg; the limits on the SVG apply, and `stop`.
+pub(crate) fn svg_tree(svg: &str, font_family: String, stop: &Stop) -> Result<usvg::Tree, String> {
     if svg.len() > MAX_SVG_BYTES {
         return Err(String::from("diagram too large"));
     }
-    read_svg(svg, font_family)
+    read_svg(svg, font_family, stop)
 }
 
 /// The diagram as shapes for Qt (see `ffi::DiagramDrawing`). `font_size` is
@@ -982,8 +1051,7 @@ fn drawing_for(
     cancel: &RenderCancel,
 ) -> Result<ffi::DiagramDrawing, String> {
     let read = tree(renderer, code, theme_name, font_size, on_paper, cancel)?;
-    cancel.check()?;
-    let mut drawing = drawing_on(&read.tree, read.background)?;
+    let mut drawing = drawing_on(&read.tree, read.background, &read.stop)?;
     drawing.font_size = read.font_size;
     Ok(drawing)
 }
@@ -991,13 +1059,15 @@ fn drawing_for(
 /// What `tree` draws, as shapes for Qt; the limits on shapes apply. Its
 /// text size is left to the caller (0: not known).
 pub(crate) fn tree_drawing(tree: &usvg::Tree) -> Result<ffi::DiagramDrawing, String> {
-    drawing_on(tree, None)
+    drawing_on(tree, None, &Stop::default())
 }
 
-/// `tree_drawing`, on a rectangle of `background` (ARGB) if there is one.
-fn drawing_on(tree: &usvg::Tree, background: Option<u32>) -> Result<ffi::DiagramDrawing, String> {
+/// `tree_drawing`, on a rectangle of `background` (ARGB) if there is one;
+/// until `stop`.
+fn drawing_on(tree: &usvg::Tree, background: Option<u32>, stop: &Stop) -> Result<ffi::DiagramDrawing, String> {
+    stop.check()?;
     let (width, height) = (tree.size().width(), tree.size().height());
-    let mut flat = Flattener::new(width, height);
+    let mut flat = Flattener::new(width, height, stop.clone());
     if let Some(color) = background
         && let Some(rect) = resvg::tiny_skia::Rect::from_xywh(0.0, 0.0, width, height)
     {
@@ -1007,6 +1077,7 @@ fn drawing_on(tree: &usvg::Tree, background: Option<u32>) -> Result<ffi::Diagram
         flat.drawing.shapes.push(shape);
     }
     flat.group(tree.root(), Transform::identity(), 1.0)?;
+    stop.check()?;
     Ok(flat.drawing)
 }
 
@@ -1038,10 +1109,13 @@ struct Flattener {
     blend: u8,
     /// The clip of the innermost clipped group, or -1.
     clip: i32,
+    stop: Stop,
+    /// Nodes seen, for checks of `stop`.
+    nodes: usize,
 }
 
 impl Flattener {
-    fn new(width: f32, height: f32) -> Self {
+    fn new(width: f32, height: f32, stop: Stop) -> Self {
         Flattener {
             drawing: ffi::DiagramDrawing {
                 width,
@@ -1060,6 +1134,8 @@ impl Flattener {
             picture_draws: 0,
             blend: 0,
             clip: -1,
+            stop,
+            nodes: 0,
         }
     }
 
@@ -1123,6 +1199,10 @@ impl Flattener {
         // same where they do not overlap (Mermaid puts them on single shapes).
         let opacity = opacity * group.opacity().get();
         for node in group.children() {
+            self.nodes += 1;
+            if self.nodes % STOP_CHECK_INTERVAL == 0 {
+                self.stop.check()?;
+            }
             match node {
                 usvg::Node::Group(child) => self.group(child, transform, opacity)?,
                 usvg::Node::Path(path) => self.path(path, transform, opacity)?,
@@ -1340,6 +1420,11 @@ impl Flattener {
 pub(crate) mod tests {
     use super::*;
 
+    /// `super::read_svg`, never stopped.
+    fn read_svg(svg: &str, font_family: String) -> Result<usvg::Tree, String> {
+        super::read_svg(svg, font_family, &Stop::default())
+    }
+
     /// Diagram text is measured and drawn in the bundled Selawik on every
     /// system, whatever fonts are installed, in every theme.
     #[test]
@@ -1464,6 +1549,63 @@ pub(crate) mod tests {
         let start = crate::cpu_time::Instant::now();
         assert_eq!(drawing_for(Renderer::Merman, &code, "auto", 0.0, false, &before).err().as_deref(), Some("cancelled"));
         assert!(start.elapsed().as_millis() < 50, "{:?}", start.elapsed());
+    }
+
+    /// The steps after merman (reading its SVG, the checks, usvg's tree and
+    /// the shapes) stop when the render is called off, and at merman's
+    /// deadline, which covers them too. A 3000-task journey: merman just
+    /// finished it in time (1.4 s, optimized), and the rest took 0.9 s more
+    /// to refuse its 2.9 MB SVG.
+    #[test]
+    fn the_steps_after_merman_stop_in_time() {
+        use crate::merman_svg::{DEADLINE, TEST_DEADLINE};
+        use std::time::{Duration, Instant};
+        let journey = (0..3000).fold(String::from("journey\n title T\n section S\n"), |code, i| code + &format!(" Task {i}: 3: Me\n"));
+        let (svg, ..) = crate::merman_svg::svg(&journey, "auto", 0.0).expect("merman's SVG");
+        // (Processor time of the working thread: what it did; and how long
+        // it took, to stop it partway.)
+        let after = |stop: &Stop, cancel: Option<(&RenderCancel, Duration)>| {
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let start = crate::cpu_time::Instant::now();
+                    let result = svg_tree(&svg, String::from(FONT_FAMILY), stop).and_then(|tree| drawing_on(&tree, None, stop));
+                    (result.map(|_| ()), start.elapsed())
+                });
+                if let Some((cancel, after)) = cancel {
+                    std::thread::sleep(after);
+                    cancel.cancel();
+                }
+                worker.join().unwrap()
+            })
+        };
+        let (_, whole) = after(&Stop::default(), None);
+        eprintln!("after merman: {whole:?}");
+        // Stopped `at` from the start (by the clock: by then the thread has
+        // worked no longer than that), it does at most half the work more:
+        // usvg's tree, but for its text, is built in one go.
+        for at in [Duration::from_millis(20), whole / 4, whole / 2] {
+            let cancel = RenderCancel::new();
+            let (result, partway) = after(&Stop::new(None, &cancel), Some((&cancel, at)));
+            eprintln!("called off at {at:?}: {result:?} after {partway:?}");
+            assert_eq!(result, Err(String::from("cancelled")), "at {at:?}");
+            assert!(partway < at + whole / 2, "{partway:?} of {whole:?}, called off at {at:?}");
+            let (result, partway) = after(&Stop { deadline: Some(Instant::now() + at), cancel: None }, None);
+            eprintln!("deadline at {at:?}: {result:?} after {partway:?}");
+            assert_eq!(result, Err(String::from("diagram too large")), "at {at:?}");
+            assert!(partway < at + whole / 2, "{partway:?} of {whole:?}, deadline at {at:?}");
+        }
+        // The whole render, with the app's deadline, ends close to it.
+        let (result, took) = std::thread::spawn(move || {
+            TEST_DEADLINE.set(Some(DEADLINE));
+            let start = crate::cpu_time::Instant::now();
+            let result = drawing_by(Renderer::Merman, &journey, "auto", 0.0).map(|_| ());
+            (result, start.elapsed())
+        })
+        .join()
+        .unwrap();
+        eprintln!("with the deadline: {result:?} in {took:?}");
+        assert_eq!(result, Err(String::from("diagram too large")));
+        assert!(took < DEADLINE + whole / 2, "{took:?}");
     }
 
     #[test]
@@ -1822,7 +1964,7 @@ pub(crate) mod tests {
                 "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><image width='40' height='40' href='{href}'/></svg>"
             );
             let tree = read_svg(&svg, String::from("sans-serif")).expect("parse");
-            let mut flat = Flattener::new(40.0, 40.0);
+            let mut flat = Flattener::new(40.0, 40.0, Stop::default());
             flat.group(tree.root(), Transform::identity(), 1.0).expect("flatten");
             flat.drawing
         };
@@ -1912,7 +2054,7 @@ pub(crate) mod tests {
             pictures_markup(&[(8, 8)], MAX_PICTURE_DRAWS + 1)
         );
         let tree = read_svg(&svg, String::from("sans-serif")).expect("parse");
-        let mut flat = Flattener::new(40.0, 40.0);
+        let mut flat = Flattener::new(40.0, 40.0, Stop::default());
         assert_eq!(flat.group(tree.root(), Transform::identity(), 1.0).err().as_deref(), Some("diagram too large"));
     }
 
@@ -2388,7 +2530,7 @@ pub(crate) mod tests {
                 .sum()
         }
         let xml = usvg::roxmltree::Document::parse(svg).expect("xml");
-        let counted = check_markup(&xml).expect("check");
+        let counted = check_markup(&xml, &Stop::default()).expect("check");
         let tree = read_svg(svg, String::from("sans-serif")).expect("read");
         (points(tree.root()), counted)
     }

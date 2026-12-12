@@ -124,7 +124,7 @@ fn too_large() -> String {
 pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
     let theme = &MODERN;
     let svg = svg(code, font_size, theme)?;
-    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned())?)?;
+    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &Default::default())?)?;
     // The size of most of its text (a node's own `fontsize` aside), for the
     // app's least text size of wide diagrams.
     drawing.font_size = text_size_of(font_size, theme) as f32;
