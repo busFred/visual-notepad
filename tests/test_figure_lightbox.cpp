@@ -27,9 +27,11 @@
 #include <QFile>
 #include <QFrame>
 #include <QImage>
+#include <QKeySequence>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTabBar>
 #include <QTemporaryDir>
@@ -42,6 +44,12 @@
 #include <QMenuBar>
 #include <QStyleHints>
 #include <QWindow>
+
+// Qt's own switch for mnemonics (Alt+letter keys from "&"), off on macOS;
+// exported, but declared only for its documentation.
+QT_BEGIN_NAMESPACE
+Q_GUI_EXPORT void qt_set_sequence_auto_mnemonic(bool b);
+QT_END_NAMESPACE
 
 using namespace vn;
 
@@ -74,6 +82,7 @@ private Q_SLOTS:
     void undoDoesNotReachTheDocumentUnderIt();
     void windowCommandsUnderItDoNothing();
     void ctrlWClosesItNotTheDocument();
+    void buttonsWithoutMnemonicsAsOnMacOS();
     void screenshots();
 
 private:
@@ -89,6 +98,10 @@ private:
     static QAction *actionFor(MainWindow *window, const QString &id);
     static void settle();
     static void releaseModifiers();
+    // Presses one of its buttons from the keyboard: Alt and the button's
+    // letter where Qt has such keys (not on macOS, where Qt makes no keys of
+    // "&"), else Tab to it and Space.
+    static void pressFromKeyboard(FigureLightbox *box, QAbstractButton *button, Qt::Key letter);
 
     QTemporaryDir m_dir;
     QList<QPointer<MainWindow>> m_made;
@@ -220,6 +233,20 @@ QAction *TestFigureLightbox::actionFor(MainWindow *window, const QString &id)
     return nullptr;
 }
 
+void TestFigureLightbox::pressFromKeyboard(FigureLightbox *box, QAbstractButton *button, Qt::Key letter)
+{
+    if (!QKeySequence::mnemonic(button->text()).isEmpty()) {
+        QTest::keyClick(QApplication::focusWidget(), letter, Qt::AltModifier);
+        releaseModifiers();
+        return;
+    }
+    for (int i = 0; i < 10 && QApplication::focusWidget() != button; ++i)
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+    QVERIFY(box->isAncestorOf(button));
+    QCOMPARE(QApplication::focusWidget(), button);
+    QTest::keyClick(button, Qt::Key_Space);
+}
+
 void TestFigureLightbox::settle()
 {
     for (int i = 0; i < 6; ++i) {
@@ -266,7 +293,8 @@ void TestFigureLightbox::clickFloatsTheFigure()
     const QPoint corner(10, window->height() - 10);
     QCOMPARE(window->childAt(corner), box);
     // The buttons say what they do.
-    // With their keys: Alt+T and Alt+N (no menu's).
+    // With their keys: Alt+T and Alt+N (no menu's) where Qt has such keys,
+    // which it has not on macOS (see pressFromKeyboard).
     QCOMPARE(box->tabButton()->text(), QStringLiteral("Open as &Tab"));
     QCOMPARE(box->windowButton()->text(), QStringLiteral("Open in &New Window"));
     QVERIFY(!box->tabButton()->toolTip().isEmpty());
@@ -444,10 +472,10 @@ void TestFigureLightbox::openAsTabIsTheTabOfOld()
     auto *viewer = qobject_cast<ImageViewer *>(item->viewer());
     const qreal scale = viewer->scale();
     QVERIFY(scale * viewer->devicePixelRatioF() > 1.4);
-    // Alt+T.
+    // From the keyboard.
     QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
-    QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::AltModifier);
-    // (The button is pressed as for a click, a moment long.)
+    pressFromKeyboard(box, box->tabButton(), Qt::Key_T);
+    // (A button's key presses it as a click does, a moment long.)
     QTRY_VERIFY(!box);
     settle();
     QVERIFY(!window->lightbox());
@@ -515,9 +543,9 @@ void TestFigureLightbox::openInNewWindowMakesAWindow()
     settle();
     item = onlyItem();
     QVERIFY(window->lightbox() && item);
-    // Alt+N.
+    // From the keyboard.
     QTRY_VERIFY(QApplication::focusWidget() && window->lightbox()->isAncestorOf(QApplication::focusWidget()));
-    QTest::keyClick(QApplication::focusWidget(), Qt::Key_N, Qt::AltModifier);
+    pressFromKeyboard(window->lightbox(), window->lightbox()->windowButton(), Qt::Key_N);
     QTRY_VERIFY(!window->lightbox());
     settle();
     QVERIFY(item && item->isWindow());
@@ -960,6 +988,53 @@ void TestFigureLightbox::ctrlWClosesItNotTheDocument()
     QTest::keyClick(QApplication::focusWidget(), Qt::Key_W, Qt::ControlModifier);
     settle();
     QVERIFY(window->tabs().isEmpty());
+}
+
+// Where Qt makes no keys of "&" (macOS: its own setting, off there), Alt+T
+// and Alt+N do nothing, and the buttons are reached with Tab and pressed
+// with Space. Run on every platform by turning that setting off here.
+void TestFigureLightbox::buttonsWithoutMnemonicsAsOnMacOS()
+{
+    const bool had = !QKeySequence::mnemonic(QStringLiteral("&x")).isEmpty();
+    qt_set_sequence_auto_mnemonic(false);
+    const auto restore = qScopeGuard([had] { qt_set_sequence_auto_mnemonic(had); });
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    QVERIFY(QKeySequence::mnemonic(box->tabButton()->text()).isEmpty());
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    // Alt+T: nothing (on macOS, Option+T types a character).
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_T, Qt::AltModifier);
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_N, Qt::AltModifier);
+    releaseModifiers();
+    QTest::qWait(300);
+    QVERIFY(box && box->isVisible());
+    QVERIFY(window->itemTabs().isEmpty());
+    // Tab to Open as Tab, Space.
+    pressFromKeyboard(box, box->tabButton(), Qt::Key_T);
+    QTRY_VERIFY(!box);
+    settle();
+    QCOMPARE(window->itemTabs().size(), 1);
+    // And to Open in New Window.
+    EditorGroup *side = window->groupOfPage(window->itemTabs().first());
+    window->activateGroup(side);
+    QVERIFY(window->closeTabs(side->indexOfPage(window->itemTabs().first()), MainWindow::CloseScope::This));
+    settle();
+    window->activateWindow();
+    QVERIFY(clickPicture(notes));
+    settle();
+    box = window->lightbox();
+    QVERIFY(box);
+    QPointer<ItemTab> item = box->item();
+    QTRY_VERIFY(QApplication::focusWidget() && box->isAncestorOf(QApplication::focusWidget()));
+    pressFromKeyboard(box, box->windowButton(), Qt::Key_N);
+    QTRY_VERIFY(!box);
+    QVERIFY(item && item->isWindow());
+    item->close();
+    settle();
 }
 
 void TestFigureLightbox::screenshots()

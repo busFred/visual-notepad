@@ -72,6 +72,9 @@ FigureLightbox::FigureLightbox(ItemTab *item, QWidget *window)
         row->addWidget(b);
         return b;
     };
+    // Alt+T and Alt+N, where Qt makes keys of "&" (not on macOS, which has
+    // no such keys and where Option+letter types a character; Command+N is
+    // New File): there Tab reaches them and Space presses them.
     m_toTab = button(tr("Open as &Tab"), QStringLiteral("LightboxToTab"), tr("Open it in a tab beside the document"));
     m_toWindow = button(tr("Open in &New Window"), QStringLiteral("LightboxToWindow"),
                         tr("Open it in a window of its own"));
