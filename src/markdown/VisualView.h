@@ -503,6 +503,10 @@ private:
     std::pair<int, int> flatRun(int index);
     // Rows of one block (its parts, the items of a long list).
     bool sameBlock(int a, int b) const;
+    // Whether the rows were made from the model as it is now. A hidden
+    // view's rows wait for it to be shown (rowsMayHaveChanged) while the
+    // model's spans change with every edit: theirs are of an older parse.
+    bool rowsMatchModel() const;
     LongBox &longBox(int blockIndex);
     bool mayBeLongList(int blockIndex);
     // Whether a span shows as a code box in parts.

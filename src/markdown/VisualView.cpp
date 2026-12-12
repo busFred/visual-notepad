@@ -612,6 +612,13 @@ bool isVoidTag(std::string_view name)
     return name == "br" || name == "img" || name == "hr";
 }
 
+// Span `s` of the model: none for -1 (a gap row), or one it no longer has.
+const MarkdownModel::Span *spanOf(MarkdownModel &model, int s)
+{
+    const auto &spans = model.spans();
+    return s >= 0 && size_t(s) < spans.size() ? &spans[size_t(s)] : nullptr;
+}
+
 } // namespace
 
 // The top-level items of a list's HTML (core/src/render.rs writes
@@ -2507,7 +2514,10 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
     if (index < 0 || index >= int(m_rows.size()) || !m_rows[index].row.rendered || m_rows[index].span < 0)
         return {};
     const RowInfo &info = m_rows[index];
-    const MarkdownModel::Span &span = m_model->spans()[info.span];
+    const MarkdownModel::Span *found = spanOf(*m_model, info.span);
+    if (!found)
+        return {};
+    const MarkdownModel::Span &span = *found;
     const int blockIndex = span.block >= 0 ? span.block : span.previous;
     // (The strip of a wide block stays where it is when the block slides.)
     const qreal left = origin.x() + wideOffset(index);
@@ -2570,14 +2580,17 @@ bool VisualView::foldPressed(QMouseEvent *event)
     setFocus(Qt::MouseFocusReason);
     event->accept();
     const int index = rowOfLine(spot.line);
+    if (index >= int(m_rows.size()))
+        return true;
     if (spot.where == FoldSpot::Open) {
         openWideBlock(m_rows[index].row);
         return true;
     }
-    const RowInfo &info = m_rows[index];
-    const MarkdownModel::Span &span = m_model->spans()[info.span];
+    const MarkdownModel::Span *span = spanOf(*m_model, m_rows[index].span);
+    if (!span)
+        return true;
     // (A fold of the heading stays at its first line whatever its rows.)
-    toggleFoldAt(spot.line, blockClass(span.block >= 0 ? span.block : span.previous).kind);
+    toggleFoldAt(spot.line, blockClass(span->block >= 0 ? span->block : span->previous).kind);
     return true;
 }
 
@@ -2655,7 +2668,8 @@ std::optional<VisualView::StripHit> VisualView::stripAt(const QPointF &point)
             || m_rows[index].chip)
             continue;
         const RowInfo &info = m_rows[index];
-        if (m_model->spans()[info.span].first != info.row.firstLine)
+        const MarkdownModel::Span *span = spanOf(*m_model, info.span);
+        if (!span || span->first != info.row.firstLine)
             continue;
         const Render *render = memoized(info.row);
         if (!render || !render->block || render->block->stripHeight() <= 0)
@@ -2693,7 +2707,9 @@ QRect VisualView::readOpenRect(int line)
 QString VisualView::headingBefore(int line)
 {
     // The nearest heading above the block (its own section's, if it has one).
-    for (int s = m_rows[rowOfLine(line)].span - 1; s >= 0; --s) {
+    const int row = rowOfLine(line);
+    const int below = row < int(m_rows.size()) ? m_rows[row].span : -1;
+    for (int s = qMin(below, int(m_model->spans().size())) - 1; s >= 0; --s) {
         const MarkdownModel::Span &span = m_model->spans()[s];
         const int blockIndex = span.block >= 0 ? span.block : span.previous;
         if (blockIndex < 0 || blockClass(blockIndex).kind != FoldKind::Heading)
@@ -3622,32 +3638,49 @@ const VisualView::Render *VisualView::memoized(const Row &r) const
 
 qreal VisualView::renderedRowHeight(const Row &r, qreal)
 {
+    // Rows kept from before the model changed (a hidden view's, measured
+    // for its scroll bar as it is edited) are measured by their lines
+    // alone, until they are made again when it is shown: their spans are
+    // not the model's now, and nothing is rendered for a view not shown.
+    if (!rowsMatchModel())
+        return bodyLineHeight() * (r.lastLine - r.firstLine + 1);
     const int index = rowOfLine(r.firstLine);
     return ownRowHeight(r, index) + spaceUnderRow(index);
 }
 
+bool VisualView::rowsMatchModel() const
+{
+    return !m_rowsStale && m_rowsRevision == m_model->revision();
+}
+
 bool VisualView::isSpacerRow(int index) const
 {
+    if (index < 0 || index >= int(m_rows.size()))
+        return false;
     const RowInfo &info = m_rows[index];
     if (!info.row.rendered)
         return false;
     if (info.span < 0)
         return true;
-    if (info.chip || info.folded)
+    const MarkdownModel::Span *span = spanOf(*m_model, info.span);
+    if (info.chip || info.folded || !span)
         return false;
-    const int block = m_model->spans()[info.span].block;
+    const int block = span->block;
     return block >= 0 && block < m_model->parsedBlockCount()
            && m_model->parsedBlock(block).kind == core::BlockKind::Hidden;
 }
 
 bool VisualView::sameBlock(int a, int b) const
 {
+    if (a < 0 || b < 0 || a >= int(m_rows.size()) || b >= int(m_rows.size()))
+        return false;
     const int s = m_rows[a].span;
-    if (s < 0 || m_rows[b].span != s)
+    const MarkdownModel::Span *span = spanOf(*m_model, m_rows[a].span);
+    if (!span || m_rows[b].span != s)
         return false;
     // (Lines edited in rendered text show the blocks of their own parse,
     // each a row of the one span: those are blocks of their own.)
-    return m_model->spans()[s].block >= 0 || m_partSpans.contains(s) || (itemOfRow(a) && itemOfRow(b));
+    return span->block >= 0 || m_partSpans.contains(s) || (itemOfRow(a) && itemOfRow(b));
 }
 
 // As in VS Code's preview, blank lines add no space of their own: between
@@ -3740,8 +3773,10 @@ qreal VisualView::ownRowHeight(const Row &r, const int index)
         const RowInfo &info = m_rows[index];
         if (info.chip)
             return bodyLineHeight() * 2;
-        if (info.folded)
-            return bodyLineHeight() * (m_model->spans()[info.span].last - m_model->spans()[info.span].first + 1);
+        if (info.folded) {
+            const MarkdownModel::Span *span = spanOf(*m_model, info.span);
+            return bodyLineHeight() * (span ? span->last - span->first + 1 : r.lastLine - r.firstLine + 1);
+        }
         return bodyLineHeight() * (r.lastLine - r.firstLine + 1);
     }
     const Render *render = rendered(r);
@@ -3795,9 +3830,9 @@ void VisualView::paintRenderedRow(QPainter &painter, const Row &r, const QRectF 
         // (Read mode draws it over the column after its rows.)
         if (block->stripHeight() > 0 && r.firstLine == m_hoverLine && !readActive())
             paintStrip(painter, block, render, stripRect(rowIndex, rect.topLeft(), block));
-        if (info->span >= 0 && (info->folded || r.firstLine == m_hoverLine)) {
-            const MarkdownModel::Span &span = m_model->spans()[info->span];
-            if (blockClass(span.block >= 0 ? span.block : span.previous).kind == FoldKind::Heading)
+        const MarkdownModel::Span *span = spanOf(*m_model, info->span);
+        if (span && (info->folded || r.firstLine == m_hoverLine)) {
+            if (blockClass(span->block >= 0 ? span->block : span->previous).kind == FoldKind::Heading)
                 paintHeadingMarks(painter, *info, block, rect);
         }
     }

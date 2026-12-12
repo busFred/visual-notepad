@@ -497,6 +497,7 @@ private Q_SLOTS:
     void abandonedDiagramRendersAreCalledOff();
     void deletedDiagramsAreCalledOffInTheView();
     void rendersAreCalledOffWhenTheAppQuits();
+    void hiddenViewOutlivesDeletedBlocks();
     void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
@@ -3139,6 +3140,35 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
     QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+}
+
+void TestVisualView::hiddenViewOutlivesDeletedBlocks()
+{
+    // Hidden (the document in Source), the view keeps the rows it had while
+    // the text loses most of its blocks: they are not measured by spans
+    // that are no longer there (an out-of-range read), and it shows the
+    // text as it is once shown again.
+    QString text;
+    for (int i = 0; i < 12; ++i)
+        text += QStringLiteral("## Part %1\n\nSome text %1.\n\n- one\n- two\n\n").arg(i);
+    text += QStringLiteral("The end.\n");
+    setDocument(text, 0);
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->grab();
+    const int rowsBefore = view->rowCount();
+    QVERIFY(rowsBefore > 30);
+    m_view->hide();
+    QTextCursor cut(m_doc);
+    cut.setPosition(0);
+    cut.setPosition(int(text.indexOf(QStringLiteral("The end."))), QTextCursor::KeepAnchor);
+    cut.removeSelectedText();
+    // (Each edit measures the rows for the scroll bar.)
+    cut.insertText(QStringLiteral("# Left\n\n"));
+    m_view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(m_view));
+    m_view->grab();
+    QVERIFY2(view->rowCount() < 6, qPrintable(QString::number(view->rowCount())));
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("Left"));
 }
 
 void TestVisualView::rendersAreCalledOffWhenTheAppQuits()
