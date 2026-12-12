@@ -24,6 +24,7 @@
 #include <QCache>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QHash>
@@ -38,6 +39,7 @@
 #include <QTextList>
 #include <QTextTable>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QXmlStreamReader>
 #include <QtMath>
@@ -976,8 +978,9 @@ QCache<QString, Diagram> &diagramCache()
     return cache;
 }
 
-// Renders started, for tests.
+// Renders started, and called off, for tests.
 std::atomic<int> diagramRenders{0};
+std::atomic<int> diagramCancels{0};
 
 // How a diagram is drawn besides its code: its language, the Mermaid
 // theme, and the text size (RenderContext::diagramFontSize, both languages).
@@ -1004,8 +1007,9 @@ DiagramStyle diagramStyle(folding::DiagramLanguage language, const RenderContext
     return {language, context.mermaidTheme.toUtf8(), context.diagramFontSize, context.diagramsOnPaper};
 }
 
-// A diagram drawn (any thread).
-Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style)
+// A diagram drawn (any thread); `cancel` calls a Mermaid render off from
+// another thread (core::mermaid_drawing).
+Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style, const core::RenderCancel &cancel)
 {
     // The drawing functions are plain Rust (no Qt); their shapes become
     // Qt's off the GUI thread too.
@@ -1017,7 +1021,7 @@ Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style)
             style.language == folding::DiagramLanguage::Graphviz
                 ? core::graphviz_drawing(code, float(style.fontSize))
                 : core::mermaid_drawing(code, rust::Str(style.mermaidTheme.constData(), style.mermaidTheme.size()),
-                                        float(style.fontSize), style.onPaper);
+                                        float(style.fontSize), style.onPaper, cancel);
         diagram.drawing = DiagramDrawing::make(drawing);
         if (!diagram.drawing)
             diagram.error = QObject::tr("diagram too large");
@@ -1042,12 +1046,66 @@ Diagram cacheDiagram(const QString &key, Diagram diagram)
     return diagram;
 }
 
-// True with the diagram if it is rendered; otherwise starts rendering it
-// (once) on the thread pool and returns false (RenderContext::drawDiagramsNow:
-// renders it now).
-bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result)
+// How long a render nobody waits for any more goes on before it is called
+// off: a block may be made again at once, wanting it again (the view lays
+// out anew after an edit; some code makes one only to ask whether its
+// diagram is ready).
+int abandonedRenderGraceMs = 300;
+
+// A diagram being drawn on the thread pool (GUI thread only): the way to
+// call it off, what blocks waiting for it hold (see RenderInterest), and
+// when one last asked for it.
+struct PendingRender
 {
-    static QSet<QString> pending;
+    std::shared_ptr<rust::Box<core::RenderCancel>> cancel;
+    std::weak_ptr<void> wanted;
+    quint64 id = 0;
+    QElapsedTimer asked;
+};
+
+QHash<QString, PendingRender> &pendingRenders()
+{
+    static QHash<QString, PendingRender> pending;
+    return pending;
+}
+
+// Calls the render of `key` off if it is still render `id` and no block has
+// wanted it for the grace time (GUI thread).
+void callOffIfUnwanted(const QString &key, quint64 id)
+{
+    const auto it = pendingRenders().constFind(key);
+    if (it == pendingRenders().constEnd() || it->id != id || !it->wanted.expired())
+        return;
+    const qint64 left = abandonedRenderGraceMs - it->asked.elapsed();
+    if (left > 0) {
+        QTimer::singleShot(int(left), &DiagramNotifier::instance(), [key, id] { callOffIfUnwanted(key, id); });
+        return;
+    }
+    (*it->cancel)->cancel();
+}
+
+// Held by the blocks waiting for a render (RenderedBlock::m_diagramWanted):
+// when the last one goes, the render is called off unless one asks again.
+struct RenderInterest
+{
+    QString key;
+    quint64 id = 0;
+    ~RenderInterest()
+    {
+        // (Blocks may go on any thread; the renders are the GUI thread's.)
+        QMetaObject::invokeMethod(&DiagramNotifier::instance(), [key = key, id = id] {
+            QTimer::singleShot(abandonedRenderGraceMs, &DiagramNotifier::instance(), [key, id] { callOffIfUnwanted(key, id); });
+        }, Qt::QueuedConnection);
+    }
+};
+
+// True with the diagram if it is rendered; otherwise starts rendering it
+// (once) on the thread pool and returns false, with what to hold while
+// waiting for it in `wanted` (RenderContext::drawDiagramsNow: renders it now).
+// A render called off is neither cached nor shown.
+bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result,
+                     std::shared_ptr<void> *wanted)
+{
     const QString key = style.key() + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
@@ -1055,19 +1113,44 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
     }
     if (context.drawDiagramsNow) {
         // (One being drawn on a worker meanwhile replaces this one, the same.)
-        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), style));
+        const rust::Box<core::RenderCancel> never = core::new_render_cancel();
+        *result = cacheDiagram(key, drawDiagram(code.toUtf8(), style, *never));
         return true;
     }
-    if (pending.contains(key))
+    QHash<QString, PendingRender> &pending = pendingRenders();
+    const auto it = pending.find(key);
+    if (it != pending.end() && !(*it->cancel)->is_cancelled()) {
+        it->asked.restart();
+        std::shared_ptr<void> held = it->wanted.lock();
+        if (!held) {
+            held = std::make_shared<RenderInterest>(key, it->id);
+            it->wanted = held;
+        }
+        *wanted = held;
         return false;
-    pending.insert(key);
+    }
+    static quint64 renders = 0;
+    PendingRender render;
+    render.cancel = std::make_shared<rust::Box<core::RenderCancel>>(core::new_render_cancel());
+    render.id = ++renders;
+    render.asked.start();
+    auto held = std::make_shared<RenderInterest>(key, render.id);
+    render.wanted = held;
+    *wanted = held;
+    pending.insert(key, render);
     // Made here, on the GUI thread, so the result is delivered there.
     DiagramNotifier *notifier = &DiagramNotifier::instance();
-    QThreadPool::globalInstance()->start([key, notifier, utf8 = code.toUtf8(), style] {
-        const Diagram diagram = drawDiagram(utf8, style);
-        QMetaObject::invokeMethod(notifier, [key, diagram]() mutable {
+    QThreadPool::globalInstance()->start([key, id = render.id, cancel = render.cancel, notifier, utf8 = code.toUtf8(), style] {
+        const Diagram diagram = drawDiagram(utf8, style, **cancel);
+        QMetaObject::invokeMethod(notifier, [key, id, cancel, diagram]() mutable {
+            QHash<QString, PendingRender> &pending = pendingRenders();
+            if (pending.value(key).id == id)
+                pending.remove(key);
+            if ((*cancel)->is_cancelled()) {
+                ++diagramCancels;
+                return;
+            }
             cacheDiagram(key, diagram);
-            pending.remove(key);
             Q_EMIT DiagramNotifier::instance().ready();
         }, Qt::QueuedConnection);
     });
@@ -2743,6 +2826,16 @@ int DiagramNotifier::renderCount()
     return diagramRenders;
 }
 
+int DiagramNotifier::cancelledCount()
+{
+    return diagramCancels;
+}
+
+void DiagramNotifier::setAbandonedRenderGraceMs(int ms)
+{
+    abandonedRenderGraceMs = ms;
+}
+
 void DiagramNotifier::setCacheLimitKiB(int kib)
 {
     diagramCache().setMaxCost(kib);
@@ -3389,7 +3482,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         if (const folding::DiagramLanguage language = folding::diagramLanguage(lang);
             language != folding::DiagramLanguage::None) {
             Diagram diagram;
-            r.m_pending = !renderedDiagram(text, diagramStyle(language, context), context, &diagram);
+            r.m_pending = !renderedDiagram(text, diagramStyle(language, context), context, &diagram, &r.m_diagramWanted);
             if (!diagram.error.isEmpty())
                 r.m_error = QObject::tr("Diagram error: %1").arg(diagram.error);
             if (diagram.drawing && !diagram.drawing->size().isEmpty()) {

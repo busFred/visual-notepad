@@ -202,6 +202,11 @@ public:
     // For tests: diagrams rendered so far, and the size of the cache holding them.
     static int renderCount();
     static void setCacheLimitKiB(int kib);
+    // For tests: renders called off so far (their result thrown away), and
+    // how long a render nobody waits for goes on before it is (milliseconds;
+    // see RenderedBlock::m_diagramWanted).
+    static int cancelledCount();
+    static void setAbandonedRenderGraceMs(int ms);
 
 Q_SIGNALS:
     void ready();
@@ -542,6 +547,10 @@ private:
     // A diagram, drawn m_diagramScale times its own size; for previews, the
     // device pixel ratio it was made for.
     std::shared_ptr<const DiagramDrawing> m_diagram;
+    // While its diagram is being drawn: held by each block waiting for it.
+    // When none holds it any more (the block was edited, its view or print
+    // closed) and none asks for it again soon, the render is called off.
+    std::shared_ptr<void> m_diagramWanted;
     qreal m_diagramScale = 1;
     qreal m_diagramRatio = 1;
     QString m_error;

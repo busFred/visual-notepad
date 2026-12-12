@@ -313,7 +313,21 @@ mod ffi {
         /// diagram's units (pixels at 100 %); 0 is the theme's own. The
         /// diagram's own `%%{init: …}%%` line overrides it. `on_paper`: for
         /// printing, where a diagram's own dark theme is drawn light.
-        fn mermaid_drawing(code: &str, theme: &str, font_size: f32, on_paper: bool) -> Result<DiagramDrawing>;
+        /// `cancel`: calls the render off from another thread; it then
+        /// throws "cancelled" soon (merman's layout stops at its next check).
+        fn mermaid_drawing(
+            code: &str,
+            theme: &str,
+            font_size: f32,
+            on_paper: bool,
+            cancel: &RenderCancel,
+        ) -> Result<DiagramDrawing>;
+        /// A way to call a diagram render off (see `mermaid_drawing`),
+        /// shared by the thread that renders and the one that may cancel.
+        type RenderCancel;
+        fn new_render_cancel() -> Box<RenderCancel>;
+        fn cancel(self: &RenderCancel);
+        fn is_cancelled(self: &RenderCancel) -> bool;
         /// A Graphviz (DOT) diagram as shapes, its text `font_size` pixels
         /// high at 100 % (0: automatic); throws with the parse error, or
         /// "diagram too large".
@@ -399,8 +413,20 @@ fn reparse(previous: &Document, markdown: &str, options: &ffi::RenderOptions) ->
     )
 }
 
-fn mermaid_drawing(code: &str, theme: &str, font_size: f32, on_paper: bool) -> Result<ffi::DiagramDrawing, String> {
-    guarded(|| mermaid::drawing(code, theme, font_size, on_paper), || Err("The diagram renderer failed.".to_owned()))
+use mermaid::RenderCancel;
+
+fn new_render_cancel() -> Box<RenderCancel> {
+    Box::new(RenderCancel::new())
+}
+
+fn mermaid_drawing(
+    code: &str,
+    theme: &str,
+    font_size: f32,
+    on_paper: bool,
+    cancel: &RenderCancel,
+) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| mermaid::drawing(code, theme, font_size, on_paper, cancel), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn set_mermaid_renderer(name: &str) {

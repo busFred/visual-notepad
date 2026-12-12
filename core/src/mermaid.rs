@@ -66,6 +66,32 @@ impl Renderer {
     }
 }
 
+/// A render the app may call off from another thread: when the diagram's
+/// block changed, or its view or print closed, before it was done. merman
+/// stops at its next check (see `merman_svg::svg_for`); the other steps are
+/// not interrupted, but nothing more is done after them. A render called
+/// off gives "cancelled", which the app throws away.
+pub struct RenderCancel(merman::OperationControl);
+
+impl RenderCancel {
+    pub fn new() -> Self {
+        RenderCancel(merman::OperationControl::new())
+    }
+
+    pub fn cancel(&self) {
+        self.0.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+
+    /// "cancelled" once called off.
+    fn check(&self) -> Result<(), String> {
+        if self.is_cancelled() { Err(String::from(crate::merman_svg::CANCELLED)) } else { Ok(()) }
+    }
+}
+
 /// Whether diagrams are laid out by merman rather than mermaid-rs-renderer
 /// (kept for a release as a fallback, see `set_mermaid_renderer`).
 static USE_MERMAN: AtomicBool = AtomicBool::new(true);
@@ -705,13 +731,22 @@ struct Read {
 /// The diagram's SVG from `renderer`, read by usvg; the limits on size and
 /// layout time apply. `font_size` is the setting for `effective_font_size`;
 /// `on_paper`, see `drawing`.
-fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32, on_paper: bool) -> Result<Read, String> {
+fn tree(
+    renderer: Renderer,
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+    on_paper: bool,
+    cancel: &RenderCancel,
+) -> Result<Read, String> {
     if code.len() > MAX_SOURCE_BYTES || directive_nesting(code) > MAX_DIRECTIVE_NESTING {
         return Err(String::from("diagram too large"));
     }
     match renderer {
         Renderer::Merman => {
-            let (svg, font_size, background) = crate::merman_svg::svg_for(code, theme_name, font_size, on_paper)?;
+            let (svg, font_size, background) =
+                crate::merman_svg::svg_for(code, theme_name, font_size, on_paper, &cancel.0)?;
+            cancel.check()?;
             let tree = svg_tree(&svg, String::from(FONT_FAMILY))?;
             // merman lays text out at the sizes a diagram's `style` and
             // `classDef` lines give, which no setting limits.
@@ -722,6 +757,7 @@ fn tree(renderer: Renderer, code: &str, theme_name: &str, font_size: f32, on_pap
         }
         Renderer::Legacy => {
             let (tree, font_size) = legacy_tree(code, theme_name, font_size)?;
+            cancel.check()?;
             Ok(Read { tree, font_size, background: None })
         }
     }
@@ -816,8 +852,16 @@ pub(crate) fn svg_tree(svg: &str, font_family: String) -> Result<usvg::Tree, Str
 /// `on_paper`: for printing, where a dark diagram would waste ink, and the
 /// caller passes the light theme for the dark one: a diagram that picks the
 /// dark theme itself is drawn in Mermaid's default one too.
-pub fn drawing(code: &str, theme_name: &str, font_size: f32, on_paper: bool) -> Result<ffi::DiagramDrawing, String> {
-    drawing_for(renderer(), code, theme_name, font_size, on_paper)
+///
+/// `cancel`: see `RenderCancel`.
+pub fn drawing(
+    code: &str,
+    theme_name: &str,
+    font_size: f32,
+    on_paper: bool,
+    cancel: &RenderCancel,
+) -> Result<ffi::DiagramDrawing, String> {
+    drawing_for(renderer(), code, theme_name, font_size, on_paper, cancel)
 }
 
 /// `drawing`, by `renderer`, not for paper.
@@ -828,7 +872,7 @@ pub(crate) fn drawing_by(
     theme_name: &str,
     font_size: f32,
 ) -> Result<ffi::DiagramDrawing, String> {
-    drawing_for(renderer, code, theme_name, font_size, false)
+    drawing_for(renderer, code, theme_name, font_size, false, &RenderCancel::new())
 }
 
 /// `drawing`, by `renderer`.
@@ -838,8 +882,10 @@ fn drawing_for(
     theme_name: &str,
     font_size: f32,
     on_paper: bool,
+    cancel: &RenderCancel,
 ) -> Result<ffi::DiagramDrawing, String> {
-    let read = tree(renderer, code, theme_name, font_size, on_paper)?;
+    let read = tree(renderer, code, theme_name, font_size, on_paper, cancel)?;
+    cancel.check()?;
     let mut drawing = drawing_on(&read.tree, read.background)?;
     drawing.font_size = read.font_size;
     Ok(drawing)
@@ -1236,6 +1282,43 @@ pub(crate) mod tests {
         super::drawing_by(Renderer::Legacy, code, theme_name, 0.0)
     }
 
+    /// A render called off from another thread stops soon, as "cancelled":
+    /// merman checks for it as it works. One called off before it starts
+    /// does nothing.
+    #[test]
+    fn a_render_called_off_stops_soon() {
+        let mut code = String::from("flowchart TD\n");
+        for i in 0..300 {
+            code.push_str(&format!("N{i}[Step {i}] -->|go {i}| N{}\n", i + 1));
+        }
+        // (Processor time of the rendering thread: what it did.)
+        let timed = |cancel: &RenderCancel, after: Option<std::time::Duration>| {
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    let start = crate::cpu_time::Instant::now();
+                    let result = drawing_for(Renderer::Merman, &code, "auto", 0.0, false, cancel).map(|_| ());
+                    (result, start.elapsed())
+                });
+                if let Some(after) = after {
+                    std::thread::sleep(after);
+                    cancel.cancel();
+                }
+                worker.join().unwrap()
+            })
+        };
+        let (whole, full) = timed(&RenderCancel::new(), None);
+        assert!(whole.is_ok());
+        let (stopped, partway) = timed(&RenderCancel::new(), Some(std::time::Duration::from_millis(20)));
+        eprintln!("whole {full:?}, called off after {partway:?}");
+        assert_eq!(stopped, Err(String::from("cancelled")));
+        assert!(partway < full / 2, "{partway:?} of {full:?}");
+        let before = RenderCancel::new();
+        before.cancel();
+        let start = crate::cpu_time::Instant::now();
+        assert_eq!(drawing_for(Renderer::Merman, &code, "auto", 0.0, false, &before).err().as_deref(), Some("cancelled"));
+        assert!(start.elapsed().as_millis() < 50, "{:?}", start.elapsed());
+    }
+
     #[test]
     fn the_setting_names_a_renderer() {
         for (name, renderer) in [
@@ -1375,7 +1458,7 @@ pub(crate) mod tests {
     /// resvg's picture of a diagram, as the app drew diagrams before, on its
     /// background.
     fn raster(renderer: Renderer, code: &str, theme_name: &str, scale: f32) -> Pixmap {
-        let read = super::tree(renderer, code, theme_name, 0.0, false).expect("render");
+        let read = super::tree(renderer, code, theme_name, 0.0, false, &RenderCancel::new()).expect("render");
         let size = read.tree.size();
         let mut pixmap =
             Pixmap::new((size.width() * scale).ceil() as u32, (size.height() * scale).ceil() as u32).expect("pixmap");

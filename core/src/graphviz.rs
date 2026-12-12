@@ -1273,7 +1273,7 @@ mod tests {
     #[test]
     fn an_empty_graph_draws_nothing() {
         // As a Mermaid diagram with nothing but its header.
-        let mermaid = mermaid::drawing("graph TD", "default", 0.0, false).unwrap();
+        let mermaid = mermaid::drawing("graph TD", "default", 0.0, false, &mermaid::RenderCancel::new()).unwrap();
         for code in ["digraph {}", "graph G { }", "strict digraph { node [shape=box]; edge [color=red] }"] {
             let d = drawing(code, 0.0).unwrap_or_else(|e| panic!("{code}: {e}"));
             assert_eq!((d.width, d.height), (mermaid.width, mermaid.height), "{code}");

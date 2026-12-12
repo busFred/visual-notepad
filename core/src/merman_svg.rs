@@ -25,6 +25,8 @@ use crate::text_width;
 const DEADLINE: Duration = Duration::from_millis(1500);
 
 const TOO_LARGE: &str = "diagram too large";
+/// What a render called off by the app gives (never shown: see lib.rs).
+pub(crate) const CANCELLED: &str = "cancelled";
 
 /// A diagram's colours, background and text size, from the user's theme
 /// setting (and the diagram's own choice of theme).
@@ -189,12 +191,17 @@ fn time_allowed() -> Option<Duration> {
     TEST_DEADLINE.get()
 }
 
-/// The time left until `deadline` (none: no limit), or "too large" when it
-/// has passed.
-fn control(deadline: Option<Instant>) -> Result<OperationControl, String> {
-    let Some(deadline) = deadline else { return Ok(OperationControl::new()) };
+/// A control for one of merman's passes: called off with `cancel`, and
+/// stopped at `deadline` (none: no limit); "too large" when the deadline has
+/// passed.
+fn control(deadline: Option<Instant>, cancel: &OperationControl) -> Result<OperationControl, String> {
+    if cancel.is_cancelled() {
+        return Err(CANCELLED.to_owned());
+    }
+    let control = cancel.child();
+    let Some(deadline) = deadline else { return Ok(control) };
     let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero());
-    left.map(|left| OperationControl::new().with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
+    left.map(|left| control.with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
 }
 
 /// `result`, with any failure "too large" once `deadline` has passed: merman
@@ -210,6 +217,11 @@ fn past_deadline<T>(result: Result<T, String>, deadline: Option<Instant>) -> Res
     }
 }
 
+/// `result`, "cancelled" if `cancel` is, else as `past_deadline` makes it.
+fn stopped<T>(result: Result<T, String>, deadline: Option<Instant>, cancel: &OperationControl) -> Result<T, String> {
+    if cancel.is_cancelled() { Err(CANCELLED.to_owned()) } else { past_deadline(result, deadline) }
+}
+
 /// Most relations a class, state or ER diagram may have. Their layout in
 /// merman does not stop at the deadline all the way through: measured
 /// (debug build), 1000 relations are refused by merman's own limits in under
@@ -222,9 +234,9 @@ const MAX_RELATIONS: usize = 1000;
 
 /// The diagram's own settings (`%%{init: …}%%` lines and front matter), as
 /// merman reads them; "too large" for a diagram past `MAX_RELATIONS`.
-fn own_config(code: &str, deadline: Option<Instant>) -> Result<serde_json::Value, String> {
+fn own_config(code: &str, deadline: Option<Instant>, cancel: &OperationControl) -> Result<serde_json::Value, String> {
     use merman::model::SemanticDiagramModel as Model;
-    let artifact = match Renderer::new().parse_semantic(code, control(deadline)?) {
+    let artifact = match Renderer::new().parse_semantic(code, control(deadline, cancel)?) {
         Ok(Some(artifact)) => artifact,
         Ok(None) => return Err(String::from("no Mermaid diagram")),
         Err(error) => return Err(error_text(error)),
@@ -246,19 +258,22 @@ fn own_config(code: &str, deadline: Option<Instant>) -> Result<serde_json::Value
 /// `font_size` are the user's settings (see `mermaid::drawing`).
 #[cfg(test)]
 pub(crate) fn svg(code: &str, theme_name: &str, font_size: f32) -> Result<(String, f32, Option<u32>), String> {
-    svg_for(code, theme_name, font_size, false)
+    svg_for(code, theme_name, font_size, false, &OperationControl::new())
 }
 
-/// `svg`, `on_paper` (for printing): a diagram that picks the dark theme
-/// itself is drawn in the default one, as the caller does for the setting.
+/// `svg`, `on_paper` (for printing: a diagram that picks the dark theme
+/// itself is drawn in the default one, as the caller does for the setting),
+/// and called off when `cancel` is (then "cancelled", soon: merman stops at
+/// its next check).
 pub(crate) fn svg_for(
     code: &str,
     theme_name: &str,
     font_size: f32,
     on_paper: bool,
+    cancel: &OperationControl,
 ) -> Result<(String, f32, Option<u32>), String> {
     let deadline = time_allowed().map(|allowed| Instant::now() + allowed);
-    let own = past_deadline(own_config(code, deadline), deadline)?;
+    let own = stopped(own_config(code, deadline, cancel), deadline, cancel)?;
     // A diagram that picks its own theme gets that theme's colours,
     // background and text size; on paper, not the dark one.
     let mut own_theme = own.get("theme").and_then(serde_json::Value::as_str);
@@ -273,7 +288,7 @@ pub(crate) fn svg_for(
         // The diagram's own choice is kept from it.
         config = lock(config, &["theme", "darkMode"]);
     }
-    let svg = past_deadline(render(code, config, control(deadline)?), deadline)?;
+    let svg = stopped(render(code, config, control(deadline, cancel)?), deadline, cancel)?;
     Ok((svg, font_size, look.background))
 }
 
@@ -891,7 +906,7 @@ mod tests {
     /// Mermaid's edge limit is too, not a syntax error.
     #[test]
     fn limits_read_as_too_large() {
-        assert_eq!(control(Some(Instant::now())).err().as_deref(), Some(TOO_LARGE));
+        assert_eq!(control(Some(Instant::now()), &OperationControl::new()).err().as_deref(), Some(TOO_LARGE));
         let edges: String = (0..501).map(|i| format!("N{i} --> N{}\n", i + 1)).collect();
         assert_eq!(svg(&format!("flowchart TD\n{edges}"), "auto", 0.0).err().as_deref(), Some(TOO_LARGE));
         assert!(svg("flowchart TD\n A --> B\n", "auto", 0.0).is_ok());
@@ -955,11 +970,11 @@ mod tests {
     /// dark. Other themes it picks stay its own.
     #[test]
     fn a_diagrams_own_dark_theme_prints_light() {
-        let default = svg_for(&format!("%%{{init: {{'theme': 'default'}}}}%%\n{TREE}"), "auto", 0.0, true).unwrap();
+        let default = svg_for(&format!("%%{{init: {{'theme': 'default'}}}}%%\n{TREE}"), "auto", 0.0, true, &OperationControl::new()).unwrap();
         for own in ["%%{init: {'theme': 'dark'}}%%", "%%{init: {'theme': 'Dark'}}%%", "%%{init: {'themeVariables': {'darkMode': true}}}%%"] {
             let code = format!("{own}\n{TREE}");
-            let screen = svg_for(&code, "auto", 0.0, false).unwrap();
-            let paper = svg_for(&code, "auto", 0.0, true).unwrap();
+            let screen = svg_for(&code, "auto", 0.0, false, &OperationControl::new()).unwrap();
+            let paper = svg_for(&code, "auto", 0.0, true, &OperationControl::new()).unwrap();
             // On paper, as the default theme; on screen, dark.
             assert_eq!(paper, default, "{own}");
             assert_ne!(screen.0, paper.0, "{own}");
@@ -969,7 +984,7 @@ mod tests {
             }
         }
         let forest = format!("%%{{init: {{'theme': 'forest'}}}}%%\n{TREE}");
-        assert_eq!(svg_for(&forest, "auto", 0.0, true).unwrap().0, svg_for(&forest, "auto", 0.0, false).unwrap().0);
+        assert_eq!(svg_for(&forest, "auto", 0.0, true, &OperationControl::new()).unwrap().0, svg_for(&forest, "auto", 0.0, false, &OperationControl::new()).unwrap().0);
     }
 
     /// Every kind of diagram, and the largest legitimate ones, stay well

@@ -494,6 +494,7 @@ private Q_SLOTS:
     void diagramsRenderInBackground();
     void diagramTextSize();
     void mermaidRendererSetting();
+    void abandonedDiagramRendersAreCalledOff();
     void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
@@ -3094,6 +3095,47 @@ void TestVisualView::mermaidRendererSetting()
     Settings::instance().reset(key::mermaidRenderer);
     RenderedBlock::useMermaidRendererSetting();
     QVERIFY(width(QStringLiteral("Merman cause")) > 50);
+}
+
+void TestVisualView::abandonedDiagramRendersAreCalledOff()
+{
+    // A heavy diagram (some 0.4 s of merman's work in a Debug build) whose
+    // block goes while it is drawn, as when it is edited or its view closes:
+    // the render is called off, soon, and nothing of it is kept.
+    const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    QString code = QStringLiteral("flowchart TD\n");
+    for (int i = 0; i < 300; ++i)
+        code += QStringLiteral("N%1[Step %1] -->|go %1| N%2\n").arg(i).arg(i + 1);
+    setDocument(QStringLiteral("```mermaid\n") + code + QStringLiteral("```\n"), 0);
+    const core::Block &block = m_model->blocks()[0];
+    const QString source = m_model->sourceText(0, 301);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    // All of it, for comparison (at another size: cached apart). Processor
+    // time of the whole process, as the drawing is on a worker.
+    double start = processCpuMs();
+    QVERIFY(diagramWidth(ctx, block, source) > 0);
+    const double whole = processCpuMs() - start;
+    ctx.diagramFontSize = 15;
+    const int cancels = DiagramNotifier::cancelledCount();
+    const int renders = DiagramNotifier::renderCount();
+    start = processCpuMs();
+    QVERIFY(RenderedBlock::create(block, source, ctx)->isPending()); // (And gone at once.)
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+    const double calledOff = processCpuMs() - start;
+    qInfo("whole: %.0f ms; called off after %.0f ms", whole, calledOff);
+    QVERIFY2(calledOff < whole / 2, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
+    // Not kept: asked again, it is drawn again, and then shown.
+    const std::unique_ptr<RenderedBlock> waiting = RenderedBlock::create(block, source, ctx);
+    QVERIFY(waiting->isPending());
+    QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
+    QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
 }
 
 void TestVisualView::diagramTextSizeSettingRedrawsDiagrams()
