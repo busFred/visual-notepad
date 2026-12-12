@@ -519,6 +519,7 @@ private Q_SLOTS:
     void textBesideADiagramWaitsForItsPicture();
     void printWithoutPicturesStillWaitsForDiagrams();
     void printingWaitsForDiagramsDrawnAgain();
+    void printingStoppedWhileWaitingSendsNothing();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -2883,6 +2884,44 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
     QTRY_VERIFY(redrawn.count() > 0);
     QVERIFY(DiagramNotifier::renderCount() > drawn);
     delete dialog;
+}
+
+// Printing stopped while it waits for a page to be ready to paint (its
+// diagrams drawn again): nothing goes to the printer, whichever page waits.
+// (A printer job once begun is finished by ending it, the pages painted so
+// far printed; Qt's PDF and CUPS printers cannot abort one.)
+void TestPrinting::printingStoppedWhileWaitingSendsNothing()
+{
+    PlainTextSource source(numberedLines(200), textOptions());
+    source.paginate(letter().contentRect().size());
+    QCOMPARE(source.pageCount() >= 2, true);
+    for (const int stop : {0, 1}) {
+        QPrinter printer;
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        const QString file = m_dir.filePath(QStringLiteral("stopped%1.pdf").arg(stop));
+        QFile::remove(file);
+        printer.setOutputFileName(file);
+        QList<int> asked;
+        const bool printed = printPages(printer, letter(), DocumentInfo(), source, {0, 1}, [&](int page) {
+            asked.append(page);
+            return page != stop;
+        });
+        QVERIFY(!printed);
+        QVERIFY2(!QFile::exists(file), qPrintable(QStringLiteral("%1: %2 pages").arg(stop).arg(pdfPageCount(file))));
+        QCOMPARE(asked.constLast(), stop);
+    }
+    // Ready: printed, each page asked about again as it is painted.
+    QPrinter printer;
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    const QString file = m_dir.filePath(QStringLiteral("ready.pdf"));
+    printer.setOutputFileName(file);
+    QList<int> asked;
+    QVERIFY(printPages(printer, letter(), DocumentInfo(), source, {0, 1}, [&](int page) {
+        asked.append(page);
+        return true;
+    }));
+    QCOMPARE(pdfPageCount(file), 2);
+    QCOMPARE(asked, QList<int>({0, 1, 0, 1}));
 }
 
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()

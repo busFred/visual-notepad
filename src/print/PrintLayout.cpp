@@ -11,6 +11,7 @@
 #include <QPainter>
 #include <QPrinter>
 #include <QPrinterInfo>
+#include <QSet>
 #include <QTextLayout>
 
 #include <algorithm>
@@ -561,7 +562,7 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 }
 
 namespace {
-bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready);
 }
 
@@ -571,14 +572,15 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     // Our own margins: the coordinates start at the paper's corner.
     printer.setFullPage(true);
     // A PDF turns its sideways pages; paper is drawn on turned (see paintPages).
-    return paintPages(printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat, ready);
+    return paintPages(printer, &printer, setup, info, source, pages, printer.outputFormat() == QPrinter::PdfFormat,
+                      ready);
 }
 
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready)
 {
     device.setPageMargins(QMarginsF(), QPageLayout::Point);
-    return paintPages(device, setup, info, source, pages, true, ready);
+    return paintPages(device, nullptr, setup, info, source, pages, true, ready);
 }
 
 namespace {
@@ -589,7 +591,7 @@ namespace {
 // setPageOrientation); on paper the page is drawn turned a quarter on the
 // paper as it is, since how a printer takes pages that change orientation
 // in the middle of a job is up to its driver.
-bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
+bool paintPages(QPagedPaintDevice &device, QPrinter *printer, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, bool turnPages, const std::function<bool(int)> &ready)
 {
     const QPageLayout::Orientation normal = setup.orientation;
@@ -603,6 +605,17 @@ bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const Documen
     const auto orientationOf = [&](int index) {
         return turnPages && source.sidewaysMargins(index) ? turned : normal;
     };
+    // Every page ready before anything is painted: a job once begun is
+    // finished by ending it (its pages printed), and Qt's PDF and CUPS
+    // printers cannot abort one; stopped meanwhile, nothing is sent.
+    if (ready) {
+        QSet<int> asked;
+        for (const int index : std::as_const(shown)) {
+            if (!asked.contains(index) && !ready(index))
+                return false;
+            asked.insert(index);
+        }
+    }
     if (!shown.isEmpty() && turnPages)
         device.setPageOrientation(orientationOf(shown.constFirst()));
     QPainter painter;
@@ -611,7 +624,12 @@ bool paintPages(QPagedPaintDevice &device, const PageSetup &setup, const Documen
     const qreal scale = device.logicalDpiX() / 72.0;
     bool first = true;
     for (const int index : std::as_const(shown)) {
+        // (Ready again only if made again since: the diagrams' cache lost
+        // one of its drawings meanwhile, a long job's. Stopped then, the job
+        // is aborted where the printer can do that.)
         if (ready && !ready(index)) {
+            if (printer)
+                printer->abort();
             painter.end();
             return false;
         }
