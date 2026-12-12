@@ -2259,6 +2259,8 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
     if (!row.made)
         return nullptr;
     const int index = int(&row - m_rows.data());
+    if (m_recording)
+        m_recording->append(index);
     // What was let go, made again as it was (the same pages): again until
     // its diagram, drawn again on a worker, is in (pageWaits).
     if (row.rendered && row.madeIn && row.rendered->isPending())
@@ -2300,6 +2302,8 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::noteBlock(int index) const
 {
     if (index < 0 || index >= int(m_notes.size()) || m_notes[size_t(index)].stale)
         return nullptr;
+    if (m_recording)
+        m_recording->append(-1 - index);
     const Note &n = m_notes[size_t(index)];
     if (n.rendered && n.madeIn && n.rendered->isPending())
         n.rendered.reset();
@@ -3292,38 +3296,73 @@ int MarkdownSource::pageAt(int position) const
     return spot->page;
 }
 
-bool MarkdownSource::pageWaits(int index) const
+QList<int> MarkdownSource::pageKeys(int index) const
 {
+    // As paintPage and paintColumn paint them (paintedKeys checks that).
+    QList<int> keys;
     if (index < 0 || index >= int(m_pages.size()))
-        return false;
+        return keys;
     const Page &page = m_pages[size_t(index)];
-    bool waits = false;
-    // (A block that waits from the first, not made again, is laid out
-    // again when its diagram comes: isPending.)
-    // Each block of the page touched, as painting touches it: what is let go
-    // past the limit is other pages' (else a block of this page found made
-    // could go, and be made again waiting, the cache having lost its
-    // drawing: the page waiting again as it is painted).
-    const auto rowWaits = [&](int r) {
-        const Row &row = m_rows[size_t(r)];
-        const std::shared_ptr<const RenderedBlock> b = block(row);
-        waits = waits || (b && row.madeIn && b->isPending());
-        if (b)
-            touchPictures(r);
+    const auto row = [&](int r) {
+        if (m_rows[size_t(r)].made)
+            keys.append(r);
     };
-    for (const Piece &piece : page.pieces)
-        rowWaits(piece.row);
+    if (!page.pieces.empty() || !page.notes.empty()) {
+        for (const Piece &piece : page.pieces)
+            row(piece.row);
+        for (const md::Segment &s : page.notes)
+            keys.append(-1 - s.row);
+        return keys;
+    }
     for (const md::Column &column : page.columns) {
         for (const md::Segment &s : column.segments) {
             if (s.part == md::Segment::Part::Row)
-                rowWaits(s.row);
+                row(s.row);
         }
+        for (const md::Segment &s : column.bottom)
+            row(s.row);
+        for (const md::Segment &s : column.footnotes)
+            keys.append(-1 - s.row);
     }
-    for (const md::Segment &s : page.notes) {
-        const std::shared_ptr<const RenderedBlock> b = noteBlock(s.row);
-        waits = waits || (b && m_notes[size_t(s.row)].madeIn && b->isPending());
-        if (b)
-            touchPictures(-1 - s.row);
+    return keys;
+}
+
+QList<int> MarkdownSource::paintedKeys(int index) const
+{
+    QList<int> keys;
+    m_recording = &keys;
+    QImage image(10, 10, QImage::Format_RGB32);
+    QPainter painter(&image);
+    paintPage(painter, index);
+    painter.end();
+    m_recording = nullptr;
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    return keys;
+}
+
+bool MarkdownSource::pageWaits(int index) const
+{
+    // (A block that waits from the first, not made again, is laid out
+    // again when its diagram comes: isPending.) Each block of the page
+    // touched, as painting touches it: what is let go past the limit is
+    // other pages' (else a block of this page found made could go, and be
+    // made again waiting, the cache having lost its drawing: the page
+    // waiting again as it is painted).
+    bool waits = false;
+    for (const int key : pageKeys(index)) {
+        if (key >= 0) {
+            const Row &row = m_rows[size_t(key)];
+            const std::shared_ptr<const RenderedBlock> b = block(row);
+            waits = waits || (b && row.madeIn && b->isPending());
+            if (b)
+                touchPictures(key);
+        } else {
+            const std::shared_ptr<const RenderedBlock> b = noteBlock(-1 - key);
+            waits = waits || (b && m_notes[size_t(-1 - key)].madeIn && b->isPending());
+            if (b)
+                touchPictures(key);
+        }
     }
     // (As painting the page: what is made beyond the limit goes.)
     trimPictures();

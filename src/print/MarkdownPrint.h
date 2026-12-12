@@ -202,6 +202,11 @@ public:
     // diagrams' cache had lost its drawing, which is drawn again on a
     // worker. Printing waits for it before painting the page.
     bool pageWaits(int index) const;
+    // The blocks page `index` paints (rows by index, footnotes by -1 -
+    // index): what pageWaits looks at. For tests, paintedKeys: those
+    // painting the page asks for, sorted.
+    QList<int> pageKeys(int index) const;
+    QList<int> paintedKeys(int index) const;
 
     // What a selection of `document` (characters from..to) prints from: its
     // text, then what it needs from the rest of the document. Those are the
@@ -501,6 +506,7 @@ private:
     QSizeF m_size;
     qreal m_columnWidth = 0;
     std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
+    mutable QList<int> *m_recording = nullptr; // paintedKeys
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for

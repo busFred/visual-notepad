@@ -369,6 +369,7 @@ private Q_SLOTS:
     void figureBlocksKeptAreBounded();
     void diagramDrawingsHeldAreBounded();
     void pageReadyStaysReady();
+    void bottomAndFootnoteDiagramsAreWaitedFor();
     void downloadedPicturesHeldAreBounded();
 
 private:
@@ -2262,6 +2263,71 @@ void TestPrintFigures::pageReadyStaysReady()
     // stays (page 2 goes), so page 1 is still ready, nothing drawn since.
     QTRY_VERIFY_WITH_TIMEOUT(!source.pageWaits(1), 30000);
     QVERIFY(!source.pageWaits(1));
+}
+
+// A diagram placed at the bottom of its page, and one in a footnote at the
+// foot of the page, let go and their drawings gone from the diagrams'
+// cache: the page waits for them, as for any other diagram on it, rather
+// than painting them as their source.
+void TestPrintFigures::bottomAndFootnoteDiagramsAreWaitedFor()
+{
+    MarkdownSource::setBlockLimit(1);
+    const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
+    const auto emptyCache = [] {
+        DiagramNotifier::setCacheLimitKiB(0);
+        DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    };
+    const auto settle = [&](MarkdownSource &source) {
+        source.paginate(content);
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                                     source.picturesArrived();
+                                     source.paginate(content);
+                                     return !source.isPending();
+                                 }()),
+                                 30000);
+    };
+    // At the bottom.
+    {
+        MarkdownSource::Options o = options();
+        const QString text = QStringLiteral("First paragraph.\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n\n")
+                             + QStringLiteral("Text on later pages.\n\n").repeated(170);
+        MarkdownSource source(text, o);
+        settle(source);
+        QCOMPARE(source.items().size(), 1);
+        ItemChoices choice;
+        choice.id = source.items().constFirst().id;
+        choice.where = FigurePlace::Bottom;
+        o.items = {choice};
+        source.setOptions(o);
+        settle(source);
+        const int page = source.items().constFirst().page;
+        bool bottom = false;
+        for (const MarkdownSource::Placed &placed : source.pageContents(page))
+            bottom = bottom || (placed.item == 0 && placed.bottom);
+        QVERIFY(bottom);
+        renderPage(letter(), {}, source, source.pageCount() - 1, 300); // (Its block let go.)
+        emptyCache();
+        HeldPool held;
+        QVERIFY(source.pageWaits(page));
+        for (const int key : source.paintedKeys(page))
+            QVERIFY2(source.pageKeys(page).contains(key), qPrintable(QString::number(key)));
+    }
+    // Footnotes at the foot of a page are among what it waits for too.
+    // (A footnote's code fence prints as code: a note never draws a diagram.)
+    {
+        MarkdownSource::Options o = options();
+        o.footnotesAtPageBottom = true;
+        const QString text = QStringLiteral("A sentence with a note.[^d]\n\n") + QStringLiteral("Text on later pages.\n\n").repeated(170)
+                             + QStringLiteral("[^d]: The plan:\n\n    ```mermaid\n    flowchart LR\n      Hut --> Ridge\n    ```\n");
+        MarkdownSource source(text, o);
+        source.paginate(content);
+        QVERIFY(!source.isPending());
+        const QList<int> keys = source.pageKeys(0);
+        QVERIFY(std::any_of(keys.begin(), keys.end(), [](int key) { return key < 0; }));
+        QVERIFY(!source.pageWaits(0));
+        for (const int key : source.paintedKeys(0))
+            QVERIFY2(keys.contains(key), qPrintable(QString::number(key)));
+    }
 }
 
 namespace {
