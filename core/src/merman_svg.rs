@@ -197,6 +197,19 @@ fn control(deadline: Option<Instant>) -> Result<OperationControl, String> {
     left.map(|left| OperationControl::new().with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
 }
 
+/// `result`, with any failure "too large" once `deadline` has passed: merman
+/// can report being stopped as another error (a requirement diagram stopped
+/// at the deadline gave "invalid semantic model: Requirement divider
+/// terminal emission failed").
+fn past_deadline<T>(result: Result<T, String>, deadline: Option<Instant>) -> Result<T, String> {
+    match result {
+        Err(error) if error != TOO_LARGE && deadline.is_some_and(|deadline| Instant::now() >= deadline) => {
+            Err(TOO_LARGE.to_owned())
+        }
+        other => other,
+    }
+}
+
 /// Most relations a class, state or ER diagram may have. Their layout in
 /// merman does not stop at the deadline all the way through: measured
 /// (debug build), 1000 relations are refused by merman's own limits in under
@@ -244,7 +257,7 @@ pub(crate) fn svg_for(
     on_paper: bool,
 ) -> Result<(String, f32, Option<u32>), String> {
     let deadline = time_allowed().map(|allowed| Instant::now() + allowed);
-    let own = own_config(code, deadline)?;
+    let own = past_deadline(own_config(code, deadline), deadline)?;
     // A diagram that picks its own theme gets that theme's colours,
     // background and text size; on paper, not the dark one.
     let mut own_theme = own.get("theme").and_then(serde_json::Value::as_str);
@@ -259,7 +272,7 @@ pub(crate) fn svg_for(
         // The diagram's own choice is kept from it.
         config = lock(config, &["theme", "darkMode"]);
     }
-    let svg = render(code, config, control(deadline)?)?;
+    let svg = past_deadline(render(code, config, control(deadline)?), deadline)?;
     Ok((svg, font_size, look.background))
 }
 
@@ -815,6 +828,19 @@ mod tests {
         TEST_DEADLINE.set(None);
         assert_eq!(short.err().as_deref(), Some(TOO_LARGE));
         assert!(small.is_ok());
+    }
+
+    /// Whatever merman says once the deadline has passed, the diagram is too
+    /// large; before it, its errors are its own.
+    #[test]
+    fn failures_past_the_deadline_are_too_large() {
+        let masked = || Err::<(), _>(String::from("invalid semantic model: Requirement divider terminal emission failed"));
+        let passed = Some(Instant::now());
+        assert_eq!(past_deadline(masked(), passed), Err(String::from(TOO_LARGE)));
+        let ahead = Some(Instant::now() + Duration::from_secs(60));
+        assert_eq!(past_deadline(masked(), ahead), masked());
+        assert_eq!(past_deadline(masked(), None), masked());
+        assert_eq!(past_deadline(Ok(()), passed), Ok(()));
     }
 
     /// Past the deadline nothing more is done, and that is "too large";
