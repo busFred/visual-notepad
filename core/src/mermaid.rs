@@ -962,9 +962,10 @@ fn argb(color: usvg::Color, opacity: f32) -> u32 {
 
 /// Walks usvg's tree the way resvg draws it, collecting what it would draw.
 /// Mermaid's SVG has paths, text, markers (all paths by now), gradients and
-/// a data: picture, and blend modes (the links of a Sankey diagram); clip
-/// paths, masks, filters and patterns (which it does not use) are left out,
-/// their content drawn plainly or not at all (patterns).
+/// a data: picture, blend modes (the links of a Sankey diagram) and
+/// rectangular clip paths (treemap labels); masks, filters and patterns
+/// (which it does not use) are left out, their content drawn plainly or not
+/// at all (patterns).
 struct Flattener {
     drawing: ffi::DiagramDrawing,
     /// Gradients already added, by the paint server and opacity.
@@ -976,6 +977,8 @@ struct Flattener {
     picture_draws: usize,
     /// Of the innermost group that has one.
     blend: u8,
+    /// The clip of the innermost clipped group, or -1.
+    clip: i32,
 }
 
 impl Flattener {
@@ -990,23 +993,73 @@ impl Flattener {
                 shapes: Vec::new(),
                 gradients: Vec::new(),
                 pictures: Vec::new(),
+                clips: Vec::new(),
             },
             gradients: HashMap::new(),
             pictures: HashMap::new(),
             picture_pixels: 0,
             picture_draws: 0,
             blend: 0,
+            clip: -1,
         }
     }
 
     fn group(&mut self, group: &usvg::Group, transform: Transform, opacity: f32) -> Result<(), String> {
-        let blend = self.blend;
+        let (blend, clip) = (self.blend, self.clip);
         if group.blend_mode() != usvg::BlendMode::Normal {
             self.blend = group.blend_mode() as u8;
         }
-        let result = self.children(group, transform, opacity);
-        self.blend = blend;
+        // As resvg: the clip is in the group's coordinates (after its own
+        // transform), and its content is drawn inside it.
+        let result = match group.clip_path() {
+            Some(clip_path) => self
+                .clip(clip_path, transform.pre_concat(group.transform()))
+                .and_then(|()| self.children(group, transform, opacity)),
+            None => self.children(group, transform, opacity),
+        };
+        (self.blend, self.clip) = (blend, clip);
         result
+    }
+
+    /// Makes `clip_path` (and the one it is clipped to in turn, if any) the
+    /// clip, inside the current one. Only a rectangle (or nothing: all is
+    /// cut away) is a clip here: anything else is refused, not drawn
+    /// unclipped (the markup check admits only merman's rectangles).
+    fn clip(&mut self, clip_path: &usvg::ClipPath, transform: Transform) -> Result<(), String> {
+        if let Some(outer) = clip_path.clip_path() {
+            self.clip(outer, transform)?;
+        }
+        let rect = match clip_path.root().children() {
+            [] => [0.0; 4],
+            [usvg::Node::Path(path)] if path.is_visible() && path.fill().is_some() => {
+                let bounds = path.data().bounds();
+                let corners = [
+                    (bounds.left(), bounds.top()),
+                    (bounds.right(), bounds.top()),
+                    (bounds.right(), bounds.bottom()),
+                    (bounds.left(), bounds.bottom()),
+                ];
+                // A rectangle is its bounds; any other outline is refused.
+                let mut is_rect = path.data().points().len() <= 5;
+                is_rect &= path.data().points().iter().all(|p| corners.contains(&(p.x, p.y)));
+                if !is_rect {
+                    return Err(String::from(MARKUP_ERROR));
+                }
+                [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+            }
+            [usvg::Node::Path(_)] => [0.0; 4],
+            _ => return Err(String::from(MARKUP_ERROR)),
+        };
+        if self.drawing.clips.len() >= MAX_SHAPES {
+            return Err(String::from("diagram too large"));
+        }
+        self.drawing.clips.push(ffi::DiagramClip {
+            rect,
+            transform: matrix(transform.pre_concat(clip_path.transform())),
+            parent: self.clip,
+        });
+        self.clip = self.drawing.clips.len() as i32 - 1;
+        Ok(())
     }
 
     fn children(&mut self, group: &usvg::Group, transform: Transform, opacity: f32) -> Result<(), String> {
@@ -1224,6 +1277,7 @@ impl Flattener {
             dashes: Vec::new(),
             dash_offset: 0.0,
             picture: -1,
+            clip: self.clip,
         })
     }
 }
@@ -1376,7 +1430,7 @@ pub(crate) mod tests {
     pub(crate) const RENDERERS: [Renderer; 2] = [Renderer::Legacy, Renderer::Merman];
 
     use resvg::tiny_skia::{
-        Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, RadialGradient, Shader,
+        Color, FillRule, GradientStop, LinearGradient, Mask, Paint, PathBuilder, Pixmap, Point, RadialGradient, Shader,
         SpreadMode, Stroke, StrokeDash,
     };
 
@@ -1395,7 +1449,39 @@ pub(crate) mod tests {
         let mut pixmap =
             Pixmap::new((d.width * scale).ceil().max(1.0) as u32, (d.height * scale).ceil().max(1.0) as u32).unwrap();
         let (mut verb, mut point) = (0usize, 0usize);
+        // Each clip's mask, made when first used: its rectangle, inside its
+        // parents' (antialiased, as resvg draws a clip path).
+        let mut masks: HashMap<i32, Mask> = HashMap::new();
+        let (width, height) = (pixmap.width(), pixmap.height());
+        let mask_of = |index: i32| -> Mask {
+            let mut mask = Mask::new(width, height).unwrap();
+            let mut clip = index;
+            let mut first = true;
+            while clip >= 0 {
+                let c = &d.clips[clip as usize];
+                assert!(c.parent < clip, "a clip's parent comes first");
+                let ts = Transform::from_scale(scale, scale).pre_concat(transform(c.transform));
+                match resvg::tiny_skia::Rect::from_xywh(c.rect[0], c.rect[1], c.rect[2], c.rect[3]) {
+                    Some(rect) => {
+                        let path = PathBuilder::from_rect(rect);
+                        if first {
+                            mask.fill_path(&path, FillRule::Winding, true, ts);
+                        } else {
+                            mask.intersect_path(&path, FillRule::Winding, true, ts);
+                        }
+                    }
+                    None => mask.clear(),
+                }
+                first = false;
+                clip = c.parent;
+            }
+            mask
+        };
         for shape in &d.shapes {
+            if shape.clip >= 0 && !masks.contains_key(&shape.clip) {
+                masks.insert(shape.clip, mask_of(shape.clip));
+            }
+            let mask = masks.get(&shape.clip);
             let mut builder = PathBuilder::new();
             let p = |i: usize| (d.points[i], d.points[i + 1]);
             while verb < shape.verbs_end as usize {
@@ -1473,7 +1559,7 @@ pub(crate) mod tests {
             match shape.kind {
                 0 => {
                     let rule = if shape.even_odd { FillRule::EvenOdd } else { FillRule::Winding };
-                    pixmap.fill_path(&path, &paint, rule, ts, None);
+                    pixmap.fill_path(&path, &paint, rule, ts, mask);
                 }
                 1 => {
                     let stroke = Stroke {
@@ -1485,7 +1571,7 @@ pub(crate) mod tests {
                             [shape.join as usize],
                         dash: StrokeDash::new(shape.dashes.clone(), shape.dash_offset),
                     };
-                    pixmap.stroke_path(&path, &paint, &stroke, ts, None);
+                    pixmap.stroke_path(&path, &paint, &stroke, ts, mask);
                 }
                 _ => {}
             }
@@ -1580,6 +1666,37 @@ pub(crate) mod tests {
                             diff * 100.0
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /// Treemap labels too long for their boxes are cut off at the box, as
+    /// resvg draws them, not drawn across their neighbours.
+    #[test]
+    fn treemap_labels_are_clipped_as_resvg_clips_them() {
+        // Past 20 leaves, merman keeps labels that overflow their boxes
+        // (down to 4 px text) and leaves the cutting off to the clip.
+        let many = |section: &str, names: &[&str]| {
+            let mut code = format!("treemap-beta\n\"{section}\"\n");
+            for (i, name) in names.iter().cycle().take(24).enumerate() {
+                code += &format!("    \"{name} {i}\": {}\n", 1 + i % 5);
+            }
+            code
+        };
+        let codes = [
+            many("Leaves", &["Extraordinarily long leaf name", "Short"]),
+            many("A section title much too long for its box", &["Alpha leaf with a long name", "Beta", "Gamma leaf"]),
+        ];
+        for code in &codes {
+            for theme in ["auto", "dark"] {
+                let d = drawing_by(Renderer::Merman, code, theme, 0.0).expect("render");
+                assert!(!d.clips.is_empty(), "{code}: no clips");
+                for scale in [1.0, 3.0] {
+                    let (painted, expected) = (paint_drawing(&d, scale), raster(Renderer::Merman, code, theme, scale));
+                    // (Unclipped, 7 to 286 pixels differed.)
+                    let differ = difference(&painted, &expected) * f64::from(painted.width() * painted.height());
+                    assert!(differ < 5.0, "{code} ({theme}) at {scale}: {differ} pixels differ");
                 }
             }
         }

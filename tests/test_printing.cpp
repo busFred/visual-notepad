@@ -505,6 +505,7 @@ private Q_SLOTS:
     void diagramsPrintAsShapes();
     void graphvizDiagramsPrintAsShapes();
     void diagramPicturesDecodedOnce();
+    void diagramShapesDrawnInsideTheirClips();
     void diagramPreviewKeepsThinLines();
     void photoPreviewKeepsThinLines();
     void darkDiagramsPrintLight();
@@ -2976,6 +2977,73 @@ void TestPrinting::selectionKeepsDefinitions()
     const QString noteEnd = MarkdownSource::selectionText(longNote, 0, int(longNote.indexOf(QStringLiteral("second"))), &added);
     QVERIFY2(noteEnd.contains(QStringLiteral("second line.")), qPrintable(noteEnd));
     QCOMPARE(noteEnd.count(QStringLiteral("[^n]:")), 1);
+}
+
+// A shape with a clip (a treemap label) is drawn only inside it and its
+// parent clips, wherever the clip is moved to; shapes after it are not
+// clipped, and the caller's own clipping still holds.
+void TestPrinting::diagramShapesDrawnInsideTheirClips()
+{
+    core::DiagramDrawing d{};
+    d.width = d.height = 100;
+    // A rectangle over the whole drawing, in `color`, inside clip `clip`.
+    const auto square = [&](quint32 color, int clip) {
+        for (const auto &[x, y] : {std::pair{0.f, 0.f}, {100.f, 0.f}, {100.f, 100.f}, {0.f, 100.f}}) {
+            d.verbs.push_back(d.verbs.empty() || d.verbs.back() == 4 ? 0 : 1);
+            d.points.push_back(x);
+            d.points.push_back(y);
+        }
+        d.verbs.push_back(4);
+        core::DiagramShape s{};
+        s.kind = 0;
+        s.verbs_end = uint32_t(d.verbs.size());
+        s.points_end = uint32_t(d.points.size());
+        s.transform = {1, 0, 0, 1, 0, 0};
+        s.color = color;
+        s.opacity = 1;
+        s.picture = -1;
+        s.clip = clip;
+        d.shapes.push_back(s);
+    };
+    // Clip 0: x 10 to 50, y 10 to 30 (a 20 x 10 one, moved and doubled).
+    d.clips.push_back(core::DiagramClip{{0, 0, 20, 10}, {2, 0, 0, 2, 10, 10}, -1});
+    // Clip 1: inside clip 0, x 40 to 90: x 40 to 50 is left.
+    d.clips.push_back(core::DiagramClip{{40, 0, 50, 100}, {1, 0, 0, 1, 0, 0}, 0});
+    square(0xff0000ff, 0); // Blue in clip 0.
+    square(0xffff0000, 1); // Red in clip 1, over it.
+    square(0x80008000, -1); // Half green over everything.
+    const std::shared_ptr<const DiagramDrawing> clipped = DiagramDrawing::make(d);
+    QVERIFY(clipped);
+    square(0xffffff00, 7); // A clip that is not there: none.
+    const std::shared_ptr<const DiagramDrawing> drawing = DiagramDrawing::make(d);
+    QVERIFY(drawing);
+    QImage image(100, 100, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::transparent);
+    {
+        QPainter painter(&image);
+        // The caller's clip: x below 45 only.
+        painter.setClipRect(QRectF(0, 0, 45, 100));
+        drawing->draw(painter, QRectF(0, 0, 100, 100));
+    }
+    // Yellow, the last one, everywhere it may be drawn: inside x < 45.
+    QCOMPARE(image.pixelColor(5, 5), QColor(Qt::yellow));
+    QCOMPARE(image.pixelColor(44, 95), QColor(Qt::yellow));
+    QCOMPARE(image.pixelColor(46, 20), QColor(Qt::transparent));
+    QCOMPARE(image.pixelColor(80, 80), QColor(Qt::transparent));
+    // Without the yellow, the clipped shapes show.
+    const QImage drawn = clipped->toImage(1);
+    const auto near = [](const QColor &a, const QColor &b) {
+        return qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 && qAbs(a.blue() - b.blue()) <= 2
+               && qAbs(a.alpha() - b.alpha()) <= 2;
+    };
+    const QColor halfGreen = QColor(0, 128, 0, 128);
+    // Blue in clip 0 only, red where clip 1 is inside it, green over all.
+    const QColor overBlue = drawn.pixelColor(20, 20);
+    const QColor overRed = drawn.pixelColor(45, 20);
+    QVERIFY2(overBlue.blue() > 100 && overBlue.red() < 10 && overBlue.alpha() == 255, qPrintable(overBlue.name(QColor::HexArgb)));
+    QVERIFY2(overRed.red() > 100 && overRed.blue() < 10 && overRed.alpha() == 255, qPrintable(overRed.name(QColor::HexArgb)));
+    for (const QPoint outside : {QPoint(5, 5), QPoint(20, 35), QPoint(55, 20), QPoint(70, 80)})
+        QVERIFY2(near(drawn.pixelColor(outside), halfGreen), qPrintable(drawn.pixelColor(outside).name(QColor::HexArgb)));
 }
 
 // A diagram's pictures are decoded once each, however often they are

@@ -94,6 +94,7 @@ mod ffi {
         shapes: Vec<DiagramShape>,
         gradients: Vec<DiagramGradient>,
         pictures: Vec<DiagramPicture>,
+        clips: Vec<DiagramClip>,
     }
 
     struct DiagramShape {
@@ -131,6 +132,20 @@ mod ffi {
         dash_offset: f32,
         /// Index in `pictures`, or -1.
         picture: i32,
+        /// Index in `clips` of the clip it is drawn inside, or -1.
+        clip: i32,
+    }
+
+    /// A rectangle the shapes it applies to are drawn inside (SVG's
+    /// clip-path, as merman writes it: one rectangle), and inside its
+    /// `parent`'s too.
+    struct DiagramClip {
+        /// x, y, width and height, in its own coordinates.
+        rect: [f32; 4],
+        /// From its coordinates to the diagram's, as SVG's matrix(a b c d e f).
+        transform: [f32; 6],
+        /// Index in `clips` (always a lower one), or -1.
+        parent: i32,
     }
 
     struct DiagramGradient {

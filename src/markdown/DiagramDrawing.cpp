@@ -129,6 +129,20 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
             return nullptr;
         out.m_bytes += pictures.back().sizeInBytes();
     }
+    // Each clip's area: its rectangle where it is, inside its parent's
+    // (always an earlier one; checked, though core makes them right).
+    out.m_clips.reserve(d.clips.size());
+    for (const core::DiagramClip &c : d.clips) {
+        QPainterPath area;
+        area.addRect(QRectF(c.rect[0], c.rect[1], c.rect[2], c.rect[3]));
+        area = toQt(c.transform).map(area);
+        if (c.parent >= 0 && size_t(c.parent) < out.m_clips.size())
+            area = area.intersected(out.m_clips[size_t(c.parent)]);
+        else if (c.parent >= 0)
+            area = QPainterPath();
+        out.m_bytes += qsizetype(sizeof(QPainterPath)) + area.elementCount() * qsizetype(sizeof(QPainterPath::Element));
+        out.m_clips.push_back(area);
+    }
     out.m_shapes.reserve(d.shapes.size());
     size_t verb = 0;
     size_t point = 0;
@@ -172,6 +186,8 @@ std::shared_ptr<const DiagramDrawing> DiagramDrawing::make(const core::DiagramDr
 
         const QTransform transform = toQt(s.transform);
         shape.opacity = s.opacity;
+        if (s.clip >= 0 && size_t(s.clip) < out.m_clips.size())
+            shape.clip = s.clip;
         shape.mode = compositionMode(s.blend);
         QBrush paint = s.gradient >= 0 && size_t(s.gradient) < d.gradients.size()
                            ? gradientBrush(d.gradients[size_t(s.gradient)])
@@ -253,7 +269,21 @@ void DiagramDrawing::draw(QPainter &painter, const QRectF &target) const
     // Printing to PDF has no blend modes: those shapes draw normally there.
     const bool blends = painter.paintEngine() && painter.paintEngine()->hasFeature(QPaintEngine::BlendModes);
     bool moved = false;
+    // Inside a clip, a saved state to go back to the caller's clipping (and
+    // the base transform) when it ends.
+    int clip = -1;
     for (const Shape &shape : m_shapes) {
+        if (shape.clip != clip) {
+            if (clip >= 0)
+                painter.restore();
+            clip = shape.clip;
+            painter.setTransform(base);
+            moved = false;
+            if (clip >= 0) {
+                painter.save();
+                painter.setClipPath(m_clips[size_t(clip)], Qt::IntersectClip);
+            }
+        }
         if (shape.transformed) {
             painter.setTransform(shape.transform * base);
             moved = true;
@@ -276,6 +306,8 @@ void DiagramDrawing::draw(QPainter &painter, const QRectF &target) const
             break;
         }
     }
+    if (clip >= 0)
+        painter.restore();
     painter.restore();
 }
 

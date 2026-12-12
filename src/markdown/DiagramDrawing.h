@@ -52,11 +52,15 @@ private:
         QTransform transform; // From the shape's coordinates to the diagram's.
         qreal opacity = 1;
         QPainter::CompositionMode mode = QPainter::CompositionMode_SourceOver;
+        int clip = -1; // Index in m_clips, or -1.
     };
 
     QSizeF m_size;
     qreal m_textSize = 0;
     std::vector<Shape> m_shapes;
+    // Areas shapes are drawn inside (core's DiagramClip, inside its parents),
+    // in the diagram's coordinates.
+    std::vector<QPainterPath> m_clips;
     qsizetype m_bytes = 0;
 };
 
