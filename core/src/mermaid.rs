@@ -236,8 +236,10 @@ const MERMAID_ELEMENTS: &[&str] = &[
     "tspan", "marker", "symbol", "stop", "linearGradient", "image", "use", "filter", "feDropShadow", "desc", "clipPath",
 ];
 /// What a label merman draws by reference (`use`) may hold: its text, the
-/// box behind it, and the groups and viewport around them.
-const LABEL_ELEMENTS: &[&str] = &["g", "svg", "rect", "text", "tspan"];
+/// box behind it, and the groups and viewport around them; and, for a
+/// formula (`$$…$$`), its glyphs as paths (counted where they are drawn, as
+/// all of a label is).
+const LABEL_ELEMENTS: &[&str] = &["g", "svg", "rect", "text", "tspan", "path"];
 /// Most elements usvg may build from a diagram's SVG, with the copies of
 /// marker content that shapes draw. The 300-node flowchart below has
 /// about 4500 (Gantt charts of 2000 tasks 16 000).
@@ -1782,7 +1784,7 @@ pub(crate) mod tests {
             format!("{LABEL}<use href='#nothing'/>"),
             String::from("<rect id='r' width='9' height='9'/><use href='#r'/>"),
             String::from("<g id='g'><rect width='9' height='9'/></g><use href='#g'/>"),
-            String::from("<defs><g id='l'><path d='M0 0 L9 9'/></g></defs><use href='#l'/>"),
+            String::from("<defs><g id='l'><circle r='9'/></g></defs><use href='#l'/>"),
             String::from("<defs><g id='l'><image width='9' height='9' href='a.png'/></g></defs><use href='#l'/>"),
             String::from("<defs><g id='l'><text>x</text></g><g id='m'><use href='#l'/></g></defs><use href='#m'/>"),
             String::from("<defs><g id='l'><rect width='9' height='9' marker-end='url(#m)'/></g></defs><use href='#l'/>"),
@@ -1814,6 +1816,37 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
         }
+    }
+
+    /// merman's formulas (Mermaid's `$$…$$`) are labels too: a group in
+    /// `defs` drawn once by `use`, its glyphs as paths in a viewport, with the
+    /// text around them. Their paths are counted where they are drawn, as
+    /// any label's content; under a marker, drawn twice, or too large, they
+    /// are refused as other labels are.
+    #[test]
+    fn formulas_are_admitted_as_labels() {
+        let formula = |path: &str| {
+            format!(
+                "<defs><g id='m'><g data-merman-prepared-math-width='12'><g transform='translate(0 0)'><svg x='0' y='0' width='12' height='28' viewBox='0 0 0.7 1.8'><path d='{path}' fill='rgba(51,51,51,1)' fill-rule='nonzero' stroke='none' style='fill:rgba(51,51,51,1)!important'/><rect x='0' y='0.9' width='0.7' height='0.04' fill='rgba(51,51,51,1)'/></svg></g><text x='14' y='10' xml:space='preserve' style='font-size:16px'><tspan>of a circle</tspan></text></g></g></defs>"
+            )
+        };
+        let small = formula("M0.569 0.036 Q0.569 0.049 0.531 0.197 L0.5 0.4 Z");
+        let content = format!("{small}<g class='label'><use class='merman-prepared-math-native' transform='translate(52 0)' href='#m'/></g>");
+        let result = read_svg(&svg_of(&content), String::from("sans-serif"));
+        assert!(result.is_ok(), "{:?}", result.err());
+        for content in [
+            format!("{small}<use href='#m'/><use href='#m'/>"),
+            format!("{small}<g marker-end='url(#k)'><use href='#m'/></g><defs><marker id='k'><rect width='1' height='1'/></marker></defs>"),
+            formula("M0 0 L1 1' marker-end='url(#k)") + "<use href='#m'/><defs><marker id='k'><rect width='1' height='1'/></marker></defs>",
+        ] {
+            assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{content}");
+        }
+        // A formula's outline counts again where it is drawn: one that fits
+        // once does not fit twice.
+        let long = formula(&format!("M0 0{}", " L0.1 0.1".repeat(MAX_SHAPE_POINTS * 3 / 5)));
+        assert!(read_svg(&svg_of(&long), String::from("sans-serif")).is_ok());
+        let drawn = format!("{long}<use href='#m'/>");
+        assert_eq!(read_svg(&svg_of(&drawn), String::from("sans-serif")).err().as_deref(), Some("diagram too large"));
     }
 
     /// merman's accessible description (`desc`, at the top) and treemap
