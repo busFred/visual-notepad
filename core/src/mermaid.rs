@@ -362,8 +362,8 @@ fn shape_points(node: &usvg::roxmltree::Node) -> Result<usize, String> {
 ///
 /// merman draws each label once by reference: a `use` of a group in `defs`
 /// that holds only the label's text and box. Exactly that is admitted, each
-/// group drawn at most once and counted again where it is drawn; any other
-/// `use` is refused. Its drop shadows (`filter` in `defs` holding one
+/// group drawn at most once and counted again where it is drawn, under no
+/// marker property its box would inherit; any other `use` is refused. Its drop shadows (`filter` in `defs` holding one
 /// `feDropShadow`, which only resvg would draw: the shapes leave filters
 /// out) are admitted, other filter content refused.
 ///
@@ -430,7 +430,8 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
     }) {
         let Some(id) = group.attribute("id").filter(|id| names.get(id) == Some(&1)) else { continue };
         let mut size = Cost::default();
-        let mut label = true;
+        // (Nor under a marker property it could inherit.)
+        let mut label = !group.ancestors().any(|a| a.attributes().any(|a| a.name().starts_with("marker")));
         for node in group.descendants().filter(|n| n.is_element()) {
             if !LABEL_ELEMENTS.contains(&element_name(&node)) || node.attributes().any(|a| a.name().starts_with("marker")) {
                 label = false;
@@ -514,6 +515,11 @@ fn check_markup(doc: &usvg::roxmltree::Document) -> Result<usize, String> {
             }
         }
         if name == "style" && node.descendants().filter_map(|n| n.text()).any(bad_css) {
+            return Err(refused());
+        }
+        // usvg draws markers on a label's box too (its `rect`), with those
+        // it inherits from the `use`, which are not counted.
+        if name == "use" && (here.start.is_some() || here.end.is_some()) {
             return Err(refused());
         }
         total.elements += 1;
@@ -1653,6 +1659,28 @@ pub(crate) mod tests {
         ] {
             assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), refused, "{content}");
         }
+    }
+
+    /// usvg draws markers on a label's box too, with marker properties it
+    /// inherits from the `use` and the groups around it; those copies are
+    /// not counted, so a `use` under a marker property is refused (as is a
+    /// label in `defs` under one).
+    #[test]
+    fn labels_cannot_inherit_markers() {
+        let marker = "<defs><marker id='m' markerWidth='4' markerHeight='4'><rect width='1' height='1'/></marker></defs>";
+        for content in [
+            format!("{marker}{LABEL}<use href='#l' marker-start='url(#m)'/>"),
+            format!("{marker}{LABEL}<use href='#l' marker-end='url(#m)'/>"),
+            format!("{marker}{LABEL}<g marker-end='url(#m)'><g><use href='#l'/></g></g>"),
+            format!("{marker}<defs marker-start='url(#m)'><g id='l'><svg><rect width='9' height='9'/></svg></g></defs><use href='#l'/>"),
+            format!("{marker}{LABEL}<use href='#l' style='marker-end:url(#m)'/>"),
+            format!("{marker}{LABEL}<g style='marker-start:url(#m)'><use href='#l'/></g>"),
+        ] {
+            assert_eq!(read_svg(&svg_of(&content), String::from("sans-serif")).err().as_deref(), Some(MARKUP_ERROR), "{content}");
+        }
+        // `none` draws nothing.
+        let none = format!("{marker}{LABEL}<g marker-end='none'><use href='#l'/></g>");
+        assert!(read_svg(&svg_of(&none), String::from("sans-serif")).is_ok());
     }
 
     /// What a label holds is counted again where it is drawn: many big
