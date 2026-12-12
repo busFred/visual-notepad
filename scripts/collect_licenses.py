@@ -2,9 +2,10 @@
 """Collects the license files for a package into one folder.
 
 Copies the project's LICENSE and THIRD-PARTY-NOTICES.md, the license texts
-kept in resources/licenses (code built into the executable whose licenses ask
-for their text: merman's), the license files of KSyntaxHighlighting, MicroTeX
-and tinyxml2 from their source trees, and for every bundled conda library the
+kept in resources/licenses (code built into the executable: every Rust crate's
+in rust/, written by scripts/rust_licenses.py, and merman's and RaTeX's, with
+the code they carry), the license files of KSyntaxHighlighting, MicroTeX and
+tinyxml2 from their source trees, and for every bundled conda library the
 license files of the conda package that provides it.
 
   collect_licenses.py --out DIR --env CONDA_PREFIX --libs LISTFILE
@@ -66,8 +67,9 @@ def main():
 
     # License texts of code built into the executable (resources/licenses/<name>/...).
     kept = os.path.join(root, "resources", "licenses")
-    if not os.path.isdir(os.path.join(kept, "merman")):
-        sys.exit("missing resources/licenses/merman")
+    for required in ("merman/README.md", "ratex/README.md", "rust/README.md"):
+        if not os.path.isfile(os.path.join(kept, required)):
+            sys.exit("missing resources/licenses/" + required)
     for dirpath, _, files in os.walk(kept):
         for fn in files:
             src = os.path.join(dirpath, fn)
