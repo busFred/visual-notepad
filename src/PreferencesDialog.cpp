@@ -483,13 +483,14 @@ void PreferencesDialog::addSwitch(const QString &label, const char *settingKey)
     });
 }
 
-void PreferencesDialog::addCombo(const QString &label, const char *settingKey, const QList<ComboItem> &items)
+QWidget *PreferencesDialog::addCombo(const QString &label, const char *settingKey, const QList<ComboItem> &items)
 {
     auto *combo = pref::comboBox(140);
     combo->setObjectName(QString::fromLatin1(settingKey));
     for (const ComboItem &item : items)
         combo->addItem(item.text, item.value);
-    addReset(addRow(label, combo), combo, settingKey);
+    QWidget *row = addRow(label, combo);
+    addReset(row, combo, settingKey);
     connect(combo, &QComboBox::currentIndexChanged, this, [combo, settingKey](int index) {
         if (index >= 0)
             Settings::instance().setValue(settingKey, combo->itemData(index));
@@ -516,6 +517,7 @@ void PreferencesDialog::addCombo(const QString &label, const char *settingKey, c
         }
         combo->setCurrentIndex(index);
     });
+    return row;
 }
 
 void PreferencesDialog::addTextInput(const QString &label, const char *settingKey, const QString &placeholder)
@@ -1028,6 +1030,13 @@ void PreferencesDialog::buildViewPage()
              {{tr("Keep the window open"), QStringLiteral("keep")}, {tr("Close the window"), QStringLiteral("close")}});
     addCombo(tr("Open files from the file manager in"), key::externalFilesWindow,
              {{tr("The last active window"), QStringLiteral("active")}, {tr("A new window"), QStringLiteral("new")}});
+    QWidget *figures = addCombo(tr("Clicking a figure opens"), key::figureClick,
+                                {{tr("Floating view"), QStringLiteral("float")},
+                                 {tr("Tab"), QStringLiteral("tab")},
+                                 {tr("New window"), QStringLiteral("window")}});
+    addInfo(figures, tr("For pictures, diagrams, tables and equations in the Visual view. The floating view shows "
+                        "the figure over the window, with buttons to open it as a tab or in a new window. A figure "
+                        "already open in a tab or window is shown there instead."));
     endPage(tr("View"), QStringLiteral("view"));
 }
 

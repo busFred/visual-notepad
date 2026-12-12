@@ -61,7 +61,8 @@ private:
                   const QString &name = {}, const QString &confirm = {});
     void addInfo(QWidget *row, const QString &text);
     void addSwitch(const QString &label, const char *key);
-    void addCombo(const QString &label, const char *key, const QList<ComboItem> &items);
+    // The row made.
+    QWidget *addCombo(const QString &label, const char *key, const QList<ComboItem> &items);
     void addTextInput(const QString &label, const char *key, const QString &placeholder);
 
     void buildEditorPage();

@@ -75,6 +75,7 @@ private Q_SLOTS:
     void readModeStartAndScrollWidthRows();
     void diagramTextRow();
     void externalChangeUpdatesCombo();
+    void figureClickRow();
     void tabWidthSpin();
     void pictureCacheSpin();
     void macros();
@@ -381,6 +382,45 @@ void TestPreferences::externalChangeUpdatesCombo()
     QVERIFY(combo);
     Settings::instance().setValue(key::autoSave, QStringLiteral("afterDelay"));
     QCOMPARE(combo->currentData().toString(), QStringLiteral("afterDelay"));
+}
+
+// View → Windows: where a clicked figure opens.
+void TestPreferences::figureClickRow()
+{
+    Settings::instance().reset(key::figureClick);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::figureClick); });
+    PreferencesDialog::showPage(nullptr, QStringLiteral("view"));
+    auto *combo = find<QComboBox>(key::figureClick);
+    QVERIFY(combo);
+    QCOMPARE(combo->count(), 3);
+    QCOMPARE(combo->currentText(), QStringLiteral("Floating view"));
+    QCOMPARE(Settings::instance().text(key::figureClick), QStringLiteral("float"));
+    auto *row = combo->parentWidget();
+    QVERIFY(row);
+    // Its label, and what it is about.
+    bool labelled = false;
+    for (QLabel *label : row->findChildren<QLabel *>())
+        labelled = labelled || label->text().remove(u'&') == QStringLiteral("Clicking a figure opens");
+    QVERIFY(labelled);
+    auto *info = row->findChild<QToolButton *>(QStringLiteral("PrefInfo"));
+    QVERIFY(info);
+    // Written as chosen; the reset button brings back the default.
+    auto *reset = find<QToolButton>(QString::fromLatin1(key::figureClick) + QStringLiteral("Reset"));
+    QVERIFY(reset);
+    QVERIFY(reset->isHidden());
+    combo->setCurrentIndex(combo->findText(QStringLiteral("Tab")));
+    QCOMPARE(Settings::instance().text(key::figureClick), QStringLiteral("tab"));
+    combo->setCurrentIndex(combo->findText(QStringLiteral("New window")));
+    QCOMPARE(Settings::instance().text(key::figureClick), QStringLiteral("window"));
+    QVERIFY(!reset->isHidden());
+    QVERIFY(reset->toolTip().contains(QStringLiteral("Floating view")));
+    reset->click();
+    QCOMPARE(Settings::instance().text(key::figureClick), QStringLiteral("float"));
+    QCOMPARE(combo->currentText(), QStringLiteral("Floating view"));
+    QVERIFY(reset->isHidden());
+    // Changed elsewhere: the row follows.
+    Settings::instance().setValue(key::figureClick, QStringLiteral("tab"));
+    QCOMPARE(combo->currentText(), QStringLiteral("Tab"));
 }
 
 void TestPreferences::tabWidthSpin()

@@ -112,6 +112,10 @@ QToolButton *addInfo(QWidget *row, const QString &text)
 {
     auto *layout = qobject_cast<QHBoxLayout *>(row->layout());
     layout->setStretch(0, 0);
+    // No longer stretched, the label would wrap at its own guess of a width:
+    // room for a line of it (as much as a short label has).
+    if (auto *text = qobject_cast<QLabel *>(layout->itemAt(0)->widget()))
+        text->setMinimumWidth(qMin(text->fontMetrics().horizontalAdvance(text->text()) + 2, 260));
     auto *info = new QToolButton(row);
     info->setObjectName(QStringLiteral("PrefInfo"));
     info->setText(QStringLiteral("ⓘ"));
