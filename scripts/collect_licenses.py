@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Collects the license files for a package into one folder.
 
-Copies the project's LICENSE and THIRD-PARTY-NOTICES.md, the license files of
-KSyntaxHighlighting, MicroTeX and tinyxml2 from their source trees, and for
-every bundled conda library the license files of the conda package that
-provides it.
+Copies the project's LICENSE and THIRD-PARTY-NOTICES.md, the license texts
+kept in resources/licenses (code built into the executable whose licenses ask
+for their text: merman's), the license files of KSyntaxHighlighting, MicroTeX
+and tinyxml2 from their source trees, and for every bundled conda library the
+license files of the conda package that provides it.
 
   collect_licenses.py --out DIR --env CONDA_PREFIX --libs LISTFILE
       [--ksh-src DIR] [--microtex-src DIR] [--tinyxml2-src DIR] [--pkgs-dir DIR]
@@ -62,6 +63,15 @@ def main():
     for name in ("Selawik-OFL.txt", "Inconsolata-OFL.txt"):
         if not copy_if_exists(os.path.join(root, "resources", "fonts", name), os.path.join(out, "fonts", name)):
             sys.exit("missing resources/fonts/" + name)
+
+    # License texts of code built into the executable (resources/licenses/<name>/...).
+    kept = os.path.join(root, "resources", "licenses")
+    if not os.path.isdir(os.path.join(kept, "merman")):
+        sys.exit("missing resources/licenses/merman")
+    for dirpath, _, files in os.walk(kept):
+        for fn in files:
+            src = os.path.join(dirpath, fn)
+            copy_if_exists(src, os.path.join(out, os.path.relpath(src, kept)))
 
     if a.ksh_src:
         if not copy_tree_files(os.path.join(a.ksh_src, "LICENSES"), os.path.join(out, "KSyntaxHighlighting")):

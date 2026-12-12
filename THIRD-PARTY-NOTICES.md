@@ -14,7 +14,7 @@ texts of every bundled library in their `licenses/` folder.
 | TinyXML-2 10.0.0 | Zlib | <https://github.com/leethomason/tinyxml2/tree/10.0.0> |
 | ICU | Unicode-3.0 | <https://github.com/unicode-org/icu> |
 | Rust crates in `core/` (comrak, merman, mermaid-rs-renderer, layout-rs, resvg, cxx and their dependencies) | MIT, Apache-2.0, BSD-2/3-Clause, Zlib, Unicode-3.0, Unicode-DFS-2016, Unlicense (each crate's own choice); MPL-2.0 for the three below | `core/Cargo.lock` lists the exact versions |
-| merman 0.12.3 (Mermaid diagrams; its `merman-*`, `dugong` and `roughr-merman` crates) | MIT OR Apache-2.0 (`roughr-merman`: MIT) | <https://github.com/Latias94/merman/tree/v0.12.3> |
+| merman 0.12.3 (Mermaid diagrams; its `merman-*`, `dugong`, `manatee` and `roughr-merman` crates) | MIT OR Apache-2.0, except `merman-unicode-linebreak` (Apache-2.0 only) and `roughr-merman` (MIT); they carry code from Mermaid, Dagre, Cytoscape.js, D3 (d3-sankey and fmin are BSD-3-Clause, other D3 parts ISC), DOMPurify and others, listed with their licenses in `licenses/merman/README.md` (in the source: `resources/licenses/merman/`), with each license text | <https://github.com/Latias94/merman/tree/v0.12.3> |
 | cssparser 0.38.0, cssparser-macros 0.7.1, dtoa-short 0.3.5 (used by merman), unmodified | MPL-2.0; their source is at the links | <https://github.com/servo/rust-cssparser>, <https://github.com/upsuper/dtoa-short>; also on crates.io |
 | mermaid-rs-renderer 0.3.1, a modified copy in `core/vendor/mermaid-rs-renderer` | MIT (`core/vendor/mermaid-rs-renderer/LICENSE`); the changes are listed in the README there | <https://github.com/1jehuang/mermaid-rs-renderer/tree/v0.3.1> |
 
