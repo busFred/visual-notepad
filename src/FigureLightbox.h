@@ -6,6 +6,7 @@
 // figure's card, or × closes it, and the figure with it.
 #pragma once
 
+#include <QElapsedTimer>
 #include <QPointer>
 #include <QWidget>
 
@@ -59,6 +60,7 @@ protected:
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     bool focusNextPrevChild(bool next) override;
 
@@ -76,8 +78,12 @@ private:
     QPointer<QWidget> m_returnFocus;
     // How big the item would like to be (ItemTab::preferredSize).
     QSize m_wanted;
-    // Where the last press was.
+    // Where the last press was, and whether its release outside the card
+    // closes it.
     QPoint m_pressAt;
+    bool m_pressCloses = false;
+    // Since it opened.
+    QElapsedTimer m_shown;
     bool m_closing = false;
 };
 

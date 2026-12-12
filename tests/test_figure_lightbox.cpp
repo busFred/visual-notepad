@@ -40,6 +40,7 @@
 #include <QClipboard>
 #include <QMenu>
 #include <QMenuBar>
+#include <QStyleHints>
 #include <QWindow>
 
 using namespace vn;
@@ -55,6 +56,7 @@ private Q_SLOTS:
     void clickFloatsTheFigure();
     void escapeClosesIt();
     void clickOutsideClosesIt();
+    void doubleClickLeavesItOpen();
     void closeButtonClosesIt();
     void tabKeyStaysInIt();
     void openAsTabIsTheTabOfOld();
@@ -314,25 +316,64 @@ void TestFigureLightbox::clickOutsideClosesIt()
     settle();
     QPointer<FigureLightbox> box = window->lightbox();
     QVERIFY(box);
+    QCOMPARE(box->geometry(), window->rect());
+    // Clicks as they come, to the window (the floating view is over all of
+    // it), once a click can no longer be the second of a double-click.
+    QWindow *handle = window->windowHandle();
+    QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
     // On the card, beside the title: it stays.
     QFrame *card = box->card();
-    QTest::mouseClick(box, Qt::LeftButton, {}, card->geometry().topLeft() + QPoint(4, 4));
+    const QPoint onCard = card->geometry().topLeft() + QPoint(4, 4);
+    QTest::mouseClick(handle, Qt::LeftButton, {}, onCard);
     settle();
     QVERIFY(box && box->isVisible());
     // On the figure: it stays.
-    QTest::mouseClick(box->item()->viewer(), Qt::LeftButton, {}, box->item()->viewer()->rect().center());
+    QWidget *viewer = box->item()->viewer();
+    QTest::mouseClick(handle, Qt::LeftButton, {}, viewer->mapTo(window, viewer->rect().center()));
     settle();
     QVERIFY(box && box->isVisible());
     // Pressed on the card, let go outside it (a drag that overshot): it stays.
-    QTest::mousePress(box, Qt::LeftButton, {}, card->geometry().topLeft() + QPoint(4, 4));
-    QTest::mouseRelease(box, Qt::LeftButton, {}, QPoint(5, 5));
+    QTest::mousePress(handle, Qt::LeftButton, {}, onCard);
+    QTest::mouseRelease(handle, Qt::LeftButton, {}, QPoint(5, 5));
     settle();
     QVERIFY(box && box->isVisible());
     // Outside it, on the dimmed window: closed.
-    QTest::mouseClick(box, Qt::LeftButton, {}, QPoint(5, box->height() / 2));
+    QTest::mouseClick(handle, Qt::LeftButton, {}, QPoint(5, window->height() / 2));
     settle();
     QVERIFY(!box);
     QVERIFY(ItemTab::all().isEmpty());
+}
+
+// A double-click on a figure (its first click opens the floating view, the
+// second lands on the dimmed window around it) leaves it open.
+void TestFigureLightbox::doubleClickLeavesItOpen()
+{
+    MainWindow *window = pictureWindow();
+    DocumentTab *notes = window->currentTab();
+    QWidget *viewport = notes->visualView()->viewport();
+    QPoint at;
+    for (int y = 0; y < viewport->height() && at.isNull(); y += 4) {
+        for (int x = 160; x < viewport->width() - 40; x += 40) {
+            QTest::mouseMove(viewport, QPoint(x, y));
+            if (viewport->cursor().shape() == Qt::PointingHandCursor) {
+                at = QPoint(x, y) + QPoint(20, 20);
+                break;
+            }
+        }
+    }
+    QVERIFY(!at.isNull());
+    const QPoint inWindow = viewport->mapTo(window, at);
+    QTest::mouseDClick(window->windowHandle(), Qt::LeftButton, {}, inWindow);
+    settle();
+    QPointer<FigureLightbox> box = window->lightbox();
+    QVERIFY(box);
+    QVERIFY(!box->card()->geometry().contains(inWindow));
+    QCOMPARE(ItemTab::all().size(), 1);
+    // A click there afterwards is one of its own: it closes.
+    QTest::qWait(QGuiApplication::styleHints()->mouseDoubleClickInterval() + 50);
+    QTest::mouseClick(window->windowHandle(), Qt::LeftButton, {}, inWindow);
+    settle();
+    QVERIFY(!box);
 }
 
 void TestFigureLightbox::closeButtonClosesIt()
@@ -560,7 +601,8 @@ void TestFigureLightbox::anOpenTabIsShownNotFloated()
     FigureLightbox *box = window->lightbox();
     QVERIFY(box);
     item = box->item();
-    // (The click goes to the view under it: as another way of asking.)
+    // (Sent straight to the view under it, which a real click cannot reach:
+    // as another way of asking for the same figure.)
     QVERIFY(clickPicture(notes));
     settle();
     QCOMPARE(window->lightbox(), box);

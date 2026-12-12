@@ -6,6 +6,8 @@
 #include <QApplication>
 #include <QDialog>
 #include <QFrame>
+#include <QGuiApplication>
+#include <QStyleHints>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -97,6 +99,7 @@ FigureLightbox::FigureLightbox(ItemTab *item, QWidget *window)
     connect(item, &ItemTab::closeRequested, this, &FigureLightbox::dismiss);
     connect(item, &QObject::destroyed, this, &FigureLightbox::dismiss);
 
+    m_shown.start();
     window->installEventFilter(this);
     setGeometry(window->rect());
     raise();
@@ -216,6 +219,15 @@ void FigureLightbox::paintEvent(QPaintEvent *)
 void FigureLightbox::mousePressEvent(QMouseEvent *event)
 {
     m_pressAt = event->position().toPoint();
+    // A press as soon as it opened is the second click of a double-click on
+    // the figure (the first opened it): not one to close it.
+    m_pressCloses = m_shown.elapsed() >= QGuiApplication::styleHints()->mouseDoubleClickInterval();
+    event->accept();
+}
+
+void FigureLightbox::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    // (Not another press, as QWidget's own takes it.)
     event->accept();
 }
 
@@ -224,7 +236,7 @@ void FigureLightbox::mouseReleaseEvent(QMouseEvent *event)
     // Pressed and let go outside the card: closed (on the release, so that
     // nothing under it gets one).
     event->accept();
-    if (event->button() == Qt::LeftButton && !m_card->geometry().contains(event->position().toPoint())
+    if (event->button() == Qt::LeftButton && m_pressCloses && !m_card->geometry().contains(event->position().toPoint())
         && !m_card->geometry().contains(m_pressAt))
         dismiss();
 }
