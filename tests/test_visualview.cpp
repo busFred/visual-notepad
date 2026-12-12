@@ -496,6 +496,7 @@ private Q_SLOTS:
     void mermaidRendererSetting();
     void abandonedDiagramRendersAreCalledOff();
     void deletedDiagramsAreCalledOffInTheView();
+    void rendersAreCalledOffWhenTheAppQuits();
     void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
@@ -3139,6 +3140,55 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
     QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+}
+
+void TestVisualView::rendersAreCalledOffWhenTheAppQuits()
+{
+    // The app quits while a heavy diagram is drawn for a block still showing
+    // it: the render is called off at once, not by a timer (the event loop
+    // is gone by then), so waiting for the workers, as quitting does, is
+    // short.
+    QString code = QStringLiteral("flowchart TD\n");
+    for (int i = 0; i < 300; ++i)
+        code += QStringLiteral("Q%1[Quit %1] -->|go %1| Q%2\n").arg(i).arg(i + 1);
+    setDocument(QStringLiteral("```mermaid\n") + code + QStringLiteral("```\n"), 0);
+    // (The view's own drawing of it done with first: only the one below is
+    // going when the app quits.)
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    const core::Block &block = m_model->blocks()[0];
+    const QString source = m_model->sourceText(0, 301);
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    // All of it, drawn the same way, for comparison (at another size: cached
+    // apart), in processor time of the whole process (it is on a worker).
+    // (Twice: the first one also warms up what all renders share.)
+    double start = 0;
+    for (const int size : {15, 16}) {
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(60000));
+        ctx.diagramFontSize = size;
+        start = processCpuMs();
+        const std::unique_ptr<RenderedBlock> drawn = RenderedBlock::create(block, source, ctx);
+        QVERIFY(drawn->isPending());
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(60000));
+        // (Delivered, too: not waiting to be when the app quits below.)
+        QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
+    }
+    const double whole = processCpuMs() - start;
+    ctx.diagramFontSize = 17;
+    const int cancels = DiagramNotifier::cancelledCount();
+    start = processCpuMs();
+    const std::unique_ptr<RenderedBlock> shown = RenderedBlock::create(block, source, ctx);
+    QVERIFY(shown->isPending());
+    // (As QCoreApplication::exec emits it, on the way out.)
+    QVERIFY(QMetaObject::invokeMethod(qApp, "aboutToQuit", Qt::DirectConnection));
+    QVERIFY(QThreadPool::globalInstance()->waitForDone(60000));
+    const double calledOff = processCpuMs() - start;
+    qInfo("whole: %.0f ms; called off after %.0f ms", whole, calledOff);
+    QVERIFY2(calledOff < whole / 2, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
 }
 
 void TestVisualView::deletedDiagramsAreCalledOffInTheView()

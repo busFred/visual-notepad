@@ -1084,6 +1084,15 @@ void callOffIfUnwanted(const QString &key, quint64 id)
     (*it->cancel)->cancel();
 }
 
+// Calls off every render still going, at once (GUI thread): the app is
+// quitting, and its event loop, which the timers above need, is gone or
+// about to be, while the thread pool waits for its workers.
+void callOffAllRenders()
+{
+    for (const PendingRender &render : std::as_const(pendingRenders()))
+        (*render.cancel)->cancel();
+}
+
 // Held by the blocks waiting for a render (RenderedBlock::m_diagramWanted):
 // when the last one goes, the render is called off unless one asks again.
 struct RenderInterest
@@ -1140,6 +1149,12 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
     pending.insert(key, render);
     // Made here, on the GUI thread, so the result is delivered there.
     DiagramNotifier *notifier = &DiagramNotifier::instance();
+    static bool callsOffOnQuit = false;
+    if (!callsOffOnQuit && QCoreApplication::instance()) {
+        callsOffOnQuit = true;
+        QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, notifier, &callOffAllRenders,
+                         Qt::DirectConnection);
+    }
     QThreadPool::globalInstance()->start([key, id = render.id, cancel = render.cancel, notifier, utf8 = code.toUtf8(), style] {
         const Diagram diagram = drawDiagram(utf8, style, **cancel);
         QMetaObject::invokeMethod(notifier, [key, id, cancel, diagram]() mutable {
