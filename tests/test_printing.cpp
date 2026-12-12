@@ -1779,6 +1779,9 @@ void TestPrinting::markdownCurrentPage()
     auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
     range->setCurrentIndex(range->findData(int(PrintDialog::Range::CurrentPage)));
     const auto &source = dynamic_cast<const MarkdownSource &>(dialog->source());
+    // (The window lays out for a set time before it shows, the rest after:
+    // on a busy machine the caret's page may not be laid out yet.)
+    QTRY_VERIFY_WITH_TIMEOUT(source.isComplete(), 30000);
     const int page = source.pageAt(document.caretPosition);
     QVERIFY(page > 0);
     QCOMPARE(dialog->pagesToPrint(), QList<int>({page}));

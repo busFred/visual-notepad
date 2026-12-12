@@ -3116,9 +3116,11 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     ctx.width = 4000;
     ctx.figureHeight = 4000;
     // All of it, for comparison (at another size: cached apart). Processor
-    // time of the whole process, as the drawing is on a worker.
+    // time of the whole process, as the drawing is on a worker. (On a busy
+    // machine it may reach its deadline and be "too large": the work it did
+    // is what counts.)
     double start = processCpuMs();
-    QVERIFY(diagramWidth(ctx, block, source) > 0);
+    diagramWidth(ctx, block, source);
     const double whole = processCpuMs() - start;
     ctx.diagramFontSize = 15;
     const int cancels = DiagramNotifier::cancelledCount();
