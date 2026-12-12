@@ -197,15 +197,34 @@ fn control(deadline: Option<Instant>) -> Result<OperationControl, String> {
     left.map(|left| OperationControl::new().with_deadline(left)).ok_or_else(|| TOO_LARGE.to_owned())
 }
 
+/// Most relations a class, state or ER diagram may have. Their layout in
+/// merman does not stop at the deadline all the way through: measured
+/// (debug build), 1000 relations are refused by merman's own limits in under
+/// half a second, but 4600 took 5.6 s with the deadline set. merman draws
+/// up to about 700 and refuses them from about 800, so this refuses no
+/// diagram it would draw; it only refuses the larger ones before the
+/// layout, at once.
+const MAX_RELATIONS: usize = 1000;
+
 /// The diagram's own settings (`%%{init: …}%%` lines and front matter), as
-/// merman reads them.
+/// merman reads them; "too large" for a diagram past `MAX_RELATIONS`.
 fn own_config(code: &str, deadline: Option<Instant>) -> Result<serde_json::Value, String> {
-    let renderer = Renderer::new();
-    match renderer.prepare_presentation(code, control(deadline)?) {
-        Ok(Some(artifact)) => Ok(artifact.metadata().config.as_value().clone()),
-        Ok(None) => Err(String::from("no Mermaid diagram")),
-        Err(error) => Err(error_text(error)),
+    use merman::model::SemanticDiagramModel as Model;
+    let artifact = match Renderer::new().parse_semantic(code, control(deadline)?) {
+        Ok(Some(artifact)) => artifact,
+        Ok(None) => return Err(String::from("no Mermaid diagram")),
+        Err(error) => return Err(error_text(error)),
+    };
+    let relations = match artifact.model() {
+        Model::Class(class) => class.relations.len(),
+        Model::State(state) => state.edges.len(),
+        Model::Er(er) => er.relationships.len(),
+        _ => 0,
+    };
+    if relations > MAX_RELATIONS {
+        return Err(TOO_LARGE.to_owned());
     }
+    Ok(artifact.metadata().config.as_value().clone())
 }
 
 /// A Mermaid diagram as SVG for usvg, with the text size it was drawn with
@@ -743,6 +762,24 @@ mod tests {
             if name == "labeled ring 300" || name.ends_with("flowchart edges") {
                 assert_eq!(result.err().as_deref(), Some(TOO_LARGE), "{name}");
             }
+        }
+    }
+
+    /// Class, state and ER diagrams past `MAX_RELATIONS` are refused before
+    /// the layout: 4600 relations took 5.6 s with the deadline set (merman's
+    /// layout of these does not check it all the way through). Smaller ones
+    /// draw as before.
+    #[test]
+    fn many_relations_are_refused_before_the_layout() {
+        let make = |kind: &str| SHAPES.iter().find(|shape| shape.0 == kind).expect("shape").1;
+        for kind in ["class", "state", "er"] {
+            let code = make(kind)(4600);
+            assert!(code.len() < 100 * 1024, "{kind}: {}", code.len());
+            let start = crate::cpu_time::Instant::now();
+            assert_eq!(svg(&code, "auto", 0.0).err().as_deref(), Some(TOO_LARGE), "{kind}");
+            let took = start.elapsed();
+            assert!(took.as_secs_f64() < 0.5, "{kind} took {took:?}");
+            assert!(svg(&make(kind)(300), "auto", 0.0).is_ok(), "{kind}");
         }
     }
 
