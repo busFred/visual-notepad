@@ -17,6 +17,12 @@ flate2 = "1.1"
 # Already built for usvg; reads a picture's size without decoding it.
 imagesize = "0.14"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+# Mermaid diagrams with Mermaid's own Dagre layout. Pinned exactly: its API
+# changes between minor releases. Every diagram kind, SVG output, Dagre, and
+# Cytoscape (architecture diagrams have no other layout; mindmaps default to
+# it). No ELK, no JavaScript engine, no native fonts (text is measured and
+# drawn with ours).
+merman = { version = "=0.12.3", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-cytoscape"] }
 resvg = "0.47"
 # Already built for mermaid-rs-renderer; reads a diagram's %%{init: …}%% line.
 serde_json = "1"
