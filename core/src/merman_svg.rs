@@ -1035,12 +1035,16 @@ mod tests {
     /// to look at too.
     #[test]
     fn text_beside_a_formula_keeps_its_spaces() {
+        // With the spaces between its pieces expected (in spaces).
         let cases = [
-            ("math-spaces-node", "flowchart LR\n  A[\"Area $$\\pi r^2$$ of a circle\"]\n"),
-            ("math-spaces-edge", "flowchart LR\n  A -->|\"Cost $$x^2$$ each\"| B\n"),
-            ("math-spaces-two", "flowchart LR\n  A[\"$$a$$ and $$b$$\"]\n"),
+            ("math-spaces-node", "flowchart LR\n  A[\"Area $$\\pi r^2$$ of a circle\"]\n", &[1.0, 1.0][..]),
+            ("math-spaces-edge", "flowchart LR\n  A -->|\"Cost $$x^2$$ each\"| B\n", &[1.0, 1.0]),
+            ("math-spaces-two", "flowchart LR\n  A[\"$$a$$ and $$b$$\"]\n", &[1.0, 1.0]),
+            ("math-spaces-formulas", "flowchart LR\n  A[\"$$a$$ $$b$$\"]\n", &[1.0]),
+            ("math-spaces-formulas-none", "flowchart LR\n  A[\"$$a$$$$b$$\"]\n", &[0.0]),
         ];
-        for (name, code) in cases {
+        let mut known_space = 0.0;
+        for (name, code, spaces) in cases {
             let (svg, ..) = svg(code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
             let doc = parse(&svg);
             let formula = doc
@@ -1066,11 +1070,21 @@ mod tests {
                 }
             }
             pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert_eq!(pieces.len(), 3, "{name}: {pieces:?}");
+            assert_eq!(pieces.len(), spaces.len() + 1, "{name}: {pieces:?}");
+            // (Formulas alone: a space as in the labels before, in the same font.)
+            if space == 0.0 {
+                space = known_space;
+            }
+            known_space = space;
             assert!(space > 2.0, "{name}: a space of {space}");
-            for pair in pieces.windows(2) {
+            for (pair, spaces) in pieces.windows(2).zip(spaces) {
                 let gap = pair[1].0 - pair[0].1;
-                assert!((gap - space).abs() < 0.5, "{name}: {gap} between {:?} and {:?}, a space is {space}", pair[0].2, pair[1].2);
+                assert!(
+                    (gap - space * spaces).abs() < 0.5,
+                    "{name}: {gap} between {:?} and {:?}, a space is {space}",
+                    pair[0].2,
+                    pair[1].2
+                );
             }
             labels_fit(&svg);
             save_png(name, code, "auto");

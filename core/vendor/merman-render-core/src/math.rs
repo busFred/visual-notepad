@@ -377,8 +377,15 @@ fn ratex_formula_row_has_only_formulas<'a>(
     mut fragments: impl Iterator<Item = DelimitedMathFragment<'a>>,
 ) -> bool {
     // The browser flex row collapses ASCII spaces while preserving Unicode separators as prose.
+    // Visual Notepad: white space between two formulas is a space, as text beside a formula
+    // keeps one (prepared.rs): such a row is mixed, laid out there. (Before the first, none.)
+    let mut first = true;
     fragments.all(|fragment| {
-        crate::text::trim_html_collapsible_ascii_whitespace(fragment.leading_text).is_empty()
+        let leading = fragment.leading_text;
+        let only_formulas = crate::text::trim_html_collapsible_ascii_whitespace(leading).is_empty()
+            && (first || leading.is_empty());
+        first = false;
+        only_formulas
     })
 }
 

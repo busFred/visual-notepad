@@ -35,8 +35,11 @@ Each change is marked `Visual Notepad:` in the source.
    on purpose. Here one space's width (of the label's font) is put back
    wherever the source has white space between a piece of text and the
    formula beside it, in the drawing and in the label's size, as inline text
-   would have it. White space alone between two formulas is one space. The
-   browser HTML (merman's other outputs) is left as it was.
+   would have it. White space alone between two formulas is one space: such
+   a line (`$$a$$ $$b$$`) counts as mixed, not as formulas only
+   (`ratex_formula_row_has_only_formulas` in `src/math.rs`), so it is laid out
+   this way; `$$a$$$$b$$` stays formulas only, with no space. The browser
+   HTML (merman's other outputs) is left as it was.
 
 2. **An edge label with a formula keeps its box**
    (`src/math/projection.rs`, `project_prepared_math_with_checkpoints`).
