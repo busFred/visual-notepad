@@ -2924,12 +2924,11 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
     MarkdownSource source(text, markdownOptions());
     source.paginate(letter().contentRect().size());
     QCOMPARE(source.pageCount() >= 2, true);
-    // (The temporary files where they can be counted.)
-    QTemporaryDir temp;
-    const QByteArray tmp = qgetenv("TMPDIR");
-    qputenv("TMPDIR", QFile::encodeName(temp.path()));
-    const auto reset = qScopeGuard([tmp] { qputenv("TMPDIR", tmp); });
-    QCOMPARE(QDir::tempPath(), QDir(temp.path()).canonicalPath());
+    // The folder pages were drawn ahead into: there, and gone afterwards.
+    const auto leftNothing = [] {
+        const QString used = printLastStagingDirectory();
+        return !used.isEmpty() && !QDir(used).exists();
+    };
     for (const int stop : {0, 1}) {
         QPrinter printer;
         printer.setOutputFormat(QPrinter::PdfFormat);
@@ -2944,7 +2943,7 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
         QVERIFY(!printed);
         QVERIFY2(!QFile::exists(file), qPrintable(QStringLiteral("%1: %2 pages").arg(stop).arg(pdfPageCount(file))));
         QCOMPARE(asked.constLast(), stop);
-        QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
+        QVERIFY(leftNothing());
     }
     // Ready: each page asked about once, before the job begins; printed in
     // the order asked for, copies too.
@@ -2961,7 +2960,7 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
     QCOMPARE(asked, QList<int>({1, 0}));
     QCOMPARE(pdfPageCount(file), 3);
     QVERIFY(printStagedBytes() > 0);
-    QCOMPARE(QDir(temp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList());
+    QVERIFY(leftNothing());
     // Plain text never waits: printed straight, not drawn ahead.
     PlainTextSource plain(numberedLines(200), textOptions());
     plain.paginate(letter().contentRect().size());
@@ -2974,6 +2973,7 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
     QCOMPARE(pdfPageCount(file), 2);
     QCOMPARE(asked, QList<int>());
     QCOMPARE(printStagedBytes(), 0);
+    QCOMPARE(printLastStagingDirectory(), QString());
 }
 
 // The pages drawn ahead print as painted directly (as far as a picture of

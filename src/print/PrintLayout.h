@@ -254,6 +254,9 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
 // own, removed with them; else only the files are).
 qint64 printStagedBytes();
 void setPrintStagingDirectoryForTests(const QString &directory);
+// For tests: the folder the last printer job drew pages ahead into (empty:
+// it drew none ahead).
+QString printLastStagingDirectory();
 // The pages in the order to paint them: `pages` (ascending) last page first
 // if asked, and `copies` times, each copy whole (collated) or each page
 // `copies` times over.

@@ -598,6 +598,7 @@ public:
     StagedPages(const StagedPages &) = delete;
     StagedPages &operator=(const StagedPages &) = delete;
     bool isValid() const { return (!stagingDirectory.isEmpty() || m_dir.isValid()) && m_dpiX > 0 && m_dpiY > 0; }
+    QString directory() const { return stagingDirectory.isEmpty() ? m_dir.path() : stagingDirectory; }
     bool stage(const PageSetup &setup, const DocumentInfo &info, const PageSource &source, int index)
     {
         QPicture picture;
@@ -667,6 +668,7 @@ private:
 };
 
 qint64 lastStagedBytes = 0;
+QString lastStagingDirectory;
 
 } // namespace
 
@@ -682,6 +684,7 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
         return true;
     };
     lastStagedBytes = 0;
+    lastStagingDirectory.clear();
     if (!ready || !source.pagesMayWait())
         return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
     // A job once begun is finished by ending it, its pages printed (Qt's PDF
@@ -691,6 +694,7 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     // go, as painting lets it go: the pictures held stay within the
     // limit.)
     StagedPages staged(printer.logicalDpiX(), printer.logicalDpiY());
+    lastStagingDirectory = staged.directory();
     if (!staged.isValid())
         return false;
     QSet<int> done;
@@ -711,6 +715,11 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
 qint64 printStagedBytes()
 {
     return lastStagedBytes;
+}
+
+QString printLastStagingDirectory()
+{
+    return lastStagingDirectory;
 }
 
 void setPrintStagingDirectoryForTests(const QString &directory)
