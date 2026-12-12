@@ -269,14 +269,16 @@ pub fn project_prepared_math_with_checkpoints(
         // edge would otherwise run through. The label stays, its formula
         // replaced by a zero-width space (text the foreignObject fallback
         // finds the box's colour by, as for a plain label, and draws as
-        // nothing); the formula is drawn over it.
+        // nothing); the formula is drawn over it. Only an edge label's: an
+        // icon or picture node's label has the same markup and no box.
+        let has_class = |node: Node<'_, '_>, name: &str| {
+            attribute(node, "class")
+                .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == name))
+        };
         let label_box = foreign_object.range();
         if replacement == label_box
-            && foreign_object.descendants().any(|node| {
-                attribute(node, "class").is_some_and(|classes| {
-                    classes.split_ascii_whitespace().any(|class| class == "labelBkg")
-                })
-            })
+            && foreign_object.ancestors().any(|node| has_class(node, "edgeLabel"))
+            && foreign_object.descendants().any(|node| has_class(node, "labelBkg"))
         {
             let formula = occurrence.range();
             output.push_str(&svg[label_box.start..formula.start]);

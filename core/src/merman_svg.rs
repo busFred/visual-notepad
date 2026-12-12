@@ -1124,6 +1124,31 @@ mod tests {
         }
     }
 
+    /// Only edge labels get the box: a formula on a node (an icon or a
+    /// picture node too, whose label has the same `labelBkg` markup) is
+    /// drawn as merman draws it, with nothing behind it.
+    #[test]
+    fn formulas_on_nodes_have_no_box() {
+        let cases = [
+            ("icon", "flowchart LR\n  A@{ icon: \"fa:user\", label: \"$$x^2$$\" }\n"),
+            ("image", "flowchart LR\n  B@{ img: \"https://example.org/a.png\", label: \"$$x^2$$\", w: 60, h: 60 }\n"),
+            ("plain node", "flowchart LR\n  C[\"$$x^2$$\"]\n"),
+        ];
+        for (name, code) in cases {
+            let (svg, ..) = svg(code, "auto", 0.0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(svg.matches("merman-prepared-math-native").count(), 1, "{name}");
+            let doc = parse(&svg);
+            let node = doc
+                .descendants()
+                .find(|n| n.attribute("data-et") == Some("node"))
+                .expect("node");
+            assert!(
+                !node.descendants().any(|n| n.attribute("class") == Some("merman-foreignobject-fallback")),
+                "{name}: a box behind the formula"
+            );
+        }
+    }
+
     /// A formula is as large as the label's text: the text size setting,
     /// the diagram's own init line, within the limits; one a `style` makes
     /// larger than any text may be is too large, as such text is.

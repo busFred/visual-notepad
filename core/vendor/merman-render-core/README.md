@@ -49,6 +49,8 @@ Each change is marked `Visual Notepad:` in the source.
    `<use>` in place of the whole `foreignObject`, box and all, so the edge
    ran through the formula. In Mermaid the formula sits inside that span and
    has the box like any label. Here the `foreignObject` of a label with a
-   `labelBkg` stays, its formula replaced by a zero-width space (text, so
+   `labelBkg` inside an edge label (`g.edgeLabel`: an icon or picture
+   node's label has the same markup, and no box) stays, its formula replaced
+   by a zero-width space (text, so
    the fallback resolves the box's colour exactly as for a plain label, and
    draws nothing), and the formula's `<use>` follows it, drawn over the box.
