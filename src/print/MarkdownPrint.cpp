@@ -379,12 +379,25 @@ void MarkdownSource::picturesArrived()
         m_arrived = true;
 }
 
+void MarkdownSource::forEachWaitingBlock(const std::function<void(const RenderedBlock &)> &f) const
+{
+    // (A block waiting for something is never let go: block() only reads it.)
+    for (const Row &row : m_rows) {
+        if (row.pending && row.made)
+            f(*block(row));
+        // Text beside a figure is made with it, as the figure's.
+        for (const Row::Beside &b : row.beside) {
+            if (b.block && m_rows[size_t(b.row)].pending)
+                f(*b.block);
+        }
+    }
+}
+
 int MarkdownSource::diagramsDrawing() const
 {
-    // (A row waiting for its diagram is never let go: block() only reads it.)
-    return int(std::count_if(m_rows.begin(), m_rows.end(), [this](const Row &row) {
-        return row.pending && row.made && block(row)->diagramWanted();
-    }));
+    int count = 0;
+    forEachWaitingBlock([&](const RenderedBlock &b) { count += bool(b.diagramWanted()); });
+    return count;
 }
 
 QList<QUrl> MarkdownSource::downloading() const
@@ -394,10 +407,8 @@ QList<QUrl> MarkdownSource::downloading() const
         return result;
     QSet<QString> seen;
     const RemoteImages &remote = RemoteImages::instance();
-    for (const Row &row : m_rows) {
-        if (!row.pending || !row.made)
-            continue;
-        for (const QString &address : block(row)->remoteUrls()) {
+    forEachWaitingBlock([&](const RenderedBlock &b) {
+        for (const QString &address : b.remoteUrls()) {
             if (seen.contains(address))
                 continue;
             seen.insert(address);
@@ -405,7 +416,7 @@ QList<QUrl> MarkdownSource::downloading() const
             if (remote.state(url) == RemoteImages::State::Loading)
                 result.append(url);
         }
-    }
+    });
     return result;
 }
 
@@ -1541,6 +1552,8 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
             break;
         r.wrapOwner = index;
         r.stale = false;
+        // Waiting as its text beside the figure is (and its tail, below).
+        r.pending = beside->isPending();
         remake = remake && remakeable(*beside);
         // (Beside it, its text is the figure's, let go and made again with it.)
         unlist(j);
@@ -1565,6 +1578,7 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
                 r.tailFrom = *at;
                 r.rendered = std::move(tail);
                 r.made = true;
+                r.pending = r.pending || r.rendered->isPending();
                 if (remakeable(*r.rendered))
                     r.madeIn = m_madeContext; // (ctx: the rows' context.)
                 r.scale = 1;

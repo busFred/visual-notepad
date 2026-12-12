@@ -34,6 +34,7 @@
 #include <QUrl>
 
 #include <list>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -402,6 +403,8 @@ private:
     std::shared_ptr<const RenderedBlock> block(const Row &row) const;
     std::shared_ptr<const RenderedBlock> noteBlock(int note) const;
     bool remakeable(const RenderedBlock &block) const;
+    // Calls `f` with each block that waits for a diagram or picture.
+    void forEachWaitingBlock(const std::function<void(const RenderedBlock &)> &f) const;
     const Kept &kept(int key) const;
     template<typename F>
     void forEachBlock(int key, F &&f) const;

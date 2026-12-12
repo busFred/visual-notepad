@@ -1041,6 +1041,10 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         updateStatus();
         if (!markdown->isPending())
             break;
+        // (Nothing left that would end the wait: no diagram being drawn, no
+        // picture downloading. Not expected; the pages print as they are.)
+        if (markdown->diagramsDrawing() == 0 && markdown->downloading().isEmpty())
+            break;
         if (const QList<QUrl> loading = markdown->downloading(); !loading.isEmpty() && timer.elapsed() >= deadline) {
             const Answer answer = askAboutDownloads(loading, timer.elapsed());
             if (answer == Answer::Gone || !self)

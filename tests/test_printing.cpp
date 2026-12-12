@@ -513,6 +513,7 @@ private Q_SLOTS:
     void markdownWindowLaysOutInSteps();
     void webPicturesDownloadForPrinting();
     void printingWaitsForDiagrams();
+    void textBesideADiagramWaitsForItsPicture();
     void cancelWhilePrintingWaitsCallsTheDiagramOff();
     void webPicturesWaitAsks();
     void webPicturesCountAsHeld();
@@ -2758,6 +2759,37 @@ void TestPrinting::printingWaitsForDiagrams()
 
 // Cancel while printing waits for a diagram: the wait stops, nothing is
 // written, the window closes, and the diagram's drawing is called off.
+// A narrow diagram with a paragraph beside it whose picture is still
+// downloading: once the diagram is in (the paragraph made again beside it),
+// printing waits for the picture, and then prints, not for ever.
+void TestPrinting::textBesideADiagramWaitsForItsPicture()
+{
+    RemoteImages::setAllowLocalHostsForTests(true);
+    RemoteImages::instance().clear();
+    const auto reset = qScopeGuard([] {
+        RemoteImages::instance().clear();
+        RemoteImages::setAllowLocalHostsForTests(false);
+    });
+    PictureServer server;
+    server.delay = 1500;
+    const QString picture = server.url(QStringLiteral("/slow/inline.jpg"));
+    PrintDocument document = markdownDocument(freshDiagram().replace(QStringLiteral("flowchart LR"), QStringLiteral("flowchart TB"))
+                                              + QStringLiteral("\nA sentence with ![a](%1) in it.\n").arg(picture));
+    document.remoteImages = true;
+    QPointer<PrintDialog> dialog = openDialog(document);
+    dialog->show();
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    // (Given up on, as the window closed, if it waits for ever.)
+    QTimer::singleShot(30000, dialog, [&] { dialog->reject(); });
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("beside.pdf"))));
+    QCOMPARE(RemoteImages::instance().state(QUrl(picture)), RemoteImages::State::Loaded);
+    QVERIFY(markdown->items().constFirst().around != TextAround::None);
+    QVERIFY(!markdown->isPending());
+    QCOMPARE(markdown->diagramsDrawing(), 0);
+    QVERIFY(markdown->downloading().isEmpty());
+    delete dialog;
+}
+
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
 {
     const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
