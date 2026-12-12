@@ -307,7 +307,8 @@ public:
     bool isSideways(int index) const;
     QSizeF sidewaysSize() const { return m_sidewaysSize; }
     std::optional<QMarginsF> sidewaysMargins(int index) const override;
-    bool pagesMayWait() const override { return true; }
+    // A page with a diagram on it (pageWaits).
+    bool pageMayWait(int index) const override;
     // How far pages may be drawn into the side margins (tables), in points.
     QMarginsF overhang() const override { return m_overhang; }
     // For tests: the paragraphs that say where a figure went (row's first

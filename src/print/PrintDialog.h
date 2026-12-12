@@ -305,9 +305,11 @@ private:
     Wait layOutForPrinting(PageSource &source, const QSizeF &content);
     // Waits as layOutForPrinting does until page `page` of `source` can be
     // painted as laid out (MarkdownSource::pageWaits); and for printPages,
-    // that wait before each page, the first not Ready in `result`.
-    Wait waitToPaint(const PageSource &source, int page);
-    std::function<bool(int)> paintWhenReady(const PageSource &source, Wait *result);
+    // that wait for each page it asks about (the window's events handled
+    // first: Cancel works between pages), the first not Ready in `result`.
+    // `waiting` is held while the pages are painted.
+    Wait waitToPaint(const PageSource &source, int page, Waiting &waiting);
+    std::function<bool(int)> paintWhenReady(const PageSource &source, Waiting &waiting, Wait *result);
     enum class Answer { KeepWaiting, PrintWithout, Cancel, Gone };
     Answer askAboutDownloads(const QList<QUrl> &loading, qint64 waited);
     int firstLineOf(const PageSource &source) const;

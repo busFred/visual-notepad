@@ -1130,12 +1130,11 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
     return Wait::Ready;
 }
 
-PrintDialog::Wait PrintDialog::waitToPaint(const PageSource &source, int page)
+PrintDialog::Wait PrintDialog::waitToPaint(const PageSource &source, int page, Waiting &waiting)
 {
     const auto *markdown = dynamic_cast<const MarkdownSource *>(&source);
     if (!markdown || !markdown->pageWaits(page))
         return Wait::Ready;
-    Waiting waiting(this);
     while (true) {
         if (const Wait state = waiting.next(); state != Wait::Ready)
             return state;
@@ -1144,11 +1143,14 @@ PrintDialog::Wait PrintDialog::waitToPaint(const PageSource &source, int page)
     }
 }
 
-std::function<bool(int)> PrintDialog::paintWhenReady(const PageSource &source, Wait *result)
+std::function<bool(int)> PrintDialog::paintWhenReady(const PageSource &source, Waiting &waiting, Wait *result)
 {
     *result = Wait::Ready;
-    return [this, &source, result](int page) {
-        *result = waitToPaint(source, page);
+    return [this, &source, &waiting, result](int page) {
+        QCoreApplication::processEvents();
+        *result = waiting.state();
+        if (*result == Wait::Ready)
+            *result = waitToPaint(source, page, waiting);
         return *result == Wait::Ready;
     };
 }
@@ -3063,11 +3065,12 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
     bool painted = false;
     Wait wait = Wait::Ready;
     {
+        Waiting waiting(this);
         QPdfWriter writer(file.device());
         writer.setPageLayout(QPageLayout(m_setup.paper, m_setup.orientation, QMarginsF(), QPageLayout::Point));
         writer.setTitle(m_document.info.name);
         writer.setCreator(QStringLiteral("Visual Notepad"));
-        painted = printPages(writer, m_setup, m_document.info, source(), m_pages, paintWhenReady(source(), &wait));
+        painted = printPages(writer, m_setup, m_document.info, source(), m_pages, paintWhenReady(source(), waiting, &wait));
     }
     if (wait == Wait::Gone)
         return false; // The window is gone.
@@ -3231,13 +3234,14 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
     bool printed = false;
     Wait wait = Wait::Ready;
     if (!order.isEmpty()) {
+        Waiting waiting(this);
         // To a PDF file (Print to file, Linux): as Save as PDF, never through
         // a link at its name. (Qt's PDF engine would open the name for
         // writing, following a link: QPdfEngine::begin.)
         if (printer.outputFormat() == QPrinter::PdfFormat && !printer.outputFileName().isEmpty())
-            printed = printToPdfFile(printer, setup, chosen, order, error, paintWhenReady(chosen, &wait));
+            printed = printToPdfFile(printer, setup, chosen, order, error, paintWhenReady(chosen, waiting, &wait));
         else
-            printed = printPages(printer, setup, m_document.info, chosen, order, paintWhenReady(chosen, &wait));
+            printed = printPages(printer, setup, m_document.info, chosen, order, paintWhenReady(chosen, waiting, &wait));
     }
     if (wait == Wait::Gone)
         return false; // The window is gone.

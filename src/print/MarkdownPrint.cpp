@@ -3337,6 +3337,15 @@ QList<int> MarkdownSource::pageKeys(int index) const
     return keys;
 }
 
+bool MarkdownSource::pageMayWait(int index) const
+{
+    // (Footnotes print as text: a diagram in one prints as code.)
+    const QList<int> keys = pageKeys(index);
+    return std::any_of(keys.begin(), keys.end(), [this](int key) {
+        return key >= 0 && folding::diagramLanguage(m_rows[size_t(key)].block) != folding::DiagramLanguage::None;
+    });
+}
+
 QList<int> MarkdownSource::paintedKeys(int index) const
 {
     QList<int> keys;

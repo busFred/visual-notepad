@@ -106,10 +106,15 @@ public:
         Q_UNUSED(index);
         return std::nullopt;
     }
-    // Whether a page may have to wait before it can be painted as laid out
-    // (a diagram drawn again: MarkdownSource::pageWaits). Pages that never
-    // wait print straight to a printer, not drawn ahead (see printPages).
-    virtual bool pagesMayWait() const { return false; }
+    // Whether page `index` may have to wait before it can be painted as
+    // laid out (a diagram drawn again: MarkdownSource::pageWaits). Pages
+    // that never wait print straight to a printer, not drawn ahead (see
+    // printPages).
+    virtual bool pageMayWait(int index) const
+    {
+        Q_UNUSED(index);
+        return false;
+    }
 
     // Laying out a part at a time, so that a window can show the first pages
     // while the rest are laid out: beginPaginate() takes the size as
@@ -235,16 +240,17 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 // match setup; its margins are set to none. Returns false if the device
 // could not start or take a new page, or printing stopped.
 //
-// `ready` (none, or a source whose pages never wait: every page is ready;
-// see PageSource::pagesMayWait): called with a page's index, it returns
-// once that page can be painted as laid out (waiting meanwhile, as
+// `ready` (none: every page is ready): called with a page's index, it
+// returns once that page can be painted as laid out (waiting meanwhile, as
 // PrintDialog::waitToPaint does for MarkdownSource::pageWaits), or false to
-// stop. To a printer, each page is drawn ahead into a file once ready, and
-// the job begins only when all are, printed from those files without any
-// wait (a job once begun is finished by ending it); so the first page goes
-// to the printer only after the last is ready, and stopped meanwhile,
-// nothing is sent. To a PDF writer (a file of our own, which the caller
-// keeps only if all is written), each page is painted once ready.
+// stop. To a printer, it is called only for the pages that may wait
+// (PageSource::pageMayWait), each drawn ahead into a file once ready, and
+// the job begins only when all are, printed from those files and the other
+// pages painted straight, without any wait (a job once begun is finished by
+// ending it); so the first page goes to the printer only after the last
+// that may wait is ready, and stopped meanwhile, nothing is sent. To a PDF
+// writer (a file of our own, which the caller keeps only if all is
+// written), it is called for each page, painted once ready.
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,
                 const PageSource &source, const QList<int> &pages, const std::function<bool(int)> &ready = {});
 bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &info, const PageSource &source,

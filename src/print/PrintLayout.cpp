@@ -621,6 +621,7 @@ public:
             m_sizes.insert(index, size);
         return written;
     }
+    bool has(int index) const { return m_sizes.contains(index); }
     // Painted where paintPage would paint it: the painter as for that.
     bool replay(QPainter &painter, int index) const
     {
@@ -685,31 +686,37 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     };
     lastStagedBytes = 0;
     lastStagingDirectory.clear();
-    if (!ready || !source.pagesMayWait())
-        return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
     // A job once begun is finished by ending it, its pages printed (Qt's PDF
-    // and CUPS printers cannot abort one): every page is drawn ahead, as it
-    // is ready, into files, and only then printed, from them, waiting for
-    // nothing. Stopped meanwhile, nothing is sent. (Each page drawn is let
-    // go, as painting lets it go: the pictures held stay within the
-    // limit.)
+    // and CUPS printers cannot abort one): every page that may wait is
+    // drawn ahead, as it is ready, into a file, and only then is the job
+    // begun, those pages printed from their files and the others painted
+    // straight (drawing them ahead would cost much: a picture in a file of
+    // drawing is a PNG, encoded on this thread), waiting for nothing.
+    // Stopped meanwhile, nothing is sent. (Each page drawn is let go, as
+    // painting lets it go: the pictures held stay within the limit.)
+    QList<int> ahead;
+    QSet<int> seen;
+    for (const int index : pages) {
+        if (index >= 0 && index < source.pageCount() && !seen.contains(index) && source.pageMayWait(index))
+            ahead.append(index);
+        seen.insert(index);
+    }
+    if (!ready || ahead.isEmpty())
+        return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
     StagedPages staged(printer.logicalDpiX(), printer.logicalDpiY());
     lastStagingDirectory = staged.directory();
     if (!staged.isValid())
         return false;
-    QSet<int> done;
-    for (const int index : pages) {
-        if (index < 0 || index >= source.pageCount() || done.contains(index))
-            continue;
+    for (const int index : std::as_const(ahead)) {
         if (!ready(index) || !staged.stage(setup, info, source, index))
             return false;
-        done.insert(index);
     }
     lastStagedBytes = staged.bytes();
     // (A page not read back as written stops the job, aborted where the
     // printer can do that.)
-    return paintPages(printer, &printer, setup, source, pages, turnPages, {},
-                      [&](QPainter &painter, int index) { return staged.replay(painter, index); });
+    return paintPages(printer, &printer, setup, source, pages, turnPages, {}, [&](QPainter &painter, int index) {
+        return staged.has(index) ? staged.replay(painter, index) : direct(painter, index);
+    });
 }
 
 qint64 printStagedBytes()

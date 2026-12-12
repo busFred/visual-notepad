@@ -541,6 +541,7 @@ private Q_SLOTS:
     void printWithoutPicturesStillWaitsForDiagrams();
     void printingWaitsForDiagramsDrawnAgain();
     void printingStoppedWhileWaitingSendsNothing();
+    void onlyPagesThatMayWaitAreDrawnAhead();
     void stagedPagesPrintAsPainted();
     void largePrinterJobsStayWithinTheLimit();
     void printingSendsNothingWhenAPageCannotBeDrawnAhead();
@@ -2955,12 +2956,14 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
 // finished by ending it; Qt's PDF and CUPS printers cannot abort one.)
 void TestPrinting::printingStoppedWhileWaitingSendsNothing()
 {
+    // (A diagram on every page: each may wait.)
     QString text;
     for (int i = 0; i < 40; ++i)
-        text += paragraph(i, 40) + QStringLiteral("\n\n");
+        text += (i % 3 == 0 ? freshDiagram() + u'\n' : QString()) + paragraph(i, 40) + QStringLiteral("\n\n");
     MarkdownSource source(text, markdownOptions());
-    source.paginate(letter().contentRect().size());
-    QCOMPARE(source.pageCount() >= 2, true);
+    QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
+    QVERIFY(source.pageCount() >= 2);
+    QVERIFY(source.pageMayWait(0) && source.pageMayWait(1));
     // The folder pages were drawn ahead into: there, and gone afterwards.
     const auto leftNothing = [] {
         const QString used = printLastStagingDirectory();
@@ -3124,10 +3127,11 @@ void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
         QSKIP("Needs /dev/full");
     QString text;
     for (int i = 0; i < 60; ++i)
-        text += paragraph(i, 40) + QStringLiteral("\n\n");
+        text += (i % 3 == 0 ? freshDiagram() + u'\n' : QString()) + paragraph(i, 40) + QStringLiteral("\n\n");
     MarkdownSource source(text, markdownOptions());
-    source.paginate(letter().contentRect().size());
+    QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
     QVERIFY(source.pageCount() >= 3);
+    QVERIFY(source.pageMayWait(1));
     QTemporaryDir staging;
     // (The second page's file: a disk with no room left.)
     QVERIFY(QFile::link(QStringLiteral("/dev/full"), staging.filePath(QStringLiteral("1.page"))));
@@ -3142,6 +3146,50 @@ void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
     QVERIFY2(!QFile::exists(file), qPrintable(QStringLiteral("%1 pages").arg(pdfPageCount(file))));
     QCOMPARE(QDir(staging.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::System), QStringList());
 #endif
+}
+
+// To a printer, only the pages that may wait (a diagram on them) are drawn
+// ahead: drawing a page of photos ahead encoded each photo again (seconds
+// apiece, the window frozen). A document of photos prints straight; with
+// a diagram, only its page is asked about and drawn ahead.
+void TestPrinting::onlyPagesThatMayWaitAreDrawnAhead()
+{
+    QTemporaryDir dir;
+    QString text;
+    for (int i = 0; i < 4; ++i) {
+        QImage photo(1600, 1200, QImage::Format_RGB32);
+        photo.fill(QColor(40 * i, 90, 160));
+        QVERIFY(photo.save(dir.filePath(QStringLiteral("photo%1.png").arg(i))));
+        text += QStringLiteral("![Photo %1](photo%1.png)\n\n").arg(i) + paragraph(i, 40) + QStringLiteral("\n\n");
+    }
+    for (const bool diagram : {false, true}) {
+        MarkdownSource::Options o = markdownOptions();
+        o.baseDirectory = dir.path();
+        MarkdownSource source((diagram ? hutDiagram + u'\n' : QString()) + text, o);
+        QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
+        QList<int> pages;
+        QList<int> mayWait;
+        for (int page = 0; page < source.pageCount(); ++page) {
+            pages.append(page);
+            if (source.pageMayWait(page))
+                mayWait.append(page);
+        }
+        QVERIFY(pages.size() >= 2);
+        QCOMPARE(mayWait, diagram ? QList<int>({0}) : QList<int>());
+        QPrinter printer;
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        const QString file = m_dir.filePath(QStringLiteral("photos.pdf"));
+        QFile::remove(file);
+        printer.setOutputFileName(file);
+        QList<int> asked;
+        QVERIFY(printPages(printer, letter(), DocumentInfo(), source, pages, [&](int page) {
+            asked.append(page);
+            return true;
+        }));
+        QCOMPARE(pdfPageCount(file), pages.size());
+        QCOMPARE(asked, mayWait);
+        QCOMPARE(printStagedBytes() > 0, diagram);
+    }
 }
 
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()
