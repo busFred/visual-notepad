@@ -986,6 +986,10 @@ void VisualView::clearRenderCache()
 
 void VisualView::resetRenders()
 {
+    // (Stand-ins of what is still coming hold its drawing wanted: those of
+    // blocks no longer there would keep it going for nothing. Blocks still
+    // there are asked for again, at once, which keeps theirs.)
+    dropPendingRenders();
     m_renders.clear();
     m_renderKeys.clear();
     m_renderOrder.clear();
@@ -1040,16 +1044,21 @@ void VisualView::reflowRenders()
     });
 }
 
+void VisualView::dropPendingRenders()
+{
+    for (const QString &key : std::as_const(m_pendingKeys))
+        m_cache.remove(key);
+    m_pendingKeys.clear();
+    std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->isPending(); });
+}
+
 void VisualView::asyncRenderReady()
 {
     // Drop the source stand-ins of diagrams and the blocks with pictures on
     // their way so they render again, now with the results.
     if (m_pendingKeys.isEmpty())
         return;
-    for (const QString &key : std::as_const(m_pendingKeys))
-        m_cache.remove(key);
-    m_pendingKeys.clear();
-    std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->isPending(); });
+    dropPendingRenders();
     std::erase_if(m_renderOrder, [this](int line) {
         const auto it = m_renders.find(line);
         if (!it->second.block->isPending())

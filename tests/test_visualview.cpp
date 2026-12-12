@@ -495,6 +495,7 @@ private Q_SLOTS:
     void diagramTextSize();
     void mermaidRendererSetting();
     void abandonedDiagramRendersAreCalledOff();
+    void deletedDiagramsAreCalledOffInTheView();
     void diagramTextSizeSettingRedrawsDiagrams();
     void oversizedDiagramsRenderOnce();
     void onlyParseSettingsReparse();
@@ -3138,6 +3139,37 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
     QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+}
+
+void TestVisualView::deletedDiagramsAreCalledOffInTheView()
+{
+    // A diagram the view is waiting for is deleted (the whole text replaced):
+    // its drawing is called off; the view's stand-in for it does not keep it.
+    const auto restore = qScopeGuard([] { DiagramNotifier::setAbandonedRenderGraceMs(300); });
+    // (The sample's own diagram done with first.)
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    QString code = QStringLiteral("flowchart TD\n");
+    for (int i = 0; i < 300; ++i)
+        code += QStringLiteral("D%1[Deleted %1] -->|go %1| D%2\n").arg(i).arg(i + 1);
+    setDocument(QStringLiteral("Before.\n"), 0);
+    QTest::qWait(100);
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    const int cancels = DiagramNotifier::cancelledCount();
+    const int renders = DiagramNotifier::renderCount();
+    QTextCursor end(m_doc);
+    end.movePosition(QTextCursor::End);
+    end.insertText(QStringLiteral("\n```mermaid\n") + code + QStringLiteral("```\n"));
+    m_model->flush();
+    m_view->viewport()->repaint();
+    QVERIFY(m_view->hasPendingDiagrams());
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
+    // (Edited, as typed over: not a new document, which resets the view.)
+    QTextCursor all(m_doc);
+    all.select(QTextCursor::Document);
+    all.insertText(QStringLiteral("Just text now.\n"));
+    m_model->flush();
+    m_view->viewport()->repaint();
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
 }
 
 void TestVisualView::diagramTextSizeSettingRedrawsDiagrams()
