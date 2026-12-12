@@ -2767,6 +2767,7 @@ pub(crate) mod tests {
 
     #[test]
     fn diagrams_at_the_limit_render_within_a_few_seconds() {
+        let mut times = Vec::new();
         for &(name, make) in SHAPES {
             let n = largest_affordable(make);
             let code = make(n);
@@ -2792,12 +2793,21 @@ pub(crate) mod tests {
             eprintln!("{name}: {n} edges, {} bytes, {took:?}", code.len());
             // (A very tall diagram can still be refused for its pixel count.)
             assert!(result.is_ok() || result.as_ref().err().map(String::as_str) == Some("diagram too large"), "{name}: {:?}", result.err());
-            // About 1.5 s on the machine it was measured on; the margin is
-            // for slow or busy CI machines. Unbounded layouts take minutes.
-            // Debug builds (`cargo test`) also run the library's own layout
-            // checks and leave this crate unoptimised: 7 s on Windows CI.
-            let limit = if cfg!(debug_assertions) { 20.0 } else { 6.0 };
-            assert!(took.as_secs_f64() < limit, "{name} with {n} edges took {took:?}");
+            times.push((name, n, took.as_secs_f64()));
+        }
+        // About 1.5 s on the machine it was measured on; unbounded layouts
+        // take minutes. Debug builds (`cargo test`) also run the library's
+        // own layout checks and leave this crate unoptimised: 7 s on Windows
+        // CI, 21 s for the slowest shape on a macOS Intel runner (some five
+        // times slower than a desktop, where it takes 4 s). So the bound is
+        // also relative to the shapes' median on the same machine: what it
+        // catches is one shape whose layout runs away from the others.
+        let mut sorted: Vec<f64> = times.iter().map(|&(_, _, took)| took).collect();
+        sorted.sort_by(f64::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let limit = f64::max(if cfg!(debug_assertions) { 20.0 } else { 6.0 }, 6.0 * median);
+        for (name, n, took) in times {
+            assert!(took < limit, "{name} with {n} edges took {took:.1} s (median {median:.1} s)");
         }
     }
 
