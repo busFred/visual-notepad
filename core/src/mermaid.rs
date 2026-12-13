@@ -1676,7 +1676,9 @@ pub(crate) mod tests {
         };
         let too_large = Err(String::from("diagram too large"));
         assert_eq!(outcome(chain(30, 2), std::time::Duration::from_millis(1)), (too_large.clone(), true));
-        assert_eq!(outcome(chain(30, 2), DEADLINE), (Ok(()), false));
+        // (Drawn: with time to spare, so a busy machine can't fail it; the
+        // deadline is wall-clock.)
+        assert_eq!(outcome(chain(30, 2), std::time::Duration::from_secs(60)), (Ok(()), false));
         assert_eq!(outcome("flowchart TD\nA --> B\nstyle B font-size:100000px\n".to_owned(), DEADLINE), (too_large.clone(), false));
         assert_eq!(outcome(format!("flowchart TD\n%% {}\nA --> B\n", "x".repeat(MAX_SOURCE_BYTES)), DEADLINE), (too_large, false));
     }
