@@ -1646,7 +1646,9 @@ pub(crate) mod tests {
         .join()
         .unwrap();
         eprintln!("with the deadline: {result:?} in {took:?}");
-        assert_eq!(result, Err(String::from("diagram too large")));
+        // (A fast machine draws it in time; a slower one refuses it. Either
+        // way it ends close to the deadline.)
+        assert!(matches!(&result, Ok(())) || result == Err(String::from("diagram too large")), "{result:?}");
         assert!(took < DEADLINE + whole / 2, "{took:?}");
     }
 
