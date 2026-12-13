@@ -883,11 +883,48 @@ QList<MarkdownSource::DocumentItem> MarkdownSource::documentItems(const QString 
 
 namespace {
 qsizetype pictureLimitBytes = MarkdownSource::pictureLimit;
+qsizetype keptPageLimitBytes = -1; // -1: half pictureLimitBytes
 }
 
 void MarkdownSource::setPictureLimitKiB(int kib)
 {
     pictureLimitBytes = kib < 0 ? pictureLimit : qsizetype(kib) * 1024;
+}
+
+void MarkdownSource::setKeptPageLimitKiB(int kib)
+{
+    keptPageLimitBytes = kib < 0 ? -1 : qsizetype(kib) * 1024;
+}
+
+bool MarkdownSource::keepPage(int index) const
+{
+    QList<int> keys;
+    qsizetype bytes = 0;
+    for (const int key : pageKeys(index)) {
+        if (key < 0 || m_keptPages.contains(key)
+            || folding::diagramLanguage(m_rows[size_t(key)].block) == folding::DiagramLanguage::None)
+            continue;
+        // (Ready: made, and not waiting, as pageWaits just found.)
+        const Row &row = m_rows[size_t(key)];
+        if (!row.rendered || row.rendered->isPending())
+            return false;
+        keys.append(key);
+        bytes += heldBytesOf(key);
+    }
+    const qsizetype limit = keptPageLimitBytes < 0 ? pictureLimitBytes / 2 : keptPageLimitBytes;
+    if (m_keptPageBytes + bytes > limit)
+        return false;
+    for (const int key : std::as_const(keys))
+        m_keptPages.insert(key);
+    m_keptPageBytes += bytes;
+    return true;
+}
+
+void MarkdownSource::releaseKeptPages() const
+{
+    m_keptPages.clear();
+    m_keptPageBytes = 0;
+    trimPictures();
 }
 
 const MarkdownSource::Kept &MarkdownSource::kept(int key) const
@@ -948,7 +985,9 @@ void MarkdownSource::trimPictures() const
     while (m_heldBytes > pictureLimitBytes && !m_holding.empty()) {
         // (The page being checked is held whole, past the limit if it must
         // be, until it is painted: see pageWaits.)
-        const auto it = std::find_if(m_holding.begin(), m_holding.end(), [this](int key) { return !m_pinned.contains(key); });
+        const auto it = std::find_if(m_holding.begin(), m_holding.end(), [this](int key) {
+            return !m_pinned.contains(key) && !m_keptPages.contains(key);
+        });
         if (it == m_holding.end())
             break;
         const int key = *it;
@@ -2399,7 +2438,9 @@ void MarkdownSource::trimBlocks() const
     // (Not the last used: it is in use; nor the page being checked.)
     while (m_blockCount > blockLimitCount && m_blocks.size() > 1) {
         const auto last = std::prev(m_blocks.end());
-        const auto it = std::find_if(m_blocks.begin(), last, [this](int key) { return !m_pinned.contains(key); });
+        const auto it = std::find_if(m_blocks.begin(), last, [this](int key) {
+            return !m_pinned.contains(key) && !m_keptPages.contains(key);
+        });
         if (it == last)
             break;
         letGo(*it);

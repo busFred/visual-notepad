@@ -115,6 +115,16 @@ public:
         Q_UNUSED(index);
         return false;
     }
+    // For a printer job: keeps what page `index` (ready to paint) may wait
+    // for, as it is, until releaseKeptPages(), so that it can be painted
+    // straight in the job, waiting for nothing; false if there is no room
+    // for it (then it is drawn ahead: see printPages).
+    virtual bool keepPage(int index) const
+    {
+        Q_UNUSED(index);
+        return false;
+    }
+    virtual void releaseKeptPages() const {}
 
     // Laying out a part at a time, so that a window can show the first pages
     // while the rest are laid out: beginPaginate() takes the size as

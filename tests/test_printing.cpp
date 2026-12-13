@@ -570,6 +570,7 @@ private Q_SLOTS:
     void printingWaitsForDiagramsDrawnAgain();
     void printingStoppedWhileWaitingSendsNothing();
     void onlyPagesThatMayWaitAreDrawnAhead();
+    void keptPagesPrintTheirDiagrams();
     void stagedPagesPrintAsPainted();
     void largePrinterJobsStayWithinTheLimit();
     void printingSendsNothingWhenAPageCannotBeDrawnAhead();
@@ -2990,6 +2991,9 @@ void TestPrinting::printingWaitsForDiagramsDrawnAgain()
 // finished by ending it; Qt's PDF and CUPS printers cannot abort one.)
 void TestPrinting::printingStoppedWhileWaitingSendsNothing()
 {
+    // (No room to keep pages as they are: each that may wait drawn ahead.)
+    MarkdownSource::setKeptPageLimitKiB(0);
+    const auto room = qScopeGuard([] { MarkdownSource::setKeptPageLimitKiB(-1); });
     // (A diagram on every page: each may wait.)
     QString text;
     for (int i = 0; i < 40; ++i)
@@ -3055,6 +3059,9 @@ void TestPrinting::printingStoppedWhileWaitingSendsNothing()
 // a table, a formula, code, a quote, header and footer.
 void TestPrinting::stagedPagesPrintAsPainted()
 {
+    // (No room to keep pages as they are: each that may wait drawn ahead.)
+    MarkdownSource::setKeptPageLimitKiB(0);
+    const auto room = qScopeGuard([] { MarkdownSource::setKeptPageLimitKiB(-1); });
     const QString pdftoppm = QStandardPaths::findExecutable(QStringLiteral("pdftoppm"));
     if (pdftoppm.isEmpty())
         QSKIP("pdftoppm is not installed");
@@ -3154,6 +3161,9 @@ void TestPrinting::largePrinterJobsStayWithinTheLimit()
 // sent to the printer, and nothing drawn ahead is left.
 void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
 {
+    // (No room to keep pages as they are: each that may wait drawn ahead.)
+    MarkdownSource::setKeptPageLimitKiB(0);
+    const auto room = qScopeGuard([] { MarkdownSource::setKeptPageLimitKiB(-1); });
 #ifndef Q_OS_LINUX
     QSKIP("Needs /dev/full (Linux)");
 #else
@@ -3182,10 +3192,13 @@ void TestPrinting::printingSendsNothingWhenAPageCannotBeDrawnAhead()
 #endif
 }
 
-// To a printer, only the pages that may wait (a diagram on them) are drawn
-// ahead: drawing a page of photos ahead encoded each photo again (seconds
-// apiece, the window frozen). A document of photos prints straight; with
-// a diagram, only its page is asked about and drawn ahead.
+// To a printer, only the pages that may wait (a diagram on them) are asked
+// about before the job, and those are kept as they are (their diagrams
+// held) and painted straight, not drawn ahead: drawing a page of photos
+// ahead encoded each photo again (seconds apiece, the window frozen). A
+// document of photos prints straight; with a diagram beside a photo, only
+// its page is asked about, and drawn ahead only when there is no room to
+// keep it.
 void TestPrinting::onlyPagesThatMayWaitAreDrawnAhead()
 {
     QTemporaryDir dir;
@@ -3196,34 +3209,85 @@ void TestPrinting::onlyPagesThatMayWaitAreDrawnAhead()
         QVERIFY(photo.save(dir.filePath(QStringLiteral("photo%1.png").arg(i))));
         text += QStringLiteral("![Photo %1](photo%1.png)\n\n").arg(i) + paragraph(i, 40) + QStringLiteral("\n\n");
     }
-    for (const bool diagram : {false, true}) {
-        MarkdownSource::Options o = markdownOptions();
-        o.baseDirectory = dir.path();
-        MarkdownSource source((diagram ? hutDiagram + u'\n' : QString()) + text, o);
-        QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
-        QList<int> pages;
-        QList<int> mayWait;
-        for (int page = 0; page < source.pageCount(); ++page) {
-            pages.append(page);
-            if (source.pageMayWait(page))
-                mayWait.append(page);
+    const auto reset = qScopeGuard([] { MarkdownSource::setKeptPageLimitKiB(-1); });
+    for (const int room : {-1, 0}) {
+        MarkdownSource::setKeptPageLimitKiB(room);
+        for (const bool diagram : {false, true}) {
+            MarkdownSource::Options o = markdownOptions();
+            o.baseDirectory = dir.path();
+            MarkdownSource source((diagram ? hutDiagram + u'\n' : QString()) + text, o);
+            QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
+            QList<int> pages;
+            QList<int> mayWait;
+            for (int page = 0; page < source.pageCount(); ++page) {
+                pages.append(page);
+                if (source.pageMayWait(page))
+                    mayWait.append(page);
+            }
+            QVERIFY(pages.size() >= 2);
+            QCOMPARE(mayWait, diagram ? QList<int>({0}) : QList<int>());
+            // (The diagram's page has a photo too.)
+            QVERIFY(std::any_of(source.items().begin(), source.items().end(), [](const MarkdownSource::Item &item) {
+                return item.kind == MarkdownSource::Item::Kind::Picture && item.page == 0;
+            }));
+            QPrinter printer;
+            printer.setOutputFormat(QPrinter::PdfFormat);
+            const QString file = m_dir.filePath(QStringLiteral("photos.pdf"));
+            QFile::remove(file);
+            printer.setOutputFileName(file);
+            QList<int> asked;
+            QVERIFY(printPages(printer, letter(), DocumentInfo(), source, pages, [&](int page) {
+                asked.append(page);
+                return true;
+            }));
+            QCOMPARE(pdfPageCount(file), pages.size());
+            QCOMPARE(asked, mayWait);
+            QCOMPARE(printStagedBytes() > 0, diagram && room == 0);
         }
-        QVERIFY(pages.size() >= 2);
-        QCOMPARE(mayWait, diagram ? QList<int>({0}) : QList<int>());
-        QPrinter printer;
-        printer.setOutputFormat(QPrinter::PdfFormat);
-        const QString file = m_dir.filePath(QStringLiteral("photos.pdf"));
-        QFile::remove(file);
-        printer.setOutputFileName(file);
-        QList<int> asked;
-        QVERIFY(printPages(printer, letter(), DocumentInfo(), source, pages, [&](int page) {
-            asked.append(page);
-            return true;
-        }));
-        QCOMPARE(pdfPageCount(file), pages.size());
-        QCOMPARE(asked, mayWait);
-        QCOMPARE(printStagedBytes() > 0, diagram);
     }
+}
+
+// A page kept for a printer job (not drawn ahead) prints with its diagrams
+// held as they were when it was ready, whatever is let go meanwhile (one
+// block kept at a time) and whatever the diagrams' cache loses: nothing is
+// drawn again, nor waited for, once the job begins.
+void TestPrinting::keptPagesPrintTheirDiagrams()
+{
+    MarkdownSource::setBlockLimit(1);
+    const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
+    QString text;
+    for (int i = 0; i < 40; ++i)
+        text += (i % 3 == 0 ? freshDiagram() + u'\n' : QString()) + paragraph(i, 40) + QStringLiteral("\n\n");
+    MarkdownSource source(text, markdownOptions());
+    QVERIFY(paginateWithDiagrams(source, letter().contentRect().size()));
+    QList<int> pages;
+    for (int page = 0; page < source.pageCount(); ++page) {
+        pages.append(page);
+        QVERIFY(source.pageMayWait(page));
+    }
+    QVERIFY(pages.size() >= 2);
+    QPrinter printer;
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    const QString file = m_dir.filePath(QStringLiteral("kept.pdf"));
+    QFile::remove(file);
+    printer.setOutputFileName(file);
+    int drawn = 0;
+    QVERIFY(printPages(printer, letter(), DocumentInfo(), source, pages, [&](int page) {
+        QElapsedTimer waited;
+        waited.start();
+        while (source.pageWaits(page) && waited.elapsed() < 30000)
+            QTest::qWait(10);
+        if (page == pages.constLast()) {
+            // The last ready: the cache emptied before the job begins.
+            DiagramNotifier::setCacheLimitKiB(0);
+            DiagramNotifier::setCacheLimitKiB(64 * 1024);
+            drawn = DiagramNotifier::renderCount();
+        }
+        return true;
+    }));
+    QCOMPARE(printStagedBytes(), 0);
+    QCOMPARE(pdfPageCount(file), pages.size());
+    QCOMPARE(DiagramNotifier::renderCount(), drawn);
 }
 
 void TestPrinting::cancelWhilePrintingWaitsCallsTheDiagramOff()

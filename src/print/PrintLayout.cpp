@@ -14,6 +14,7 @@
 #include <QPicture>
 #include <QPrinter>
 #include <QPrinterInfo>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTextLayout>
@@ -687,12 +688,14 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     lastStagedBytes = 0;
     lastStagingDirectory.clear();
     // A job once begun is finished by ending it, its pages printed (Qt's PDF
-    // and CUPS printers cannot abort one): every page that may wait is
-    // drawn ahead, as it is ready, into a file, and only then is the job
-    // begun, those pages printed from their files and the others painted
-    // straight (drawing them ahead would cost much: a picture in a file of
-    // drawing is a PNG, encoded on this thread), waiting for nothing.
-    // Stopped meanwhile, nothing is sent. (Each page drawn is let go, as
+    // and CUPS printers cannot abort one): every page that may wait is made
+    // ready before the job begins, and then kept as it is (its diagrams'
+    // blocks held: PageSource::keepPage) or, when there is no room for
+    // that, drawn ahead into a file; only then is the job begun, the pages
+    // drawn ahead printed from their files and the others painted straight
+    // (drawing a page ahead costs much more: a picture in a file of drawing
+    // is a PNG, encoded on this thread), waiting for nothing. Stopped
+    // meanwhile, nothing is sent. (Each page drawn ahead is let go, as
     // painting lets it go: the pictures held stay within the limit.)
     QList<int> ahead;
     QSet<int> seen;
@@ -703,12 +706,15 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     }
     if (!ready || ahead.isEmpty())
         return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
+    const auto release = qScopeGuard([&source] { source.releaseKeptPages(); });
     StagedPages staged(printer.logicalDpiX(), printer.logicalDpiY());
     lastStagingDirectory = staged.directory();
     if (!staged.isValid())
         return false;
     for (const int index : std::as_const(ahead)) {
-        if (!ready(index) || !staged.stage(setup, info, source, index))
+        if (!ready(index))
+            return false;
+        if (!source.keepPage(index) && !staged.stage(setup, info, source, index))
             return false;
     }
     lastStagedBytes = staged.bytes();

@@ -309,6 +309,14 @@ public:
     std::optional<QMarginsF> sidewaysMargins(int index) const override;
     // A page with a diagram on it (pageWaits).
     bool pageMayWait(int index) const override;
+    // Its diagrams' blocks, made and ready, held (not let go to keep within
+    // the limits) until releaseKeptPages: at most half the limit on pictures
+    // (keptPageLimitBytes) for all pages kept.
+    bool keepPage(int index) const override;
+    void releaseKeptPages() const override;
+    // For tests: the room for keepPage (-1: the default, half the limit on
+    // pictures; 0: none, every page that may wait drawn ahead).
+    static void setKeptPageLimitKiB(int kib);
     // How far pages may be drawn into the side margins (tables), in points.
     QMarginsF overhang() const override { return m_overhang; }
     // For tests: the paragraphs that say where a figure went (row's first
@@ -510,6 +518,8 @@ private:
     std::shared_ptr<KeptDownloads> m_downloads; // Of the rows' web pictures
     mutable QList<int> *m_recording = nullptr; // paintedKeys
     mutable QSet<int> m_pinned;                // The page pageWaits checks: not let go
+    mutable QSet<int> m_keptPages;             // Diagrams' blocks kept for a printer job (keepPage)
+    mutable qsizetype m_keptPageBytes = 0;
     std::unique_ptr<RenderContext> m_context; // The rows are rendered in
     std::shared_ptr<const RenderContext> m_madeContext; // The same, for Row::madeIn
     Options m_laidOut;     // The options the rows were rendered for
