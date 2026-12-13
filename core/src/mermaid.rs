@@ -126,6 +126,16 @@ impl Stop {
             || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
+    /// Marks `cancel` out of time if `result` is "diagram too large" and the
+    /// deadline has passed: by it, or by a limit on size checked late.
+    fn tell_out_of_time<T>(&self, result: &Result<T, String>, cancel: &RenderCancel) {
+        if result.as_ref().is_err_and(|error| error == "diagram too large")
+            && self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        {
+            cancel.out_of_time.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// "cancelled" once called off, else "diagram too large" past the
     /// deadline.
     pub(crate) fn check(&self) -> Result<(), String> {
@@ -940,11 +950,7 @@ fn tree(
                 }
                 Ok(Read { tree, font_size, background, stop: stop.clone() })
             })();
-            if read.as_ref().is_err_and(|error| error == "diagram too large")
-                && deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
-            {
-                cancel.out_of_time.store(true, Ordering::Relaxed);
-            }
+            stop.tell_out_of_time(&read, cancel);
             read
         }
         Renderer::Legacy => {
@@ -1078,7 +1084,16 @@ fn drawing_for(
     cancel: &RenderCancel,
 ) -> Result<ffi::DiagramDrawing, String> {
     let read = tree(renderer, code, theme_name, font_size, on_paper, cancel)?;
-    let mut drawing = drawing_on(&read.tree, read.background, &read.stop)?;
+    draw(&read, cancel)
+}
+
+/// What `read` draws, as shapes for Qt, until its stop: past its deadline,
+/// "too large" and out of time (see `RenderCancel::out_of_time`), as for
+/// the steps before.
+fn draw(read: &Read, cancel: &RenderCancel) -> Result<ffi::DiagramDrawing, String> {
+    let drawing = drawing_on(&read.tree, read.background, &read.stop);
+    read.stop.tell_out_of_time(&drawing, cancel);
+    let mut drawing = drawing?;
     drawing.font_size = read.font_size;
     Ok(drawing)
 }
@@ -1681,6 +1696,28 @@ pub(crate) mod tests {
         assert_eq!(outcome(chain(30, 2), std::time::Duration::from_secs(60)), (Ok(()), false));
         assert_eq!(outcome("flowchart TD\nA --> B\nstyle B font-size:100000px\n".to_owned(), DEADLINE), (too_large.clone(), false));
         assert_eq!(outcome(format!("flowchart TD\n%% {}\nA --> B\n", "x".repeat(MAX_SOURCE_BYTES)), DEADLINE), (too_large, false));
+    }
+
+    /// Running out of time while the shapes are made (the last step, at the
+    /// same deadline) says so too.
+    #[test]
+    fn running_out_of_time_drawing_the_shapes_is_told_apart() {
+        let tree = svg_tree(&svg_of("<rect width='9' height='9' fill='red'/>"), String::from("sans-serif"), &Stop::default())
+            .expect("read");
+        let cancel = RenderCancel::new();
+        let read = Read {
+            tree,
+            font_size: 14.0,
+            background: None,
+            stop: Stop { deadline: Some(std::time::Instant::now()), cancel: Some(cancel.control.clone()) },
+        };
+        assert_eq!(draw(&read, &cancel).err().as_deref(), Some("diagram too large"));
+        assert!(cancel.out_of_time());
+        // Before the deadline, drawn, and not out of time.
+        let cancel = RenderCancel::new();
+        let read = Read { stop: Stop::new(None, &cancel), ..read };
+        assert!(draw(&read, &cancel).is_ok());
+        assert!(!cancel.out_of_time());
     }
 
     #[test]
