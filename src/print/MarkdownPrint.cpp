@@ -1931,6 +1931,10 @@ void MarkdownSource::parse()
     m_rows.clear();
     m_holding.clear();
     m_heldBytes = 0;
+    // (Rows by index: those kept or pinned would be other rows now.)
+    m_keptPages.clear();
+    m_keptPageBytes = 0;
+    m_pinned.clear();
     m_blocks.clear();
     m_blockCount = 0;
     m_items.clear();

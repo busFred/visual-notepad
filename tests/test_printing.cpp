@@ -573,6 +573,7 @@ private Q_SLOTS:
     void printingStoppedWhileWaitingSendsNothing();
     void onlyPagesThatMayWaitAreDrawnAhead();
     void keptPagesPrintTheirDiagrams();
+    void keptPagesGoWhenParsedAgain();
     void stagedPagesPrintAsPainted();
     void largePrinterJobsStayWithinTheLimit();
     void printingSendsNothingWhenAPageCannotBeDrawnAhead();
@@ -3260,6 +3261,30 @@ void TestPrinting::onlyPagesThatMayWaitAreDrawnAhead()
 // held as they were when it was ready, whatever is let go meanwhile (one
 // block kept at a time) and whatever the diagrams' cache loses: nothing is
 // drawn again, nor waited for, once the job begins.
+// Parsed again (a choice that changes how the text reads), the source lets
+// go the pages kept for a printer job: their rows are not the new ones.
+void TestPrinting::keptPagesGoWhenParsedAgain()
+{
+    const QString text = freshDiagram() + u'\n' + paragraph(0, 40) + QStringLiteral("\n\n");
+    MarkdownSource source(text, markdownOptions());
+    const QSizeF size = letter().contentRect().size();
+    QVERIFY(paginateWithDiagrams(source, size));
+    QVERIFY(source.pageMayWait(0));
+    QVERIFY(source.keepPage(0));
+    QVERIFY(source.keptPageBytes() > 0);
+    MarkdownSource::Options options = source.options();
+    options.footnotesAtPageBottom = !options.footnotesAtPageBottom;
+    source.setOptions(options);
+    QVERIFY(paginateWithDiagrams(source, size));
+    QCOMPARE(source.keptPageBytes(), 0);
+    // Kept again, as the page now is.
+    QVERIFY(source.pageMayWait(0));
+    QVERIFY(source.keepPage(0));
+    QVERIFY(source.keptPageBytes() > 0);
+    source.releaseKeptPages();
+    QCOMPARE(source.keptPageBytes(), 0);
+}
+
 void TestPrinting::keptPagesPrintTheirDiagrams()
 {
     MarkdownSource::setBlockLimit(1);
