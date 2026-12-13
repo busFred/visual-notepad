@@ -235,6 +235,25 @@ void selectData(QComboBox *combo, const QVariant &value)
         combo->setCurrentIndex(index);
 }
 
+// A message box whose text (a file's name, a reason from the system) is
+// shown as it is, not as HTML. On the heap: were the window deleted
+// meanwhile (by its parent), the box would go with it. The button clicked,
+// or NoButton.
+QMessageBox::StandardButton plainBox(QWidget *parent, QMessageBox::Icon icon, const QString &title, const QString &text,
+                                     QMessageBox::StandardButtons buttons = QMessageBox::Ok,
+                                     QMessageBox::StandardButton defaultButton = QMessageBox::NoButton)
+{
+    QPointer<QMessageBox> box = new QMessageBox(icon, title, text, buttons, parent);
+    if (defaultButton != QMessageBox::NoButton)
+        box->setDefaultButton(defaultButton);
+    makePlainText(*box);
+    const int answer = box->exec();
+    if (!box)
+        return QMessageBox::NoButton;
+    delete box;
+    return QMessageBox::StandardButton(answer);
+}
+
 // A note under a row, in the muted colour.
 QLabel *note(const QString &text)
 {
@@ -1310,6 +1329,7 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     m_customError = new QLabel;
     m_customError->setObjectName(QStringLiteral("customPagesError"));
     m_customError->setProperty("warning", true);
+    m_customError->setTextFormat(Qt::PlainText); // (It quotes what was typed.)
     m_customError->setWordWrap(true);
     m_customError->setContentsMargins(pref::rowIndent, 0, 0, 4);
     page->addWidget(m_customError);
@@ -1984,13 +2004,13 @@ void PrintDialog::updateItemList()
         const QString page = item.page >= 0 ? tr("p. %1").arg(item.page + 1) : QStringLiteral("…");
         if (row->text(0) != label) {
             row->setText(0, label);
-            row->setToolTip(0, label);
+            row->setToolTip(0, plainToolTip(label, 4096));
         }
         if (row->text(1) != page)
             row->setText(1, page);
         if (row->text(2) != item.summary) {
             row->setText(2, item.summary);
-            row->setToolTip(2, item.summary);
+            row->setToolTip(2, plainToolTip(item.summary, 4096));
         }
         // A thumbnail of the picture once it is drawn; a grid for a table.
         auto icon = m_itemIcons.constFind(item.id);
@@ -2615,7 +2635,7 @@ void PrintDialog::fillStartFrom(const QString &selected)
                              file.path);
         const int index = m_startFrom->count() - 1;
         m_startFrom->setItemData(index, StartFile, kindRole);
-        m_startFrom->setItemData(index, name, Qt::ToolTipRole);
+        m_startFrom->setItemData(index, plainToolTip(name, 4096), Qt::ToolTipRole);
         if (QFileInfo(file.path) == QFileInfo(selected))
             select = index;
     }
@@ -2624,7 +2644,7 @@ void PrintDialog::fillStartFrom(const QString &selected)
         m_startFrom->addItem(QFileInfo(selected).fileName(), selected);
         const int index = m_startFrom->count() - 1;
         m_startFrom->setItemData(index, StartFile, kindRole);
-        m_startFrom->setItemData(index, QDir::toNativeSeparators(selected), Qt::ToolTipRole);
+        m_startFrom->setItemData(index, plainToolTip(QDir::toNativeSeparators(selected), 4096), Qt::ToolTipRole);
         select = index;
     }
     m_startFrom->addItem(tr("Defaults"), QString());
@@ -2676,8 +2696,8 @@ void PrintDialog::startFromChosen(int index)
     QString error;
     if (!loadSettingsFile(path, &error)) {
         back();
-        QMessageBox::warning(this, windowTitle(),
-                             tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
+        plainBox(this, QMessageBox::Warning, windowTitle(),
+                 tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
         return;
     }
     m_startIndex = index;
@@ -2688,7 +2708,8 @@ bool PrintDialog::openSettingsFile(const QString &path)
     QString error;
     const std::optional<PrintSettings> read = readSettingsFile(path, &error);
     if (!read) {
-        QMessageBox::warning(this, windowTitle(), tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
+        plainBox(this, QMessageBox::Warning, windowTitle(),
+                 tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
         return false;
     }
     fillStartFrom(path);
@@ -2807,9 +2828,8 @@ bool PrintDialog::saveSettingsIfChanged()
         written = writeSettingsFile(target, now, &error);
     }
     if (!written) {
-        QMessageBox::warning(this, windowTitle(),
-                             tr("Could not save the print settings as “%1”.").arg(QFileInfo(target).fileName()) + u' '
-                                 + error);
+        plainBox(this, QMessageBox::Warning, windowTitle(),
+                 tr("Could not save the print settings as “%1”.").arg(QFileInfo(target).fileName()) + u' ' + error);
         return false;
     }
     // Saved: the window starts from it now.
@@ -3302,9 +3322,9 @@ bool PrintDialog::saveAsPdfTo(const QString &chosen)
         // QFileDialogPrivate::userSelectedFiles, qfiledialog.cpp.)
         path += QStringLiteral(".pdf");
         if (QFileInfo::exists(path)
-            && QMessageBox::question(this, tr("Save as PDF"),
-                                     tr("“%1” already exists. Do you want to replace it?").arg(QFileInfo(path).fileName()),
-                                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+            && plainBox(this, QMessageBox::Question, tr("Save as PDF"),
+                        tr("“%1” already exists. Do you want to replace it?").arg(QFileInfo(path).fileName()),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
                    != QMessageBox::Yes)
             return false;
     }
@@ -3312,7 +3332,7 @@ bool PrintDialog::saveAsPdfTo(const QString &chosen)
     QString error;
     if (!writePdf(path, &error)) {
         if (self && !error.isEmpty())
-            QMessageBox::warning(this, tr("Save as PDF"), error);
+            plainBox(this, QMessageBox::Warning, tr("Save as PDF"), error);
         return false;
     }
     return true;
@@ -3353,7 +3373,7 @@ void PrintDialog::next()
         QString text = tr("Could not print “%1”.").arg(m_document.info.name);
         if (!error.isEmpty())
             text = tr("Could not write “%1”.").arg(QDir::toNativeSeparators(printer.outputFileName())) + u' ' + error;
-        QMessageBox::warning(this, tr("Save as PDF / Print"), text);
+        plainBox(this, QMessageBox::Warning, tr("Save as PDF / Print"), text);
         return;
     }
     accept();

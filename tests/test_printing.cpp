@@ -3,6 +3,7 @@
 #include "Commands.h"
 #include "DocumentTab.h"
 #include "MainWindow.h"
+#include "PlainText.h"
 #include "PrefWidgets.h"
 #include "Settings.h"
 #include "Theme.h"
@@ -45,6 +46,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
 #include <QTextLayout>
 #include <QTextCursor>
 #include <QTextDocumentFragment>
@@ -608,6 +610,7 @@ private Q_SLOTS:
     void textSizesInTheWindow();
     void settingsFileRoundTrip();
     void startFromSettingsFiles();
+    void settingsFileNamesShowAsText();
     void askToSaveSettings();
     void settingsFilesStayTheDocuments();
     void settingsFilesAreReadSafely();
@@ -1361,6 +1364,10 @@ void TestPrinting::customRangeErrors()
     QCOMPARE(error->text(), QStringLiteral("This document has 3 pages."));
     QVERIFY(!pdf->isEnabled());
     QVERIFY(!next->isEnabled());
+    // What was typed is quoted as it is.
+    custom->setText(QStringLiteral("<b>2</b>"));
+    QCOMPARE(error->text(), QStringLiteral("“<b>2</b>” is not a page or a range of pages, such as 1-3, 5."));
+    QCOMPARE(error->textFormat(), Qt::PlainText);
     custom->setText(QStringLiteral("2-3"));
     QVERIFY(!error->isVisible());
     QVERIFY(pdf->isEnabled());
@@ -3964,11 +3971,11 @@ namespace {
 // Answers the next message box by the text of one of its buttons, keeping
 // its text and detail (and a picture of it in `shot`, if given).
 void answerBoxWith(QObject *context, const QString &button, QString *text = nullptr, QString *detail = nullptr,
-                   const QString &shot = {})
+                   const QString &shot = {}, Qt::TextFormat *format = nullptr)
 {
     auto *timer = new QTimer(context);
     timer->setInterval(20);
-    QObject::connect(timer, &QTimer::timeout, timer, [timer, button, text, detail, shot] {
+    QObject::connect(timer, &QTimer::timeout, timer, [timer, button, text, detail, shot, format] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         if (!box || !box->isVisible())
             return;
@@ -3978,6 +3985,8 @@ void answerBoxWith(QObject *context, const QString &button, QString *text = null
             *text = box->text();
         if (detail)
             *detail = box->informativeText();
+        if (format)
+            *format = box->textFormat();
         if (!shot.isEmpty())
             box->grab().save(shot);
         for (QAbstractButton *b : box->buttons()) {
@@ -4730,8 +4739,8 @@ void TestPrinting::startFromSettingsFiles()
     QCOMPARE(start->itemText(1), QStringLiteral("v0"));
     QCOMPARE(start->itemText(2), QStringLiteral("Defaults"));
     QCOMPARE(start->itemText(4), QStringLiteral("Open Settings File…"));
-    QCOMPARE(start->itemData(0, Qt::ToolTipRole).toString(), QStringLiteral("notes.md.v1.vnprint"));
-    QCOMPARE(start->itemData(1, Qt::ToolTipRole).toString(), QStringLiteral("notes.md.v0.vnprint"));
+    QCOMPARE(start->itemData(0, Qt::ToolTipRole).toString(), plainToolTip(QStringLiteral("notes.md.v1.vnprint"), 4096));
+    QCOMPARE(start->itemData(1, Qt::ToolTipRole).toString(), plainToolTip(QStringLiteral("notes.md.v0.vnprint"), 4096));
     // The newest is shown.
     QCOMPARE(start->currentIndex(), 0);
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
@@ -4779,6 +4788,66 @@ void TestPrinting::startFromSettingsFiles()
     dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
     QVERIFY(!boxShows(0) && dialog->saveSettingsIfChanged());
     dialog.reset();
+}
+
+// A settings file's name (the document's name in it) is shown as it is, not
+// as HTML: in the Start From tooltips and when the file cannot be read.
+void TestPrinting::settingsFileNamesShowAsText()
+{
+#ifdef Q_OS_WIN
+    QSKIP("Windows file names cannot hold < or >.");
+#else
+    // As a tooltip shows it: as HTML if it may be.
+    const auto shown = [](const QString &tip) {
+        QTextDocument document;
+        if (Qt::mightBeRichText(tip))
+            document.setHtml(tip);
+        else
+            document.setPlainText(tip);
+        return document.toPlainText();
+    };
+    QTemporaryDir dir;
+    const QString name = QStringLiteral("<img src=\"tip.png\">.md");
+    const QString path = QDir(dir.path()).filePath(name);
+    const PrintDocument document = markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path);
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 0), PrintSettings()));
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 1), PrintSettings()));
+    TestDialog dialog(openDialog(document));
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    QVERIFY(start);
+    QCOMPARE(start->count(), 5);
+    QCOMPARE(shown(start->itemData(0, Qt::ToolTipRole).toString()), name + QStringLiteral(".v1.vnprint"));
+    QCOMPARE(shown(start->itemData(1, Qt::ToolTipRole).toString()), name + QStringLiteral(".v0.vnprint"));
+    // v0 spoilt since: said so, in plain text.
+    QFile spoilt(settingsFilePath(path, 0));
+    QVERIFY(spoilt.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    spoilt.write("not json");
+    spoilt.close();
+    QString text;
+    Qt::TextFormat format = Qt::AutoText;
+    answerBoxWith(dialog, QStringLiteral("OK"), &text, nullptr, {}, &format);
+    start->setCurrentIndex(1);
+    QTRY_VERIFY(text.contains(name + QStringLiteral(".v0.vnprint")));
+    QCOMPARE(format, Qt::PlainText);
+    // One opened from elsewhere: its path in the tooltip.
+    QTemporaryDir other;
+    const QString elsewhere = QDir(other.path()).filePath(QStringLiteral("<img src=tip.png>report.vnprint"));
+    QVERIFY(writeSettingsFile(elsewhere, PrintSettings()));
+    QVERIFY(dialog->openSettingsFile(elsewhere));
+    QCOMPARE(start->currentText(), QStringLiteral("<img src=tip.png>report.vnprint"));
+    QCOMPARE(shown(start->itemData(start->currentIndex(), Qt::ToolTipRole).toString()), QDir::toNativeSeparators(elsewhere));
+    // And one that cannot be read.
+    QFile junk(QDir(other.path()).filePath(QStringLiteral("<img src=tip.png>junk.vnprint")));
+    QVERIFY(junk.open(QIODevice::WriteOnly));
+    junk.write("{}");
+    junk.close();
+    text.clear();
+    format = Qt::AutoText;
+    answerBoxWith(dialog, QStringLiteral("OK"), &text, nullptr, {}, &format);
+    QVERIFY(!dialog->openSettingsFile(junk.fileName()));
+    QVERIFY(text.contains(QStringLiteral("<img src=tip.png>junk.vnprint")));
+    QCOMPARE(format, Qt::PlainText);
+#endif
 }
 
 void TestPrinting::askToSaveSettings()

@@ -191,6 +191,7 @@ private Q_SLOTS:
     void cleanup();
 
     void listRows();
+    void listShowsDocumentTextAsText();
     void selectionShowsAndOutlines();
     void sidewaysOutline();
     void pictureChoices();
@@ -375,6 +376,38 @@ void TestPrintItems::listRows()
     QTRY_VERIFY(note(empty, "noItems")->isVisible());
     QVERIFY(!child<QWidget>(empty, "captionSection")->isVisible());
     QCOMPARE(child<QTreeWidget>(empty, "PrintItems")->topLevelItemCount(), 0);
+}
+
+// A table's first header cell and a diagram's title are the document's
+// text: their rows' tooltips show it as it is, not as HTML (an <img> in it
+// would load the file). (In code in the cell: else it is a picture.)
+void TestPrintItems::listShowsDocumentTextAsText()
+{
+    folder();
+    const QString tag = QStringLiteral("<img src=\"tip.png\">");
+    const QString text = QStringLiteral("# Field notes\n\n") + table(3, 2, u'`' + tag + u'`') + QStringLiteral("\n") + diagram(tag);
+    PrintDialog *dialog = open(text);
+    QVERIFY(settle(dialog));
+    QTest::qWait(50);
+    auto *list = child<QTreeWidget>(dialog, "PrintItems");
+    QVERIFY(list);
+    QCOMPARE(list->topLevelItemCount(), 2);
+    // As a tooltip shows it: as HTML if it may be.
+    const auto shown = [](const QString &tip) {
+        QTextDocument document;
+        if (Qt::mightBeRichText(tip))
+            document.setHtml(tip);
+        else
+            document.setPlainText(tip);
+        return document.toPlainText();
+    };
+    for (int i = 0; i < 2; ++i) {
+        QTreeWidgetItem *row = list->topLevelItem(i);
+        QVERIFY2(row->text(0).contains(tag), qPrintable(row->text(0)));
+        QCOMPARE(shown(row->toolTip(0)), row->text(0));
+        QVERIFY(!row->text(2).isEmpty());
+        QCOMPARE(shown(row->toolTip(2)), row->text(2));
+    }
 }
 
 // Choosing a row shows its page with the item outlined in the accent
