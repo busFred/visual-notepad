@@ -279,7 +279,7 @@ These crates ship no license file; their text is from their repository:
 | strsim | 0.11.1 | only runs while the app is built (build scripts) |
 | termcolor | 1.4.1 | only runs while the app is built (build scripts) |
 | version_check | 0.9.5 | only runs while the app is built (build scripts) |
-| vn-core | 0.0.21 | the app's own code (`LICENSE`) |
+| vn-core | 0.0.22 | the app's own code (`LICENSE`) |
 | wasm-bindgen | 0.2.130 | only on platforms the app is not built for |
 | wasm-bindgen-macro | 0.2.130 | only on platforms the app is not built for |
 | wasm-bindgen-macro-support | 0.2.130 | only on platforms the app is not built for |
