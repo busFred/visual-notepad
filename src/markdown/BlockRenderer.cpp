@@ -1198,11 +1198,16 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
         const Diagram diagram = drawDiagram(utf8, style, **cancel);
         QMetaObject::invokeMethod(notifier, [key, id, cancel, diagram]() mutable {
             QHash<QString, PendingRender> &pending = pendingRenders();
-            if (pending.value(key).id == id)
+            // (A render called off may have been replaced by a new one for
+            // the same diagram before this result came: then the key, and
+            // its try again, are the new one's.)
+            const bool current = pending.value(key).id == id;
+            if (current)
                 pending.remove(key);
             if ((*cancel)->is_cancelled()) {
                 ++diagramCancels;
-                triedAgain().remove(key);
+                if (current)
+                    triedAgain().remove(key);
                 return;
             }
             if (triesAgainLater(key, diagram))
