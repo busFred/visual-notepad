@@ -498,6 +498,7 @@ private Q_SLOTS:
     void abandonedDiagramRendersAreCalledOff();
     void diagramsThatRanOutOfTimeAreTriedAgain();
     void queuedGraphvizRendersCalledOffDoNotRun();
+    void aRetryCalledOffLeavesTheNextOneItsRetry();
     void deletedDiagramsAreCalledOffInTheView();
     void rendersAreCalledOffWhenTheAppQuits();
     void hiddenViewOutlivesDeletedBlocks();
@@ -3140,12 +3141,18 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     qInfo("whole: %.0f ms; called off after %.0f ms", whole, calledOff);
     QVERIFY2(calledOff < whole / 2, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
     QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
-    // Not kept: asked again, it is drawn again, and then shown.
+    // Not kept: asked again, it is drawn again, and then shown. (With the
+    // app's grace again: the blocks made below only to ask would call off a
+    // render that ran out of time and is tried again, as a busy machine
+    // makes this one, for ever.)
+    DiagramNotifier::setAbandonedRenderGraceMs(300);
     const std::unique_ptr<RenderedBlock> waiting = RenderedBlock::create(block, source, ctx);
     QVERIFY(waiting->isPending());
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
-    QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+    // (Once more if it ran out of time.)
+    const int again = DiagramNotifier::renderCount() - renders;
+    QVERIFY2(again == 2 || again == 3, qPrintable(QString::number(again)));
 }
 
 void TestVisualView::diagramsThatRanOutOfTimeAreTriedAgain()
@@ -3260,6 +3267,56 @@ void TestVisualView::queuedGraphvizRendersCalledOffDoNotRun()
     qInfo("whole: %.0f ms; called off while waiting: %.0f ms", whole, calledOff);
     QVERIFY2(whole > 100, qPrintable(QString::number(whole)));
     QVERIFY2(calledOff < whole / 4, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
+}
+
+void TestVisualView::aRetryCalledOffLeavesTheNextOneItsRetry()
+{
+    // A diagram that ran out of time is tried again; if that try is called
+    // off (its block went first), the diagram running out of time later is
+    // still tried again once, not refused for good.
+    QThreadPool *pool = QThreadPool::globalInstance();
+    const int threads = pool->maxThreadCount();
+    const auto restore = qScopeGuard([pool, threads] {
+        core::set_diagram_time_limit_ms(0);
+        DiagramNotifier::setOutOfTimeRetryMs(2000);
+        DiagramNotifier::setAbandonedRenderGraceMs(300);
+        pool->setMaxThreadCount(threads);
+    });
+    DiagramNotifier::setOutOfTimeRetryMs(50);
+    setDocument(QStringLiteral("No diagram here.\n"), 0); // (The view's own would be drawn.)
+    const QString source = QStringLiteral("```mermaid\nflowchart LR\n  A[Retry] --> B[Called off]\n```");
+    const QByteArray utf8 = (source + u'\n').toUtf8();
+    const auto blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), m_model->options());
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    const auto make = [&] { return RenderedBlock::create(blocks[0], source, ctx); };
+    core::set_diagram_time_limit_ms(1);
+    // Out of time: not kept.
+    QVERIFY(make()->isPending());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    // Its retry waits for a worker, and is called off as its block goes.
+    pool->setMaxThreadCount(1);
+    QSemaphore busy;
+    pool->start([&busy] { busy.acquire(); });
+    const int cancels = DiagramNotifier::cancelledCount();
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    QVERIFY(make()->isPending());
+    QTest::qWait(100); // (Called off by a timer.)
+    DiagramNotifier::setAbandonedRenderGraceMs(300);
+    busy.release();
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    pool->setMaxThreadCount(threads);
+    // Out of time again: tried again, not kept. (No render here was called
+    // off but the one above.)
+    QVERIFY(make()->isPending());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    QVERIFY(make()->isPending());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
 }
 
 void TestVisualView::hiddenViewOutlivesDeletedBlocks()

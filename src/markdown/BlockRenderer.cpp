@@ -1066,10 +1066,21 @@ int outOfTimeRetryMs = 2000;
 // that may have been busy with other work, or other diagrams (opening a
 // document draws them all at once). Refused again, the refusal is kept
 // like any other, until the diagram changes.
+//
+// Keys of the renders being tried again. Any result of one ends its try:
+// a drawing, a refusal, or the render called off (its blocks went; asked
+// again later, it is a new start, with its own try).
+QSet<QString> &triedAgain()
+{
+    static QSet<QString> tried;
+    return tried;
+}
+
 bool triesAgainLater(const QString &key, const Diagram &diagram)
 {
-    static QSet<QString> tried; // (Keys of renders being tried again.)
-    if (!diagram.outOfTime || tried.remove(key))
+    QSet<QString> &tried = triedAgain();
+    const bool retried = tried.remove(key);
+    if (!diagram.outOfTime || retried)
         return false;
     if (tried.size() >= 256)
         tried.clear(); // (Asked again by none: their views went.)
@@ -1191,6 +1202,7 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
                 pending.remove(key);
             if ((*cancel)->is_cancelled()) {
                 ++diagramCancels;
+                triedAgain().remove(key);
                 return;
             }
             if (triesAgainLater(key, diagram))
