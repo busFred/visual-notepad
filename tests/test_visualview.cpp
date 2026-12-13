@@ -31,6 +31,7 @@
 #include <QPainterPath>
 #include <QRawFont>
 #include <QScrollBar>
+#include <QSemaphore>
 #include <QSet>
 #include <QElapsedTimer>
 #include <QDir>
@@ -496,6 +497,7 @@ private Q_SLOTS:
     void mermaidRendererSetting();
     void abandonedDiagramRendersAreCalledOff();
     void diagramsThatRanOutOfTimeAreTriedAgain();
+    void queuedGraphvizRendersCalledOffDoNotRun();
     void deletedDiagramsAreCalledOffInTheView();
     void rendersAreCalledOffWhenTheAppQuits();
     void hiddenViewOutlivesDeletedBlocks();
@@ -3211,6 +3213,53 @@ void TestVisualView::diagramsThatRanOutOfTimeAreTriedAgain()
     QCOMPARE(done(huge), 0);
     QCOMPARE(done(huge), 0);
     QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
+}
+
+void TestVisualView::queuedGraphvizRendersCalledOffDoNotRun()
+{
+    // A Graphviz render that waits for a worker while its block goes (a
+    // document full of diagrams edited, or closed) is called off, and when a
+    // worker is free it does not run: it would only be thrown away.
+    QThreadPool *pool = QThreadPool::globalInstance();
+    const int threads = pool->maxThreadCount();
+    const auto restore = qScopeGuard([pool, threads] {
+        DiagramNotifier::setAbandonedRenderGraceMs(300);
+        pool->setMaxThreadCount(threads);
+    });
+    DiagramNotifier::setAbandonedRenderGraceMs(0);
+    setDocument(QStringLiteral("No diagram here.\n"), 0); // (The view's own would be drawn.)
+    QString code = QStringLiteral("digraph {\n");
+    for (int i = 0; i < 1500; ++i)
+        code += QStringLiteral("  n%1 -> n%2 [label=\"step %1\"];\n").arg(i).arg(i + 1);
+    code += u'}';
+    const QString source = QStringLiteral("```dot\n") + code + QStringLiteral("\n```");
+    const QByteArray utf8 = (source + u'\n').toUtf8();
+    const auto blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), m_model->options());
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    // All of it, for comparison (at another size: cached apart). Processor
+    // time of the whole process, as the drawing is on a worker.
+    double start = processCpuMs();
+    diagramWidth(ctx, blocks[0], source);
+    const double whole = processCpuMs() - start;
+    ctx.diagramFontSize = 15;
+    // Every worker busy.
+    pool->setMaxThreadCount(1);
+    QSemaphore busy;
+    pool->start([&busy] { busy.acquire(); });
+    const int cancels = DiagramNotifier::cancelledCount();
+    QVERIFY(RenderedBlock::create(blocks[0], source, ctx)->isPending()); // (And gone at once.)
+    QTest::qWait(100); // (Called off by a timer.)
+    start = processCpuMs();
+    busy.release();
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
+    const double calledOff = processCpuMs() - start;
+    qInfo("whole: %.0f ms; called off while waiting: %.0f ms", whole, calledOff);
+    QVERIFY2(whole > 100, qPrintable(QString::number(whole)));
+    QVERIFY2(calledOff < whole / 4, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
 }
 
 void TestVisualView::hiddenViewOutlivesDeletedBlocks()

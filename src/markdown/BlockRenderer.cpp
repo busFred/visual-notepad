@@ -1010,19 +1010,25 @@ DiagramStyle diagramStyle(folding::DiagramLanguage language, const RenderContext
     return {language, context.mermaidTheme.toUtf8(), context.diagramFontSize, context.diagramsOnPaper};
 }
 
-// A diagram drawn (any thread); `cancel` calls a Mermaid render off from
-// another thread (core::mermaid_drawing).
+// A diagram drawn (any thread); `cancel` calls the render off from
+// another thread (core::mermaid_drawing, core::graphviz_drawing). One called
+// off before it starts (it waited for a worker while its block went) is
+// not started: its result would be thrown away.
 Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style, const core::RenderCancel &cancel)
 {
     // The drawing functions are plain Rust (no Qt); their shapes become
     // Qt's off the GUI thread too.
     Diagram diagram;
     ++diagramRenders;
+    if (cancel.is_cancelled()) {
+        diagram.error = QStringLiteral("cancelled");
+        return diagram;
+    }
     try {
         const rust::Str code(utf8.constData(), utf8.size());
         const core::DiagramDrawing drawing =
             style.language == folding::DiagramLanguage::Graphviz
-                ? core::graphviz_drawing(code, float(style.fontSize))
+                ? core::graphviz_drawing(code, float(style.fontSize), cancel)
                 : core::mermaid_drawing(code, rust::Str(style.mermaidTheme.constData(), style.mermaidTheme.size()),
                                         float(style.fontSize), style.onPaper, cancel);
         diagram.drawing = DiagramDrawing::make(drawing);

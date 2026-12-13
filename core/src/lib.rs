@@ -352,8 +352,9 @@ mod ffi {
         fn set_diagram_time_limit_ms(ms: u32);
         /// A Graphviz (DOT) diagram as shapes, its text `font_size` pixels
         /// high at 100 % (0: automatic); throws with the parse error, or
-        /// "diagram too large".
-        fn graphviz_drawing(code: &str, font_size: f32) -> Result<DiagramDrawing>;
+        /// "diagram too large". `cancel`: as for `mermaid_drawing` (not
+        /// started if already called off; its layout is not interrupted).
+        fn graphviz_drawing(code: &str, font_size: f32, cancel: &RenderCancel) -> Result<DiagramDrawing>;
         /// Which library lays Mermaid diagrams out from now on: "legacy"
         /// for mermaid-rs-renderer (the fallback, for a release), anything
         /// else for merman (the default).
@@ -459,8 +460,8 @@ fn set_mermaid_renderer(name: &str) {
     mermaid::set_renderer(mermaid::Renderer::named(name));
 }
 
-fn graphviz_drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
-    guarded(|| graphviz::drawing(code, font_size), || Err("The diagram renderer failed.".to_owned()))
+fn graphviz_drawing(code: &str, font_size: f32, cancel: &RenderCancel) -> Result<ffi::DiagramDrawing, String> {
+    guarded(|| graphviz::drawing_for(code, font_size, cancel), || Err("The diagram renderer failed.".to_owned()))
 }
 
 fn heading_slug(text: &str) -> String {

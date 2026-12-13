@@ -116,7 +116,7 @@ pub(crate) struct Stop {
 }
 
 impl Stop {
-    fn new(deadline: Option<std::time::Instant>, cancel: &RenderCancel) -> Self {
+    pub(crate) fn new(deadline: Option<std::time::Instant>, cancel: &RenderCancel) -> Self {
         Stop { deadline, cancel: Some(cancel.control.clone()) }
     }
 
@@ -128,7 +128,7 @@ impl Stop {
 
     /// "cancelled" once called off, else "diagram too large" past the
     /// deadline.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if self.cancel.as_ref().is_some_and(merman::OperationControl::is_cancelled) {
             Err(String::from(crate::merman_svg::CANCELLED))
         } else if self.reached() {
@@ -1085,8 +1085,8 @@ fn drawing_for(
 
 /// What `tree` draws, as shapes for Qt; the limits on shapes apply. Its
 /// text size is left to the caller (0: not known).
-pub(crate) fn tree_drawing(tree: &usvg::Tree) -> Result<ffi::DiagramDrawing, String> {
-    drawing_on(tree, None, &Stop::default())
+pub(crate) fn tree_drawing(tree: &usvg::Tree, stop: &Stop) -> Result<ffi::DiagramDrawing, String> {
+    drawing_on(tree, None, stop)
 }
 
 /// `tree_drawing`, on a rectangle of `background` (ARGB) if there is one;
@@ -2398,7 +2398,7 @@ pub(crate) mod tests {
     /// other way.
     #[test]
     fn css_cannot_change_label_clips() {
-        let drawn = |content: &str| read_svg(&svg_of(content), String::from("sans-serif")).and_then(|t| tree_drawing(&t));
+        let drawn = |content: &str| read_svg(&svg_of(content), String::from("sans-serif")).and_then(|t| tree_drawing(&t, &Stop::default()));
         let clip = "<clipPath id='c'><rect width='90' height='25'/></clipPath><clipPath id='d'><rect width='9' height='9'/></clipPath>";
         let label = "<text x='5' y='12' clip-path='url(#c)'>label</text>";
         for content in [

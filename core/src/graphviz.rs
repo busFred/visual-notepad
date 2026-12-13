@@ -121,10 +121,20 @@ fn too_large() -> String {
 /// The diagram as shapes for Qt (see `ffi::DiagramDrawing`), its text
 /// `font_size` pixels high at 100 % (0: the theme's); an error for DOT
 /// layout-rs cannot read, or "diagram too large".
+#[cfg(test)]
 pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String> {
+    drawing_for(code, font_size, &mermaid::RenderCancel::new())
+}
+
+/// `drawing`, called off by `cancel` (then "cancelled"): not started if it
+/// already is, else stopped after the layout (which cannot be interrupted)
+/// at the next check, as Mermaid's renders are.
+pub fn drawing_for(code: &str, font_size: f32, cancel: &mermaid::RenderCancel) -> Result<ffi::DiagramDrawing, String> {
+    let stop = mermaid::Stop::new(None, cancel);
+    stop.check()?;
     let theme = &MODERN;
     let svg = svg(code, font_size, theme)?;
-    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &Default::default())?)?;
+    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &stop)?, &stop)?;
     // The size of most of its text (a node's own `fontsize` aside), for the
     // app's least text size of wide diagrams.
     drawing.font_size = text_size_of(font_size, theme) as f32;
@@ -1409,6 +1419,34 @@ mod tests {
             n += n / 8 + 1;
         }
         n
+    }
+
+    /// A render called off before it starts (queued behind others while
+    /// its block went) does nothing; one called off while it lays out stops
+    /// after the layout, as "cancelled".
+    #[test]
+    fn a_render_called_off_stops() {
+        let code = labeled(largest_affordable(labeled));
+        let whole = crate::cpu_time::Instant::now();
+        // (Drawn, or refused for its outlines once laid out.)
+        let result = drawing(&code, 0.0);
+        assert!(result.is_ok() || result.err().as_deref() == Some("diagram too large"));
+        let whole = whole.elapsed();
+        let before = mermaid::RenderCancel::new();
+        before.cancel();
+        let start = crate::cpu_time::Instant::now();
+        assert_eq!(drawing_for(&code, 0.0, &before).err().as_deref(), Some("cancelled"));
+        let took = start.elapsed();
+        eprintln!("whole {whole:?}; called off before: {took:?}");
+        assert!(took < whole / 20, "{took:?} of {whole:?}");
+        let during = mermaid::RenderCancel::new();
+        let result = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| drawing_for(&code, 0.0, &during).map(|_| ()));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            during.cancel();
+            worker.join().unwrap()
+        });
+        assert_eq!(result.err().as_deref(), Some("cancelled"));
     }
 
     #[test]
