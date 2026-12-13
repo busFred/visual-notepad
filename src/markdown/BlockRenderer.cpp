@@ -970,6 +970,9 @@ struct Diagram
 {
     std::shared_ptr<const DiagramDrawing> drawing;
     QString error;
+    // Refused as too large at its deadline (core::RenderCancel::out_of_time):
+    // maybe only because the machine was busy.
+    bool outOfTime = false;
 };
 
 QCache<QString, Diagram> &diagramCache()
@@ -1027,6 +1030,7 @@ Diagram drawDiagram(const QByteArray &utf8, const DiagramStyle &style, const cor
             diagram.error = QObject::tr("diagram too large");
     } catch (const std::exception &e) { // rust::Error
         diagram.error = QString::fromUtf8(e.what());
+        diagram.outOfTime = cancel.out_of_time();
     }
     return diagram;
 }
@@ -1044,6 +1048,29 @@ Diagram cacheDiagram(const QString &key, Diagram diagram)
     }
     diagramCache().insert(key, new Diagram(diagram), cost);
     return diagram;
+}
+
+// How long after a render ran out of time it is asked for again (see
+// triesAgainLater).
+int outOfTimeRetryMs = 2000;
+
+// Whether a render that ran out of time is tried once more, later (GUI
+// thread): then its refusal is not kept, and the views are told after a
+// while to ask for it again. Its time counts from its start, on a machine
+// that may have been busy with other work, or other diagrams (opening a
+// document draws them all at once). Refused again, the refusal is kept
+// like any other, until the diagram changes.
+bool triesAgainLater(const QString &key, const Diagram &diagram)
+{
+    static QSet<QString> tried; // (Keys of renders being tried again.)
+    if (!diagram.outOfTime || tried.remove(key))
+        return false;
+    if (tried.size() >= 256)
+        tried.clear(); // (Asked again by none: their views went.)
+    tried.insert(key);
+    QTimer::singleShot(outOfTimeRetryMs, &DiagramNotifier::instance(),
+                       [] { Q_EMIT DiagramNotifier::instance().ready(); });
+    return true;
 }
 
 // How long a render nobody waits for any more goes on before it is called
@@ -1111,7 +1138,8 @@ struct RenderInterest
 // True with the diagram if it is rendered; otherwise starts rendering it
 // (once) on the thread pool and returns false, with what to hold while
 // waiting for it in `wanted`. Never renders on this thread. A render called
-// off is neither cached nor shown.
+// off is neither cached nor shown; nor, the first time, one that ran out of
+// time (see triesAgainLater).
 bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result,
                      std::shared_ptr<void> *wanted)
 {
@@ -1159,6 +1187,8 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
                 ++diagramCancels;
                 return;
             }
+            if (triesAgainLater(key, diagram))
+                return;
             cacheDiagram(key, diagram);
             Q_EMIT DiagramNotifier::instance().ready();
         }, Qt::QueuedConnection);
@@ -2843,6 +2873,16 @@ int DiagramNotifier::cancelledCount()
 void DiagramNotifier::setAbandonedRenderGraceMs(int ms)
 {
     abandonedRenderGraceMs = ms;
+}
+
+int DiagramNotifier::pendingCount()
+{
+    return int(pendingRenders().size());
+}
+
+void DiagramNotifier::setOutOfTimeRetryMs(int ms)
+{
+    outOfTimeRetryMs = ms;
 }
 
 void DiagramNotifier::setCacheLimitKiB(int kib)

@@ -495,6 +495,7 @@ private Q_SLOTS:
     void diagramTextSize();
     void mermaidRendererSetting();
     void abandonedDiagramRendersAreCalledOff();
+    void diagramsThatRanOutOfTimeAreTriedAgain();
     void deletedDiagramsAreCalledOffInTheView();
     void rendersAreCalledOffWhenTheAppQuits();
     void hiddenViewOutlivesDeletedBlocks();
@@ -3143,6 +3144,73 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels + 1);
     QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+}
+
+void TestVisualView::diagramsThatRanOutOfTimeAreTriedAgain()
+{
+    // A diagram refused for running out of time (a busy machine, other
+    // diagrams drawn at the same time) is not kept: the views are told after
+    // a while to ask again, and it is drawn again. Refused a second time, it
+    // is kept, as one refused for its size is at once.
+    const auto restore = qScopeGuard([] {
+        core::set_diagram_time_limit_ms(0);
+        DiagramNotifier::setOutOfTimeRetryMs(2000);
+    });
+    DiagramNotifier::setOutOfTimeRetryMs(50);
+    setDocument(QStringLiteral("No diagram here.\n"), 0); // (The view's own would be drawn.)
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.width = 4000;
+    ctx.figureHeight = 4000;
+    QSignalSpy ready(&DiagramNotifier::instance(), &DiagramNotifier::ready);
+    // (A new diagram each time: one drawn before stays cached. Not in the
+    // view, which would draw it too.)
+    const auto make = [&](const QString &code) {
+        const QString source = QStringLiteral("```mermaid\n") + code + QStringLiteral("```");
+        const QByteArray utf8 = (source + u'\n').toUtf8();
+        const auto blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), m_model->options());
+        return RenderedBlock::create(blocks[0], source, ctx);
+    };
+    // Once done: 1 drawn, 0 refused (-1: still not done).
+    const auto done = [&](const QString &code) {
+        QTest::qWaitFor([&] { return !make(code)->isPending(); }, 30000);
+        const std::unique_ptr<RenderedBlock> made = make(code);
+        return made->isPending() ? -1 : int(made->figures().size());
+    };
+
+    // Out of time once, then drawn.
+    const QString once = QStringLiteral("flowchart LR\n  A[Out of time] --> B[Then drawn]\n");
+    core::set_diagram_time_limit_ms(1);
+    int renders = DiagramNotifier::renderCount();
+    QVERIFY(make(once)->isPending());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
+    core::set_diagram_time_limit_ms(0);
+    QVERIFY(make(once)->isPending()); // Not kept: drawn again.
+    QCOMPARE(done(once), 1);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+    // The views were told to ask again.
+    QTRY_VERIFY(ready.count() > 0);
+
+    // Out of time twice: kept.
+    const QString twice = QStringLiteral("flowchart LR\n  A[Out of time] --> B[Twice]\n");
+    core::set_diagram_time_limit_ms(1);
+    renders = DiagramNotifier::renderCount();
+    QVERIFY(make(twice)->isPending());
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    QCOMPARE(done(twice), 0);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+    core::set_diagram_time_limit_ms(0);
+    QCOMPARE(done(twice), 0);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 2);
+
+    // Too large for its size: kept at once.
+    const QString huge = QStringLiteral("flowchart LR\n  A[Huge] --> B[Text]\n  style B font-size:100000px\n");
+    renders = DiagramNotifier::renderCount();
+    QCOMPARE(done(huge), 0);
+    QCOMPARE(done(huge), 0);
+    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
 }
 
 void TestVisualView::hiddenViewOutlivesDeletedBlocks()

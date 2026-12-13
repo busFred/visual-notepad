@@ -203,6 +203,11 @@ public:
     // see RenderedBlock::m_diagramWanted).
     static int cancelledCount();
     static void setAbandonedRenderGraceMs(int ms);
+    // For tests: how long after a render that ran out of time the views are
+    // told to ask for it again (milliseconds; it is tried once more).
+    static void setOutOfTimeRetryMs(int ms);
+    // For tests: renders under way (or done, their result not yet taken).
+    static int pendingCount();
 
 Q_SIGNALS:
     void ready();

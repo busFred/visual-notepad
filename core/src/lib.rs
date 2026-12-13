@@ -343,6 +343,13 @@ mod ffi {
         fn new_render_cancel() -> Box<RenderCancel>;
         fn cancel(self: &RenderCancel);
         fn is_cancelled(self: &RenderCancel) -> bool;
+        /// Whether the render, done, was refused as "diagram too large" at
+        /// its deadline: perhaps only because the machine was busy, where
+        /// a refusal by size would come again.
+        fn out_of_time(self: &RenderCancel) -> bool;
+        /// For tests: how long a diagram may take from now on
+        /// (milliseconds; 0 for the usual 1.5 s).
+        fn set_diagram_time_limit_ms(ms: u32);
         /// A Graphviz (DOT) diagram as shapes, its text `font_size` pixels
         /// high at 100 % (0: automatic); throws with the parse error, or
         /// "diagram too large".
@@ -442,6 +449,10 @@ fn mermaid_drawing(
     cancel: &RenderCancel,
 ) -> Result<ffi::DiagramDrawing, String> {
     guarded(|| mermaid::drawing(code, theme, font_size, on_paper, cancel), || Err("The diagram renderer failed.".to_owned()))
+}
+
+fn set_diagram_time_limit_ms(ms: u32) {
+    merman_svg::set_time_limit_ms(ms);
 }
 
 fn set_mermaid_renderer(name: &str) {

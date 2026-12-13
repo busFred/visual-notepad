@@ -30,6 +30,8 @@ const BUNDLED_FONTS: [&[u8]; 3] = [
 /// renderer measure text with these fonts (it would otherwise use whatever
 /// the system has), so it must come before any layout.
 pub(crate) fn fonts() -> Arc<fontdb::Database> {
+    #[cfg(test)]
+    tests::CALLS.with_borrow_mut(|calls| calls.push("fonts"));
     static FONTS: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
@@ -71,19 +73,33 @@ impl Renderer {
 /// stops at its next check (see `merman_svg::svg_for`), the steps after it
 /// at theirs (see `Stop`). A render called off gives "cancelled", which the
 /// app throws away.
-pub struct RenderCancel(merman::OperationControl);
+///
+/// It also tells, once the render is done, whether "diagram too large"
+/// meant it ran out of time (see `out_of_time`).
+pub struct RenderCancel {
+    control: merman::OperationControl,
+    out_of_time: AtomicBool,
+}
 
 impl RenderCancel {
     pub fn new() -> Self {
-        RenderCancel(merman::OperationControl::new())
+        RenderCancel { control: merman::OperationControl::new(), out_of_time: AtomicBool::new(false) }
     }
 
     pub fn cancel(&self) {
-        self.0.cancel();
+        self.control.cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.is_cancelled()
+        self.control.is_cancelled()
+    }
+
+    /// Whether the render was refused as too large at or past its deadline:
+    /// not for its size, maybe only for how busy the machine was. (A diagram
+    /// too large by the limits on size that happened to take that long too
+    /// counts as well.)
+    pub fn out_of_time(&self) -> bool {
+        self.out_of_time.load(Ordering::Relaxed)
     }
 }
 
@@ -101,7 +117,7 @@ pub(crate) struct Stop {
 
 impl Stop {
     fn new(deadline: Option<std::time::Instant>, cancel: &RenderCancel) -> Self {
-        Stop { deadline, cancel: Some(cancel.0.clone()) }
+        Stop { deadline, cancel: Some(cancel.control.clone()) }
     }
 
     /// Whether it is time to stop.
@@ -903,22 +919,33 @@ fn tree(
     }
     match renderer {
         Renderer::Merman => {
+            // The first call scans the system's fonts, which is not the
+            // diagram's doing: before its time starts.
+            fonts();
             // One deadline for merman and the steps after it.
             let deadline = crate::merman_svg::deadline();
             let stop = Stop::new(deadline, cancel);
-            let (svg, font_size, background) =
-                crate::merman_svg::svg_until(code, theme_name, font_size, on_paper, &cancel.0, deadline)?;
-            let tree = svg_tree(&svg, String::from(FONT_FAMILY), &stop)?;
-            // merman lays text and formulas out at the sizes a diagram's
-            // `style` and `classDef` lines give, which no setting limits.
-            if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE {
-                return Err(String::from("diagram too large"));
+            let read = (|| {
+                let (svg, font_size, background) =
+                    crate::merman_svg::svg_until(code, theme_name, font_size, on_paper, &cancel.control, deadline)?;
+                let tree = svg_tree(&svg, String::from(FONT_FAMILY), &stop)?;
+                // merman lays text and formulas out at the sizes a diagram's
+                // `style` and `classDef` lines give, which no setting limits.
+                if largest_text(tree.root()) > MAX_DRAWN_FONT_SIZE {
+                    return Err(String::from("diagram too large"));
+                }
+                stop.check()?;
+                if largest_formula(&svg) > MAX_DRAWN_FONT_SIZE {
+                    return Err(String::from("diagram too large"));
+                }
+                Ok(Read { tree, font_size, background, stop: stop.clone() })
+            })();
+            if read.as_ref().is_err_and(|error| error == "diagram too large")
+                && deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+            {
+                cancel.out_of_time.store(true, Ordering::Relaxed);
             }
-            stop.check()?;
-            if largest_formula(&svg) > MAX_DRAWN_FONT_SIZE {
-                return Err(String::from("diagram too large"));
-            }
-            Ok(Read { tree, font_size, background, stop })
+            read
         }
         Renderer::Legacy => {
             // (Its layout is refused beforehand if it would be slow.)
@@ -1606,6 +1633,52 @@ pub(crate) mod tests {
         eprintln!("with the deadline: {result:?} in {took:?}");
         assert_eq!(result, Err(String::from("diagram too large")));
         assert!(took < DEADLINE + whole / 2, "{took:?}");
+    }
+
+    thread_local! {
+        /// The one-time setup a render on this thread asked for, in order:
+        /// `fonts` and the `deadline` it is to be done by.
+        pub(crate) static CALLS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// The fonts are in before a render's time starts: the first call scans
+    /// the system's (behind a lock every first render waits at), which a
+    /// busy machine made take longer than the diagram itself (a timeline of
+    /// 344 ms refused at 1.55 s).
+    #[test]
+    fn the_time_starts_once_the_fonts_are_in() {
+        for renderer in [Renderer::Merman, Renderer::Legacy] {
+            CALLS.with_borrow_mut(Vec::clear);
+            assert!(drawing_by(renderer, "flowchart TD\nA --> B\n", "auto", 0.0).is_ok());
+            let calls = CALLS.take();
+            let fonts = calls.iter().position(|&call| call == "fonts");
+            assert!(fonts.is_some(), "{renderer:?}: {calls:?}");
+            if let Some(deadline) = calls.iter().position(|&call| call == "deadline") {
+                assert!(fonts < Some(deadline), "{renderer:?}: {calls:?}");
+            }
+        }
+    }
+
+    /// A render refused at its deadline says so (the app tries it again
+    /// later); one refused for its size does not, nor one drawn.
+    #[test]
+    fn running_out_of_time_is_told_apart() {
+        use crate::merman_svg::{DEADLINE, TEST_DEADLINE};
+        let outcome = |code: String, allowed: std::time::Duration| {
+            std::thread::spawn(move || {
+                TEST_DEADLINE.set(Some(allowed));
+                let cancel = RenderCancel::new();
+                let result = drawing_for(Renderer::Merman, &code, "auto", 0.0, false, &cancel).map(|_| ());
+                (result, cancel.out_of_time())
+            })
+            .join()
+            .unwrap()
+        };
+        let too_large = Err(String::from("diagram too large"));
+        assert_eq!(outcome(chain(30, 2), std::time::Duration::from_millis(1)), (too_large.clone(), true));
+        assert_eq!(outcome(chain(30, 2), DEADLINE), (Ok(()), false));
+        assert_eq!(outcome("flowchart TD\nA --> B\nstyle B font-size:100000px\n".to_owned(), DEADLINE), (too_large.clone(), false));
+        assert_eq!(outcome(format!("flowchart TD\n%% {}\nA --> B\n", "x".repeat(MAX_SOURCE_BYTES)), DEADLINE), (too_large, false));
     }
 
     #[test]

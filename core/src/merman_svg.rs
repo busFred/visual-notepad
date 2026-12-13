@@ -183,10 +183,23 @@ fn error_text(error: RenderError) -> String {
     }
 }
 
-/// How long merman may take over a diagram: `DEADLINE`.
+/// How long a diagram may take: `DEADLINE`, unless the app's tests set
+/// another (`set_time_limit_ms`).
 #[cfg(not(test))]
 fn time_allowed() -> Option<Duration> {
-    Some(DEADLINE)
+    match TIME_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Some(DEADLINE),
+        ms => Some(Duration::from_millis(ms)),
+    }
+}
+
+/// For the app's tests: the time a diagram may take from now on, in
+/// milliseconds; 0 for `DEADLINE`. (The crate's own tests use
+/// `TEST_DEADLINE`.)
+static TIME_LIMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn set_time_limit_ms(ms: u32) {
+    TIME_LIMIT_MS.store(u64::from(ms), std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -273,6 +286,8 @@ pub(crate) fn svg(code: &str, theme_name: &str, font_size: f32) -> Result<(Strin
 
 /// When a render that starts now must be done by: `DEADLINE` from now.
 pub(crate) fn deadline() -> Option<Instant> {
+    #[cfg(test)]
+    crate::mermaid::tests::CALLS.with_borrow_mut(|calls| calls.push("deadline"));
     time_allowed().map(|allowed| Instant::now() + allowed)
 }
 
