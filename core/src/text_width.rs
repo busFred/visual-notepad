@@ -55,8 +55,7 @@ fn cached<K: std::hash::Hash + Eq, V: Copy>(cache: &Mutex<HashMap<K, V>>, key: K
 /// The face usvg draws text in `families` (a CSS family list) at `weight`
 /// with: by fontdb's query, a serif face last, as usvg asks.
 fn base_face(db: &fontdb::Database, families: &str, weight: u16) -> Option<fontdb::ID> {
-    static FACES: OnceLock<Mutex<HashMap<(String, u16), Option<fontdb::ID>>>> = OnceLock::new();
-    cached(FACES.get_or_init(Default::default), (families.to_owned(), weight), || {
+    let find = || {
         let parsed = svgtypes::parse_font_families(families).unwrap_or_default();
         let mut names: Vec<fontdb::Family> = parsed
             .iter()
@@ -71,8 +70,20 @@ fn base_face(db: &fontdb::Database, families: &str, weight: u16) -> Option<fontd
             .collect();
         names.push(fontdb::Family::Serif);
         db.query(&fontdb::Query { families: &names, weight: fontdb::Weight(weight), ..Default::default() })
-    })
+    };
+    // A diagram's `font-family` may be as long as its source: such a list is
+    // looked up each time, not kept (65 536 of them could take gigabytes).
+    if families.len() > MAX_CACHED_FAMILIES {
+        return find();
+    }
+    cached(FACES.get_or_init(Default::default), (families.to_owned(), weight), find)
 }
+
+/// Family lists kept, by weight, with the face they give.
+static FACES: OnceLock<Mutex<HashMap<(String, u16), Option<fontdb::ID>>>> = OnceLock::new();
+
+/// Longest family list kept (bytes); the app's own is under 200.
+const MAX_CACHED_FAMILIES: usize = 256;
 
 /// Faces a text may fall back to besides its own, at most: each is found by
 /// reading the database's faces in turn (hundreds on a desktop), so text in
@@ -208,6 +219,29 @@ fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontd
     })
 }
 
+/// Shaped texts, by face, weight, size and text: merman measures the same
+/// labels many times over (and their parts as it wraps them), so the short
+/// ones are kept, up to `MAX_SHAPED_BYTES` of them in all (then they are
+/// let go, as the other caches are when full).
+#[derive(Default)]
+struct Shaped {
+    texts: HashMap<(fontdb::ID, u16, u32, String), std::sync::Arc<Vec<Glyph>>>,
+    /// About the memory they take (`shaped_bytes`).
+    bytes: usize,
+}
+static SHAPED: OnceLock<Mutex<Shaped>> = OnceLock::new();
+
+/// Most memory the shaped texts kept may take: a long label's glyphs take 24
+/// bytes each, and merman measures every part of it as it wraps it, so 4096
+/// texts of up to 1024 characters could take 100 MB.
+const MAX_SHAPED_BYTES: usize = 4 * 1024 * 1024;
+
+/// About the memory a shaped text kept takes: the text, its glyphs, and its
+/// share of the map.
+fn shaped_bytes(text: &str, glyphs: &[Glyph]) -> usize {
+    text.len() + std::mem::size_of_val(glyphs) + 64
+}
+
 /// How wide `text` is drawn at `font_size` pixels in `families` (a CSS
 /// family list) at CSS `weight`: the advances of its glyphs as usvg shapes
 /// it (see `shaped`). Line breaks take no room (lines are measured one at a
@@ -224,24 +258,24 @@ pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16
         return text.chars().count() as f32 * font_size * 0.56;
     };
     let text = text.replace('\n', "").replace('\t', "    ");
-    // merman measures the same labels many times over (and their parts as
-    // it wraps them): shaped texts are kept, the short ones.
-    type Cache = Mutex<HashMap<(fontdb::ID, u16, u32, String), std::sync::Arc<Vec<Glyph>>>>;
-    static SHAPED: OnceLock<Cache> = OnceLock::new();
     let cache = SHAPED.get_or_init(Default::default);
     let setting = Setting { weight, font_size };
     let key = (base, weight, font_size.to_bits(), text);
-    let glyphs = match cache.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+    let glyphs = match cache.lock().ok().and_then(|cache| cache.texts.get(&key).cloned()) {
         Some(glyphs) => glyphs,
         None => {
             let glyphs = std::sync::Arc::new(shaped(&db, base, &key.3, setting));
+            let bytes = shaped_bytes(&key.3, &glyphs);
             if key.3.len() <= 1024
                 && let Ok(mut cache) = cache.lock()
             {
-                if cache.len() >= MAX_CACHED / 16 {
-                    cache.clear();
+                if cache.texts.len() >= MAX_CACHED / 16 || cache.bytes + bytes > MAX_SHAPED_BYTES {
+                    *cache = Shaped::default();
                 }
-                cache.insert(key, glyphs.clone());
+                // (Unless another thread shaped the same meanwhile.)
+                if cache.texts.insert(key, glyphs.clone()).is_none() {
+                    cache.bytes += bytes;
+                }
             }
             glyphs
         }
@@ -298,6 +332,43 @@ mod tests {
         eprintln!("2000 characters no font has: {width} in {took:?}");
         assert!(width > 0.0);
         assert!(took.as_secs_f64() < 1.0, "took {took:?}");
+    }
+
+    /// About how much memory the shaped texts kept take: each text, its
+    /// glyphs, and the map's own share.
+    fn shaped_cache_bytes() -> usize {
+        let cache = SHAPED.get_or_init(Default::default).lock().unwrap();
+        cache.texts.iter().map(|(key, glyphs)| key.3.len() + glyphs.len() * std::mem::size_of::<Glyph>() + 64).sum()
+    }
+
+    /// The shaped texts kept stay within a few megabytes, however long:
+    /// two diagrams of 90 labels of about 1000 characters (merman measures
+    /// each part of a label as it wraps it) took the app from 26 MB to 110
+    /// MB, and kept it there.
+    #[test]
+    fn the_shaped_texts_kept_are_bounded_in_size() {
+        for i in 0..600 {
+            let text = format!("{i} {}", "word ".repeat(198));
+            assert!(text_width(&text, 16.0, FAMILY, 400) > 0.0);
+            let bytes = shaped_cache_bytes();
+            assert!(bytes <= MAX_SHAPED_BYTES, "{bytes} bytes after {i} texts");
+        }
+    }
+
+    /// Nor are long family lists kept: a diagram's `font-family` may be as
+    /// long as its source. The face is still the one asked for.
+    #[test]
+    fn long_family_lists_are_not_kept() {
+        assert!(mermaid::FONT_FAMILY.len() <= MAX_CACHED_FAMILIES);
+        let db = mermaid::fonts();
+        let kept = || FACES.get_or_init(Default::default).lock().unwrap().keys().map(|key| key.0.len()).sum::<usize>();
+        let before = kept();
+        for i in 0..200 {
+            let families = format!("Selawik, {}, \"No such font {i}\"", "\"Missing\", ".repeat(1000));
+            assert_eq!(base_face(&db, &families, 400), base_face(&db, "Selawik", 400));
+        }
+        // (Other tests may keep short ones meanwhile.)
+        assert!(kept() < before + 200 * MAX_CACHED_FAMILIES, "{} bytes", kept() - before);
     }
 
     #[test]
