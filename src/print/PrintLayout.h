@@ -254,11 +254,14 @@ QImage renderPage(const PageSetup &setup, const DocumentInfo &info, const PageSo
 // returns once that page can be painted as laid out (waiting meanwhile, as
 // PrintDialog::waitToPaint does for MarkdownSource::pageWaits), or false to
 // stop. To a printer, it is called only for the pages that may wait
-// (PageSource::pageMayWait), each drawn ahead into a file once ready, and
-// the job begins only when all are, printed from those files and the other
-// pages painted straight, without any wait (a job once begun is finished by
+// (PageSource::pageMayWait), each kept as it is (PageSource::keepPage) or
+// drawn ahead into a file once ready, and the job begins only when all are,
+// those drawn ahead printed from their files and the others painted straight, without any wait (a job once begun is finished by
 // ending it); so the first page goes to the printer only after the last
-// that may wait is ready, and stopped meanwhile, nothing is sent. To a PDF
+// that may wait is ready, and stopped meanwhile, nothing is sent; nor is
+// `source` touched after `ready` returned false (it may be gone with the
+// wait): the pages kept until then (PageSource::keepPage) are the caller's
+// to let go (releaseKeptPages), if it is still there. To a PDF
 // writer (a file of our own, which the caller keeps only if all is
 // written), it is called for each page, painted once ready.
 bool printPages(QPagedPaintDevice &device, const PageSetup &setup, const DocumentInfo &info,

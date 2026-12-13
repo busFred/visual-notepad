@@ -706,14 +706,23 @@ bool printPages(QPrinter &printer, const PageSetup &setup, const DocumentInfo &i
     }
     if (!ready || ahead.isEmpty())
         return paintPages(printer, &printer, setup, source, pages, turnPages, {}, direct);
-    const auto release = qScopeGuard([&source] { source.releaseKeptPages(); });
+    // The pages kept are let go when the job ends, however it ends, except
+    // after `ready` stopped it: the source may be gone with the wait (its
+    // window deleted), and the caller lets them go if it is not.
+    bool sourceThere = true;
+    const auto release = qScopeGuard([&source, &sourceThere] {
+        if (sourceThere)
+            source.releaseKeptPages();
+    });
     StagedPages staged(printer.logicalDpiX(), printer.logicalDpiY());
     lastStagingDirectory = staged.directory();
     if (!staged.isValid())
         return false;
     for (const int index : std::as_const(ahead)) {
-        if (!ready(index))
+        if (!ready(index)) {
+            sourceThere = false;
             return false;
+        }
         if (!source.keepPage(index) && !staged.stage(setup, info, source, index))
             return false;
     }

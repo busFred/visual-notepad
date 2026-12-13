@@ -625,6 +625,8 @@ private Q_SLOTS:
     void replacingFile_data();
     void replacingFile();
     void printWaitWindowGone();
+    void windowGoneWhilePagesWait();
+    void cancelWhilePagesWaitLetsKeptPagesGo();
     void printWindowScreenshots();
 
 private:
@@ -5545,6 +5547,91 @@ void TestPrinting::printWaitWindowGone()
     PrintDialog *raw = dialog;
     QVERIFY(!raw->printWithSystemChoices(printer));
     QVERIFY(!dialog);
+}
+
+// Deleted (by its parent) while the pages wait to be painted, after they
+// were laid out: nothing of the window or its pages is touched after the
+// wait (to a printer, to a PDF file through the system window, Save as
+// PDF), and nothing is written. (Run under AddressSanitizer to see a touch.)
+void TestPrinting::windowGoneWhilePagesWait()
+{
+    PrintDocument document;
+    document.text = QStringLiteral("# Flow\n\n") + freshDiagram();
+    document.info.name = QStringLiteral("flow.md");
+    document.markdown = true;
+    {
+        // Drawn once: below, the pages are laid out at once, and the first
+        // wait is the one before painting.
+        TestDialog first(new PrintDialog(document));
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&first->source());
+        QVERIFY(markdown);
+        QTRY_VERIFY_WITH_TIMEOUT(!markdown->isPending(), 30000);
+    }
+    const QString file = m_dir.filePath(QStringLiteral("gone while waiting.pdf"));
+    for (const QString route : {QStringLiteral("printer"), QStringLiteral("PDF file"), QStringLiteral("Save as PDF")}) {
+        auto *parent = new QWidget;
+        QPointer<PrintDialog> dialog = new PrintDialog(document, parent);
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+        QVERIFY2(markdown && !markdown->isPending(), qPrintable(route));
+        QTimer::singleShot(0, qApp, [parent] { delete parent; });
+        PrintDialog *raw = dialog;
+        if (route == QStringLiteral("Save as PDF")) {
+            QVERIFY2(!raw->writePdf(file), qPrintable(route));
+        } else {
+            // A PDF printer with no file stands for a printer.
+            QPrinter printer(QPrinter::HighResolution);
+            printer.setOutputFormat(QPrinter::PdfFormat);
+            if (route == QStringLiteral("PDF file"))
+                printer.setOutputFileName(file);
+            printer.setPageSize(QPageSize(QPageSize::Letter));
+            QVERIFY2(!raw->printWithSystemChoices(printer), qPrintable(route));
+        }
+        QVERIFY2(!dialog, qPrintable(route));
+        QVERIFY2(!QFileInfo::exists(file), qPrintable(route));
+    }
+}
+
+// Cancelled while the pages wait to be painted, after a page was kept for
+// the printer job: the window lets the pages kept go (printPages leaves the
+// source alone once a wait stops it).
+void TestPrinting::cancelWhilePagesWaitLetsKeptPagesGo()
+{
+    PrintDocument document;
+    for (int i = 0; i < 3; ++i) {
+        document.text += freshDiagram() + u'\n';
+        for (int j = 0; j < 8; ++j)
+            document.text += paragraph(j) + QStringLiteral("\n\n");
+    }
+    document.info.name = QStringLiteral("flow.md");
+    document.markdown = true;
+    {
+        // Drawn once: below, the pages are laid out at once.
+        TestDialog first(new PrintDialog(document));
+        const auto *markdown = dynamic_cast<const MarkdownSource *>(&first->source());
+        QVERIFY(markdown);
+        QTRY_VERIFY_WITH_TIMEOUT(!markdown->isPending(), 30000);
+    }
+    TestDialog dialog(new PrintDialog(document));
+    const auto *markdown = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(markdown && !markdown->isPending());
+    // Cancel once a page is kept (while the next one is asked about).
+    bool cancelled = false;
+    auto *timer = new QTimer(dialog);
+    timer->setInterval(0);
+    connect(timer, &QTimer::timeout, dialog, [&, timer] {
+        if (markdown->keptPageBytes() > 0 && !cancelled) {
+            cancelled = true;
+            timer->stop();
+            dialog->reject();
+        }
+    });
+    timer->start();
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat); // (No file: as a printer.)
+    printer.setPageSize(QPageSize(QPageSize::Letter));
+    QVERIFY(!dialog->printWithSystemChoices(printer));
+    QVERIFY(cancelled);
+    QCOMPARE(markdown->keptPageBytes(), 0);
 }
 
 void TestPrinting::printWindowScreenshots()

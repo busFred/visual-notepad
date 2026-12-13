@@ -314,6 +314,7 @@ public:
     // (keptPageLimitBytes) for all pages kept.
     bool keepPage(int index) const override;
     void releaseKeptPages() const override;
+    qsizetype keptPageBytes() const { return m_keptPageBytes; } // (Their pictures' bytes.)
     // For tests: the room for keepPage (-1: the default, half the limit on
     // pictures; 0: none, every page that may wait drawn ahead).
     static void setKeptPageLimitKiB(int kib);

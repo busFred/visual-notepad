@@ -3264,8 +3264,10 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
             printed = printPages(printer, setup, m_document.info, chosen, order, paintWhenReady(chosen, waiting, &wait));
     }
     if (wait == Wait::Gone)
-        return false; // The window is gone.
+        return false; // The window is gone (and its sources with it).
     if (wait == Wait::Cancelled) {
+        // Stopped by the wait: printPages left the pages it kept to us.
+        chosen.releaseKeptPages();
         m_cancelled = true;
         refresh();
         return false;
