@@ -3504,7 +3504,7 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
         }
         // The address as written (Copy takes all of it): plain text without
         // links, or markup in it would load pictures and links in it open.
-        box.setInformativeText(elideMiddle(url, 400));
+        box.setInformativeText(elideMiddle(md::withVisibleControls(url), 400));
         makePlainText(box);
         QPushButton *open = box.addButton(tr("Open"), QMessageBox::AcceptRole);
         QPushButton *copy = box.addButton(tr("Copy"), QMessageBox::ActionRole);

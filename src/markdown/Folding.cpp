@@ -1,10 +1,11 @@
 #include "markdown/Folding.h"
 
+#include "PlainText.h"
+
 #include <QCoreApplication>
 #include <QList>
 #include <QRegularExpression>
 #include <QStringList>
-#include <QTextDocumentFragment>
 
 #include <algorithm>
 #include <array>
@@ -109,7 +110,7 @@ bool nextTag(const QString &html, qsizetype from, Tag *tag)
 // The text of an HTML fragment as one line (entities decoded).
 QString plain(const QString &fragment)
 {
-    return QTextDocumentFragment::fromHtml(fragment).toPlainText().simplified();
+    return plainTextOfHtml(fragment).simplified();
 }
 
 QString attribute(const Tag &tag, const char *name)
@@ -432,7 +433,7 @@ Chip chipText(const core::Block &block)
             const QRegularExpressionMatch m = title.match(fromRust(block.html));
             if (!m.hasMatch())
                 return {translate("Algorithm"), elide(firstNonBlankLine(fromRust(block.text)), maxDetail)};
-            QString caption = QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText();
+            QString caption = plainTextOfHtml(m.captured(2));
             caption.remove(QChar::ObjectReplacementCharacter); // (Formulas.)
             return {translate("Algorithm %1").arg(m.captured(1)), elide(caption.simplified(), maxDetail)};
         }

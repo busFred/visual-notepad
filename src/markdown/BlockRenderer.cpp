@@ -373,9 +373,12 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
     while (!xml.atEnd()) {
         const QXmlStreamReader::TokenType token = xml.readNext();
         if (token == QXmlStreamReader::ProcessingInstruction) {
-            const QRegularExpressionMatch match = href.matchView(xml.processingInstructionData());
-            if (match.hasMatch() && md::isNetworkPath(match.captured(1)))
-                return true;
+            // Every address in it, not the first: QtSvg takes the first in
+            // double quotes, so one in single quotes before it would hide it.
+            for (auto it = href.globalMatchView(xml.processingInstructionData()); it.hasNext();) {
+                if (md::isNetworkPath(it.next().captured(1)))
+                    return true;
+            }
         } else if (token == QXmlStreamReader::StartElement) {
             if (elements.size() >= size_t(maxSvgElements) || open.size() >= maxSvgDepth)
                 return true;
@@ -1984,13 +1987,22 @@ private:
         if (!url.isValid() || namesOtherMachine(url) || md::mayNameOtherMachine(url.toString()))
             return {};
         if (url.scheme() == QLatin1String("file"))
-            return url.toLocalFile();
+            return regularFile(url.toLocalFile());
         if (!url.scheme().isEmpty() && url.scheme().size() > 1) // Windows drive letters parse as schemes.
             return {};
         const QString path = QUrl::fromPercentEncoding(url.toString().toUtf8());
         if (QFileInfo(path).isAbsolute())
-            return path;
-        return m_context.baseDirectory.isEmpty() ? QString() : QDir(m_context.baseDirectory).filePath(path);
+            return regularFile(path);
+        return m_context.baseDirectory.isEmpty() ? QString() : regularFile(QDir(m_context.baseDirectory).filePath(path));
+    }
+
+    // `path`, unless it names something that is not a file: opening a named
+    // pipe waits for a writer for good, and a device never ends. (A missing
+    // file stays: it shows as a broken picture.)
+    static QString regularFile(const QString &path)
+    {
+        const QFileInfo info(path);
+        return info.exists() && !info.isFile() ? QString() : path;
     }
 
     RenderContext m_context;

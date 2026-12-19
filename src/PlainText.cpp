@@ -2,6 +2,9 @@
 
 #include <QLabel>
 #include <QMessageBox>
+#include <QTextDocument>
+#include <QTextDocumentFragment>
+#include <QVariant>
 
 namespace vn {
 
@@ -13,7 +16,21 @@ qsizetype cutBefore(const QString &text, qsizetype at)
     return at > 0 && at < text.size() && text.at(at).isLowSurrogate() ? at - 1 : at;
 }
 
+// A document that loads nothing a fragment asks for.
+class NoResources final : public QTextDocument
+{
+protected:
+    QVariant loadResource(int, const QUrl &) override { return {}; }
+};
+
 } // namespace
+
+QString plainTextOfHtml(const QString &html)
+{
+    // One for each thread: blocks are classified off the window's thread too.
+    static thread_local NoResources provider;
+    return QTextDocumentFragment::fromHtml(html, &provider).toPlainText();
+}
 
 QString elideMiddle(const QString &text, qsizetype maxLength)
 {

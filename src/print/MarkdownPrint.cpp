@@ -1,5 +1,6 @@
 #include "print/MarkdownPrint.h"
 
+#include "PlainText.h"
 #include "Settings.h"
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
@@ -519,10 +520,10 @@ QString afterLinks(const QString &html, Replace &&replace)
         out += QStringView(html).mid(at, end - at);
         at = end;
         // The address as written (the attribute's entities decoded).
-        const QString href = QTextDocumentFragment::fromHtml(address.toString()).toPlainText().trimmed();
+        const QString href = plainTextOfHtml(address.toString()).trimmed();
         if (href.isEmpty() || href.startsWith(u'#'))
             return;
-        const QString text = QTextDocumentFragment::fromHtml(linkText.toString()).toPlainText().trimmed();
+        const QString text = plainTextOfHtml(linkText.toString()).trimmed();
         const QString shown = QUrl::fromPercentEncoding(href.toUtf8());
         // An autolink: its text is the address, perhaps without the scheme
         // that linkify or the mail link added.
@@ -794,7 +795,7 @@ QString tr(const char *text, const char *disambiguation = nullptr, int n = -1)
 
 QString plainOf(const QString &html)
 {
-    return QTextDocumentFragment::fromHtml(html).toPlainText().simplified();
+    return plainTextOfHtml(html).simplified();
 }
 
 // The title in a Mermaid diagram's front matter ("---\ntitle: X\n---").

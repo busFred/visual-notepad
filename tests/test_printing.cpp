@@ -1628,10 +1628,10 @@ void TestPrinting::linkAddressesOfUnclosedLinks()
             const QRegularExpressionMatch m = it.next();
             out += QStringView(html).mid(at, m.capturedEnd() - at);
             at = m.capturedEnd();
-            const QString href = QTextDocumentFragment::fromHtml(m.captured(1)).toPlainText().trimmed();
+            const QString href = vn::plainTextOfHtml(m.captured(1)).trimmed();
             if (href.isEmpty() || href.startsWith(u'#'))
                 continue;
-            const QString text = QTextDocumentFragment::fromHtml(m.captured(2)).toPlainText().trimmed();
+            const QString text = vn::plainTextOfHtml(m.captured(2)).trimmed();
             const QString shown = QUrl::fromPercentEncoding(href.toUtf8());
             QString bare = shown;
             bare.remove(scheme);

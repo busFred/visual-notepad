@@ -163,6 +163,9 @@ private:
             send(socket, "200 OK", "image/svg+xml", svg(QByteArray()));
         else if (path == QLatin1String("/unc.svg")) // The SVG plugin would open \\host\share\x.png itself.
             send(socket, "200 OK", "image/svg+xml", svg(R"(<image href="\\host\share\x.png" width="4" height="4"/>)"));
+        else if (path == QLatin1String("/pi.svg")) // QtSvg takes the address in double quotes, the second.
+            send(socket, "200 OK", "image/svg+xml",
+                 QByteArray(R"(<?xml-stylesheet type="text/css" href='x' href="//host/share/pi.css"?>)") + svg(QByteArray()));
         else if (path == QLatin1String("/bmp")) // Large but within the limit.
             send(socket, "200 OK", "image/bmp", encoded(1000, 1000, "BMP"));
         else if (path == QLatin1String("/redirect"))
@@ -532,6 +535,7 @@ void TestRemoteImages::downloadLimits_data()
     QTest::newRow("not a picture") << QStringLiteral("/text") << false;
     QTest::newRow("SVG") << QStringLiteral("/ok.svg") << true;
     QTest::newRow("SVG naming another machine") << QStringLiteral("/unc.svg") << false;
+    QTest::newRow("SVG with a style sheet on another machine") << QStringLiteral("/pi.svg") << false;
     QTest::newRow("404") << QStringLiteral("/missing") << false;
     QTest::newRow("over 20 MiB, announced") << QStringLiteral("/big") << false;
     QTest::newRow("over 20 MiB, unannounced") << QStringLiteral("/stream") << false;
