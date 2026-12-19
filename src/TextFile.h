@@ -327,4 +327,9 @@ private:
     qint64 m_lastDiskCheck = -1;
 };
 
+// Opens `path` for reading only if it is an ordinary file, decided on the
+// opened file itself: a pipe or device put in its place between a check and
+// the open cannot hang the read. Also for pictures.
+bool openRegularFile(QFile &file, const QString &path, QString *error = nullptr);
+
 } // namespace vn

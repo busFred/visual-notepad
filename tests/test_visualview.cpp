@@ -591,6 +591,7 @@ private Q_SLOTS:
     void diagramAndFormulaBitmapCacheMatchesDirectPaint();
     void typingInSourceKeepsExistingRenderUntilReparse();
     void resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache();
+    void diagramsGrowWithTheZoom();
     void twinParagraphsKeepTheirLayoutAcrossWidths();
     void referenceLinkFollowsItsDefinition();
     void resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound();
@@ -9934,6 +9935,40 @@ void TestVisualView::resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache()
     m_view->setFont(base);
     m_view->grab();
     QCOMPARE(m_view->renderCount(), rendersAfterZoomIn);
+}
+
+void TestVisualView::diagramsGrowWithTheZoom()
+{
+    setDocument(QStringLiteral("Before.\n\n```mermaid\ngraph LR\n  ZoomA[One] --> ZoomB[Two]\n```\n\nAfter.\n"), 0);
+    auto *view = static_cast<ProbeView *>(m_view);
+    m_view->resize(900, 900);
+    const auto diagramHeight = [&]() -> qreal {
+        // (Its stand-in is the source, as tall as its lines: wait for the drawing.)
+        qreal top = 0;
+        qreal bottom = 0;
+        qreal last = -1;
+        for (int tries = 0; tries < 200; ++tries) {
+            m_view->grab();
+            const qreal now = view->boundsOfLine(2, &top, &bottom) ? bottom - top : -1;
+            if (now > 0 && now == last && !DiagramNotifier::pendingCount())
+                return now;
+            last = now;
+            QTest::qWait(25);
+        }
+        return -1;
+    };
+    const QFont base = m_view->font();
+    const qreal normal = diagramHeight();
+    QVERIFY(normal > 0);
+    QFont bigger = base;
+    bigger.setPointSizeF(base.pointSizeF() * 1.5);
+    m_view->setFont(bigger);
+    const qreal zoomed = diagramHeight();
+    m_view->setFont(base);
+    // The drawing itself is half as large again (the padding is not).
+    QVERIFY2(zoomed > normal * 1.3 && zoomed < normal * 1.6,
+             qPrintable(QStringLiteral("normal=%1 zoomed=%2").arg(normal).arg(zoomed)));
+    QCOMPARE(diagramHeight(), normal);
 }
 
 void TestVisualView::twinParagraphsKeepTheirLayoutAcrossWidths()

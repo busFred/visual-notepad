@@ -100,6 +100,10 @@ struct RenderContext
     // (see contentWidth). Pictures and formulas are fitted as before. The
     // views set it; printing does not (a page cannot scroll).
     qreal diagramTextFloor = 0;
+    // The view's zoom (1 at 100 %). A diagram is drawn for 100 %, so it is
+    // enlarged by this much, as the text around it is, before it is fitted
+    // to the column. Printing leaves it at 1.
+    qreal diagramZoom = 1;
     // The user agreed to download the pictures this block names with http(s)
     // addresses; otherwise they show as missing and nothing is requested.
     PicturePolicy pictures;

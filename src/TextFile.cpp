@@ -117,7 +117,7 @@ void recordLinkState(const QFileInfo &info, TextFile::DiskState &disk)
 // Opens `path` for reading only if it is a regular file, without ever blocking
 // on a FIFO or reading a device. On Unix, O_NONBLOCK prevents open() from
 // waiting for a FIFO writer and fstat() checks the opened descriptor directly.
-bool openRegularFile(QFile &file, const QString &path, QString *error)
+bool openRegularFileHere(QFile &file, const QString &path, QString *error)
 {
     file.setFileName(path);
 #ifdef Q_OS_UNIX
@@ -1883,6 +1883,11 @@ QList<TextView::Diagnostic> TextFile::brokenLinks() const
             report();
     }
     return found;
+}
+
+bool openRegularFile(QFile &file, const QString &path, QString *error)
+{
+    return openRegularFileHere(file, path, error);
 }
 
 } // namespace vn

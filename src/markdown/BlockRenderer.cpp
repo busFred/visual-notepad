@@ -1,3 +1,4 @@
+#include "TextFile.h"
 #include "BlockRenderer.h"
 
 #include "../Settings.h"
@@ -511,8 +512,8 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn, const PicturePoli
                             // came from elsewhere, and names no files here.
                             if (directory.isEmpty())
                                 continue;
-                            QFile linked(QDir(directory).filePath(target));
-                            if (!QFileInfo(linked).isFile() || !linked.open(QIODevice::ReadOnly))
+                            QFile linked;
+                            if (!openRegularFile(linked, QDir(directory).filePath(target)))
                                 continue;
                             data = linked.read(maxSvgBytes + 1);
                             // QtSvg does not follow a link to another SVG.
@@ -630,8 +631,9 @@ std::atomic<int> localImageReads{0};
 QImage readImage(const QString &path, const PicturePolicy &policy)
 {
     ++localImageReads;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    // (Checked as it is opened: see openRegularFile().)
+    QFile file;
+    if (!openRegularFile(file, path))
         return {};
     quint64 drawn = 0;
     return readPicture(file, policy, QFileInfo(file).absolutePath(), 0, drawn);
@@ -921,8 +923,8 @@ bool isBig(const QSize &size)
 // for an SVG (read on the GUI thread, checked first) or when unknown.
 QSize headerSize(const QString &path, bool allowRare)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
+    QFile file;
+    if (!openRegularFile(file, path))
         return {};
     const QByteArray format = pictureFormat(file, {allowRare, {}});
     if (format.isEmpty() || format == "svg")
@@ -3833,11 +3835,15 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 const qreal textSize = r.m_diagram->textSize() > 0     ? r.m_diagram->textSize()
                                        : context.diagramFontSize > 0 ? context.diagramFontSize
                                                                      : defaultDiagramTextSize;
-                const FigureFit fit = fitFigure(own, context, factors.isEmpty() ? 1 : factors.first(),
-                                                context.diagramTextFloor / textSize);
+                // Drawn for 100 %: as large as the view's zoom makes the text
+                // around it, then fitted.
+                const qreal zoom = context.diagramZoom > 0 ? context.diagramZoom : 1;
+                const FigureFit fit = fitFigure(own * zoom, context, factors.isEmpty() ? 1 : factors.first(),
+                                                context.diagramTextFloor / (textSize * zoom));
                 if (fit.size.width() > 0)
                     r.m_diagramScale = fit.size.width() / own.width();
-                r.m_diagramFigure.percent = qRound(100 * r.m_diagramScale);
+                // (Of its size at this zoom, as the zoom itself is shown apart.)
+                r.m_diagramFigure.percent = qRound(100 * r.m_diagramScale / zoom);
                 r.m_diagramFigure.factor = fit.factor;
                 r.m_diagramFigure.maxFactor = fit.maxFactor;
                 r.m_diagramFigure.fittedWidth = fit.fittedWidth;

@@ -613,12 +613,20 @@ void TestLinks::longAddressesAreElided()
     QVERIFY(tab);
     const QString url = QStringLiteral("https://example.com/") + QString(2000, u'a') + QStringLiteral("/end");
     QString informative;
-    inspectNextBox([&](QMessageBox *box) { informative = box->informativeText(); });
+    QString toolTip;
+    inspectNextBox([&](QMessageBox *box) {
+        informative = box->informativeText();
+        if (const auto *label = box->findChild<QLabel *>(QStringLiteral("qt_msgbox_informativelabel")))
+            toolTip = label->toolTip();
+    });
     Q_EMIT tab->linkActivated(url);
     // Places to wrap are put into the long run, for the label alone.
     QVERIFY(informative.contains(QChar(0x200B)));
     informative.remove(QChar(0x200B));
-    QCOMPARE(informative.size(), 400);
+    QCOMPARE(informative.size(), 160);
+    // Pointed at, the address is there beyond the cut, as plain text.
+    QVERIFY(toolTip.count(u'a') > 1500);
+    QVERIFY(toolTip.startsWith(QLatin1String("<p style='white-space:pre'>https://example.com/")));
     QVERIFY(informative.startsWith(QLatin1String("https://example.com/aaa")));
     QVERIFY(informative.endsWith(QLatin1String("aaa/end")));
     QVERIFY(informative.contains(QChar(0x2026)));

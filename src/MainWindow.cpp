@@ -89,6 +89,9 @@ namespace {
 constexpr int outlineLineRole = Qt::UserRole;
 constexpr int outlineLevelRole = Qt::UserRole + 1;
 constexpr int outlineWidth = 200;
+// How much of a long address the prompt before opening a website shows (the
+// site is on a line of its own; the whole address is in the tooltip).
+constexpr qsizetype linkPromptLength = 160;
 // The window whose outline toggle is being written to the settings, so that
 // the other windows leave their own outline as it is.
 const MainWindow *outlineToggleOrigin = nullptr;
@@ -2158,7 +2161,10 @@ bool MainWindow::closeTab(EditorGroup *group, int index, bool closingAfterDrag)
     DocumentTab *tab = group->tab(index);
     if (!tab)
         return false;
-    tab->file()->waitForSave();
+    // A save still running that then fails has just said so and asked what
+    // to do: the tab stays, rather than a second question on top of that.
+    if (tab->file()->isSaving() && !tab->file()->waitForSave())
+        return false;
     // Only the last tab of a document asks; the others just go.
     if (tab->otherViews().isEmpty() && !confirmDiscard(tab))
         return false;
@@ -2896,13 +2902,18 @@ void MainWindow::closeEvent(QCloseEvent *event)
             const QList<DocumentTab *> closing = tabs();
             QSet<const TextFile *> asked;
             for (DocumentTab *tab : closing) {
-                tab->file()->waitForSave();
                 const QList<DocumentTab *> others = tab->otherViews();
                 const bool elsewhere = std::any_of(others.begin(), others.end(),
                                                    [&](DocumentTab *other) { return !closing.contains(other); });
+                // (One shown elsewhere goes on saving there, and reports there.)
                 if (elsewhere || asked.contains(tab->file()))
                     continue;
                 asked.insert(tab->file());
+                // As closing a tab: a save that fails now has asked already.
+                if (tab->file()->isSaving() && !tab->file()->waitForSave()) {
+                    event->ignore();
+                    return;
+                }
                 if (!confirmDiscard(tab)) {
                     event->ignore();
                     return;
@@ -3624,8 +3635,20 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
         }
         // The address as written (Copy takes all of it): plain text without
         // links, or markup in it would load pictures and links in it open.
-        box.setInformativeText(wrappable(elideMiddle(md::withVisibleControls(url), 400)));
+        // Short enough to read at a glance; all of it when pointed at.
+        const QString shown = md::withVisibleControls(url);
+        box.setInformativeText(wrappable(elideMiddle(shown, linkPromptLength)));
         makePlainText(box);
+        if (shown.size() > linkPromptLength) {
+            if (auto *label = box.findChild<QLabel *>(QStringLiteral("qt_msgbox_informativelabel")))
+            {
+                // In lines: the tooltip keeps text as written, on one line.
+                QString lines;
+                for (qsizetype at = 0; at < shown.size() && at < 2000; at += 80)
+                    lines += (at ? QStringLiteral("\n") : QString()) + shown.mid(at, 80);
+                label->setToolTip(plainToolTip(lines, 2100));
+            }
+        }
         QPushButton *open = box.addButton(tr("Open"), QMessageBox::AcceptRole);
         QPushButton *copy = box.addButton(tr("Copy"), QMessageBox::ActionRole);
         // Enter does not leave the app: opening is a deliberate click.
