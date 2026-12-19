@@ -32,6 +32,14 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
+#include <system_error>
+
+#ifdef Q_OS_UNIX
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace vn {
 
@@ -96,6 +104,75 @@ void recordLinkState(const QFileInfo &info, TextFile::DiskState &disk)
 {
     disk.isSymLink = info.isSymLink();
     disk.symLinkTarget = disk.isSymLink ? info.readSymLink() : QString();
+}
+
+// Opens `path` for reading only if it is a regular file, without ever blocking
+// on a FIFO or reading a device. On Unix, O_NONBLOCK prevents open() from
+// waiting for a FIFO writer and fstat() checks the opened descriptor directly.
+bool openRegularFile(QFile &file, const QString &path, QString *error)
+{
+    file.setFileName(path);
+#ifdef Q_OS_UNIX
+    const QByteArray encoded = QFile::encodeName(path);
+    int fd = -1;
+    do {
+        fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (error)
+            *error = QString::fromStdString(std::generic_category().message(errno));
+        return false;
+    }
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        const int err = errno;
+        ::close(fd);
+        if (error)
+            *error = QString::fromStdString(std::generic_category().message(err));
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        if (error)
+            *error = TextFile::notRegularFileError();
+        return false;
+    }
+    const int flags = ::fcntl(fd, F_GETFL);
+    if (flags >= 0 && (flags & O_NONBLOCK))
+        ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        const QString err = file.errorString();
+        ::close(fd);
+        if (error)
+            *error = err;
+        return false;
+    }
+    return true;
+#else
+    const QFileInfo info(path);
+    if (!info.exists()) {
+        if (error)
+            *error = QObject::tr("File does not exist.");
+        return false;
+    }
+    if (!info.isFile()) {
+        if (error)
+            *error = TextFile::notRegularFileError();
+        return false;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    if (file.isSequential()) {
+        file.close();
+        if (error)
+            *error = TextFile::notRegularFileError();
+        return false;
+    }
+    return true;
+#endif
 }
 
 // Whether a text is small enough to be syntax highlighted (see largeFileChars).
@@ -182,15 +259,9 @@ void run(Job &job)
     const qint64 size = before.size();
     const bool isSymLink = before.isSymLink();
     const QString symLinkTarget = isSymLink ? before.readSymLink() : QString();
-    QFile file(job.path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        job.error = file.errorString();
+    QFile file;
+    if (!openRegularFile(file, job.path, &job.error))
         return;
-    }
-    if (file.isSequential()) {
-        job.error = TextFile::notRegularFileError();
-        return;
-    }
     QByteArray bytes;
     bytes.reserve(file.size());
     for (;;) {
@@ -589,18 +660,9 @@ QString TextFile::notRegularFileError()
 bool TextFile::load(const QString &path)
 {
     m_deferred = false;
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_error = file.errorString();
+    QFile file;
+    if (!openRegularFile(file, path, &m_error))
         return false;
-    }
-    // A pipe, a socket or a device (a symlink to /dev/zero in an archive)
-    // never ends, or never starts: reading it would hang the window or fill
-    // memory. Only regular files are text files here.
-    if (file.isSequential()) {
-        m_error = notRegularFileError();
-        return false;
-    }
     const QByteArray bytes = file.readAll();
     return applyBytes(path, bytes, encoding::detect(bytes));
 }
@@ -612,11 +674,9 @@ bool TextFile::reopenWithEncoding(const Encoding &encoding)
         m_error = tr("Only a saved file without changes can be reopened.");
         return false;
     }
-    QFile file(m_path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_error = file.errorString();
+    QFile file;
+    if (!openRegularFile(file, m_path, &m_error))
         return false;
-    }
     return applyBytes(m_path, file.readAll(), encoding);
 }
 
@@ -748,8 +808,8 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     setPath(path);
     m_disk = {};
     if (!path.isEmpty()) {
-        QFile file(path);
-        if (file.open(QIODevice::ReadOnly))
+        QFile file;
+        if (openRegularFile(file, path, nullptr))
             rememberDisk(file.readAll());
     }
     m_languageOverridden = false;
@@ -864,8 +924,8 @@ bool TextFile::save(const QString &path, bool overwrite)
         }
         // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
         if (m_disk.known && info.exists() && (info.lastModified() != m_disk.modified || info.size() != m_disk.size)) {
-            QFile file(path);
-            if (file.open(QIODevice::ReadOnly) && hashOf(file.readAll()) != m_disk.hash) {
+            QFile file;
+            if (openRegularFile(file, path, nullptr) && hashOf(file.readAll()) != m_disk.hash) {
                 m_saveConflict = true;
                 m_error = tr("The file has been changed on disk since it was opened or last saved.");
                 return false;
@@ -896,11 +956,9 @@ bool TextFile::revert()
         m_error = tr("An untitled file has nothing to revert to.");
         return false;
     }
-    QFile file(m_path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        m_error = file.errorString();
+    QFile file;
+    if (!openRegularFile(file, m_path, &m_error))
         return false;
-    }
     const QByteArray bytes = file.readAll();
     QString content = encoding::decode(bytes, m_encoding);
     LineEnding lineEnding;
@@ -976,8 +1034,8 @@ void TextFile::compareWithDisk()
         return;
     if (info.lastModified() == m_disk.modified && info.size() == m_disk.size)
         return;
-    QFile file(m_path);
-    if (!file.open(QIODevice::ReadOnly))
+    QFile file;
+    if (!openRegularFile(file, m_path, nullptr))
         return;
     const QByteArray bytes = file.readAll();
     if (hashOf(bytes) == m_disk.hash) {
@@ -1201,9 +1259,9 @@ QStringList anchorsOfFile(const QFileInfo &info)
     const auto it = cache.constFind(path);
     if (it != cache.constEnd() && it->modified == modified && it->size == size)
         return it->anchors;
-    QFile f(path);
+    QFile f;
     QString content;
-    if (size <= 8 * 1024 * 1024 && f.open(QIODevice::ReadOnly))
+    if (size <= 8 * 1024 * 1024 && openRegularFile(f, path, nullptr))
         content = QString::fromUtf8(f.readAll());
     // Bounded: links to many files over a long session.
     if (cache.size() >= 256)

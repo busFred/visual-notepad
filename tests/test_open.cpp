@@ -561,17 +561,31 @@ void TestOpen::pipesAndDevicesAreNotRead()
     QCOMPARE(file->errorString(), TextFile::notRegularFileError());
     const QByteArray fifo = QFile::encodeName(m_dir.filePath(QStringLiteral("pipe.md")));
     QVERIFY(::mkfifo(fifo.constData(), 0600) == 0);
-    // Opening a FIFO for reading waits for a writer: give it one.
-    QFile writer;
-    QTimer::singleShot(0, [&] {
-        writer.setFileName(QFile::decodeName(fifo));
-        writer.open(QIODevice::WriteOnly);
-    });
+    // A FIFO with no writer must be refused immediately without blocking.
+    auto syncFifo = TextFile::create();
+    QVERIFY(!syncFifo->load(QFile::decodeName(fifo)));
+    QCOMPARE(syncFifo->errorString(), TextFile::notRegularFileError());
+    // loadAsync() also refuses the FIFO immediately without a writer.
     auto other = TextFile::create();
     QSignalSpy finished(other.get(), &TextFile::loadFinished);
     other->loadAsync(QFile::decodeName(fifo));
     QTRY_COMPARE(finished.size(), 1);
     QCOMPARE(finished.first().first().toBool(), false);
+    QCOMPARE(other->errorString(), TextFile::notRegularFileError());
+
+    // An open regular file replaced by a FIFO must not hang disk checks or re-reads.
+    const QString replaced = write(QStringLiteral("replaced.md"), "hello\n");
+    QVERIFY(!replaced.isEmpty());
+    auto openFile = TextFile::create();
+    QVERIFY(openFile->load(replaced));
+    QVERIFY(QFile::remove(replaced));
+    QVERIFY(::mkfifo(QFile::encodeName(replaced).constData(), 0600) == 0);
+    openFile->checkDisk();
+    QCOMPARE(openFile->text(), QStringLiteral("hello\n"));
+    QVERIFY(!openFile->revert());
+    QCOMPARE(openFile->errorString(), TextFile::notRegularFileError());
+    QVERIFY(!openFile->reopenWithEncoding(enc::utf8));
+    QCOMPARE(openFile->errorString(), TextFile::notRegularFileError());
 #else
     QSKIP("Unix only");
 #endif
