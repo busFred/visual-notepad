@@ -12,6 +12,17 @@ use comrak::{Arena, parse_document};
 use crate::ffi::{Block, BlockKind, RenderOptions};
 use crate::{links, md};
 
+/// The vn- namespace belongs to the renderer, never the document.
+pub(crate) fn document_url(url: &str) -> &str {
+    if internal_scheme(url) { "#" } else { url }
+}
+
+fn internal_scheme(url: &str) -> bool {
+    url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-"))
+}
+
 mod incremental;
 pub(crate) mod pseudocode;
 mod qt_html;
@@ -472,7 +483,7 @@ impl<'r> Html<'r> {
 
     fn link_open(&mut self, url: &str, title: &str) {
         self.out.push_str("<a href=\"");
-        escape_into(&mut self.out, url);
+        escape_into(&mut self.out, document_url(url));
         self.out.push('"');
         if !title.is_empty() {
             self.out.push_str(" title=\"");
@@ -595,7 +606,7 @@ impl<'r> Html<'r> {
                 let mut alt = String::new();
                 md::plain_text(node, &mut alt);
                 self.out.push_str("<img src=\"");
-                escape_into(&mut self.out, &i.url);
+                escape_into(&mut self.out, document_url(&i.url));
                 self.out.push_str("\" alt=\"");
                 escape_into(&mut self.out, &alt);
                 self.out.push('"');
@@ -807,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn only_generated_links_can_use_internal_schemes_in_raw_html() {
+    fn only_generated_links_can_use_internal_schemes() {
         let doc = "- [x] $x$ <a href='vn-task:3'>one</a> <img SRC=\"Vn-MaTh:2\">\n\n\
                    <div><a HrEf=&#118;n-task:9>two</a><img src=' &#9;&#x56;N-data:4'>\
                    <a href=\"&Tab;vn-future:5\">three</a><a href='https://example.com/vn-task:3'>ok</a></div>";
@@ -817,6 +828,27 @@ mod tests {
         assert!(b[0].html.contains("<a href='#'>one</a> <img SRC=\"#\">"));
         assert!(b[1].html.contains("<a HrEf=#>two</a><img src='#'><a href=\"#\">three</a>"));
         assert!(b[1].html.contains("href='https://example.com/vn-task:3'"));
+
+        let doc = "[x](vn-task:0) ![y](Vn-math:0) ![z](vn-data:0) <vn-task:2> [ref][r] ![img][r] \
+                   [encoded](&#118;n-task:1) [external](https://example.org/a)\n\n[r]: VN-task:5";
+        let b = blocks(doc, &opts());
+        let html = &b[0].html;
+        assert_eq!(html.matches("href=\"#\"").count(), 4, "{html}");
+        assert_eq!(html.matches("src=\"#\"").count(), 3, "{html}");
+        assert!(html.contains("href=\"https://example.org/a\""));
+        assert_eq!(document_url(" \u{1f}Vn-math-display:2"), "#");
+
+        let doc = r#"<table background='vn-data:1'><tr><td style="background-image:url('VN-figure:2')"><img source="vn-math:3"></td></tr></table>
+
+<style>p {background: url(\76 n-data:1)}</style>
+
+<p style="background:url(https://example.org/vn-logo.png)">ok</p>"#;
+        let b = blocks(doc, &opts());
+        assert!(b[0].html.contains("background='#'"));
+        assert!(b[0].html.contains("style=\"#\""));
+        assert!(b[0].html.contains("source=\"#\""));
+        assert!(!b[1].html.contains("n-data:1"));
+        assert!(b[2].html.contains("url(https://example.org/vn-logo.png)"));
     }
 
     #[test]

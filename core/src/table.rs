@@ -526,6 +526,10 @@ pub(super) fn edit_rect(
             if !table.prefixes.iter().chain([&table.new_prefix]).all(|p| p.trim().is_empty()) {
                 return refused();
             }
+            let mut options = crate::md::options(false, false);
+            let rewrite = std::sync::Arc::new(|url: &str| crate::render::document_url(url).to_owned());
+            options.extension.link_url_rewriter = Some(rewrite.clone());
+            options.extension.image_url_rewriter = Some(rewrite);
             let mut out = vec!["<table>".to_string(), "  <thead>".to_string()];
             for (r, cells) in table.cells.iter().enumerate() {
                 if r == 1 {
@@ -538,7 +542,7 @@ pub(super) fn edit_rect(
                     let align = match align_code(table.align[c]) {
                         1 => " align=\"left\"", 2 => " align=\"center\"", 3 => " align=\"right\"", _ => "",
                     };
-                    let rendered = comrak::markdown_to_html(&value.replace("\\|", "|"), &crate::md::options(false, false));
+                    let rendered = comrak::markdown_to_html(&value.replace("\\|", "|"), &options);
                     let rendered = rendered.trim_end_matches('\n');
                     let rendered = rendered.strip_prefix("<p>").and_then(|s| s.strip_suffix("</p>")).unwrap_or(rendered);
                     out.push(format!("      <{tag}{align}>{rendered}</{tag}>"));
@@ -773,6 +777,9 @@ mod tests {
         assert!(!run("> | a |\n> |---|", 0, TableOp::ToHtml, 0, 0).ok);
         let r = run("| a |\n|---|", 0, TableOp::ToHtml, 0, 0);
         assert_eq!(r.replacement, "<table>\n  <thead>\n    <tr>\n      <th>a</th>\n    </tr>\n  </thead>\n</table>");
+        let r = run("| [x](vn-task:0) ![a](VN-data:1) |\n|---|", 0, TableOp::ToHtml, 0, 0);
+        assert!(r.replacement.contains("href=\"#\""));
+        assert!(r.replacement.contains("src=\"#\""));
     }
 
     #[test]

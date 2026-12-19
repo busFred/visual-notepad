@@ -67,11 +67,25 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
     let mut tree = Tree::default();
     let mut sizes = Sizes::default();
     let mut edits = Vec::new();
+    let mut style_start = None;
+    let mut style_text = String::new();
     let mut i = 0;
     // Qt starts a tag at every `<`, which may be followed by spaces.
     while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
         let lt = i + off;
         let j = skip_space(html, lt + 1);
+        // Qt parses the current style node when it sees a closing
+        // tag. Comments do not end that node or contribute CSS text.
+        if let Some(start) = style_start {
+            style_text.push_str(&html[i..lt]);
+            if b.get(j) != Some(&b'!') {
+                if b.get(j) == Some(&b'/') && internal_css(&style_text) {
+                    edits.push((start..lt, ""));
+                }
+                style_start = None;
+                style_text.clear();
+            }
+        }
         i = match b.get(j) {
             Some(b'!') => {
                 if b[j + 1..].starts_with(b"--") {
@@ -120,6 +134,11 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
                     // element at once.
                     if b[after..close.unwrap_or(n)].contains(&b'/') {
                         tree.close_opened();
+                    } else if untrusted {
+                        let (Word::Plain(tag) | Word::Quoted(tag)) = word;
+                        if decode_references(tag).eq_ignore_ascii_case("style") {
+                            style_start = close.map(|end| end + 1);
+                        }
                     }
                     close.map_or(n, |e| e + 1)
                 }
@@ -231,12 +250,38 @@ fn qt_attributes<'a>(
 
 fn internal_url(key: Word, text: &str) -> bool {
     let (Word::Plain(key) | Word::Quoted(key)) = key;
-    let key = decode_references(key);
-    if !key.eq_ignore_ascii_case("href") && !key.eq_ignore_ascii_case("src") && !key.eq_ignore_ascii_case("ſrc") {
-        return false;
+    // parseAttributes lowercases keys before exact string comparisons.
+    let key = decode_references(key).to_lowercase();
+    match key.as_str() {
+        "style" => internal_css(text),
+        "href" | "src" | "source" | "background" => internal_value(&decode_references(text)),
+        _ => false,
     }
-    let decoded = decode_references(text);
-    let mut rest = decoded.as_ref();
+}
+
+// Reject the affected CSS as a unit so that decoding references and
+// escapes cannot change offsets or leave a second internal URL behind.
+fn internal_css(css: &str) -> bool {
+    let decoded = decode_references(css);
+    let css = css_unescaped(&decoded);
+    for (at, _) in css.match_indices('(') {
+        let function = css[..at].trim_end();
+        if !function.as_bytes().last_chunk::<3>().is_some_and(|name| name.eq_ignore_ascii_case(b"url")) {
+            continue;
+        }
+        let value = css[at + 1..].trim_start();
+        let value = value.strip_prefix(['"', '\''])
+            .or_else(|| value.strip_prefix("&quot;"))
+            .or_else(|| value.strip_prefix("&apos;"))
+            .unwrap_or(value);
+        if internal_value(value) {
+            return true;
+        }
+    }
+    false
+}
+
+fn internal_value(mut rest: &str) -> bool {
     // Numeric references are decoded above. Named spaces can precede a URL too.
     const SPACES: &[&str] = &[
         "&Tab;", "&NewLine;", "&nbsp;", "&NonBreakingSpace;", "&ensp;", "&emsp;", "&emsp13;",
@@ -248,7 +293,7 @@ fn internal_url(key: Word, text: &str) -> bool {
         let Some(tail) = SPACES.iter().find_map(|space| rest.strip_prefix(space)) else { break };
         rest = tail;
     }
-    rest.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-"))
+    super::internal_scheme(rest)
 }
 
 /// What the attributes of one tag, or of all the tags let through so far,
@@ -263,10 +308,8 @@ struct Sizes {
 }
 
 impl Sizes {
-    /// Counts one attribute of a tag, read the way Qt reads it: character
-    /// references in the name and the value are decoded, and the name is
-    /// matched without regard to case, by Unicode's rules (a long s is an
-    /// "s", the Kelvin sign a "k").
+    /// Size limits conservatively fold long s as well as lowercasing
+    /// the key. Qt itself only lowercases attribute names.
     fn add(&mut self, key: Word, value: Option<Word>) {
         let (Word::Plain(key) | Word::Quoted(key)) = key;
         let Some(Word::Plain(value) | Word::Quoted(value)) = value else {
