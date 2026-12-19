@@ -47,6 +47,8 @@ private Q_SLOTS:
     void undoWithTwoViews();
     void markdownViewsShareParser();
     void externalChangeReloadsWhenClean();
+    void growingLogAppendsCleanly();
+    void largeFileReloadsInBackground();
     void atomicExternalWriteReloads();
     void windowActivationChecksDisk();
     void dirtyIsNotReloaded();
@@ -392,6 +394,99 @@ void TestSharedDocs::externalChangeReloadsWhenClean()
     QTRY_COMPARE(first->text(), QStringLiteral("ONE!\ntwo\n"));
     QCOMPARE(first->lineEnding(), DocumentTab::LineEnding::CRLF);
     QVERIFY(!first->isModified());
+}
+
+void TestSharedDocs::growingLogAppendsCleanly()
+{
+    const QString path = write(QStringLiteral("log.txt"), "line 1\nline 2\n");
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    DocumentTab *tab = window->currentTab();
+    QTextCursor caret(tab->document()->findBlockByNumber(1));
+    caret.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 3);
+    tab->sourceView()->setTextCursor(caret);
+
+    // Pure UTF-8 append.
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("line 3 caf\xc3\xa9\n") > 0);
+    }
+    QTRY_COMPARE(tab->text(), QStringLiteral("line 1\nline 2\nline 3 café\n"));
+    QVERIFY(!tab->isModified());
+    QCOMPARE(tab->sourceView()->textCursor().blockNumber(), 1);
+    QCOMPARE(tab->sourceView()->textCursor().positionInBlock(), 3);
+    QVERIFY(tab->document()->isUndoAvailable());
+    tab->document()->undo();
+    QCOMPARE(tab->text(), QStringLiteral("line 1\nline 2\n"));
+    tab->document()->redo();
+    QCOMPARE(tab->text(), QStringLiteral("line 1\nline 2\nline 3 café\n"));
+
+    // Multi-byte UTF-8 character split across the append boundary.
+    const QString splitUtf8 = write(QStringLiteral("split-utf8.txt"), "abc\xc3");
+    MainWindow *w2 = makeWindow();
+    QVERIFY(w2->openFile(splitUtf8));
+    DocumentTab *t2 = w2->currentTab();
+    // Opening the truncated byte auto-detects a legacy encoding; switch to UTF-8
+    // to exercise the append-boundary fallback specifically.
+    QVERIFY(t2->reopenWithEncoding(encoding::utf8));
+    {
+        QFile f(splitUtf8);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("\xa9xyz\n") > 0);
+    }
+    QTRY_COMPARE(t2->text(), QStringLiteral("abcéxyz\n"));
+    QVERIFY(!t2->isModified());
+
+    // CRLF split across the append boundary.
+    const QString splitCrlf = write(QStringLiteral("split-crlf.txt"), "first\r");
+    MainWindow *w3 = makeWindow();
+    QVERIFY(w3->openFile(splitCrlf));
+    DocumentTab *t3 = w3->currentTab();
+    {
+        QFile f(splitCrlf);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("\nsecond\r\n") > 0);
+    }
+    QTRY_COMPARE(t3->text(), QStringLiteral("first\nsecond\n"));
+    QCOMPARE(t3->lineEnding(), DocumentTab::LineEnding::CRLF);
+    QVERIFY(!t3->isModified());
+}
+
+void TestSharedDocs::largeFileReloadsInBackground()
+{
+    const QByteArray base = QByteArray("0123456789abcdef\n").repeated(36'000); // > 512 KB
+    QVERIFY(base.size() >= TextFile::largeLoadBytes);
+    const QString path = write(QStringLiteral("big.log"), base);
+    const std::shared_ptr<TextFile> file = TextFile::create();
+    QVERIFY(file->load(path));
+    DocumentTab tab(file);
+    QTextCursor caret(tab.document()->findBlockByNumber(10));
+    caret.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 5);
+    tab.sourceView()->setTextCursor(caret);
+
+    // Append to a large file: reloads cleanly in the background.
+    const QByteArray appended = "appended line\n";
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QCOMPARE(f.write(appended), appended.size());
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(file->text().size(), base.size() + appended.size(), 10000);
+    QVERIFY(file->text().endsWith(QStringLiteral("appended line\n")));
+    QVERIFY(!file->isModified());
+    QCOMPARE(tab.sourceView()->textCursor().blockNumber(), 10);
+    QCOMPARE(tab.sourceView()->textCursor().positionInBlock(), 5);
+    QVERIFY(file->document()->isUndoAvailable());
+
+    // Dirty large file is marked changed on disk, never overwritten.
+    QTextCursor end(file->document());
+    end.movePosition(QTextCursor::End);
+    end.insertText(QStringLiteral("unsaved"));
+    QVERIFY(file->isModified());
+    QVERIFY(overwrite(path, base + "different\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(file->isChangedOnDisk(), 10000);
+    QVERIFY(file->text().endsWith(QStringLiteral("unsaved")));
 }
 
 // Editors that save by writing a new file and renaming it over the old one

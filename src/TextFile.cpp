@@ -14,6 +14,7 @@
 #include <KSyntaxHighlighting/Repository>
 #include <KSyntaxHighlighting/Theme>
 
+#include <QByteArrayView>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
@@ -23,6 +24,7 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStringDecoder>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QThread>
@@ -77,9 +79,14 @@ QString watchPathFor(const QString &path)
 
 // SHA-1 stays: session.json stores it ("diskHash") to notice changes made
 // while the app was not running, and it runs at disk-read speed.
-QByteArray hashOf(const QByteArray &bytes)
+QByteArray hashOfView(QByteArrayView bytes)
 {
     return QCryptographicHash::hash(bytes, QCryptographicHash::Sha1);
+}
+
+QByteArray hashOf(const QByteArray &bytes)
+{
+    return hashOfView(bytes);
 }
 
 qint64 now()
@@ -308,6 +315,127 @@ void run(Job &job)
 }
 
 } // namespace load
+
+namespace reload {
+
+struct Result
+{
+    bool unchanged = false;
+    bool decoded = false;
+    bool appendOnly = false;
+    QString content;
+    TextFile::LineEnding lineEnding = TextFile::LineEnding::LF;
+    TextFile::DiskState disk;
+};
+
+// Computes the hash (once, streaming across the old-size boundary when the
+// append fast path may apply) and decodes either the appended tail or the
+// full file.
+Result processBytes(const QByteArray &bytes, const TextFile::DiskState &beforeDisk,
+                    const TextFile::DiskState &expectedDisk, const QString &encoding,
+                    TextFile::LineEnding expectedLineEnding, bool skipDecode)
+{
+    Result out;
+    out.disk = beforeDisk;
+
+    const bool canTryAppend = !skipDecode && encoding == encoding::utf8 && expectedDisk.known
+                              && expectedDisk.size > 0 && !expectedDisk.hash.isEmpty()
+                              && bytes.size() > expectedDisk.size;
+    bool prefixMatched = false;
+    if (canTryAppend) {
+        QCryptographicHash hasher(QCryptographicHash::Sha1);
+        hasher.addData(QByteArrayView(bytes).first(expectedDisk.size));
+        const QByteArray prefixHash = hasher.result();
+        hasher.addData(QByteArrayView(bytes).sliced(expectedDisk.size));
+        out.disk.hash = hasher.result();
+        prefixMatched = (prefixHash == expectedDisk.hash);
+    } else {
+        out.disk.hash = hashOf(bytes);
+    }
+
+    if (expectedDisk.known && out.disk.hash == expectedDisk.hash) {
+        out.unchanged = true;
+        return out;
+    }
+    if (skipDecode)
+        return out;
+
+    if (prefixMatched) {
+        const unsigned char prev = static_cast<unsigned char>(bytes.at(expectedDisk.size - 1));
+        const QByteArrayView tail = QByteArrayView(bytes).sliced(expectedDisk.size);
+        const unsigned char next = static_cast<unsigned char>(tail.at(0));
+        // Fall back to full decode if a CRLF or multi-byte UTF-8 sequence may
+        // be split across the boundary, or if a CR in the tail could change an
+        // LF file's detected line ending.
+        const bool boundarySafe = prev != '\r' && prev < 0xC0 && (next & 0xC0) != 0x80;
+        const bool eolSafe = expectedLineEnding == TextFile::LineEnding::CRLF || !tail.contains('\r');
+        if (boundarySafe && eolSafe) {
+            QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+            QString tailText = decoder.decode(tail);
+            if (!decoder.hasError()) {
+                TextFile::LineEnding tailEnding = expectedLineEnding;
+                normalizeLineEndings(tailText, tailEnding);
+                out.content = std::move(tailText);
+                out.lineEnding = expectedLineEnding;
+                out.appendOnly = true;
+                out.decoded = true;
+                return out;
+            }
+        }
+    }
+
+    out.content = encoding::decode(bytes, encoding);
+    normalizeLineEndings(out.content, out.lineEnding);
+    out.decoded = true;
+    return out;
+}
+
+// Background reload job for files >= largeLoadBytes.
+struct Job
+{
+    QString path;
+    QString encoding;
+    TextFile::LineEnding expectedLineEnding = TextFile::LineEnding::LF;
+    TextFile::DiskState expectedDisk;
+    quint64 expectedSerial = 0;
+    bool skipDecode = false;
+    QThread *thread = nullptr;
+    std::atomic_bool cancel{false};
+    bool ok = false;
+    Result result;
+};
+
+void run(Job &job)
+{
+    const QFileInfo before(job.path);
+    TextFile::DiskState beforeDisk;
+    beforeDisk.known = true;
+    beforeDisk.modified = before.lastModified();
+    beforeDisk.size = before.size();
+    recordLinkState(before, beforeDisk);
+
+    QFile file;
+    if (!openRegularFile(file, job.path, nullptr))
+        return;
+
+    QByteArray bytes;
+    bytes.reserve(file.size());
+    for (;;) {
+        if (job.cancel)
+            return;
+        const QByteArray piece = file.read(load::readPieceBytes);
+        if (piece.isEmpty())
+            break;
+        bytes += piece;
+    }
+    if (job.cancel)
+        return;
+
+    job.result = processBytes(bytes, beforeDisk, job.expectedDisk, job.encoding, job.expectedLineEnding, job.skipDecode);
+    job.ok = true;
+}
+
+} // namespace reload
 
 // Every live TextFile, the path registry and the one file system watcher
 // they share (each watcher costs an inotify instance on Linux).
@@ -627,6 +755,7 @@ TextFile::TextFile()
 TextFile::~TextFile()
 {
     cancelLoad();
+    cancelReload();
     TextFileRegistry::instance().remove(this);
 }
 
@@ -659,6 +788,7 @@ QString TextFile::notRegularFileError()
 
 bool TextFile::load(const QString &path)
 {
+    cancelReload();
     m_deferred = false;
     QFile file;
     if (!openRegularFile(file, path, &m_error))
@@ -674,6 +804,7 @@ bool TextFile::reopenWithEncoding(const Encoding &encoding)
         m_error = tr("Only a saved file without changes can be reopened.");
         return false;
     }
+    cancelReload();
     QFile file;
     if (!openRegularFile(file, m_path, &m_error))
         return false;
@@ -802,6 +933,7 @@ void TextFile::finishLoad()
 
 void TextFile::loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding)
 {
+    cancelReload();
     m_deferred = false;
     m_encoding = encoding;
     m_lineEnding = lineEnding;
@@ -889,6 +1021,7 @@ void TextFile::setDiskBaseline(const DiskState &state)
 bool TextFile::save(const QString &path, bool overwrite)
 {
     ensureLoaded();
+    cancelReload();
     m_saveConflict = false;
     QString content = text();
     if (m_lineEnding == LineEnding::CRLF)
@@ -949,23 +1082,21 @@ bool TextFile::save(const QString &path, bool overwrite)
     return true;
 }
 
-bool TextFile::revert()
+void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly)
 {
-    ensureLoaded();
-    if (m_path.isEmpty()) {
-        m_error = tr("An untitled file has nothing to revert to.");
-        return false;
+    if (appendOnly) {
+        if (!content.isEmpty()) {
+            QTextCursor cursor(m_doc);
+            cursor.beginEditBlock();
+            cursor.movePosition(QTextCursor::End);
+            cursor.insertText(content);
+            cursor.endEditBlock();
+        }
+    } else {
+        replaceText(content);
     }
-    QFile file;
-    if (!openRegularFile(file, m_path, &m_error))
-        return false;
-    const QByteArray bytes = file.readAll();
-    QString content = encoding::decode(bytes, m_encoding);
-    LineEnding lineEnding;
-    normalizeLineEndings(content, lineEnding);
-    replaceText(content);
     m_doc->setModified(false);
-    rememberDisk(bytes);
+    m_disk = disk;
     m_saveConflict = false;
     setOrphaned(false);
     setChangedOnDisk(false);
@@ -973,6 +1104,85 @@ bool TextFile::revert()
         m_lineEnding = lineEnding;
         Q_EMIT formatChanged();
     }
+}
+
+void TextFile::cancelReload()
+{
+    if (!m_reload)
+        return;
+    m_reload->cancel = true;
+    finishReload();
+}
+
+void TextFile::finishReload()
+{
+    if (!m_reload)
+        return;
+    const std::unique_ptr<reload::Job> job = std::move(m_reload);
+    job->thread->wait();
+    delete job->thread;
+
+    if (job->cancel || !job->ok || m_path != job->path)
+        return;
+
+    const reload::Result &result = job->result;
+    if (result.unchanged) {
+        if (m_disk.known && m_disk.hash == job->expectedDisk.hash) {
+            m_disk.modified = result.disk.modified;
+            m_disk.size = result.disk.size;
+            m_disk.isSymLink = result.disk.isSymLink;
+            m_disk.symLinkTarget = result.disk.symLinkTarget;
+            setChangedOnDisk(false);
+        }
+        return;
+    }
+
+    // Drop the result if the document or its baseline changed meanwhile, and
+    // let the next disk check redo it.
+    if (m_changeSerial != job->expectedSerial || m_encoding != job->encoding || m_disk.hash != job->expectedDisk.hash) {
+        scheduleDiskCheck();
+        return;
+    }
+    // Never reload over unsaved changes; saving will report the conflict.
+    if (isModified()) {
+        setChangedOnDisk(true);
+        return;
+    }
+    if (!result.decoded || (result.appendOnly && m_lineEnding != job->expectedLineEnding)) {
+        scheduleDiskCheck();
+        return;
+    }
+    applyRevertedContent(std::move(job->result.content), result.lineEnding, result.disk, result.appendOnly);
+
+    const QFileInfo after(m_path);
+    if (after.exists() && (after.lastModified() != result.disk.modified || after.size() != result.disk.size))
+        scheduleDiskCheck();
+}
+
+bool TextFile::revert()
+{
+    ensureLoaded();
+    cancelReload();
+    if (m_path.isEmpty()) {
+        m_error = tr("An untitled file has nothing to revert to.");
+        return false;
+    }
+    const QFileInfo before(m_path);
+    DiskState disk;
+    disk.known = true;
+    disk.modified = before.lastModified();
+    disk.size = before.size();
+    recordLinkState(before, disk);
+
+    QFile file;
+    if (!openRegularFile(file, m_path, &m_error))
+        return false;
+    const QByteArray bytes = file.readAll();
+    disk.hash = hashOf(bytes);
+    QString content = encoding::decode(bytes, m_encoding);
+    LineEnding lineEnding;
+    normalizeLineEndings(content, lineEnding);
+    applyRevertedContent(std::move(content), lineEnding, disk, false);
     return true;
 }
 
@@ -1021,7 +1231,7 @@ void TextFile::checkDisk()
 
 void TextFile::compareWithDisk()
 {
-    if (m_path.isEmpty())
+    if (m_path.isEmpty() || m_reload)
         return;
     m_lastDiskCheck = now();
     const QFileInfo info(m_path);
@@ -1034,14 +1244,40 @@ void TextFile::compareWithDisk()
         return;
     if (info.lastModified() == m_disk.modified && info.size() == m_disk.size)
         return;
+
+    if (info.size() >= largeLoadBytes) {
+        auto job = std::make_unique<reload::Job>();
+        job->path = m_path;
+        job->encoding = m_encoding;
+        job->expectedLineEnding = m_lineEnding;
+        job->expectedDisk = m_disk;
+        job->expectedSerial = m_changeSerial;
+        job->skipDecode = isModified();
+        reload::Job *raw = job.get();
+        job->thread = QThread::create([raw] { reload::run(*raw); });
+        connect(job->thread, &QThread::finished, this, &TextFile::finishReload, Qt::QueuedConnection);
+        m_reload = std::move(job);
+        m_reload->thread->start();
+        return;
+    }
+
+    DiskState beforeDisk;
+    beforeDisk.known = true;
+    beforeDisk.modified = info.lastModified();
+    beforeDisk.size = info.size();
+    recordLinkState(info, beforeDisk);
+
     QFile file;
     if (!openRegularFile(file, m_path, nullptr))
         return;
     const QByteArray bytes = file.readAll();
-    if (hashOf(bytes) == m_disk.hash) {
+    const reload::Result result = reload::processBytes(bytes, beforeDisk, m_disk, m_encoding, m_lineEnding, isModified());
+    if (result.unchanged) {
         // Touched, not changed.
-        m_disk.modified = info.lastModified();
-        m_disk.size = info.size();
+        m_disk.modified = result.disk.modified;
+        m_disk.size = result.disk.size;
+        m_disk.isSymLink = result.disk.isSymLink;
+        m_disk.symLinkTarget = result.disk.symLinkTarget;
         setChangedOnDisk(false);
         return;
     }
@@ -1050,7 +1286,7 @@ void TextFile::compareWithDisk()
         setChangedOnDisk(true);
         return;
     }
-    revert();
+    applyRevertedContent(std::move(result.content), result.lineEnding, result.disk, result.appendOnly);
 }
 
 void TextFile::setOrphaned(bool orphaned)
