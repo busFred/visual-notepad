@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use comrak::nodes::{AstNode, NodeValue, TableAlignment};
-use comrak::{Arena, parse_document};
+use comrak::{Arena, ReferenceTrace, parse_document_with_references};
 
 use crate::ffi::{Block, BlockKind, RenderOptions};
 use crate::{links, md};
@@ -47,6 +47,7 @@ pub(crate) struct Meta {
 }
 
 pub(crate) struct Parse {
+    pub references: ReferenceTrace,
     pub blocks: Vec<Block>,
     pub meta: Vec<Meta>,
     /// Byte offset just past the front matter (and a leading BOM), if any.
@@ -56,10 +57,13 @@ pub(crate) struct Parse {
 /// Parses and renders a whole document.
 pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
     let arena = Arena::new();
-    let root = parse_document(
+    let mut references = ReferenceTrace::default();
+    let root = parse_document_with_references(
         &arena,
         markdown,
         &md::options(options.math, options.linkify),
+        None,
+        &mut references,
     );
     let starts = md::line_starts(markdown);
     let mut covered = vec![false; starts.len()];
@@ -108,6 +112,7 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
     }
     let (blocks, meta) = sort_by_line(result).into_iter().unzip();
     Parse {
+        references,
         blocks,
         meta,
         front_matter_end,
