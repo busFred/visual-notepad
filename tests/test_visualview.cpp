@@ -58,6 +58,9 @@
 #include <QFontInfo>
 #include <QStyleHints>
 #include <QTest>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QThreadPool>
@@ -5093,6 +5096,22 @@ void TestVisualView::plainToolTipText()
     QVERIFY(plainToolTip(emoji).contains(QString(511, u'x') + QChar(0x2026)));
     QCOMPARE(plainToolTip(QString(512, u'y')), QStringLiteral("<p style='white-space:pre'>") + QString(512, u'y')
                                                    + QStringLiteral("</p>"));
+
+    // An HTML fragment's text, with nothing it names opened: Qt alone would
+    // read the background picture, the style sheet and the import (here a
+    // pipe nobody writes to, which would never return).
+    QCOMPARE(plainTextOfHtml(QStringLiteral("<b>x &amp; y</b> z")), QStringLiteral("x & y z"));
+#ifdef Q_OS_UNIX
+    QTemporaryDir pipes;
+    const QString pipe = pipes.filePath(QStringLiteral("p.png"));
+    QVERIFY(::mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+    const QString shown = plainTextOfHtml(QStringLiteral("<b style='background-image:url(%1)'>x</b>"
+                                                         "<link rel='stylesheet' type='text/css' href='%1'>"
+                                                         "<style>@import url(%1);</style>"
+                                                         "<table background='%1'><tr><td>y</td></tr></table>")
+                                              .arg(pipe));
+    QVERIFY2(shown.contains(u'x') && !shown.contains(u'<'), qPrintable(shown));
+#endif
 
     QCOMPARE(elideMiddle(QStringLiteral("abcdefghij"), 20), QStringLiteral("abcdefghij"));
     QCOMPARE(elideMiddle(QStringLiteral("abcdefghij"), 5), QStringLiteral("ab\u2026ij"));

@@ -21,6 +21,12 @@ QString plainToolTip(const QString &text, qsizetype maxLength = 512);
 // Shows every label of `box` (text and informative text) as plain text
 // without links. Call after setting the texts.
 void makePlainText(QMessageBox &box);
+// The text of an HTML fragment (entities decoded, tags dropped). Unlike a
+// bare QTextDocumentFragment::fromHtml(), nothing the fragment names is
+// loaded: Qt would otherwise open every background picture, style sheet and
+// @import in it, a file on another machine included (see above), and read a
+// file as large as /dev/zero whole.
+QString plainTextOfHtml(const QString &html);
 // QMessageBox::warning() with plain text.
 void plainWarning(QWidget *parent, const QString &title, const QString &text);
 
