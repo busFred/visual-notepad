@@ -50,6 +50,7 @@
 #include <QStandardPaths>
 
 #include <cstddef>
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
@@ -981,6 +982,23 @@ private:
         // there, and a program without windows shows nowhere.
         QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
         environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        // Drop desktop, bus, display and credential variables so Qt theme or
+        // accessibility plugins do not open sockets before lockDownWorker().
+        static constexpr const char *const strippedEnv[] = {
+            "QT_QPA_PLATFORMTHEME",
+            "QT_STYLE_OVERRIDE",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "AT_SPI_BUS_ADDRESS",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "SSH_AUTH_SOCK",
+            "GPG_AGENT_INFO",
+            "XDG_RUNTIME_DIR",
+        };
+        for (const char *name : strippedEnv)
+            environment.remove(QLatin1String(name));
         m_process->setProcessEnvironment(environment);
 #endif
 #ifdef Q_OS_UNIX
@@ -1337,9 +1355,36 @@ bool landlock(const QString &resources)
     return done;
 }
 
+// Returns true if any open descriptor is a socket, or if /proc/self/fd
+// cannot be inspected (fail closed).
+bool hasOpenSocket()
+{
+    DIR *dir = opendir("/proc/self/fd");
+    if (!dir)
+        return true;
+    const int dirFd = dirfd(dir);
+    bool found = false;
+    while (const dirent *entry = readdir(dir)) {
+        if (entry->d_name[0] == '.')
+            continue;
+        char *end = nullptr;
+        const long fd = std::strtol(entry->d_name, &end, 10);
+        if (!end || *end != '\0' || fd < 0 || fd == dirFd)
+            continue;
+        struct stat st = {};
+        if (fstat(int(fd), &st) == 0 && S_ISSOCK(st.st_mode)) {
+            found = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
 // No new sockets of any kind (UDP and local ones included, which Landlock
-// does not cover) and no io_uring, which could make them without a
-// system call: socket() and io_uring_setup() fail with EPERM.
+// does not cover), no socket operations on any inherited descriptor, and no
+// io_uring, which could make them without a system call: denied calls fail
+// with EPERM.
 bool noSockets()
 {
 #if defined(__x86_64__)
@@ -1359,10 +1404,62 @@ bool noSockets()
         // x32 system calls (numbers with bit 30 set) would bypass the rest.
         BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, deny),
+#ifdef SYS_socket
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_io_uring_setup
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_io_uring_setup, 0, 1),
         BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_connect
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_bind
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_bind, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_listen
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_listen, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_accept
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_accept, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_accept4
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_accept4, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_sendto
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendto, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_sendmsg
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendmsg, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_sendmmsg
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendmmsg, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_recvfrom
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvfrom, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_recvmsg
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmsg, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_recvmmsg
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmmsg, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
+#ifdef SYS_socketpair
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socketpair, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, deny),
+#endif
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
     sock_fprog program = {static_cast<unsigned short>(std::size(filter)), filter};
@@ -1762,6 +1859,12 @@ void runWorker(int &argc, char **argv)
     }
     if (!writeFully(reinterpret_cast<const char *>(hello), sizeof hello))
         endWorker(1);
+#ifdef Q_OS_LINUX
+    // Fail closed if Qt or a plugin opened a socket (such as D-Bus) before
+    // lock-down.
+    if (hasOpenSocket())
+        endWorker(5);
+#endif
     lockDownWorker();
     for (;;) {
         quint32 size = 0;

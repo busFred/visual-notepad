@@ -64,6 +64,20 @@ def main():
     env = dict(os.environ)
     if os.name != "nt":
         env["QT_QPA_PLATFORM"] = "offscreen"  # As the app sets it there.
+        for name in (
+            "QT_QPA_PLATFORMTHEME",
+            "QT_STYLE_OVERRIDE",
+            "DBUS_SESSION_BUS_ADDRESS",
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "AT_SPI_BUS_ADDRESS",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XAUTHORITY",
+            "SSH_AUTH_SOCK",
+            "GPG_AGENT_INFO",
+            "XDG_RUNTIME_DIR",
+        ):
+            env.pop(name, None)
     worker = subprocess.Popen([exe, "--math-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, env=env)
     # Nothing here may wait for ever on a worker that hangs.
