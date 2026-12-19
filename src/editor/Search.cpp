@@ -220,6 +220,54 @@ QList<Range> findAllInText(QString rawText, const Compiled &query, int scopeStar
     return scan(lines, query, scopeStart, scopeEnd, cancel, limit);
 }
 
+bool patchMatches(QTextDocument *document, const Compiled &query, QList<Range> &matches, int pos, int removed,
+                  int added, int limit)
+{
+    const Options &options = query.options();
+    if (!query.isValid() || options.pattern.isEmpty() || matches.size() >= limit || pos < 0 || removed < 0
+        || added < 0)
+        return false;
+    // Lines are searched one by one, so a pattern naming a line break can
+    // never match; still, leave anything that talks about lines to the full
+    // search.
+    if (options.pattern.contains(u'\n') || options.pattern.contains(u'\r')
+        || options.pattern.contains(QChar::ParagraphSeparator))
+        return false;
+    static const QRegularExpression lineSensitive(QStringLiteral("\\\\[nrRvVhHNGK]|\\(\\?[a-zA-Z]*[ms]"));
+    if (options.regex && options.pattern.contains(lineSensitive))
+        return false;
+    const qsizetype size = document->characterCount();
+    if (qsizetype(pos) + added > size - 1)
+        return false;
+    const QTextBlock first = document->findBlock(pos);
+    const QTextBlock last = document->findBlock(pos + added);
+    if (!first.isValid() || !last.isValid())
+        return false;
+    const int low = first.position();
+    const int highNew = last.position() + last.length() - 1; // The separator, or the end.
+    const int delta = added - removed;
+    const int highOld = highNew - delta;
+    constexpr int maxPatchSpan = 50000;
+    if (highOld < low || highNew - low > maxPatchSpan)
+        return false;
+
+    const auto keepEnd = std::lower_bound(matches.cbegin(), matches.cend(), low,
+                                          [](const Range &r, int value) { return r.start < value; });
+    const auto shiftBegin = std::lower_bound(keepEnd, matches.cend(), highOld,
+                                             [](const Range &r, int value) { return r.start < value; });
+    const QList<Range> middle = findAll(document, query, low, highNew, limit);
+    QList<Range> result;
+    result.reserve((keepEnd - matches.cbegin()) + middle.size() + (matches.cend() - shiftBegin));
+    result.append(QList<Range>(matches.cbegin(), keepEnd));
+    result.append(middle);
+    for (auto it = shiftBegin; it != matches.cend(); ++it)
+        result.append({it->start + delta, it->end + delta});
+    if (result.size() >= limit)
+        return false;
+    matches = std::move(result);
+    return true;
+}
+
 QList<Range> findAll(QTextDocument *document, const Options &options, int scopeStart, int scopeEnd, int limit)
 {
     return findAll(document, Compiled(options), scopeStart, scopeEnd, limit);

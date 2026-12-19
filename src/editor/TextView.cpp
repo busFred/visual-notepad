@@ -4,6 +4,7 @@
 #include "../Settings.h"
 #include "../Theme.h"
 #include "DocumentLayout.h"
+#include "Highlighter.h"
 #include "TableSizePicker.h"
 #include "TextViewColumns.h"
 
@@ -150,6 +151,18 @@ public:
     }
 
     std::vector<TextView *> views;
+
+    // The changes of the edit block now ending, for the highlighter.
+    void noteChangesForHighlighter() const
+    {
+        if (m_undoing || m_block.size() < 2)
+            return;
+        std::vector<Highlighter::Change> changes;
+        changes.reserve(m_block.size());
+        for (const Change &change : m_block)
+            changes.push_back({change.at, change.removed, change.added});
+        Highlighter::noteChanges(static_cast<QTextDocument *>(parent()), std::move(changes));
+    }
 
     // A change through insertText() or removeSelectedText() is about to be
     // made.
@@ -946,6 +959,7 @@ void TextView::onDocumentChanged(int from, int charsRemoved, int charsAdded)
             clamp(m_tablePosition);
         }
     }
+    m_boxCache = {};
     m_keptBefore.reset();
     m_reported = false;
     shiftSearchRanges(from, charsRemoved, charsAdded);
@@ -1079,6 +1093,7 @@ void TextView::updateMetrics()
 
 void TextView::invalidateLayouts()
 {
+    m_boxCache = {};
     m_liveLayouts = 0;
     for (LineCache &line : m_lines) {
         if (line.layout && line.layout->inPieces()) {
@@ -1263,6 +1278,7 @@ void TextView::formatsChanged(int firstLine, int lastLine)
     // it coloured lose their layouts, and only lines laid out (painted or
     // measured) need a repaint. Bold text may wrap sooner, so the scroll
     // range is measured again; which rows there are does not change.
+    m_boxCache = {};
     firstLine = qMax(0, firstLine);
     lastLine = qMin(lastLine, int(m_lines.size()) - 1);
     bool laidOut = false;
@@ -2715,20 +2731,86 @@ bool TextView::columnSelectTo(const QPointF &point)
     };
     QList<Span> spans;
     QList<Span> lineEnds;
-    for (int b = fromBlock;; b += step) {
-        const QTextBlock block = m_doc->findBlockByNumber(b);
-        if (!block.isValid())
-            break;
-        LineLayout *layout = layoutForLine(b);
-        // The ends of the box sit on the wrapped lines they were made on.
-        const int fromLine = b == fromBlock ? qMin(m_columnAnchor.subLine, layout->lineCount() - 1) : 0;
-        const int toLine = b == toBlock ? qMin(toSubLine, layout->lineCount() - 1) : 0;
-        const LineLayout::Line startLine = layout->lineAt(fromLine);
-        const LineLayout::Line endLine = layout->lineAt(toLine);
-        const int start = startLine.xToCursor(fromX);
-        const int end = endLine.xToCursor(toX);
-        const qreal visibleStart = startLine.cursorToX(start);
-        const qreal visibleEnd = endLine.cursorToX(end);
+    const qint64 covered = qint64(qAbs(toBlock - fromBlock)) + 1;
+    spans.reserve(covered);
+    lineEnds.reserve(covered);
+
+    // The lines' results from the moves before are kept while they hold.
+    BoxCache &cache = m_boxCache;
+    const qreal wrapWidth = m_wordWrap ? textWidth() : -1;
+    if (cache.lines.size() != size_t(m_doc->blockCount()) || cache.wrapWidth != wrapWidth
+        || cache.charWidth != m_charWidth || cache.tabWidth != m_tabWidth
+        || cache.showWhitespace != m_showWhitespace) {
+        cache = {};
+        cache.lines.resize(size_t(m_doc->blockCount()));
+        cache.wrapWidth = wrapWidth;
+        cache.charWidth = m_charWidth;
+        cache.tabWidth = m_tabWidth;
+        cache.showWhitespace = m_showWhitespace;
+        cache.fromX = fromX;
+        cache.toX = toX;
+    }
+    if (cache.fromX != fromX) {
+        for (BoxLine &line : cache.lines)
+            line.hasStart = false;
+        cache.fromX = fromX;
+    }
+    if (cache.toX != toX) {
+        for (BoxLine &line : cache.lines)
+            line.hasEnd = false;
+        cache.toX = toX;
+    }
+
+    QTextBlock block = m_doc->findBlockByNumber(fromBlock);
+    for (int b = fromBlock; block.isValid(); b += step, block = step > 0 ? block.next() : block.previous()) {
+        BoxLine &known = cache.lines[size_t(b)];
+        const bool ends = b == fromBlock || b == toBlock;
+        int start;
+        int end;
+        qreal visibleStart;
+        qreal visibleEnd;
+        if (!ends && known.hasStart && known.hasEnd) {
+            // Nothing to look at: the line is not even laid out again.
+            start = known.start;
+            end = known.end;
+            visibleStart = known.visibleStart;
+            visibleEnd = known.visibleEnd;
+        } else {
+            LineLayout *layout = layoutForLine(b);
+            // The ends of the box sit on the wrapped lines they were made on,
+            // and a line laid out in pieces may still change: those are
+            // measured each time.
+            if (ends || layout->inPieces()) {
+                const int fromLine = b == fromBlock ? qMin(m_columnAnchor.subLine, layout->lineCount() - 1) : 0;
+                const int toLine = b == toBlock ? qMin(toSubLine, layout->lineCount() - 1) : 0;
+                const LineLayout::Line startLine = layout->lineAt(fromLine);
+                const LineLayout::Line endLine = layout->lineAt(toLine);
+                start = startLine.xToCursor(fromX);
+                end = endLine.xToCursor(toX);
+                visibleStart = startLine.cursorToX(start);
+                visibleEnd = endLine.cursorToX(end);
+                known.hasStart = known.hasEnd = false;
+                m_boxLinesMeasured += 2;
+            } else {
+                const LineLayout::Line line = layout->lineAt(0);
+                if (!known.hasStart) {
+                    known.start = line.xToCursor(fromX);
+                    known.visibleStart = line.cursorToX(known.start);
+                    known.hasStart = true;
+                    ++m_boxLinesMeasured;
+                }
+                if (!known.hasEnd) {
+                    known.end = line.xToCursor(toX);
+                    known.visibleEnd = line.cursorToX(known.end);
+                    known.hasEnd = true;
+                    ++m_boxLinesMeasured;
+                }
+                start = known.start;
+                end = known.end;
+                visibleStart = known.visibleStart;
+                visibleEnd = known.visibleEnd;
+            }
+        }
         lineEnds.append({block.position() + block.length() - 1, block.position() + block.length() - 1, b});
         bool skip = false;
         if (fromX < toX - eps)
@@ -2810,6 +2892,7 @@ void TextView::mouseReleaseEvent(QMouseEvent *event)
     }
     m_dragging = false;
     m_columnDragging = false;
+    m_boxCache = {};
     m_autoScroll.stop();
     if (m_carets[m_primary].hasSelection() && QApplication::clipboard()->supportsSelection())
         QApplication::clipboard()->setText(selectedText(), QClipboard::Selection);
@@ -3555,7 +3638,17 @@ void TextView::beginEdit()
 
 void TextView::endEdit()
 {
+    // The block's changes, for the highlighter to colour only where they were
+    // made (see Highlighter::noteChanges()): the document tells of one change
+    // from the first to the last.
+    const bool outermost = m_editDepth == 1;
+    if (outermost) {
+        if (const Journal *journal = Journal::of(m_doc, false))
+            journal->noteChangesForHighlighter();
+    }
     QTextCursor(m_doc).endEditBlock();
+    if (outermost)
+        Highlighter::clearChanges(m_doc);
     if (--m_editDepth > 0)
         return;
     const int steps = m_doc->availableUndoSteps();

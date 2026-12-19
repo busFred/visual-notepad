@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QLineEdit>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <QTest>
@@ -54,6 +55,8 @@ private Q_SLOTS:
     void replaceAllReplacesBeyondTheMatchCap_data();
     void replaceAllReplacesBeyondTheMatchCap();
     void catastrophicRegexKeepsTheGuiResponsive();
+    void patchedMatchesEqualAFullSearch();
+    void barPatchesMatchesInsteadOfScanningAgain();
 
 private:
     // Sets the Aa, ab and .* toggles.
@@ -840,6 +843,148 @@ static void useTestSettings()
     vn::Settings::instance().useFile(dir.filePath(QStringLiteral("settings.ini")));
 }
 Q_COREAPP_STARTUP_FUNCTION(useTestSettings)
+
+void TestFind::patchedMatchesEqualAFullSearch()
+{
+    const QStringList pieces = {QStringLiteral("a"),   QStringLiteral("ab"),  QStringLiteral("the "), QStringLiteral(" "),
+                                QStringLiteral("\n"),  QStringLiteral("\n\n"), QStringLiteral("Thé"), QStringLiteral("foo bar"),
+                                QStringLiteral("x1"),  QStringLiteral("\u00a0"), QStringLiteral("end"), QStringLiteral("a b a")};
+    const Combo patterns[] = {
+        {"a", false, false, false},      {"the", false, true, false}, {"ab", true, false, false},
+        {"a b", false, false, false},    {"\\bthe\\b", false, false, true}, {"^a", false, false, true},
+        {"end$", false, false, true},    {"a+b?", false, false, true}, {"(foo|bar)+", false, true, true},
+        {"x\\d", false, false, true},     {"\\s$", false, false, true}, {"", false, false, false},
+    };
+    QRandomGenerator rng(12345);
+    int patched = 0;
+    int refused = 0;
+    for (const Combo &c : patterns) {
+        const search::Compiled query(search::Options{QString::fromUtf8(c.pattern), c.matchCase, c.word, c.regex});
+        QTextDocument doc;
+        doc.setDocumentLayout(new DocumentLayout(&doc)); // (No layout, no change notices.)
+        QString start;
+        for (int i = 0; i < 60; ++i)
+            start += pieces.at(int(rng.bounded(quint32(pieces.size()))));
+        doc.setPlainText(start);
+        QList<R> matches = search::findAll(&doc, query);
+        struct Change { int pos, removed, added; };
+        QList<Change> changes;
+        connect(&doc, &QTextDocument::contentsChange, &doc, [&](int pos, int removed, int added) {
+            changes.append({pos, removed, added});
+        });
+        for (int step = 0; step < 400; ++step) {
+            QTextCursor cursor(&doc);
+            const int size = doc.characterCount() - 1;
+            const int a = int(rng.bounded(quint32(size + 1)));
+            const int b = qMin(size, a + int(rng.bounded(quint32(8))));
+            cursor.setPosition(a);
+            cursor.setPosition(b, QTextCursor::KeepAnchor);
+            changes.clear();
+            switch (rng.bounded(3u)) {
+            case 0:
+                cursor.removeSelectedText();
+                break;
+            case 1:
+                cursor.insertText(pieces.at(int(rng.bounded(quint32(pieces.size())))));
+                break;
+            default:
+                cursor.insertText(pieces.at(int(rng.bounded(quint32(pieces.size())))) + pieces.at(int(rng.bounded(quint32(pieces.size())))));
+                break;
+            }
+            bool ok = changes.size() == 1;
+            QList<R> next = matches;
+            for (const Change &change : std::as_const(changes)) {
+                if (!ok)
+                    break;
+                ok = search::patchMatches(&doc, query, next, change.pos, change.removed, change.added);
+            }
+            const QList<R> expected = search::findAll(&doc, query);
+            if (ok) {
+                ++patched;
+                QVERIFY2(next == expected, qPrintable(QStringLiteral("pattern '%1' step %2").arg(QString::fromUtf8(c.pattern)).arg(step)));
+            } else {
+                ++refused;
+            }
+            matches = expected;
+        }
+    }
+    // Nearly every edit is patched; the empty pattern is always refused.
+    QVERIFY2(patched > refused * 5, qPrintable(QStringLiteral("%1 patched, %2 refused").arg(patched).arg(refused)));
+    // Patterns that could mean several lines, and a cut-off result, are refused.
+    QTextDocument doc;
+    doc.setPlainText(QStringLiteral("a\nb\na"));
+    QList<R> matches = search::findAll(&doc, search::Options{QStringLiteral("a")});
+    QVERIFY(!search::patchMatches(&doc, search::Compiled(search::Options{QStringLiteral("a\\nb"), false, false, true}),
+                                  matches, 0, 0, 1));
+    QVERIFY(!search::patchMatches(&doc, search::Compiled(search::Options{QStringLiteral("(?s)a.b"), false, false, true}),
+                                  matches, 0, 0, 1));
+    QVERIFY(!search::patchMatches(&doc, search::Compiled(search::Options{QStringLiteral("a")}), matches, 0, 0, 1, 2));
+}
+
+void TestFind::barPatchesMatchesInsteadOfScanningAgain()
+{
+    m_doc->setPlainText(makeText(300000));
+    m_bar->open(false);
+    m_bar->setQuery(QStringLiteral("the"));
+    waitForSearch();
+    QTRY_VERIFY(m_bar->matchCount() > 0);
+    const int fullBefore = m_bar->fullSearches();
+    int fullChecks = 0;
+    QRandomGenerator rng(7);
+    QElapsedTimer timer;
+    qint64 patchedNs = 0;
+    for (int i = 0; i < 40; ++i) {
+        QTextCursor cursor(m_doc);
+        cursor.setPosition(1000 + int(rng.bounded(200000u)));
+        timer.start();
+        if (i % 3 == 0)
+            cursor.insertText(QStringLiteral("\nthe new the line\n"));
+        else if (i % 3 == 1)
+            cursor.insertText(QStringLiteral("the"));
+        else
+            cursor.deleteChar();
+        // The search of a finished typing pause.
+        QTest::qWait(200);
+        QCOMPARE(m_bar->matchCount(), int(search::findAll(m_doc, search::Options{QStringLiteral("the")}).size()));
+        patchedNs += timer.nsecsElapsed();
+        QVERIFY(!m_bar->isSearching());
+        // What the bar shows equals what a search of the whole text shows.
+        const int count = m_bar->matchCount();
+        const int current = m_bar->currentMatch();
+        const int fullBeforeCheck = m_bar->fullSearches();
+        m_bar->searchAgainInFull();
+        waitForSearch();
+        QVERIFY(m_bar->fullSearches() > fullBeforeCheck);
+        QCOMPARE(count, m_bar->matchCount());
+        QCOMPARE(current, m_bar->currentMatch());
+        ++fullChecks;
+    }
+    // Every search after the first was the check's own: the edits made none.
+    QCOMPARE(m_bar->fullSearches(), fullBefore + fullChecks);
+    Q_UNUSED(patchedNs);
+    // The work of one edit: the line it touched against the whole text.
+    {
+        const search::Compiled query(search::Options{QStringLiteral("the")});
+        QList<R> matches = search::findAll(m_doc, query);
+        QElapsedTimer clock;
+        clock.start();
+        const QList<R> full = search::findAll(m_doc, query);
+        const qint64 fullNs = clock.nsecsElapsed();
+        QTextCursor cursor(m_doc);
+        cursor.setPosition(150000);
+        cursor.insertText(QStringLiteral("the"));
+        clock.restart();
+        QVERIFY(search::patchMatches(m_doc, query, matches, 150000, 0, 3));
+        const qint64 patchNs = clock.nsecsElapsed();
+        QCOMPARE(matches, search::findAll(m_doc, query));
+        qInfo() << "300 KB text: full search" << fullNs / 1000 << "us, patch of one line" << patchNs / 1000 << "us";
+    }
+    // A changed pattern still searches everything.
+    m_bar->setQuery(QStringLiteral("cat"));
+    waitForSearch();
+    QVERIFY(m_bar->fullSearches() > fullBefore);
+    QCOMPARE(m_bar->matchCount(), int(search::findAll(m_doc, search::Options{QStringLiteral("cat")}).size()));
+}
 
 QTEST_MAIN(TestFind)
 #include "test_find.moc"

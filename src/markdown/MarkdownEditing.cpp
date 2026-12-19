@@ -475,6 +475,13 @@ constexpr std::string_view launchableSuffixes[] = {
     "pl", "rb", "deb", "rpm", "workflow", "action", "terminal",
 };
 
+// Suffixes that only matter on a folder: the system treats such a folder as
+// one thing to install, load or run (macOS bundles and plug-ins) rather than
+// something to browse. A plain file with the same ending is just a file.
+constexpr std::string_view folderLaunchSuffixes[] = {
+    "prefpane", "saver", "mpkg", "qlgenerator", "bundle", "plugin", "appex", "kext", "framework", "service",
+};
+
 // Suffixes that stay documents even with an execute bit, which files on
 // FAT/NTFS/SMB mounts and from some archives get wholesale. Kept short: only
 // types every desktop opens in a viewer, never in an interpreter.
@@ -545,6 +552,23 @@ bool hasLaunchableSuffix(const QString &path)
     });
 }
 
+// True if the last part of `path` ends like a folder the system runs: a
+// listed bundle suffix, or Windows' ".{CLSID}" that makes a folder open a
+// shell object (control panel, recycle bin, ...).
+bool hasFolderLaunchSuffix(const QString &path)
+{
+    static const QRegularExpression shellObject(QStringLiteral("\\.\\{[^{}]*\\}$"));
+    const QString name = windowsName(path.section(QRegularExpression(QStringLiteral("[/\\\\]")), -1));
+    const QStringList parts = name.split(u':');
+    return std::any_of(parts.cbegin(), parts.cend(), [](const QString &part) {
+        const QString trimmed = windowsName(part);
+        if (trimmed.contains(shellObject))
+            return true;
+        const qsizetype dot = trimmed.lastIndexOf(u'.');
+        return dot >= 0 && listed(folderLaunchSuffixes, trimmed.mid(dot + 1));
+    });
+}
+
 } // namespace
 
 QString resolvedLocalPath(const QString &path)
@@ -596,6 +620,8 @@ bool isLaunchable(const QString &rawPath)
     if (hasLaunchableSuffix(rawPath) || hasLaunchableSuffix(path))
         return true; // Even a directory: a macOS .app is one.
     const QFileInfo info(path);
+    if (info.isDir() && (hasFolderLaunchSuffix(rawPath) || hasFolderLaunchSuffix(path)))
+        return true; // A bundle or shell-object folder, not a plain one.
     // The end of a chain of symlinks: empty if it does not exist.
     const QString target = info.isSymLink() ? info.canonicalFilePath() : QString();
     if (!target.isEmpty() && hasLaunchableSuffix(target))
