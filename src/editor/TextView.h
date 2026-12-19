@@ -69,6 +69,12 @@ public:
     void beginSettingsUpdate();
     void endSettingsUpdate();
     void setCommentMarker(const QString &marker);
+    // The colour of text the highlighter gives none (plain text); the theme's
+    // text colour while invalid.
+    void setPlainTextColor(const QColor &color);
+    // The marker asked for when a line is first commented, not now (it may
+    // load a syntax definition).
+    void setCommentMarkerSource(std::function<QString()> source);
     bool isReadOnly() const { return m_readOnly; }
     void setReadOnly(bool on);
     // Modifier that adds a caret on click: Alt (default) or Ctrl.
@@ -568,7 +574,7 @@ private:
     bool m_settling = false;
     bool m_painting = false;
     // Drops cached layouts far from [firstLine, lastLine] once too many are live.
-    void trimLayouts(int firstLine, int lastLine);
+    void trimLayouts(int firstLine, int lastLine, bool hidden = false);
     void shiftSearchRanges(int from, int charsRemoved, int charsAdded);
     // Lines laid out in pieces before an edit (old[i] was line first + i)
     // pass the pieces it did not reach on to the lines now there.
@@ -712,7 +718,13 @@ private:
     // diagnostics and carets. The state is the same for every line of a paint.
     struct LinePaintState
     {
-        QSet<int> currentLines;
+        // Lines that hold a caret with no selection, asked of the carets
+        // (sorted) a line at a time: not collected from every caret.
+        struct CurrentLines
+        {
+            const TextView *view = nullptr;
+            bool contains(int line) const { return view->hasCaretWithoutSelectionOn(line); }
+        } currentLines;
         struct DiagnosticSpan
         {
             int start;
@@ -725,6 +737,7 @@ private:
         bool recolorSelection = false;
     };
     LinePaintState linePaintState() const;
+    bool hasCaretWithoutSelectionOn(int line) const;
     // `visible` is the part of the view being painted: rows of a long line
     // outside it are skipped.
     void paintSourceLine(QPainter &painter, int lineNo, const QPointF &origin, const QRectF &shade,
@@ -822,6 +835,8 @@ private:
     int m_tabWidth = 4;
     qreal m_lineSpacing = 1.35; // times the font size
     QString m_commentMarker;
+    QColor m_plainTextColor;
+    std::function<QString()> m_commentMarkerSource; // Until asked.
     qreal m_leftMargin = 4;
     qreal m_rightMargin = 8;
     qreal m_topMargin = 0;

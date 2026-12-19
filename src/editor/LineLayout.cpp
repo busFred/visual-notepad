@@ -106,6 +106,14 @@ QString textOf(const QTextBlock &block, int from, int to)
     return text;
 }
 
+// The colours the highlighter put on a block. It sets them together with the
+// block's user data, so a block without any has none: not asked of the block's
+// layout, which would make the document keep a text layout for the line.
+QList<QTextLayout::FormatRange> coloursOf(const QTextBlock &block)
+{
+    return block.userData() ? block.layout()->formats() : QList<QTextLayout::FormatRange>();
+}
+
 bool sameSetup(const LineLayout::Setup &a, const LineLayout::Setup &b)
 {
     return a.wrap == b.wrap && a.wrapWidth == b.wrapWidth && a.lineHeight == b.lineHeight && a.linePad == b.linePad
@@ -439,7 +447,7 @@ bool LineLayout::rebuild(const QTextBlock &block, const Setup &setup, LineLayout
     };
     m_setup = setup;
     m_ref = qMax<qreal>(0.01, QFontMetricsF(setup.font).averageCharWidth());
-    m_formats = block.layout()->formats();
+    m_formats = coloursOf(block);
     for (const QTextLayout::FormatRange &f : std::as_const(m_formats))
         m_formatsEnd = qMax(m_formatsEnd, f.start + f.length);
     const int n = block.length() - 1;
@@ -618,7 +626,7 @@ void LineLayout::formatsChanged(const QTextBlock &block)
     if (!inPieces())
         return;
     int reach = m_formatsEnd;
-    m_formats = block.layout()->formats();
+    m_formats = coloursOf(block);
     m_formatsEnd = 0;
     for (const QTextLayout::FormatRange &f : std::as_const(m_formats))
         m_formatsEnd = qMax(m_formatsEnd, f.start + f.length);

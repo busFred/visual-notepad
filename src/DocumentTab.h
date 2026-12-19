@@ -226,6 +226,7 @@ protected:
 
 private:
     void onDefinitionChanged();
+    void updatePlainTextColor();
     void resetCarets();
     // switched: locked to show columns asked for just now (see updateColumns).
     void setVisualLocked(bool locked, bool switched);
@@ -268,6 +269,7 @@ private:
     QSplitter *m_splitter;
     TextView *m_active = nullptr;
     bool m_syncingScroll = false;
+    bool m_plainDefinition = false; // The file's text has no syntax definition.
     bool m_mirroringSelection = false;
     FindBar *m_findBar = nullptr;
     QWidget *m_goToLine = nullptr;

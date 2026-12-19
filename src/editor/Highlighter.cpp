@@ -262,6 +262,9 @@ void Highlighter::setTheme(const KSyntaxHighlighting::Theme &theme)
 void Highlighter::clearAll()
 {
     for (QTextBlock block = m_doc->begin(); block.isValid(); block = block.next()) {
+        // Formats and user data come together (colour()): none without.
+        if (!block.userData())
+            continue;
         if (!block.layout()->formats().isEmpty())
             block.layout()->clearFormats();
         block.setUserData(nullptr);
@@ -284,6 +287,12 @@ void Highlighter::recolourAll(bool afterPaint)
 {
     stopSlices();
     clearAll();
+    if (!definition().isValid()) {
+        // Plain text: nothing to colour, no state to keep (see colour()).
+        settle();
+        Q_EMIT highlighted(0, m_doc->blockCount() - 1);
+        return;
+    }
     const bool cold = isCold();
     if (cold || (afterPaint && sliced()) || slicesFor(m_doc->characterCount())) {
         m_frontier = QTextCursor(m_doc);
@@ -358,8 +367,17 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
     }
     const BlockState *before = stateOf(block.previous());
     m_ranges.clear();
-    const QString text = block.text();
-    KSyntaxHighlighting::State state = highlightLine(QStringView(text).left(maxLineChars),
+    // Only the start of a long line is coloured: not all of it copied. (A
+    // short line is copied whole, which is quicker than a character at a time.)
+    QString text;
+    if (block.length() - 1 <= maxLineChars) {
+        text = block.text();
+    } else {
+        text.resize(maxLineChars);
+        for (int i = 0; i < maxLineChars; ++i)
+            text[i] = m_doc->characterAt(block.position() + i);
+    }
+    KSyntaxHighlighting::State state = highlightLine(text,
                                                      before ? before->state : KSyntaxHighlighting::State());
     QTextLayout *layout = block.layout();
     if (layout->formats() != m_ranges)
@@ -382,6 +400,10 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
 
 void Highlighter::onContentsChange(int from, int charsRemoved, int charsAdded)
 {
+    // Plain text has no colours, and recolourAll() cleared what was there
+    // when its definition went: nothing to keep up to date.
+    if (!definition().isValid())
+        return;
     // The start of the line the pass goes on from. (Its cursor can be inside
     // the line after an edit: text typed where it is, or a removal around it.
     // That line is not coloured in order yet, all of it.)
@@ -397,6 +419,8 @@ void Highlighter::onContentsChange(int from, int charsRemoved, int charsAdded)
         // definition). Its blocks count as not coloured yet.
         moveFrontierBack(block.position());
         for (; block.isValid() && block.position() < end; block = block.next()) {
+            if (!block.userData())
+                continue;
             if (!block.layout()->formats().isEmpty())
                 block.layout()->clearFormats();
             block.setUserData(nullptr);

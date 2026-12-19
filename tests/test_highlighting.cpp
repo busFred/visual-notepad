@@ -8,6 +8,11 @@
 #include "editor/Highlighter.h"
 #include "editor/TextView.h"
 
+#include <KSyntaxHighlighting/Definition>
+#include <KSyntaxHighlighting/Format>
+#include <KSyntaxHighlighting/Repository>
+#include <KSyntaxHighlighting/Theme>
+
 #include <QApplication>
 #include <QRandomGenerator>
 #include <QScopeGuard>
@@ -99,6 +104,9 @@ private Q_SLOTS:
     void colouringIsNotAnEdit();
     void languageChangeColoursInSlices();
     void longLinesColourTheirStart();
+    void noDefinitionColoursNothing();
+    void uncolouredLinesKeepNoLayout();
+    void plainTextKeepsItsColour();
     void closingWhileColouringIsSafe();
     void firstUseOfADefinitionWaitsForThePaint();
     void firstUseWithoutAPaintStillColours();
@@ -427,6 +435,81 @@ void TestHighlighting::longLinesColourTheirStart()
         end = std::max(end, range.start + range.length);
     QCOMPARE(end, vn::Highlighter::maxLineChars);
     QVERIFY(!longLine.next().layout()->formats().isEmpty());
+}
+
+// Plain text (no syntax definition) is left alone: no colours and no block
+// state on any line, before and after edits; a definition set later colours
+// it, and taking it away again clears the colours.
+void TestHighlighting::noDefinitionColoursNothing()
+{
+    TextFile::setHighlightInSlices(false); // (A definition not used yet would wait for a paint.)
+    QTextDocument doc;
+    doc.setPlainText(QStringLiteral("int a = 1;\n\nplain text\n"));
+    vn::Highlighter highlighter;
+    highlighter.setTheme(vn::theme::syntaxTheme());
+    highlighter.attach(&doc);
+    const auto none = [&doc] {
+        for (QTextBlock block = doc.begin(); block.isValid(); block = block.next()) {
+            if (block.userData() || !block.layout()->formats().isEmpty())
+                return false;
+        }
+        return true;
+    };
+    QVERIFY(none());
+    typeAt(&doc, 2, QStringLiteral("more "));
+    QVERIFY(none());
+
+    highlighter.setDefinition(vn::theme::syntaxRepository().definitionForName(QStringLiteral("C++")));
+    QVERIFY(doc.firstBlock().userData());
+    QVERIFY(coloured(&doc, 0));
+    typeAt(&doc, 2, QStringLiteral("int "));
+    QVERIFY(doc.findBlockByNumber(2).userData());
+
+    highlighter.setDefinition(KSyntaxHighlighting::Definition());
+    QVERIFY(none());
+}
+
+// Reading the colours of a line that has none must not make the document
+// keep a text layout for it (one per line ever painted, for ever): they are
+// read only from lines the highlighter coloured, which have block state.
+void TestHighlighting::uncolouredLinesKeepNoLayout()
+{
+    TextFile::setHighlightInSlices(false);
+    QTextDocument doc;
+    doc.setPlainText(QStringLiteral("int a = 1;\nplain\n"));
+    vn::Highlighter highlighter;
+    highlighter.setTheme(vn::theme::syntaxTheme());
+    highlighter.setDefinition(vn::theme::syntaxRepository().definitionForName(QStringLiteral("C++")));
+    highlighter.attach(&doc);
+    // A line with colours has block state; the empty last line has neither.
+    QVERIFY(doc.firstBlock().userData());
+    QVERIFY(!doc.firstBlock().layout()->formats().isEmpty());
+    for (QTextBlock block = doc.begin(); block.isValid(); block = block.next()) {
+        if (!block.layout()->formats().isEmpty())
+            QVERIFY(block.userData());
+    }
+}
+
+// Plain text is no longer coloured by the highlighter, and is drawn in the
+// colour the highlighter gave it (the syntax theme's text colour).
+void TestHighlighting::plainTextKeepsItsColour()
+{
+    TextFile::setHighlightInSlices(false);
+    DocumentTab tab;
+    QVERIFY(tab.load(write(QStringLiteral("plain.txt"), "MMMMMMMM MMMMMMMM\nMMMMMMMM MMMMMMMM\n")));
+    QVERIFY(tab.file()->isHighlighting());
+    QVERIFY(!coloured(tab.document(), 0));
+    tab.resize(400, 200);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    // What was drawn is what the view draws with the colour set by hand, and
+    // not what it draws with the theme's own text colour.
+    const auto drawn = [&tab] { return tab.grab().toImage(); };
+    const QImage shown = drawn();
+    tab.editor()->setPlainTextColor(KSyntaxHighlighting::Format().textColor(vn::theme::syntaxTheme()));
+    QCOMPARE(drawn(), shown);
+    tab.editor()->setPlainTextColor(QColor());
+    QVERIFY(drawn() != shown);
 }
 
 // A tab or file that goes away, or a file that loads again, while slices are

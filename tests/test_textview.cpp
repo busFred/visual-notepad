@@ -110,6 +110,8 @@ private Q_SLOTS:
     void typingAtSeveralCarets();
     void addNextOccurrenceThenType();
     void selectAllOccurrences();
+    void selectAllOccurrencesOnALongLine();
+    void selectAllOccurrencesIsExact();
     void pasteDistributesLines();
     void copyWithoutSelectionCopiesLine();
     void moveLinesKeepsSelection();
@@ -598,6 +600,46 @@ void TestTextView::selectAllOccurrences()
     m_view->selectAllOccurrences();
     QCOMPARE(m_view->cursorCount(), 3);
     QCOMPARE(m_view->selectedText(), QStringLiteral("a\na\na"));
+}
+
+// A line of 600 000 characters with 100 000 matches: finding each one by
+// copying the line (QTextDocument::find) would take minutes.
+void TestTextView::selectAllOccurrencesOnALongLine()
+{
+    QString line;
+    for (int i = 0; i < 100000; ++i)
+        line += QStringLiteral("ab_cd ");
+    setText(line + QStringLiteral("\nab_cd tail"));
+    place(1, 2); // In the word on the second line.
+    m_view->selectAllOccurrences();
+    QCOMPARE(m_view->cursorCount(), 100001);
+    QElapsedTimer clock;
+    clock.start();
+    m_view->selectAllOccurrences();
+    QVERIFY2(clock.elapsed() < 5000, qPrintable(QString::number(clock.elapsed())));
+}
+
+// The same matches QTextDocument::find gives: case-sensitive, within a line,
+// no-break spaces as spaces, matches side by side but never overlapping.
+void TestTextView::selectAllOccurrencesIsExact()
+{
+    setText(QStringLiteral("aa AA aa\naaa\n\nx\u00a0y x y"));
+    place(0, 1);
+    m_view->selectAllOccurrences(); // The word "aa" at the caret.
+    QList<QPair<int, int>> got;
+    for (const QTextCursor &c : m_view->cursors())
+        got.append({c.selectionStart(), c.selectionEnd()});
+    // "aa" at 0, 6, and the first two of "aaa" (at 9).
+    QCOMPARE(got, (QList<QPair<int, int>>{{0, 2}, {6, 8}, {9, 11}}));
+
+    // A selection with a space matches a no-break space too.
+    QTextCursor c(m_view->document());
+    c.setPosition(18);
+    c.setPosition(21, QTextCursor::KeepAnchor);
+    QCOMPARE(c.selectedText(), QStringLiteral("x y"));
+    m_view->setTextCursor(c);
+    m_view->selectAllOccurrences();
+    QCOMPARE(m_view->cursorCount(), 2);
 }
 
 void TestTextView::pasteDistributesLines()
@@ -3760,6 +3802,9 @@ void TestTextView::longLineRowsPastEstimateAfterResetup()
     bold.length = 10000;
     bold.format.setFontWeight(QFont::Black);
     bold.format.setFontLetterSpacing(150);
+    // (Colours come with block state, as the highlighter leaves them: a line
+    // without state is not asked for any.)
+    QTextBlock(doc.firstBlock()).setUserData(new QTextBlockUserData);
     doc.firstBlock().layout()->setFormats({bold});
     setup.wrapWidth = 430;
     QVERIFY(layout.resetup(doc.firstBlock(), setup));

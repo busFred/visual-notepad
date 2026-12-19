@@ -40,6 +40,7 @@
 #include <climits>
 #include <cmath>
 #include <tuple>
+#include <utility>
 
 namespace vn {
 
@@ -88,6 +89,23 @@ int leadingWhitespace(const QString &text)
     int i = 0;
     while (i < text.size() && (text.at(i) == u' ' || text.at(i) == u'\t'))
         ++i;
+    return i;
+}
+
+// The spaces and tabs a block starts with, looked for in at most `limit`
+// characters. (Read from the document: block.text() copies the whole line,
+// which is long in a minified file.)
+int leadingWhitespace(const QTextBlock &block, int limit = INT_MAX)
+{
+    const QTextDocument *document = block.document();
+    const int count = qMin(limit, block.length() - 1);
+    int i = 0;
+    while (i < count) {
+        const QChar c = document->characterAt(block.position() + i);
+        if (c != u' ' && c != u'\t')
+            break;
+        ++i;
+    }
     return i;
 }
 
@@ -579,6 +597,21 @@ void TextView::requestRelayout()
 void TextView::setCommentMarker(const QString &marker)
 {
     m_commentMarker = marker;
+    m_commentMarkerSource = nullptr;
+}
+
+void TextView::setPlainTextColor(const QColor &color)
+{
+    if (m_plainTextColor == color)
+        return;
+    m_plainTextColor = color;
+    viewport()->update();
+}
+
+void TextView::setCommentMarkerSource(std::function<QString()> source)
+{
+    m_commentMarker.clear();
+    m_commentMarkerSource = std::move(source);
 }
 
 void TextView::setReadOnly(bool on)
@@ -1145,14 +1178,16 @@ void TextView::ensureShownMeasured(bool bottom)
     }
 }
 
-void TextView::trimLayouts(int firstLine, int lastLine)
+void TextView::trimLayouts(int firstLine, int lastLine, bool hidden)
 {
     // Every painted or measured line keeps a QTextLayout; without a bound a
     // long scroll through a big file retains one per line. Layouts are
     // rebuilt on demand, so keep a generous band around the viewport.
+    // A view that is hidden keeps only the lines in the viewport: nothing
+    // paints (and trims) there until it is shown again.
     constexpr int maxLive = 2000;
-    constexpr int keepAround = 500;
-    if (m_liveLayouts <= maxLive)
+    const int keepAround = hidden ? 0 : 500;
+    if (m_liveLayouts <= (hidden ? 0 : maxLive))
         return;
     const int keepFrom = firstLine - keepAround;
     const int keepTo = lastLine + keepAround;
@@ -1582,7 +1617,7 @@ LineLayout *TextView::layoutForLine(int line)
     layout->setFont(font());
     layout->setTextOption(textOption());
     layout->setCacheEnabled(true);
-    layout->setFormats(block.layout()->formats());
+    layout->setFormats(block.userData() ? block.layout()->formats() : QList<QTextLayout::FormatRange>());
     if (hasPreedit) {
         layout->setPreeditArea(caretInBlock, m_preedit);
         layout->setFormats(layout->formats() + preeditFormats());
@@ -1937,14 +1972,26 @@ void TextView::setSearchHighlights(const QList<search::Range> &ranges, int curre
 // ---------------------------------------------------------------------------
 // Painting
 
+bool TextView::hasCaretWithoutSelectionOn(int line) const
+{
+    const QTextBlock block = m_doc->findBlockByNumber(line);
+    if (!block.isValid())
+        return false;
+    const int blockEnd = block.position() + block.length(); // Includes the separator.
+    const auto first = std::lower_bound(m_carets.begin(), m_carets.end(), block.position(),
+                                        [](const Caret &c, int p) { return c.position < p; });
+    for (auto it = first; it != m_carets.end() && it->position < blockEnd; ++it) {
+        if (!it->hasSelection())
+            return true;
+    }
+    return false;
+}
+
 TextView::LinePaintState TextView::linePaintState() const
 {
     LinePaintState state;
     // Lines that hold a caret with no selection get the current-line shade.
-    for (const Caret &caret : m_carets) {
-        if (!caret.hasSelection())
-            state.currentLines.insert(blockNumberOf(caret.position));
-    }
+    state.currentLines.view = this;
     // Diagnostics by start, with the running maximum of their ends, so each
     // line finds the ones reaching it by binary search.
     state.diagnosticSpans.reserve(m_diagnostics.size());
@@ -2050,7 +2097,7 @@ void TextView::paintSourceLine(QPainter &painter, int lineNo, const QPointF &ori
         }
     }
 
-    painter.setPen(theme::color(theme::Role::text));
+    painter.setPen(m_plainTextColor.isValid() ? m_plainTextColor : theme::color(theme::Role::text));
     // (The clip is a line taller each way: it is only to skip rows.)
     layout->draw(&painter, origin, selectedText, visible.adjusted(0, -m_lineHeight, 0, m_lineHeight));
 
@@ -2188,6 +2235,7 @@ bool TextView::event(QEvent *event)
         }
         m_touchMode = TouchMode::Idle;
         m_touchTap.reset();
+        trimLayouts(topLine(), bottomLine(), true);
     }
     if (event->type() == QEvent::ShortcutOverride) {
         // Keep plain typing, Tab and editing keys in the editor even if a
@@ -2421,7 +2469,9 @@ void TextView::inputMethodEvent(QInputMethodEvent *event)
     }
     m_preedit = event->preeditString();
     m_preeditAttributes = event->attributes();
-    if (line < int(m_lines.size()))
+    // A line in pieces lays out the composing text itself (layoutForLine()):
+    // dropping it would measure the whole long line again for each event.
+    if (line < int(m_lines.size()) && !(m_lines[line].layout && m_lines[line].layout->inPieces()))
         m_lines[line].layout.reset();
     caretsChanged();
 }
@@ -3058,7 +3108,7 @@ void TextView::moveCaretsHome(bool select)
 {
     for (Caret &caret : m_carets) {
         const QTextBlock block = m_doc->findBlock(caret.position);
-        const int indent = leadingWhitespace(block.text());
+        const int indent = leadingWhitespace(block);
         const int target = caret.position - block.position() == indent ? 0 : indent;
         caret.setPosition(block.position() + target, select ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
         caret.desiredX = -1;
@@ -3224,13 +3274,17 @@ void TextView::selectAllOccurrences()
     const QString needle = selectedTextOf(primary);
     if (needle.isEmpty())
         return;
+    // One pass over the lines: QTextDocument::find() copies a block's text
+    // for every match, which is quadratic on a long line.
+    search::Options options;
+    options.pattern = needle;
+    options.caseSensitive = true;
     QList<CaretRange> found;
     int primaryIndex = 0;
-    for (QTextCursor c = m_doc->find(needle, 0, QTextDocument::FindCaseSensitively); !c.isNull();
-         c = m_doc->find(needle, c.selectionEnd(), QTextDocument::FindCaseSensitively)) {
-        if (c.selectionStart() == primary.start())
+    for (const search::Range &match : search::findAll(m_doc, options, -1, -1, search::noLimit)) {
+        if (match.start == primary.start())
             primaryIndex = int(found.size());
-        found.append({c.anchor(), c.position()});
+        found.append({match.start, match.end});
     }
     setCaretRanges(found, primaryIndex);
 }
@@ -3568,6 +3622,9 @@ void TextView::insertTextAtCarets(const QString &text)
     if (!canEdit())
         return;
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([this, &text](Caret &caret, QTextCursor &c) {
         insertText(c, text);
         caret.setPosition(c.position());
@@ -3591,9 +3648,14 @@ void TextView::deleteAtCarets(QTextCursor::MoveOperation op)
             }
             if (op == QTextCursor::PreviousCharacter && m_insertSpaces && c.positionInBlock() > 0) {
                 // In leading spaces, Backspace removes back to the previous tab stop.
-                const QString text = c.block().text();
+                const QTextBlock block = c.block();
                 const int pos = c.positionInBlock();
-                if (leadingWhitespace(text) >= pos && text.left(pos).count(u' ') == pos) {
+                // Only spaces before the caret.
+                const QTextDocument *document = block.document();
+                int spaces = 0;
+                while (spaces < pos && document->characterAt(block.position() + spaces) == u' ')
+                    ++spaces;
+                if (spaces == pos) {
                     const int remove = ((pos - 1) % m_tabWidth) + 1;
                     c.setPosition(c.position() - remove, QTextCursor::KeepAnchor); // (Spaces.)
                     removeSelectedText(c);
@@ -3646,8 +3708,11 @@ void TextView::insertNewline()
     beginEdit();
     editAtCarets([this](Caret &caret, QTextCursor &c) {
         if (!(m_markdown && continueList(c))) {
-            const QString text = c.block().text();
-            const QString indent = text.left(qMin(leadingWhitespace(text), c.positionInBlock()));
+            const QTextBlock block = c.block();
+            const int length = leadingWhitespace(block, c.positionInBlock());
+            QString indent(length, Qt::Uninitialized);
+            for (int i = 0; i < length; ++i)
+                indent[i] = block.document()->characterAt(block.position() + i);
             insertText(c, QStringLiteral("\n") + indent);
         }
         caret.setPosition(c.position());
@@ -3772,6 +3837,9 @@ bool TextView::surroundSelections(QChar open)
             return false;
     }
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([&](Caret &caret, QTextCursor &edit) {
         const bool forward = caret.position > caret.anchor;
         const int start = caret.start();
@@ -3862,6 +3930,9 @@ bool TextView::autoCloseBrackets(QChar open)
         }
     }
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([&](Caret &caret, QTextCursor &c) {
         insertText(c, QString(open) + close);
         const int inner = c.position() - 1; // Before the closer.
@@ -4019,7 +4090,11 @@ void TextView::trimTrailingWhitespace()
 
 void TextView::toggleLineComment()
 {
-    if (!canEdit() || m_commentMarker.isEmpty())
+    if (!canEdit())
+        return;
+    if (m_commentMarkerSource)
+        m_commentMarker = std::exchange(m_commentMarkerSource, nullptr)();
+    if (m_commentMarker.isEmpty())
         return;
     const QList<int> lines = caretLines();
     bool allCommented = true;
