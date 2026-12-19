@@ -718,7 +718,13 @@ private:
     // diagnostics and carets. The state is the same for every line of a paint.
     struct LinePaintState
     {
-        QSet<int> currentLines;
+        // Lines that hold a caret with no selection, asked of the carets
+        // (sorted) a line at a time: not collected from every caret.
+        struct CurrentLines
+        {
+            const TextView *view = nullptr;
+            bool contains(int line) const { return view->hasCaretWithoutSelectionOn(line); }
+        } currentLines;
         struct DiagnosticSpan
         {
             int start;
@@ -731,6 +737,7 @@ private:
         bool recolorSelection = false;
     };
     LinePaintState linePaintState() const;
+    bool hasCaretWithoutSelectionOn(int line) const;
     // `visible` is the part of the view being painted: rows of a long line
     // outside it are skipped.
     void paintSourceLine(QPainter &painter, int lineNo, const QPointF &origin, const QRectF &shade,

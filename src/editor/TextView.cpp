@@ -1972,14 +1972,26 @@ void TextView::setSearchHighlights(const QList<search::Range> &ranges, int curre
 // ---------------------------------------------------------------------------
 // Painting
 
+bool TextView::hasCaretWithoutSelectionOn(int line) const
+{
+    const QTextBlock block = m_doc->findBlockByNumber(line);
+    if (!block.isValid())
+        return false;
+    const int blockEnd = block.position() + block.length(); // Includes the separator.
+    const auto first = std::lower_bound(m_carets.begin(), m_carets.end(), block.position(),
+                                        [](const Caret &c, int p) { return c.position < p; });
+    for (auto it = first; it != m_carets.end() && it->position < blockEnd; ++it) {
+        if (!it->hasSelection())
+            return true;
+    }
+    return false;
+}
+
 TextView::LinePaintState TextView::linePaintState() const
 {
     LinePaintState state;
     // Lines that hold a caret with no selection get the current-line shade.
-    for (const Caret &caret : m_carets) {
-        if (!caret.hasSelection())
-            state.currentLines.insert(blockNumberOf(caret.position));
-    }
+    state.currentLines.view = this;
     // Diagnostics by start, with the running maximum of their ends, so each
     // line finds the ones reaching it by binary search.
     state.diagnosticSpans.reserve(m_diagnostics.size());
@@ -3610,6 +3622,9 @@ void TextView::insertTextAtCarets(const QString &text)
     if (!canEdit())
         return;
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([this, &text](Caret &caret, QTextCursor &c) {
         insertText(c, text);
         caret.setPosition(c.position());
@@ -3822,6 +3837,9 @@ bool TextView::surroundSelections(QChar open)
             return false;
     }
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([&](Caret &caret, QTextCursor &edit) {
         const bool forward = caret.position > caret.anchor;
         const int start = caret.start();
@@ -3912,6 +3930,9 @@ bool TextView::autoCloseBrackets(QChar open)
         }
     }
     beginEdit();
+    // Cleared before the edit, not after: each change moves every position the
+    // history keeps, which no edit of these keeps.
+    m_expandHistory.clear();
     editAtCarets([&](Caret &caret, QTextCursor &c) {
         insertText(c, QString(open) + close);
         const int inner = c.position() - 1; // Before the closer.
