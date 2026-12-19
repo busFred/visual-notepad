@@ -198,25 +198,61 @@ fn shaped(db: &fontdb::Database, base: fontdb::ID, text: &str, setting: Setting)
     glyphs
 }
 
-/// The face usvg falls back to for `c` in text set in `used[0]`, when the
-/// faces in `used` lack it: the first other face of the database, of the
-/// same style, weight or stretch as `used[0]`, that has it.
-fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontdb::ID> {
+// Both the layout callbacks and usvg run synchronously on the render thread.
+thread_local! {
+    static SCANS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn with_scan_budget<T>(render: impl FnOnce() -> T) -> T {
+    struct Restore(Option<usize>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCANS.set(self.0);
+        }
+    }
+    let _restore = Restore(SCANS.replace(Some(64)));
+    render()
+}
+
+/// Same selection order and style filter as usvg. A style mismatch or
+/// already-used face can still have the glyph, so check those faces too
+/// before declaring a character absent from the entire shared database.
+pub(crate) fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> Option<fontdb::ID> {
     type Cache = Mutex<HashMap<(Vec<fontdb::ID>, char), Option<fontdb::ID>>>;
     static FALLBACKS: OnceLock<Cache> = OnceLock::new();
-    cached(FALLBACKS.get_or_init(Default::default), (used.to_vec(), c), || {
-        let base = db.face(*used.first()?)?;
-        db.faces()
-            .filter(|face| !used.contains(&face.id))
-            .filter(|face| !(face.style != base.style && face.weight != base.weight && face.stretch != base.stretch))
-            .find(|face| {
-                db.with_face_data(face.id, |data, index| {
-                    ttf_parser::Face::parse(data, index).ok().and_then(|parsed| parsed.glyph_index(c)).is_some()
-                })
-                .unwrap_or(false)
-            })
-            .map(|face| face.id)
-    })
+    static MISSING: OnceLock<Mutex<std::collections::HashSet<char>>> = OnceLock::new();
+    let missing = MISSING.get_or_init(Default::default);
+    if missing.lock().is_ok_and(|set| set.contains(&c)) {
+        return None;
+    }
+    let cache = FALLBACKS.get_or_init(Default::default);
+    let key = (used.to_vec(), c);
+    if let Some(&found) = cache.lock().ok().as_ref().and_then(|map| map.get(&key)) {
+        return found;
+    }
+    let base = db.face(*used.first()?)?;
+    if let Some(left) = SCANS.get() {
+        SCANS.set(Some(left.checked_sub(1)?));
+    }
+    let mut present = false;
+    let found = db.faces().find(|face| {
+        let has = db.with_face_data(face.id, |data, index| {
+            ttf_parser::Face::parse(data, index).ok().and_then(|parsed| parsed.glyph_index(c)).is_some()
+        }).unwrap_or(false);
+        present |= has;
+        has && !used.contains(&face.id)
+            && (face.style == base.style || face.weight == base.weight || face.stretch == base.stretch)
+    }).map(|face| face.id);
+    if !present {
+        if let Ok(mut set) = missing.lock() {
+            if set.len() >= MAX_CACHED {
+                set.clear();
+            }
+            set.insert(c);
+        }
+        return None;
+    }
+    cached(cache, key, || found)
 }
 
 /// Shaped texts, by face, weight, size and text: merman measures the same
@@ -266,7 +302,8 @@ pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16
         None => {
             let glyphs = std::sync::Arc::new(shaped(&db, base, &key.3, setting));
             let bytes = shaped_bytes(&key.3, &glyphs);
-            if key.3.len() <= 1024
+            // A budget-limited shaping must never affect a later render.
+            if SCANS.get() != Some(0) && key.3.len() <= 1024
                 && let Ok(mut cache) = cache.lock()
             {
                 if cache.texts.len() >= MAX_CACHED / 16 || cache.bytes + bytes > MAX_SHAPED_BYTES {
@@ -332,6 +369,23 @@ mod tests {
         eprintln!("2000 characters no font has: {width} in {took:?}");
         assert!(width > 0.0);
         assert!(took.as_secs_f64() < 1.0, "took {took:?}");
+    }
+
+    #[test]
+    fn render_budget_and_missing_cache() {
+        let db = mermaid::fonts();
+        let base = base_face(&db, FAMILY, 400).unwrap();
+        let c = '\u{10fffd}';
+        with_scan_budget(|| {
+            assert_eq!(SCANS.get(), Some(64));
+            assert!(fallback(&db, &[base], c).is_none());
+            let left = SCANS.get();
+            assert!(fallback(&db, &[base, base], c).is_none());
+            assert_eq!(SCANS.get(), left);
+            SCANS.set(Some(0));
+            assert!(fallback(&db, &[base], '\u{10fffc}').is_none());
+        });
+        assert_eq!(SCANS.get(), None);
     }
 
     /// About how much memory the shaped texts kept take: each text, its

@@ -111,7 +111,7 @@ impl RenderCancel {
 /// The default stops never.
 #[derive(Clone, Default)]
 pub(crate) struct Stop {
-    deadline: Option<std::time::Instant>,
+    pub(crate) deadline: Option<std::time::Instant>,
     cancel: Option<merman::OperationControl>,
 }
 
@@ -775,12 +775,11 @@ fn svg_options(font_family: String, decoded: Arc<AtomicUsize>, stop: &Stop) -> u
         }),
         resolve_string: Box::new(|_, _| None),
     };
-    let (select_font, select_fallback) =
-        (usvg::FontResolver::default_font_selector(), usvg::FontResolver::default_fallback_selector());
+    let select_font = usvg::FontResolver::default_font_selector();
     let (font_stop, fallback_stop) = (stop.clone(), stop.clone());
     let font_resolver = usvg::FontResolver {
         select_font: Box::new(move |font, db| if font_stop.reached() { None } else { select_font(font, db) }),
-        select_fallback: Box::new(move |c, used, db| if fallback_stop.reached() { None } else { select_fallback(c, used, db) }),
+        select_fallback: Box::new(move |c, used, db| if fallback_stop.reached() { None } else { crate::text_width::fallback(db, used, c) }),
     };
     usvg::Options {
         fontdb: fonts(),
@@ -927,7 +926,7 @@ fn tree(
     if code.len() > MAX_SOURCE_BYTES || directive_nesting(code) > MAX_DIRECTIVE_NESTING {
         return Err(String::from("diagram too large"));
     }
-    match renderer {
+    crate::text_width::with_scan_budget(|| match renderer {
         Renderer::Merman => {
             // The first call scans the system's fonts, which is not the
             // diagram's doing: before its time starts.
@@ -959,7 +958,7 @@ fn tree(
             let (tree, font_size) = legacy_tree(code, theme_name, font_size, &stop)?;
             Ok(Read { tree, font_size, background: None, stop })
         }
-    }
+    })
 }
 
 /// `tree` by mermaid-rs-renderer, its background drawn in the SVG.
