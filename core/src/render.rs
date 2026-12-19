@@ -48,6 +48,7 @@ pub(crate) struct Meta {
 
 pub(crate) struct Parse {
     pub references: ReferenceTrace,
+    pub headings: Vec<crate::ffi::Heading>,
     pub blocks: Vec<Block>,
     pub meta: Vec<Meta>,
     /// Byte offset just past the front matter (and a leading BOM), if any.
@@ -112,6 +113,7 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
     }
     let (blocks, meta) = sort_by_line(result).into_iter().unzip();
     Parse {
+        headings: root.descendants().filter_map(crate::heading).collect(),
         references,
         blocks,
         meta,

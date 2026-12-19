@@ -45,7 +45,7 @@ use comrak::nodes::NodeValue;
 use comrak::{Arena, ReferenceContext, ReferenceTrace, parse_document_with_references};
 
 use super::{Html, Meta, is_algorithm, parse, typeset_algorithm};
-use crate::ffi::{Block, RenderOptions};
+use crate::ffi::{Block, Heading, RenderOptions};
 use crate::md;
 
 /// Windows up to this size are always parsed incrementally; larger ones only
@@ -69,6 +69,8 @@ pub struct Document {
     meta: Vec<Arc<Meta>>,
     front_matter_end: Option<usize>,
     references: ReferenceTrace,
+    headings: Vec<Heading>,
+    has_outline: bool,
     /// No footnote definitions or carriage returns.
     local: bool,
     /// Made by splicing a window into the previous blocks.
@@ -87,8 +89,75 @@ impl Document {
             front_matter_end: parsed.front_matter_end,
             local: !text.contains('\r') && parsed.references.footnotes.is_empty(),
             references: parsed.references,
+            headings: parsed.headings,
+            has_outline: false,
             spliced: false,
         }
+        .with_outline(options)
+    }
+
+    pub fn has_outline(&self) -> bool {
+        self.has_outline
+    }
+
+    pub fn parsed_headings(&self) -> &Vec<Heading> {
+        &self.headings
+    }
+
+    fn with_outline(mut self, options: &RenderOptions) -> Self {
+        self.has_outline = self.outline_matches_source(options);
+        self
+    }
+
+    /// Source always recognizes dollar math and leaves bare URLs alone.
+    /// An automatic link keeps its URL in the title, while a destination
+    /// written as [title](url) is irrelevant. Outside headings the options
+    /// can matter through footnote order and the reference byte limit.
+    fn outline_matches_source(&self, options: &RenderOptions) -> bool {
+        let url = |s: &str| s.contains("://") || s.contains("www.");
+        let math = !options.math && self.text.contains('$');
+        let links = options.linkify && url(&self.text);
+        if !math && !links {
+            return true;
+        }
+        if !self.references.footnotes.is_empty()
+            || (links && self.headings.iter().any(|h| url(&h.text)))
+        {
+            return false;
+        }
+        // Each lookup consumes a closing bracket. Even a different set of
+        // lookups cannot hit the limit if this upper bound fits.
+        let max_size = self
+            .references
+            .definitions
+            .iter()
+            .map(|(_, _, r)| r.url.len() + r.title.len())
+            .max()
+            .unwrap_or(0);
+        let budget = (self.text.len() - self.front_matter_end.unwrap_or(0)).min(100_000);
+        let limited = max_size != 0 && self.text.matches(']').count() > budget / max_size;
+        if !math && !limited {
+            return true;
+        }
+        let mut checked = 0;
+        for (block, meta) in self.blocks.iter().zip(&self.meta) {
+            if meta.slugs.is_empty() {
+                continue;
+            }
+            let start = self.starts[block.first_line];
+            let end = self
+                .starts
+                .get(block.last_line + 1)
+                .copied()
+                .unwrap_or(self.text.len());
+            let source = &self.text[start..end];
+            if (math && source.contains('$')) || (limited && source.contains('[')) {
+                return false;
+            }
+            checked += meta.slugs.len();
+        }
+        // Very deep headings may be outside the renderer's recursion limit.
+        checked == self.headings.len()
     }
 
     /// A document of the given blocks that the next version of its text is
@@ -103,6 +172,8 @@ impl Document {
             meta: Vec::new(),
             front_matter_end: None,
             references: ReferenceTrace::default(),
+            headings: Vec::new(),
+            has_outline: false,
             local: false,
             spliced: false,
         }
@@ -436,6 +507,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
         return None;
     }
     let mut references = ReferenceTrace::default();
+    let mut headings = Vec::new();
     let bytes = text.as_bytes();
     let starts = md::line_starts(text);
     let comrak_options = md::options(options.math, options.linkify);
@@ -495,6 +567,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
         let mut renderer = Html::new(options, &no_footnotes, offset, std::mem::take(&mut counts));
         renderer.algorithms = algorithms;
         for &(node, f, l) in &nodes {
+            extend_headings(&mut headings, node, offset);
             let (block, block_meta) = renderer.block(node, f, l);
             blocks.push(block);
             meta.push(shared_meta(block_meta));
@@ -508,17 +581,22 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
     }
     blocks.shrink_to_fit();
     meta.shrink_to_fit();
-    Some(Document {
-        text: text.to_owned(),
-        starts,
-        options: options_key(options),
-        blocks,
-        meta,
-        front_matter_end,
-        references,
-        local: true,
-        spliced: false,
-    })
+    Some(
+        Document {
+            text: text.to_owned(),
+            starts,
+            options: options_key(options),
+            blocks,
+            meta,
+            front_matter_end,
+            references,
+            headings,
+            has_outline: false,
+            local: true,
+            spliced: false,
+        }
+        .with_outline(options),
+    )
 }
 
 fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Document> {
@@ -541,6 +619,7 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
             blocks: prev.blocks.clone(),
             meta: prev.meta.clone(),
             references: prev.references.clone(),
+            headings: prev.headings.clone(),
             spliced: true,
             ..*prev
         });
@@ -627,6 +706,8 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         meta: Vec::with_capacity(blocks.len()),
         front_matter_end: prev.front_matter_end,
         references: ReferenceTrace::default(),
+        headings: Vec::with_capacity(prev.headings.len()),
+        has_outline: false,
         local: true,
         spliced: true,
     };
@@ -637,6 +718,7 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
     let mut cursor = 0;
     let mut shift = 0;
     let mut lookups = prev.references.lookups.as_slice();
+    let mut headings = prev.headings.as_slice();
     let mut parsed_bytes = 0;
 
     // One pass in source order, copying the gaps between windows. Carry
@@ -655,6 +737,13 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
                 .get(start)
                 .map_or(prev.starts.len(), |block| block.first_line)
         };
+        // Heading lines are one-based, block lines zero-based.
+        let keep = headings.partition_point(|h| h.line <= from);
+        for mut h in headings[..keep].iter().cloned() {
+            h.line = h.line.checked_add_signed(shift)?;
+            result.headings.push(h);
+        }
+        headings = &headings[keep..];
         let n = lookups.partition_point(|u| u.0 < from);
         refs.append(&lookups[..n], shift)?;
         lookups = &lookups[n..];
@@ -709,6 +798,10 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         .ok()?;
         if front.is_some() {
             return None;
+        }
+        headings = &headings[headings.partition_point(|h| h.line <= to)..];
+        for &(node, _, _) in &nodes {
+            extend_headings(&mut result.headings, node, offset);
         }
         let skipped = lookups.partition_point(|u| u.0 < to);
         lookups = &lookups[skipped..];
@@ -770,7 +863,18 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         cursor = range.end;
     }
     result.references = refs.trace;
-    Some(result)
+    Some(result.with_outline(options))
+}
+
+fn extend_headings<'a>(
+    out: &mut Vec<Heading>,
+    node: &'a comrak::nodes::AstNode<'a>,
+    offset: usize,
+) {
+    for mut heading in node.descendants().filter_map(crate::heading) {
+        heading.line += offset;
+        out.push(heading);
+    }
 }
 
 #[cfg(test)]

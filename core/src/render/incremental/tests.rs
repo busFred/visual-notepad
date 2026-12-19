@@ -293,6 +293,11 @@ fn check(
         inc.references, full.references,
         "{context}: reference dependencies"
     );
+    assert_eq!(inc.headings, full.headings, "{context}: headings");
+    assert_eq!(
+        inc.has_outline, full.has_outline,
+        "{context}: reusable outline"
+    );
     assert_eq!(inc.starts, full.starts, "{context}: line starts");
     assert_eq!(
         inc.front_matter_end, full.front_matter_end,
@@ -760,6 +765,7 @@ fn check_windowed(text: &str, options: &RenderOptions, window: usize, context: &
         windowed.references, full.references,
         "{context}: reference dependencies"
     );
+    assert_eq!(windowed.headings, full.headings, "{context}: headings");
     assert_eq!(windowed.starts, full.starts, "{context}: line starts");
     assert_eq!(
         windowed.front_matter_end, full.front_matter_end,
@@ -1135,6 +1141,13 @@ fn random_references(seed: u64, documents: usize) {
                 &mut stats,
                 &format!("seed {seed:#x} doc {i} step {step}"),
             );
+            if doc.has_outline() {
+                assert_eq!(
+                    *doc.parsed_headings(),
+                    crate::headings(&text),
+                    "source outline seed {seed:#x} doc {i} step {step}"
+                );
+            }
             footnotes += (prev_footnotes || !doc.references.footnotes.is_empty()) as usize;
         }
     }
@@ -1157,4 +1170,58 @@ fn reference_edits_match_full_parse() {
 #[ignore]
 fn reference_edits_long() {
     random_references(0x52_45_46_53, 5000);
+}
+
+#[test]
+fn visual_and_source_outlines_agree() {
+    let text = "# Same\n\nSet *title*\n---\n\n> ### Quote **bold**\n\n- ## List `code`\n\nPlain\n\n# Same\n\n## [label][ref] $x$ [link](https://example.org)\n\n[ref]: /x\n";
+    let doc = Document::parse(text, &opts());
+    assert!(doc.has_outline());
+    assert_eq!(*doc.parsed_headings(), crate::headings(text));
+    let edited = text.replace("Plain", "Plain\n\n# Added");
+    let next = reparse(&doc, &edited, &opts());
+    assert!(next.spliced() && next.has_outline());
+    assert_eq!(*next.parsed_headings(), crate::headings(&edited));
+    let footnote = "See [^n]\n\n[^n]: # Nested\n\n# Last\n";
+    let doc = Document::parse(footnote, &opts());
+    assert!(doc.has_outline());
+    assert_eq!(*doc.parsed_headings(), crate::headings(footnote));
+}
+
+#[test]
+fn option_sensitive_outline_uses_source_parser() {
+    let mut options = opts();
+    options.math = false;
+    for text in ["# Math $x$\n", "# URL https://example.com/*em*/more\n"] {
+        assert!(!Document::parse(text, &options).has_outline());
+    }
+    assert!(Document::parse("# Simple\n\nBody $x$ https://example.org\n", &options).has_outline());
+}
+
+#[test]
+#[ignore]
+fn perf_outline() {
+    let text = generated(5000, 9);
+    let doc = Document::parse(&text, &opts());
+    assert!(doc.has_outline());
+    let mut full = Vec::new();
+    let mut reused = Vec::new();
+    for _ in 0..11 {
+        let start = std::time::Instant::now();
+        let headings = crate::headings(&text);
+        full.push(start.elapsed());
+        let start = std::time::Instant::now();
+        let copy = doc.parsed_headings().clone();
+        reused.push(start.elapsed());
+        assert_eq!(copy, headings);
+    }
+    full.sort();
+    reused.sort();
+    println!(
+        "{} bytes, {} headings, median of 11, source {:?}, clone {:?}",
+        text.len(),
+        doc.parsed_headings().len(),
+        full[5],
+        reused[5]
+    );
 }
