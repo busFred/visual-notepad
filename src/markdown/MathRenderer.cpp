@@ -22,6 +22,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
 #include <QtMath>
@@ -885,6 +886,8 @@ public:
         const bool usedUp = !formulasAreApart && changesState(tex);
         m_process->write(reinterpret_cast<const char *>(&size), sizeof size);
         m_process->write(request);
+        m_inRequest = true;
+        const auto finishRequest = qScopeGuard([this] { m_inRequest = false; });
         if (flush(deadline)) {
             qint32 header[3] = {};
             if (read(reinterpret_cast<char *>(header), sizeof header, deadline) && quint32(header[0]) == answerMagic) {
@@ -959,6 +962,7 @@ public:
     void stop()
     {
         m_awaitingHello = false;
+        m_inRequest = false;
         m_workerLocks = 0;
         if (!m_process)
             return;
@@ -998,6 +1002,22 @@ private:
         m_process->setProgram(program);
         m_process->setArguments({QStringLiteral("--math-worker")});
         m_process->setStandardErrorFile(QProcess::nullDevice());
+        // Cap buffered stdout just above the largest valid answer so a flood
+        // cannot grow app memory before readyReadStandardOutput runs.
+        m_process->setReadBufferSize(qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes) + 4096);
+        QProcess *process = m_process;
+        QObject::connect(process, &QProcess::readyReadStandardOutput, process, [this, process] {
+            if (m_process != process)
+                return;
+            const qint64 buffered = process->bytesAvailable();
+            // Only the hello may arrive before the first request, at most one
+            // maximum answer during a request, and nothing while idle.
+            const qint64 limit = m_inRequest ? qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes)
+                : m_awaitingHello            ? qint64(3 * sizeof(qint32))
+                                             : qint64(0);
+            if (buffered > limit)
+                stop();
+        });
 #ifdef Q_OS_UNIX
         // The worker shows nothing, so it gets no connection to the display
         // (which could watch the keyboard and the screen) and, on macOS, no
@@ -1103,7 +1123,7 @@ private:
             // An AppContainer can keep the worker from starting, or from
             // finding MicroTeX's resources: where the app is on a network
             // drive, say. Only run without one when the user opted in.
-            if (contained && (m_process->state() == QProcess::NotRunning || greeted)) {
+            if (contained && m_process && (m_process->state() == QProcess::NotRunning || greeted)) {
                 if (allowWithoutSandbox) {
                     qWarning("The math worker could not run in an AppContainer; it runs without one");
                     stop();
@@ -1137,17 +1157,19 @@ private:
 
     bool flush(const QDeadlineTimer &deadline)
     {
-        while (m_process->bytesToWrite() > 0) {
+        while (m_process && m_process->bytesToWrite() > 0) {
             if (m_process->state() != QProcess::Running || deadline.hasExpired()
                 || !m_process->waitForBytesWritten(qMax(1, int(deadline.remainingTime()))))
                 return false;
         }
-        return true;
+        return m_process != nullptr;
     }
 
     bool read(char *to, qint64 size, const QDeadlineTimer &deadline)
     {
         while (size > 0) {
+            if (!m_process)
+                return false;
             if (m_process->bytesAvailable() == 0) {
                 if (deadline.hasExpired() || !m_process->waitForReadyRead(qMax(1, int(deadline.remainingTime()))))
                     return false;
@@ -1164,6 +1186,7 @@ private:
 
     QPointer<QProcess> m_process;
     bool m_awaitingHello = false; // Started (by launch()), its greeting not yet read.
+    bool m_inRequest = false; // Waiting for an answer in layout().
     bool m_unavailable = false; // No worker program, or it cannot draw at all.
     bool m_sandboxMissing = false; // Sandbox did not take; retry only if mathWithoutSandbox is on.
     bool m_contain = true; // Started in an AppContainer (Windows), unless allowed without one.

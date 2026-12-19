@@ -145,6 +145,14 @@ int main()
         locks = qint32(std::strtol(override, nullptr, 0));
     const qint32 hello[3] = {magic, 1, locks};
     write(QByteArray(reinterpret_cast<const char *>(hello), sizeof hello));
+    if (const char *flood = std::getenv("VN_FAKE_WORKER_FLOOD"); flood && flood[0] == '1') {
+        const QByteArray chunk(64 * 1024, 'X');
+        for (;;) {
+            if (std::fwrite(chunk.constData(), 1, size_t(chunk.size()), stdout) != size_t(chunk.size()))
+                return 0;
+            std::fflush(stdout);
+        }
+    }
     for (;;) {
         quint32 size = 0;
         if (!readFully(reinterpret_cast<char *>(&size), sizeof size) || size > 1 << 20)
