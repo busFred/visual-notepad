@@ -624,7 +624,7 @@ void MainWindow::createActions()
     });
     makeAction(QStringLiteral("file.open"), [this] { openWithDialog(); });
     makeAction(QStringLiteral("file.save"), [this] {
-        if (auto *tab = currentTab())
+        if (auto *tab = currentTab(); tab && !tab->file()->saveInBackground(tab))
             save(tab);
     });
     makeAction(QStringLiteral("file.saveAs"), [this] {
@@ -1808,6 +1808,22 @@ void MainWindow::adoptTab(DocumentTab *tab)
     addTab(tab);
 }
 
+static void showAutoSaveFailure(QStatusBar *bar, DocumentTab *tab)
+{
+    // Never overwrite a file changed on disk without asking.
+    if (tab->file()->hasSaveConflict()) {
+        const QString reason = tab->file()->errorString();
+        bar->showMessage(
+            MainWindow::tr("Auto save skipped: %1. Save it to choose what to do.")
+                .arg(reason.isEmpty() ? MainWindow::tr("%1 changed on disk").arg(QDir::toNativeSeparators(tab->path()))
+                                      : QDir::toNativeSeparators(tab->path()) + QStringLiteral(" — ") + reason),
+            5000);
+        return;
+    }
+    bar->showMessage(
+        MainWindow::tr("Auto save failed for %1: %2").arg(QDir::toNativeSeparators(tab->path()), tab->errorString()), 5000);
+}
+
 void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
 {
     if (!group || !groups().contains(group))
@@ -1816,6 +1832,17 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
 
     connect(tab, &DocumentTab::modificationChanged, this, [this, tab] { updateTabTitle(tab); });
     connect(tab, &DocumentTab::titleChanged, this, [this, tab] { updateTabTitle(tab); });
+    // This connection follows the tab when it moves between windows. A
+    // conflict always belongs to the tab that saved, even in the background.
+    connect(tab, &DocumentTab::saveFailed, this, [this, tab](bool automatic) {
+        if (automatic)
+            showAutoSaveFailure(statusBar(), tab);
+        else if (tab->file()->hasSaveConflict())
+            resolveSaveConflict(tab);
+        else
+            plainWarning(this, tr("Save"), tr("Could not save %1:\n%2")
+                                               .arg(QDir::toNativeSeparators(tab->path()), tab->errorString()));
+    });
     connect(tab, &DocumentTab::cursorPositionChanged, this, [this, tab] {
         if (tab == currentTab())
             updateStatus();
@@ -1836,6 +1863,9 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
     });
     // Anything that changes what a session would store.
     auto &session = SessionManager::instance();
+    // A save may advance the disk baseline while newer edits keep the
+    // document modified, without a modificationChanged signal.
+    connect(tab->file(), &TextFile::savingChanged, &session, &SessionManager::markDirty, Qt::UniqueConnection);
     connect(tab, &DocumentTab::textChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::modificationChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::formatChanged, &session, &SessionManager::markDirty);
@@ -2058,6 +2088,7 @@ bool MainWindow::save(DocumentTab *tab)
 
 bool MainWindow::saveAs(DocumentTab *tab)
 {
+    tab->file()->waitForSave();
     const QString suggested = tab->path().isEmpty() ? tr("Untitled.md") : tab->path();
     const QString path = QFileDialog::getSaveFileName(this, tr("Save As"), suggested);
     if (path.isEmpty())
@@ -2074,6 +2105,7 @@ bool MainWindow::saveAs(DocumentTab *tab)
 
 bool MainWindow::confirmDiscard(DocumentTab *tab)
 {
+    tab->file()->waitForSave();
     if (!tab->isModified())
         return true;
     if (EditorGroup *group = groupOf(tab)) {
@@ -2117,8 +2149,11 @@ bool MainWindow::closeTab(EditorGroup *group, int index, bool closingAfterDrag)
         return true;
     }
     DocumentTab *tab = group->tab(index);
+    if (!tab)
+        return false;
+    tab->file()->waitForSave();
     // Only the last tab of a document asks; the others just go.
-    if (!tab || (tab->otherViews().isEmpty() && !confirmDiscard(tab)))
+    if (tab->otherViews().isEmpty() && !confirmDiscard(tab))
         return false;
     tab->setClosing();
     // Its pictures and tables shown on their own go with it.
@@ -2202,6 +2237,8 @@ bool MainWindow::closeTabs(EditorGroup *group, int index, CloseScope scope)
     QList<QPointer<QWidget>> victims;
     for (int i = 0; i < group->count(); ++i) {
         const DocumentTab *tab = group->tab(i);
+        if (scope == CloseScope::Saved && tab)
+            tab->file()->waitForSave();
         const bool hit = scope == CloseScope::All || (scope == CloseScope::This && i == index)
                          || (scope == CloseScope::Others && i != index) || (scope == CloseScope::Right && i > index)
                          || (scope == CloseScope::Saved && !(tab && tab->isModified()));
@@ -2734,6 +2771,7 @@ void MainWindow::showLineEndingMenu()
 
 bool MainWindow::reopenWithEncoding(DocumentTab *tab, const DocumentTab::Encoding &encoding)
 {
+    tab->file()->waitForSave();
     if (tab->isModified()) {
         QMessageBox box(QMessageBox::Warning, productName(),
                         tr("%1 has unsaved changes. Discard them and reopen with another encoding?")
@@ -2851,6 +2889,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
             const QList<DocumentTab *> closing = tabs();
             QSet<const TextFile *> asked;
             for (DocumentTab *tab : closing) {
+                tab->file()->waitForSave();
                 const QList<DocumentTab *> others = tab->otherViews();
                 const bool elsewhere = std::any_of(others.begin(), others.end(),
                                                    [&](DocumentTab *other) { return !closing.contains(other); });
@@ -2901,21 +2940,12 @@ QTimer *MainWindow::autoSaveTimer(DocumentTab *tab) const
 
 void MainWindow::autoSave(DocumentTab *tab)
 {
-    if (!tab->isModified() || tab->path().isEmpty())
+    if (!tab->isModified() || tab->path().isEmpty() || SessionManager::instance().isQuitting())
+        return;
+    if (tab->file()->saveInBackground(tab, TextFile::SaveMode::Automatic))
         return;
     if (!tab->save(tab->path())) {
-        // Never overwrite a file changed on disk without asking.
-        if (tab->file()->hasSaveConflict()) {
-            const QString reason = tab->file()->errorString();
-            statusBar()->showMessage(
-                tr("Auto save skipped: %1. Save it to choose what to do.")
-                    .arg(reason.isEmpty() ? tr("%1 changed on disk").arg(QDir::toNativeSeparators(tab->path()))
-                                          : QDir::toNativeSeparators(tab->path()) + QStringLiteral(" — ") + reason),
-                5000);
-            return;
-        }
-        statusBar()->showMessage(
-            tr("Auto save failed for %1: %2").arg(QDir::toNativeSeparators(tab->path()), tab->errorString()), 5000);
+        showAutoSaveFailure(statusBar(), tab);
         return;
     }
     updateTabTitle(tab);
@@ -3222,7 +3252,9 @@ void MainWindow::updateTabTitle(DocumentTab *tab)
         return;
     const int index = group->indexOf(tab);
     // VS Code marks an editor whose file was deleted on disk.
-    const QString name = tab->file()->isOrphaned() ? tr("%1 (deleted)").arg(tab->displayName()) : tab->displayName();
+    QString name = tab->file()->isOrphaned() ? tr("%1 (deleted)").arg(tab->displayName()) : tab->displayName();
+    if (tab->file()->isSaving())
+        name = tr("%1 (saving…)").arg(name);
     group->setTabText(index, tab->isModified() ? QStringLiteral("● ") + name : name);
     group->setTabToolTip(index, tab->path().isEmpty() ? QString() : plainToolTip(QDir::toNativeSeparators(tab->path()), 4096));
     if (tab == currentTab())

@@ -218,6 +218,7 @@ Q_SIGNALS:
     void readStateChanged();
     // The file's name or its deleted / changed-on-disk state changed.
     void titleChanged();
+    void saveFailed(bool automatic);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
