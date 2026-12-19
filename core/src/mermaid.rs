@@ -129,7 +129,7 @@ impl Stop {
 
     /// Marks `cancel` out of time if `result` is "diagram too large" and the
     /// deadline has passed: by it, or by a limit on size checked late.
-    fn tell_out_of_time<T>(&self, result: &Result<T, String>, cancel: &RenderCancel) {
+    pub(crate) fn tell_out_of_time<T>(&self, result: &Result<T, String>, cancel: &RenderCancel) {
         if result.as_ref().is_err_and(|error| error == "diagram too large")
             && self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
         {

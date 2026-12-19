@@ -704,6 +704,10 @@ SessionSnapshot SessionManager::buildSession(const QList<DocumentTab *> &skipBac
                     entry[QStringLiteral("diskModified")] = disk.modified.toMSecsSinceEpoch();
                     entry[QStringLiteral("diskSize")] = disk.size;
                     entry[QStringLiteral("diskHash")] = QString::fromLatin1(disk.hash.toHex());
+                    // What the path linked to (empty: not a link), so that a save
+                    // after a restart does not take the link for a new one.
+                    entry[QStringLiteral("diskLink")] = disk.isSymLink ? disk.symLinkTarget : QString();
+                    entry[QStringLiteral("diskIsLink")] = disk.isSymLink;
                 }
             }
             entry[QStringLiteral("encoding")] = tab->encoding();
@@ -950,6 +954,15 @@ bool SessionManager::restore()
                                 qint64(entry.value(QStringLiteral("diskModified")).toDouble()));
                             disk.size = qint64(entry.value(QStringLiteral("diskSize")).toDouble());
                             disk.hash = QByteArray::fromHex(entry.value(QStringLiteral("diskHash")).toString().toLatin1());
+                            if (entry.contains(QStringLiteral("diskIsLink"))) {
+                                disk.isSymLink = entry.value(QStringLiteral("diskIsLink")).toBool();
+                                disk.symLinkTarget = entry.value(QStringLiteral("diskLink")).toString();
+                            } else {
+                                // A session from before links were recorded: as the path is now.
+                                const QFileInfo now(path);
+                                disk.isSymLink = now.isSymLink();
+                                disk.symLinkTarget = disk.isSymLink ? now.readSymLink() : QString();
+                            }
                             tab->file()->setDiskBaseline(disk);
                             tab->file()->scheduleDiskCheck();
                         }

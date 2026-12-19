@@ -138,12 +138,18 @@ fn draw_with_budget(code: &str, font_size: f32, cancel: &mermaid::RenderCancel) 
     stop.check()?;
     let theme = &MODERN;
     mermaid::fonts();
-    let svg = svg_with_stop(code, font_size, theme, &mut stop)?;
-    let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &stop)?, &stop)?;
-    // The size of most of its text (a node's own `fontsize` aside), for the
-    // app's least text size of wide diagrams.
-    drawing.font_size = text_size_of(font_size, theme) as f32;
-    Ok(drawing)
+    let drawing = (|| {
+        let svg = svg_with_stop(code, font_size, theme, &mut stop)?;
+        let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &stop)?, &stop)?;
+        // The size of most of its text (a node's own `fontsize` aside), for the
+        // app's least text size of wide diagrams.
+        drawing.font_size = text_size_of(font_size, theme) as f32;
+        Ok(drawing)
+    })();
+    // Refused past its deadline, maybe only for how busy the machine was:
+    // the app tries it once more, as it does a Mermaid diagram.
+    stop.tell_out_of_time(&drawing, cancel);
+    drawing
 }
 
 /// The text size of nodes and edges that set none (see `svg`).
@@ -172,12 +178,14 @@ fn svg_with_stop(code: &str, font_size: f32, theme: &Theme, stop: &mut mermaid::
         let mut builder = Builder::new();
         builder.graph(&graph)?;
         // (Builds nodes' shapes and counts their labels' text.)
-        stop.deadline = Some(std::time::Instant::now() + crate::merman_svg::DEADLINE);
+        // (As long as a Mermaid diagram may take; the crate's tests have no
+        // limit unless they set one.)
+        stop.deadline = crate::merman_svg::time_allowed().map(|allowed| std::time::Instant::now() + allowed);
         let mut visual = builder.visual_graph(theme, font_size, stop)?;
         stop.check()?;
         // do_it combines uninterruptible layout with callbacks to Canvas.
         // Resume the clock at the first text callback, or after do_it.
-        let remaining = stop.deadline.take().unwrap().saturating_duration_since(std::time::Instant::now());
+        let remaining = stop.deadline.take().map(|deadline| deadline.saturating_duration_since(std::time::Instant::now()));
         if !layout_cost(&builder).affordable() {
             return Err(too_large());
         }
@@ -882,7 +890,8 @@ fn escape(text: &str) -> String {
 /// (mermaid.rs accepts no others), every value written here, text escaped.
 struct Canvas {
     stop: mermaid::Stop,
-    remaining: std::time::Duration,
+    /// None: no deadline.
+    remaining: Option<std::time::Duration>,
     body: String,
     /// x and y negated as drawn (see `Builder::mirrored`).
     mirror: (bool, bool),
@@ -897,10 +906,12 @@ struct Canvas {
 
 impl Canvas {
     fn resume(&mut self) {
-        self.stop.deadline.get_or_insert_with(|| std::time::Instant::now() + self.remaining);
+        if let Some(remaining) = self.remaining {
+            self.stop.deadline.get_or_insert_with(|| std::time::Instant::now() + remaining);
+        }
     }
 
-    fn new(theme: &Theme, mirror: (bool, bool), stop: mermaid::Stop, remaining: std::time::Duration) -> Self {
+    fn new(theme: &Theme, mirror: (bool, bool), stop: mermaid::Stop, remaining: Option<std::time::Duration>) -> Self {
         Canvas {
             stop,
             remaining,
@@ -1524,6 +1535,24 @@ mod tests {
         let first: String = (0..=n).rev().map(|i| format!("s{i} -> ")).collect();
         let second: String = (0..n).map(|i| format!("t{i} -> ")).collect();
         format!("digraph {{ {first}t{n}; {second}t{n} }}", n = n + 10)
+    }
+
+    #[test]
+    fn a_render_out_of_time_says_so() {
+        // Refused past its deadline: marked for the app to try again, as a
+        // Mermaid diagram is. One refused for its size alone is not.
+        let cancel = mermaid::RenderCancel::new();
+        assert!(drawing_for("digraph { a -> b }", 0.0, &cancel).is_ok());
+        assert!(!cancel.out_of_time());
+        let sized = mermaid::RenderCancel::new();
+        assert_eq!(drawing_for(&sinking(990), 0.0, &sized).err().as_deref(), Some("diagram too large"));
+        assert!(!sized.out_of_time(), "refused for its size, not its time");
+        crate::merman_svg::TEST_DEADLINE.set(Some(std::time::Duration::ZERO));
+        let late = mermaid::RenderCancel::new();
+        let result = drawing_for("digraph { a -> b }", 0.0, &late);
+        crate::merman_svg::TEST_DEADLINE.set(None);
+        assert_eq!(result.err().as_deref(), Some("diagram too large"));
+        assert!(late.out_of_time());
     }
 
     #[test]

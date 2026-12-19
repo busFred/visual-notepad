@@ -186,7 +186,7 @@ fn error_text(error: RenderError) -> String {
 /// How long a diagram may take: `DEADLINE`, unless the app's tests set
 /// another (`set_time_limit_ms`).
 #[cfg(not(test))]
-fn time_allowed() -> Option<Duration> {
+pub(crate) fn time_allowed() -> Option<Duration> {
     match TIME_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed) {
         0 => Some(DEADLINE),
         ms => Some(Duration::from_millis(ms)),
@@ -210,7 +210,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn time_allowed() -> Option<Duration> {
+pub(crate) fn time_allowed() -> Option<Duration> {
     TEST_DEADLINE.get()
 }
 

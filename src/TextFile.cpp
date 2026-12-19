@@ -367,7 +367,9 @@ Result processBytes(const QByteArray &bytes, const TextFile::DiskState &beforeDi
         // Fall back to full decode if a CRLF or multi-byte UTF-8 sequence may
         // be split across the boundary, or if a CR in the tail could change an
         // LF file's detected line ending.
-        const bool boundarySafe = prev != '\r' && prev < 0xC0 && (next & 0xC0) != 0x80;
+        // (0xEF: a byte order mark, which a decoder drops at the start of
+        // what it is given but keeps in the middle of a file.)
+        const bool boundarySafe = prev != '\r' && prev < 0xC0 && (next & 0xC0) != 0x80 && next != 0xEF;
         const bool eolSafe = expectedLineEnding == TextFile::LineEnding::CRLF || !tail.contains('\r');
         if (boundarySafe && eolSafe) {
             QStringDecoder decoder(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
