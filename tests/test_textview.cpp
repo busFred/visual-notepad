@@ -149,6 +149,7 @@ private Q_SLOTS:
     void columnSelectWithMouse();
     void columnSelectUsesVisualColumns();
     void columnSelectWithCtrlModifier();
+    void boxDragOverManyLinesIsCheap();
     void middleClickPastesPrimarySelection();
     void pasteTextAtPlacesCaretAfter();
     void expandLineSelection();
@@ -1530,6 +1531,73 @@ void TestTextView::columnSelectUsesVisualColumns()
     QCOMPARE(m_view->cursorCount(), 3);
     for (const QTextCursor &caret : m_view->cursors())
         QCOMPARE(caret.position(), caret.block().position() + caret.block().length() - 1);
+}
+
+// A box selection dragged over 20,000 lines: every mouse move costs what the
+// lines on screen and the lines it newly covers cost, not all of them again.
+void TestTextView::boxDragOverManyLinesIsCheap()
+{
+    constexpr int lines = 20000;
+    QString text;
+    for (int i = 0; i < lines; ++i)
+        text += QStringLiteral("abc\tdef \u4e2d\u6587 ghijkl %1\n").arg(i);
+    m_view->setTabWidth(4);
+    setText(text);
+    place(0, 2);
+    m_view->resize(700, 400);
+    m_view->grab();
+    QScrollBar *bar = m_view->verticalScrollBar();
+    bar->setValue(bar->maximum() - 10);
+    m_view->grab();
+    QVERIFY(bar->maximum() > 0);
+    const Qt::KeyboardModifiers mods = Qt::ShiftModifier | Qt::AltModifier;
+    QWidget *viewport = m_view->viewport();
+    const int y = static_cast<ProbeView *>(m_view)->rowHeight() * 4 + 3; // The line 4 rows from the top.
+    QElapsedTimer clock;
+    clock.start();
+    QTest::mousePress(viewport, Qt::LeftButton, mods, QPoint(120, y));
+    const qint64 pressMs = clock.elapsed();
+    QVERIFY(m_view->cursorCount() > lines - 20);
+    qint64 worst = 0;
+    qint64 total = 0;
+    constexpr int moves = 10;
+    const auto moveTo = [&](const QPoint &to) {
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), viewport->mapToGlobal(QPointF(to)), Qt::NoButton,
+                         Qt::LeftButton, mods);
+        clock.restart();
+        QApplication::sendEvent(viewport, &move);
+        const qint64 ms = clock.elapsed();
+        total += ms;
+        worst = qMax(worst, ms);
+    };
+    const int rowHeight = static_cast<ProbeView *>(m_view)->rowHeight();
+    // Sideways: the ends of every line are looked for again.
+    for (int i = 0; i < moves; ++i)
+        moveTo(QPoint(120 + (i % 2 ? 9 : 31) * (1 + i / 3), y));
+    // Up and down only: what the lines gave stays, only lines newly covered
+    // (and the ones at the ends) are measured.
+    const QPoint column(150, y);
+    moveTo(column);
+    const qint64 sidewaysTotal = total;
+    total = 0;
+    const int measuredBefore = m_view->boxLinesMeasured();
+    for (int i = 0; i < moves; ++i)
+        moveTo(column + QPoint(0, (i % 2 ? 1 : -1) * rowHeight * (1 + i % 3)));
+    const int measuredUpDown = m_view->boxLinesMeasured() - measuredBefore;
+    qInfo() << "sideways moves avg" << sidewaysTotal / moves << "ms; up/down moves avg" << total / moves
+            << "ms, measured" << measuredUpDown << "line ends";
+    QVERIFY2(measuredUpDown < 5000, qPrintable(QString::number(measuredUpDown)));
+    // The same box found from scratch (the release forgot what the lines gave).
+    const QPoint last = column + QPoint(0, rowHeight * 2);
+    moveTo(last);
+    const QList<vn::TextView::CaretRange> kept = m_view->caretRanges();
+    QTest::mouseRelease(viewport, Qt::LeftButton, mods, last);
+    QTest::mousePress(viewport, Qt::LeftButton, mods, last);
+    QVERIFY(m_view->caretRanges() == kept);
+    QTest::mouseRelease(viewport, Qt::LeftButton, mods, last);
+    qInfo() << "press" << pressMs << "ms, worst move" << worst << "ms";
+    QVERIFY(m_view->cursorCount() > lines / 2);
+    QVERIFY2(worst < 250, qPrintable(QString::number(worst)));
 }
 
 void TestTextView::columnSelectWithCtrlModifier()

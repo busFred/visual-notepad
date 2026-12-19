@@ -816,6 +816,36 @@ private:
         int position = 0; // In the block: finds the wrapped line again after a long line's rows change.
     };
     ColumnAnchor m_columnAnchor;
+    // What a box selection found on each line, kept while it is dragged: the
+    // start (from the anchor's x) stays as it is while the mouse moves, and
+    // the end (from the mouse's x) while it moves up or down only. Cleared
+    // when lines or their layouts change, and when the drag ends.
+    struct BoxLine
+    {
+        qreal visibleStart = 0;
+        qreal visibleEnd = 0;
+        int start = 0;
+        int end = 0;
+        bool hasStart = false;
+        bool hasEnd = false;
+    };
+    struct BoxCache
+    {
+        std::vector<BoxLine> lines;
+        qreal fromX = -1;
+        qreal toX = -1;
+        qreal wrapWidth = -1;
+        qreal charWidth = -1;
+        int tabWidth = -1;
+        bool showWhitespace = false;
+    };
+    BoxCache m_boxCache;
+    // Lines whose start or end a box selection worked out, for tests.
+    int m_boxLinesMeasured = 0;
+public:
+    // How many line starts and ends box selections have worked out (for tests).
+    int boxLinesMeasured() const { return m_boxLinesMeasured; }
+private:
     CaretState m_columnResult; // Carets the last box selection produced.
     bool m_columnAnchorValid = false;
     bool m_columnDragging = false;
