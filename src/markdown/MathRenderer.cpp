@@ -1010,9 +1010,6 @@ private:
         m_process->setProgram(program);
         m_process->setArguments({QStringLiteral("--math-worker")});
         m_process->setStandardErrorFile(QProcess::nullDevice());
-        // Cap buffered stdout just above the largest valid answer so a flood
-        // cannot grow app memory before readyReadStandardOutput runs.
-        m_process->setReadBufferSize(qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes) + 4096);
         QProcess *process = m_process;
         QObject::connect(process, &QProcess::readyReadStandardOutput, process, [this, process] {
             if (m_process != process)
@@ -1023,8 +1020,10 @@ private:
             const qint64 limit = m_inRequest ? qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes)
                 : m_awaitingHello            ? qint64(3 * sizeof(qint32))
                                              : qint64(0);
-            if (buffered > limit)
+            if (buffered > limit) {
+                process->closeReadChannel(QProcess::StandardOutput);
                 stop();
+            }
         });
 #ifdef Q_OS_UNIX
         // The worker shows nothing, so it gets no connection to the display
