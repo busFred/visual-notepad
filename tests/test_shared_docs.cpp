@@ -52,6 +52,7 @@ private Q_SLOTS:
     void dirtyIsNotReloaded();
     void conflictOnSave();
     void conflictWithoutNotification();
+    void symlinkSaveHandling();
     void ownSaveDoesNotReload();
     void deletedFileIsOrphaned();
     void saveAsMovesAllViews();
@@ -530,6 +531,92 @@ void TestSharedDocs::conflictWithoutNotification()
     QVERIFY(file->save(path, true));
     QVERIFY(!file->hasSaveConflict());
     QCOMPARE(read(path), QByteArray("more mine alpha\n"));
+}
+
+void TestSharedDocs::symlinkSaveHandling()
+{
+#ifdef Q_OS_UNIX
+    // A file that was already a symlink to the same target saves through.
+    const QString target = write(QStringLiteral("real.txt"), "original\n");
+    const QString link = m_dir.filePath(QStringLiteral("symlinkSaveHandling-link.txt"));
+    QFile::remove(link);
+    QVERIFY(QFile::link(target, link));
+    {
+        const std::shared_ptr<TextFile> file = TextFile::create();
+        QVERIFY(file->load(link));
+        QVERIFY(file->diskBaseline().isSymLink);
+        QTextCursor(file->document()).insertText(QStringLiteral("edited "));
+        QVERIFY2(file->save(link), qPrintable(file->errorString()));
+        QCOMPARE(read(target), QByteArray("edited original\n"));
+
+        // Swapping the symlink to another existing target is refused.
+        const QString other = write(QStringLiteral("other.txt"), "secret\n");
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::link(other, link));
+        QTextCursor(file->document()).insertText(QStringLiteral("more "));
+        QVERIFY(!file->save(link));
+        QVERIFY(file->hasSaveConflict());
+        QVERIFY2(file->errorString().contains(QDir::toNativeSeparators(other)), qPrintable(file->errorString()));
+        QCOMPARE(read(other), QByteArray("secret\n"));
+
+        // Deleting the target of an opened link (making it dangling) is refused.
+        QVERIFY(QFile::remove(other));
+        QVERIFY(!file->save(link));
+        QVERIFY(file->hasSaveConflict());
+        QVERIFY2(file->errorString().contains(QDir::toNativeSeparators(other)), qPrintable(file->errorString()));
+        QVERIFY(!QFileInfo::exists(other));
+    }
+
+    // Regular file replaced with a link to an existing file, and a dangling link.
+    const QString regular = write(QStringLiteral("regular.txt"), "notes\n");
+    const QString victim = write(QStringLiteral("victim.txt"), "keep\n");
+    const QString missing = m_dir.filePath(QStringLiteral("symlinkSaveHandling-missing.txt"));
+    QFile::remove(missing);
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(regular));
+    DocumentTab *tab = window->currentTab();
+    int asked = 0;
+    bool sawConflict = false;
+    Choice answer = Choice::Cancel;
+    MainWindow::setSaveConflictHandler([&](DocumentTab *t) {
+        ++asked;
+        sawConflict = t->file()->hasSaveConflict();
+        return answer;
+    });
+
+    type(tab, QStringLiteral("edit"));
+    QVERIFY(QFile::remove(regular));
+    QVERIFY(QFile::link(victim, regular));
+    save(tab);
+    QCOMPARE(asked, 1);
+    QVERIFY(sawConflict);
+    QVERIFY2(tab->file()->errorString().contains(QDir::toNativeSeparators(victim)), qPrintable(tab->file()->errorString()));
+    QCOMPARE(read(victim), QByteArray("keep\n"));
+    QVERIFY(tab->isModified());
+
+    // Dangling link: refused and destination is not created.
+    QVERIFY(QFile::remove(regular));
+    QVERIFY(QFile::link(missing, regular));
+    sawConflict = false;
+    save(tab);
+    QCOMPARE(asked, 2);
+    QVERIFY(sawConflict);
+    QVERIFY2(tab->file()->errorString().contains(QDir::toNativeSeparators(missing)), qPrintable(tab->file()->errorString()));
+    QVERIFY(!QFileInfo::exists(missing));
+    QVERIFY(tab->isModified());
+
+    // Confirming Overwrite through the conflict flow saves.
+    answer = Choice::Overwrite;
+    sawConflict = false;
+    save(tab);
+    QCOMPARE(asked, 3);
+    QVERIFY(sawConflict);
+    QVERIFY(!tab->isModified());
+    QVERIFY(!tab->file()->hasSaveConflict());
+    QCOMPARE(read(missing), QByteArray("notes\nedit"));
+#else
+    QSKIP("Unix symlinks");
+#endif
 }
 
 void TestSharedDocs::ownSaveDoesNotReload()

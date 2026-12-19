@@ -158,6 +158,8 @@ public:
         QDateTime modified;
         qint64 size = 0;
         QByteArray hash;
+        bool isSymLink = false;
+        QString symLinkTarget;
     };
     DiskState diskBaseline() const { return m_disk; }
     void setDiskBaseline(const DiskState &state);

@@ -84,6 +84,20 @@ qint64 now()
     return clock.elapsed();
 }
 
+// What the link at `info` points to, for showing in messages (works for
+// dangling links too).
+QString linkDestination(const QFileInfo &info)
+{
+    const QString target = info.symLinkTarget();
+    return target.isEmpty() ? info.readSymLink() : target;
+}
+
+void recordLinkState(const QFileInfo &info, TextFile::DiskState &disk)
+{
+    disk.isSymLink = info.isSymLink();
+    disk.symLinkTarget = disk.isSymLink ? info.readSymLink() : QString();
+}
+
 // Whether a text is small enough to be syntax highlighted (see largeFileChars).
 bool canHighlight(const QString &content)
 {
@@ -127,6 +141,7 @@ Decoded decodeBytes(const QString &path, const QByteArray &bytes, const QString 
     decoded.highlightable = canHighlight(decoded.content);
     const QFileInfo info(path);
     decoded.disk = {true, info.lastModified(), info.size(), hash ? hashOf(bytes) : QByteArray()};
+    recordLinkState(info, decoded.disk);
     return decoded;
 }
 
@@ -165,6 +180,8 @@ void run(Job &job)
     const QFileInfo before(job.path);
     const QDateTime modified = before.lastModified();
     const qint64 size = before.size();
+    const bool isSymLink = before.isSymLink();
+    const QString symLinkTarget = isSymLink ? before.readSymLink() : QString();
     QFile file(job.path);
     if (!file.open(QIODevice::ReadOnly)) {
         job.error = file.errorString();
@@ -193,6 +210,8 @@ void run(Job &job)
     job.decoded = decodeBytes(job.path, bytes, encoding::detect(bytes, job.detect), false);
     job.decoded.disk.modified = modified;
     job.decoded.disk.size = size;
+    job.decoded.disk.isSymLink = isSymLink;
+    job.decoded.disk.symLinkTarget = symLinkTarget;
     bytes = QByteArray();
 
     // What QTextDocument::setPlainText() does, in pieces ending at a line end.
@@ -799,6 +818,7 @@ void TextFile::rememberDisk(const QByteArray &bytes)
 {
     const QFileInfo info(m_path);
     m_disk = {true, info.lastModified(), info.size(), hashOf(bytes)};
+    recordLinkState(info, m_disk);
 }
 
 void TextFile::setDiskBaseline(const DiskState &state)
@@ -829,10 +849,21 @@ bool TextFile::save(const QString &path, bool overwrite)
             m_error = tr("The file is open in another tab. Close that tab first.");
             return false;
         }
-    } else if (!overwrite && m_disk.known) {
-        // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
+    } else if (!overwrite) {
+        // Inspect the path itself without following links so a symlink swapped
+        // in after opening (including a dangling one) is never followed.
         const QFileInfo info(path);
-        if (info.exists() && (info.lastModified() != m_disk.modified || info.size() != m_disk.size)) {
+        if (info.isSymLink()
+            && (!m_disk.known || !m_disk.isSymLink || info.readSymLink() != m_disk.symLinkTarget || !info.exists())) {
+            m_saveConflict = true;
+            const QString target = QDir::toNativeSeparators(linkDestination(info));
+            m_error = info.exists()
+                          ? tr("The file is now a link to %1.").arg(target)
+                          : tr("The file is now a broken link to %1.").arg(target);
+            return false;
+        }
+        // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
+        if (m_disk.known && info.exists() && (info.lastModified() != m_disk.modified || info.size() != m_disk.size)) {
             QFile file(path);
             if (file.open(QIODevice::ReadOnly) && hashOf(file.readAll()) != m_disk.hash) {
                 m_saveConflict = true;
