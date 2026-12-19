@@ -549,6 +549,10 @@ private:
     // A display formula, drawn m_formulaScale times its layout size.
     std::shared_ptr<const math::Formula> m_formula;
     qreal m_formulaScale = 1;
+    // Its \tag, if any: drawn flush right, at its own scale.
+    std::shared_ptr<const math::Formula> m_tag;
+    qreal m_tagScale = 1;
+    bool m_tagBelow = false; // In a line under the formula, not beside it.
     // A diagram, drawn m_diagramScale times its own size; for previews, the
     // device pixel ratio it was made for.
     std::shared_ptr<const DiagramDrawing> m_diagram;

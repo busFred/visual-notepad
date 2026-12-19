@@ -7,6 +7,7 @@
 #include "MarkdownEditing.h"
 #include "MathObject.h"
 #include "MathRenderer.h"
+#include "MathTag.h"
 #include "ReadFlow.h"
 #include "RemoteImages.h"
 #include "TableLayout.h"
@@ -99,6 +100,29 @@ std::shared_ptr<const math::Formula> cachedFormula(const QString &tex, bool disp
 // How much larger than the text around them formulas are drawn.
 constexpr qreal inlineMathScale = 1.1;
 constexpr qreal displayMathScale = 1.2;
+
+// A formula and its \tag (null without one). MicroTeX does not know \tag, so
+// the formula is laid out without it and the label as a formula of its own,
+// in the same fonts, for the block to draw at the column's edge. Where a tag
+// cannot be shown (inline math, a formula in a paragraph) only the TeX is
+// cleaned of it.
+struct TaggedFormula
+{
+    std::shared_ptr<const math::Formula> body;
+    std::shared_ptr<const math::Formula> tag;
+};
+
+TaggedFormula taggedFormula(const QString &tex, bool display, bool showTag)
+{
+    const mathtag::Split split = mathtag::split(tex);
+    TaggedFormula result;
+    result.body = cachedFormula(math::withMacros(split.body), display);
+    if (showTag) {
+        if (const QString label = mathtag::label(split); !label.isEmpty())
+            result.tag = cachedFormula(math::withMacros(label), false);
+    }
+    return result;
+}
 
 // Largest SVG, once unpacked, that is scanned and opened. Pictures that are
 // shown in a column are far smaller; a gzip bomb is not.
@@ -1620,7 +1644,7 @@ public:
                 const bool display = name.startsWith(QLatin1String("vn-math-display:"));
                 if (!display && !name.startsWith(QLatin1String("vn-math:")))
                     continue;
-                const auto formula = cachedFormula(math::withMacros(m_math.value(name.section(u':', 1).toInt())), display);
+                const auto formula = taggedFormula(m_math.value(name.section(u':', 1).toInt()), display, false).body;
                 // The font Qt measures the character with: the text's (as the
                 // document resolves it).
                 const QFont font = old.font();
@@ -3536,13 +3560,31 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         // Drawn as shapes (see paint()), shrunk to the column if wider (in
         // read mode it keeps its size, and the view scrolls it).
         r.m_kind = Kind::Image;
-        r.m_formula = cachedFormula(math::withMacros(text), true);
+        const TaggedFormula tagged = taggedFormula(text, true, true);
+        r.m_formula = tagged.body;
         r.m_formulaScale = QFontInfo(context.font).pixelSize() * displayMathScale / math::layoutPixelSize;
+        const qreal fontScale = r.m_formulaScale; // The tag keeps it when the formula shrinks.
         const bool wide = r.m_formula->width * r.m_formulaScale > context.width && context.width > 0;
         if (wide && !context.overflow)
             r.m_formulaScale = context.width / r.m_formula->width;
         r.m_centered = true;
         r.m_height = r.pictureSize().height() + 2 * codePadY + blockGap;
+        if (tagged.tag) {
+            // On the formula's baseline at the column's right edge, as KaTeX
+            // does, when the formula, centred, leaves room for it (and the
+            // tag is no taller than it); else on a line of its own under it,
+            // right-aligned.
+            r.m_tag = tagged.tag;
+            r.m_tagScale = fontScale;
+            if (context.width > 0 && r.m_tag->width * fontScale > context.width)
+                r.m_tagScale = context.width / r.m_tag->width;
+            const qreal tagWidth = r.m_tag->width * r.m_tagScale;
+            const qreal gap = QFontInfo(context.font).pixelSize();
+            r.m_tagBelow = !(r.pictureSize().width() + 2 * (tagWidth + gap) <= context.width
+                             && r.m_tag->height() * r.m_tagScale <= r.pictureSize().height());
+            if (r.m_tagBelow)
+                r.m_height += gap / 4 + r.m_tag->height() * r.m_tagScale;
+        }
         if (wide && context.overflow) {
             r.m_contentWidth = r.pictureSize().width();
             r.m_scrollRoom = scrollBarHeight;
@@ -3977,6 +4019,16 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         if (m_formula) {
             m_formula->draw(painter, imageRect.topLeft() + QPointF(0, m_formula->ascent * m_formulaScale),
                             m_formulaScale, theme::color(theme::Role::text));
+            if (m_tag) {
+                // Flush right in the column; on the formula's baseline, or
+                // (m_tagBelow) in a line of its own under it.
+                const qreal tagWidth = m_tag->width * m_tagScale;
+                const qreal baseline = m_tagBelow ? imageRect.bottom() + QFontInfo(m_font).pixelSize() / 4
+                                                        + m_tag->ascent * m_tagScale
+                                                  : imageRect.top() + m_formula->ascent * m_formulaScale;
+                m_tag->draw(painter, QPointF(topLeft.x() + width - tagWidth, baseline), m_tagScale,
+                            theme::color(theme::Role::text));
+            }
         } else if (m_diagram) {
             m_diagram->draw(painter, imageRect);
         }
