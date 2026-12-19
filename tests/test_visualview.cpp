@@ -6,6 +6,7 @@
 #include "Settings.h"
 #include "ThreadCpuTime.h"
 #include "markdown/MathRenderer.h"
+#include "markdown/MathTag.h"
 #include "Theme.h"
 #include "editor/DocumentLayout.h"
 #include "editor/ReadControls.h"
@@ -605,6 +606,10 @@ private Q_SLOTS:
     void mathFollowsTheTextSize();
     void headingsTakeTheStyleSheetSizes();
     void wideMathShrinksToTheColumn();
+    void mathTagsAreSplitOff_data();
+    void mathTagsAreSplitOff();
+    void aTagStandsAtTheColumnsRightEdge();
+    void aTagThatDoesNotFitGoesUnderTheFormula();
     void mathIsSharpWhenZoomed();
     void lineSpacingIsTheTextsBesideFormulas();
     void gapsFollowTheMarkdownLineHeight();
@@ -5768,6 +5773,140 @@ void TestVisualView::wideMathShrinksToTheColumn()
     const qreal shrink = qreal(narrow.width()) / wide.width();
     QVERIFY2(qAbs(narrow.height() - wide.height() * shrink) <= 3,
              qPrintable(QStringLiteral("%1 %2 %3").arg(narrow.height()).arg(wide.height()).arg(shrink)));
+}
+
+void TestVisualView::mathTagsAreSplitOff_data()
+{
+    QTest::addColumn<QString>("tex");
+    QTest::addColumn<QString>("body");
+    QTest::addColumn<bool>("hasTag");
+    QTest::addColumn<QString>("tag");
+    QTest::addColumn<bool>("starred");
+    QTest::newRow("none") << "a+b" << "a+b" << false << "" << false;
+    QTest::newRow("tag") << "a+b \\tag{1}" << "a+b " << true << "1" << false;
+    QTest::newRow("star") << "a \\tag*{x.1} b" << "a  b" << true << "x.1" << true;
+    QTest::newRow("space before the brace") << "a\\tag {2}" << "a" << true << "2" << false;
+    QTest::newRow("nested braces") << "a\\tag{\\text{(}{b}\\text{)}} c" << "a c" << true << "\\text{(}{b}\\text{)}" << false;
+    QTest::newRow("escaped brace") << "a\\tag{\\}x} c" << "a c" << true << "\\}x" << false;
+    QTest::newRow("longer command") << "a \\tagged{1} \\tags" << "a \\tagged{1} \\tags" << false << "" << false;
+    QTest::newRow("comment") << "a % \\tag{1}\nb" << "a % \\tag{1}\nb" << false << "" << false;
+    QTest::newRow("escaped percent") << "a \\% \\tag{3}" << "a \\% " << true << "3" << false;
+    QTest::newRow("two tags") << "a\\tag{1}b\\tag{2}c" << "abc" << true << "1" << false;
+    QTest::newRow("no argument") << "a\\tag b" << "a b" << false << "" << false;
+    QTest::newRow("unclosed") << "a\\tag{1 b" << "a{1 b" << false << "" << false;
+    QTest::newRow("notag") << "a\\notag\\nonumber b \\nonumbers" << "a b \\nonumbers" << false << "" << false;
+    QTest::newRow("in an environment") << "\\begin{aligned}a&=b\\tag{4}\\\\c&=d\\end{aligned}"
+                                       << "\\begin{aligned}a&=b\\\\c&=d\\end{aligned}" << true << "4" << false;
+}
+
+void TestVisualView::mathTagsAreSplitOff()
+{
+    QFETCH(QString, tex);
+    QFETCH(QString, body);
+    QFETCH(bool, hasTag);
+    QFETCH(QString, tag);
+    QFETCH(bool, starred);
+    const mathtag::Split split = mathtag::split(tex);
+    QCOMPARE(split.body, body);
+    QCOMPARE(split.hasTag, hasTag);
+    QCOMPARE(split.tag, tag);
+    QCOMPARE(split.starred, starred);
+    // The label is text, with $..$ as math.
+    mathtag::Split s;
+    s.hasTag = true;
+    s.tag = QStringLiteral("$\\ast$");
+    QCOMPARE(mathtag::label(s), QStringLiteral("\\text{(}\\ast\\text{)}"));
+    s.tag = QStringLiteral("A$1");
+    QCOMPARE(mathtag::label(s), QStringLiteral("\\text{(A\\$1)}"));
+    s.tag = QStringLiteral("7");
+    s.starred = true;
+    QCOMPARE(mathtag::label(s), QStringLiteral("\\text{7}"));
+}
+
+
+// A pixel in a colour a formula MicroTeX cannot read is shown in (red).
+static bool hasRedInk(const QImage &image)
+{
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x) {
+            const QColor c(image.pixel(x, y));
+            if (c.red() > c.green() + 80 && c.red() > c.blue() + 80)
+                return true;
+        }
+    return false;
+}
+
+static const QString taggedEquation = QStringLiteral(
+    "$$\nT_F(s,q) = \\bigl(a,\\ H \\,\\|\\, (q, I(F,q)),\\ q,\\ k-1,\\ b-d\\bigr). %1\n$$\n");
+
+void TestVisualView::aTagStandsAtTheColumnsRightEdge()
+{
+    const qreal width = 800;
+    const auto tagged = renderFirstBlock(taggedEquation.arg(QStringLiteral("\\tag{1}")), width);
+    const auto plain = renderFirstBlock(taggedEquation.arg(QString()), width);
+    const QImage a = paintBlock(*tagged, width);
+    const QImage b = paintBlock(*plain, width);
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        QDir().mkpath(dir);
+        a.save(dir + QStringLiteral("/math-tag.png"));
+    }
+    QVERIFY(!hasRedInk(a));
+    // The same height; the formula stays where it was, centred, without the
+    // tag in its way.
+    QCOMPARE(tagged->height(), plain->height());
+    const QRect formula = inkBounds(b);
+    QVERIFY(formula.width() > 300 && formula.width() < width - 200);
+    QVERIFY(qAbs(formula.center().x() - width / 2) < 3);
+    const int clear = int(width) - 120; // Right of the formula's end, where the tag is.
+    QVERIFY(formula.right() < clear);
+    QCOMPARE(a.copy(0, 0, clear, a.height()), b.copy(0, 0, clear, b.height()));
+    // "(1)" at the right edge, on the formula's line.
+    const QRect tag = inkBounds(a.copy(clear, 0, int(width) - clear, a.height())).translated(clear, 0);
+    QVERIFY(!tag.isEmpty());
+    QVERIFY2(tag.right() >= width - 5 && tag.right() < width, qPrintable(QString::number(tag.right())));
+    QVERIFY(tag.top() >= formula.top() - 2 && tag.bottom() <= formula.bottom() + 2);
+    // On the baseline: the digit's foot is the foot of the formula's letters
+    // (the brackets reach lower), so the tag's centre is about the formula's.
+    QVERIFY(qAbs(tag.center().y() - formula.center().y()) < 6);
+
+    // Without parentheses, with math in it, twice, and where it is no tag.
+    const QImage star = paintBlock(*renderFirstBlock(taggedEquation.arg(QStringLiteral("\\tag*{A}")), width), width);
+    const QRect starInk = inkBounds(star.copy(clear, 0, int(width) - clear, star.height()));
+    QVERIFY(!hasRedInk(star) && !starInk.isEmpty());
+    QVERIFY(starInk.width() < tag.width());
+    const QImage dollars = paintBlock(*renderFirstBlock(taggedEquation.arg(QStringLiteral("\\tag{$\\ast$}")), width), width);
+    QVERIFY(!hasRedInk(dollars) && !inkBounds(dollars.copy(clear, 0, int(width) - clear, dollars.height())).isEmpty());
+    const QImage twice = paintBlock(*renderFirstBlock(taggedEquation.arg(QStringLiteral("\\tag{1} \\tag{2} \\notag")), width), width);
+    QVERIFY(!hasRedInk(twice));
+    QCOMPARE(twice, a);
+    // Inline math and a formula in a paragraph lose the tag without a trace.
+    for (const QString &markdown : {QStringLiteral("Text $x \\tag{1}$ more"), QStringLiteral("- item\n\n  $$x\\tag{1}$$\n")}) {
+        const auto block = renderFirstBlock(markdown, width);
+        QVERIFY(!hasRedInk(paintBlock(*block, width)));
+    }
+    QCOMPARE(paintBlock(*renderFirstBlock(QStringLiteral("Text $x\\tag{1}$ more"), width), width),
+             paintBlock(*renderFirstBlock(QStringLiteral("Text $x$ more"), width), width));
+}
+
+void TestVisualView::aTagThatDoesNotFitGoesUnderTheFormula()
+{
+    // The column leaves no room beside the formula: the tag has a line of
+    // its own, flush right, and touches nothing.
+    for (const qreal width : {300.0, 380.0}) {
+        const auto tagged = renderFirstBlock(taggedEquation.arg(QStringLiteral("\\tag{12}")), width);
+        const auto plain = renderFirstBlock(taggedEquation.arg(QString()), width);
+        const QImage a = paintBlock(*tagged, width);
+        const QImage b = paintBlock(*plain, width);
+        QVERIFY(!hasRedInk(a));
+        QVERIFY2(tagged->height() > plain->height(), qPrintable(QStringLiteral("%1: %2 %3").arg(width).arg(tagged->height()).arg(plain->height())));
+        const QRect formula = inkBounds(b);
+        // Down to the formula's last row: as without the tag.
+        QCOMPARE(a.copy(0, 0, int(width), formula.bottom() + 1), b.copy(0, 0, int(width), formula.bottom() + 1));
+        const QRect tag = inkBounds(a.copy(0, formula.bottom() + 1, int(width), a.height() - formula.bottom() - 1));
+        QVERIFY2(!tag.isEmpty(), qPrintable(QString::number(width)));
+        QVERIFY2(tag.right() >= width - 5 && tag.right() < width, qPrintable(QString::number(tag.right())));
+        QVERIFY(tag.width() < 60);
+    }
 }
 
 void TestVisualView::mathIsSharpWhenZoomed()
