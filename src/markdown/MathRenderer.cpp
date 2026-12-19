@@ -733,6 +733,8 @@ void confineWorker()
     for (const int signal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT})
         sigaction(signal, &action, nullptr);
     ::signal(SIGPIPE, SIG_IGN); // The app went away: write() says so.
+    // Avoid abort()/tgkill on an unhandled exception once seccomp is active.
+    std::set_terminate([] { _exit(4); });
 
     const rlimit noCore = {0, 0};
     setrlimit(RLIMIT_CORE, &noCore);
@@ -1382,9 +1384,9 @@ bool hasOpenSocket()
 }
 
 // No new sockets of any kind (UDP and local ones included, which Landlock
-// does not cover), no socket operations on any inherited descriptor, and no
-// io_uring, which could make them without a system call: denied calls fail
-// with EPERM.
+// does not cover), no socket operations on any inherited descriptor, no
+// io_uring, and no file metadata, truncation, signalling, tracing or exec
+// calls: denied calls fail with EPERM.
 bool noSockets()
 {
 #if defined(__x86_64__)
@@ -1396,73 +1398,158 @@ bool noSockets()
 #endif
 #if defined(__x86_64__) || defined(__aarch64__)
     constexpr quint32 deny = SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA);
-    sock_filter filter[] = {
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, arch, 1, 0),
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
-        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-        // x32 system calls (numbers with bit 30 set) would bypass the rest.
-        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+    constexpr quint32 denied[] = {
 #ifdef SYS_socket
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socket, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_socket,
 #endif
 #ifdef SYS_io_uring_setup
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_io_uring_setup, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_io_uring_setup,
 #endif
 #ifdef SYS_connect
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_connect, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_connect,
 #endif
 #ifdef SYS_bind
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_bind, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_bind,
 #endif
 #ifdef SYS_listen
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_listen, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_listen,
 #endif
 #ifdef SYS_accept
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_accept, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_accept,
 #endif
 #ifdef SYS_accept4
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_accept4, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_accept4,
 #endif
 #ifdef SYS_sendto
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendto, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_sendto,
 #endif
 #ifdef SYS_sendmsg
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendmsg, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_sendmsg,
 #endif
 #ifdef SYS_sendmmsg
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sendmmsg, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_sendmmsg,
 #endif
 #ifdef SYS_recvfrom
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvfrom, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_recvfrom,
 #endif
 #ifdef SYS_recvmsg
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmsg, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_recvmsg,
 #endif
 #ifdef SYS_recvmmsg
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmmsg, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_recvmmsg,
 #endif
 #ifdef SYS_socketpair
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_socketpair, 0, 1),
-        BPF_STMT(BPF_RET | BPF_K, deny),
+        SYS_socketpair,
 #endif
-        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+#ifdef SYS_chmod
+        SYS_chmod,
+#endif
+#ifdef SYS_fchmod
+        SYS_fchmod,
+#endif
+#ifdef SYS_fchmodat
+        SYS_fchmodat,
+#endif
+#ifdef SYS_fchmodat2
+        SYS_fchmodat2,
+#endif
+#ifdef SYS_chown
+        SYS_chown,
+#endif
+#ifdef SYS_fchown
+        SYS_fchown,
+#endif
+#ifdef SYS_lchown
+        SYS_lchown,
+#endif
+#ifdef SYS_fchownat
+        SYS_fchownat,
+#endif
+#ifdef SYS_utime
+        SYS_utime,
+#endif
+#ifdef SYS_utimes
+        SYS_utimes,
+#endif
+#ifdef SYS_utimensat
+        SYS_utimensat,
+#endif
+#ifdef SYS_futimesat
+        SYS_futimesat,
+#endif
+#ifdef SYS_setxattr
+        SYS_setxattr,
+#endif
+#ifdef SYS_lsetxattr
+        SYS_lsetxattr,
+#endif
+#ifdef SYS_fsetxattr
+        SYS_fsetxattr,
+#endif
+#ifdef SYS_removexattr
+        SYS_removexattr,
+#endif
+#ifdef SYS_lremovexattr
+        SYS_lremovexattr,
+#endif
+#ifdef SYS_fremovexattr
+        SYS_fremovexattr,
+#endif
+#ifdef SYS_truncate
+        SYS_truncate,
+#endif
+#ifdef SYS_ftruncate
+        SYS_ftruncate,
+#endif
+#ifdef SYS_kill
+        SYS_kill,
+#endif
+#ifdef SYS_tkill
+        SYS_tkill,
+#endif
+#ifdef SYS_tgkill
+        SYS_tgkill,
+#endif
+#ifdef SYS_rt_sigqueueinfo
+        SYS_rt_sigqueueinfo,
+#endif
+#ifdef SYS_rt_tgsigqueueinfo
+        SYS_rt_tgsigqueueinfo,
+#endif
+#ifdef SYS_pidfd_send_signal
+        SYS_pidfd_send_signal,
+#endif
+#ifdef SYS_ptrace
+        SYS_ptrace,
+#endif
+#ifdef SYS_process_vm_readv
+        SYS_process_vm_readv,
+#endif
+#ifdef SYS_process_vm_writev
+        SYS_process_vm_writev,
+#endif
+#ifdef SYS_execve
+        SYS_execve,
+#endif
+#ifdef SYS_execveat
+        SYS_execveat,
+#endif
     };
-    sock_fprog program = {static_cast<unsigned short>(std::size(filter)), filter};
+    sock_filter filter[7 + 2 * std::size(denied)];
+    size_t n = 0;
+    filter[n++] = BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, arch));
+    filter[n++] = BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, arch, 1, 0);
+    filter[n++] = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
+    filter[n++] = BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr));
+    // x32 system calls (numbers with bit 30 set) would bypass the rest.
+    filter[n++] = BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1);
+    filter[n++] = BPF_STMT(BPF_RET | BPF_K, deny);
+    for (const quint32 nr : denied) {
+        filter[n++] = BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1);
+        filter[n++] = BPF_STMT(BPF_RET | BPF_K, deny);
+    }
+    filter[n++] = BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    sock_fprog program = {static_cast<unsigned short>(n), filter};
     return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
 #endif
 }
