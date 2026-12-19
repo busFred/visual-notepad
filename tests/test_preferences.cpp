@@ -105,6 +105,7 @@ private Q_SLOTS:
     void initialSizeKeepsButtonsVisible();
     void singleInstance();
     void screenshots();
+    void rareImageSetting();
 };
 
 void TestPreferences::initTestCase()
@@ -117,7 +118,8 @@ void TestPreferences::init()
     Settings::instance().resetAllShortcuts();
     for (const char *k : {key::lineNumbers, key::tabWidth, key::autoSave, key::mathMacros, key::zoom, key::fontFamily,
                           key::fontSize, key::textFontFamily, key::textFontSize, key::textLineHeight, key::lineSpacing, key::syncAnchor,
-                          key::guessEncoding, key::legacyEncoding, key::encoding, key::autoClose, key::autoSurround, key::pictureCacheMiB})
+                          key::rareImages, key::guessEncoding, key::legacyEncoding, key::encoding, key::autoClose, key::autoSurround,
+                          key::pictureCacheMiB})
         Settings::instance().reset(k);
     PreferencesDialog::showPage(nullptr, QStringLiteral("editor"));
     QVERIFY(prefsWindow());
@@ -1115,6 +1117,26 @@ void TestPreferences::singleInstance()
     for (QWidget *w : QApplication::topLevelWidgets())
         count += w->objectName() == QLatin1String("PreferencesDialog") && w->isVisible();
     QCOMPARE(count, 1);
+}
+
+void TestPreferences::rareImageSetting()
+{
+    PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
+    auto *combo = find<QComboBox>(key::rareImages);
+    QVERIFY(combo);
+    QCOMPARE(combo->count(), 3);
+    QCOMPARE(combo->currentData().toString(), QStringLiteral("ask"));
+    if (const QString shot = qEnvironmentVariable("VN_SCREENSHOT"); !shot.isEmpty()) {
+        QTest::qWait(50);
+        for (QWidget *parent = combo->parentWidget(); parent; parent = parent->parentWidget())
+            if (auto *area = qobject_cast<QScrollArea *>(parent))
+                area->ensureWidgetVisible(combo, 20, 140);
+        QVERIFY(prefsWindow()->grab().save(shot));
+    }
+    for (const QString &mode : {"always", "never", "ask"}) {
+        combo->setCurrentIndex(combo->findData(mode));
+        QCOMPARE(Settings::instance().text(key::rareImages), mode);
+    }
 }
 
 void TestPreferences::screenshots()
