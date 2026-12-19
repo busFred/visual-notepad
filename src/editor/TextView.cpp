@@ -2454,7 +2454,9 @@ void TextView::inputMethodEvent(QInputMethodEvent *event)
     }
     m_preedit = event->preeditString();
     m_preeditAttributes = event->attributes();
-    if (line < int(m_lines.size()))
+    // A line in pieces lays out the composing text itself (layoutForLine()):
+    // dropping it would measure the whole long line again for each event.
+    if (line < int(m_lines.size()) && !(m_lines[line].layout && m_lines[line].layout->inPieces()))
         m_lines[line].layout.reset();
     caretsChanged();
 }
