@@ -1812,13 +1812,37 @@ void takeContainerFolder()
 }
 
 // Lets the worker's AppContainer read what it needs to start and draw: the
-// program, the libraries this process has loaded (the worker is the same
-// program, and loads no others), the folders they are in (Qt lists its
-// plugin folders, and looks for the program's) and MicroTeX's resources.
-// Windows' own files and the fonts every AppContainer may read already.
+// program, the libraries this process has loaded from the app's own install,
+// plugin and resource folders (never other vendors' shell extensions), the
+// folders those files are in, and MicroTeX's resources. Windows' own files
+// and the fonts every AppContainer may read already.
 void letWorkerRead(const QString &program)
 {
     takeContainerFolder();
+    const auto normalizedDir = [](const QString &dir) {
+        QString clean = QDir::fromNativeSeparators(QDir::cleanPath(dir));
+        if (!clean.isEmpty() && !clean.endsWith(u'/'))
+            clean += u'/';
+        return clean;
+    };
+    const QString appDir = QFileInfo(program).absolutePath();
+    const QString resources = findResources(appDir);
+    // Qt's plugins, where they are not in the program's folder (as in a
+    // build): Qt checks the folder before it looks in it.
+    const QString plugins = QLibraryInfo::path(QLibraryInfo::PluginsPath);
+    QStringList allowedRoots = {normalizedDir(appDir)};
+    if (!resources.isEmpty())
+        allowedRoots.append(normalizedDir(resources));
+    if (!plugins.isEmpty() && QFileInfo(plugins).isDir())
+        allowedRoots.append(normalizedDir(plugins));
+    const auto isAllowed = [&allowedRoots](const QString &path) {
+        const QString clean = QDir::fromNativeSeparators(QDir::cleanPath(path));
+        for (const QString &root : std::as_const(allowedRoots)) {
+            if (!root.isEmpty() && clean.startsWith(root, Qt::CaseInsensitive))
+                return true;
+        }
+        return false;
+    };
     wchar_t windows[MAX_PATH] = {};
     const UINT length = GetSystemWindowsDirectoryW(windows, MAX_PATH);
     const QString system = QDir::fromNativeSeparators(QString::fromWCharArray(windows, int(length))) + u'/';
@@ -1830,7 +1854,7 @@ void letWorkerRead(const QString &program)
         for (DWORD i = 0; i < qMin<DWORD>(bytes / sizeof(HMODULE), DWORD(std::size(modules))); ++i) {
             const DWORD n = GetModuleFileNameW(modules[i], name.data(), DWORD(name.size()));
             const QString path = QDir::fromNativeSeparators(QString::fromWCharArray(name.data(), int(n)));
-            if (n > 0 && n < name.size() && !path.startsWith(system, Qt::CaseInsensitive))
+            if (n > 0 && n < name.size() && !path.startsWith(system, Qt::CaseInsensitive) && isAllowed(path))
                 files.insert(path);
         }
     }
@@ -1841,13 +1865,9 @@ void letWorkerRead(const QString &program)
     }
     for (const QString &folder : std::as_const(folders))
         letContainerRead(folder, false);
-    const QString resources = findResources(QFileInfo(program).absolutePath());
     if (!resources.isEmpty())
         letContainerRead(resources, true);
-    // Qt's plugins, where they are not in the program's folder (as in a
-    // build): Qt checks the folder before it looks in it.
-    const QString plugins = QLibraryInfo::path(QLibraryInfo::PluginsPath);
-    if (QFileInfo(plugins).isDir())
+    if (!plugins.isEmpty() && QFileInfo(plugins).isDir())
         letContainerRead(plugins, true);
 }
 
