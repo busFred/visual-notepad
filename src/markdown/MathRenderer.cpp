@@ -1377,22 +1377,54 @@ quint64 fsRights(int abi)
     return rights;
 }
 
+bool isHomeOrParent(const QString &path, const QString &home)
+{
+    if (path.isEmpty() || home.isEmpty())
+        return false;
+    const auto canonical = [](const QString &p) {
+        const QString resolved = QFileInfo(p).canonicalFilePath();
+        return QDir::cleanPath(resolved.isEmpty() ? p : resolved);
+    };
+    const QString cleanPath = canonical(path);
+    const QString cleanHome = canonical(home);
+    if (cleanPath == cleanHome || cleanPath == QLatin1String("/"))
+        return true;
+    const QString prefix = cleanPath.endsWith(u'/') ? cleanPath : cleanPath + u'/';
+    return cleanHome.startsWith(prefix);
+}
+
 // Where the worker may still read (and load code from): fonts and their
 // configuration, the system's and the app's own files. Not the home
-// folder, documents or anything else, and nothing may be written anywhere.
+// folder, any parent of it, documents or anything else, and nothing may be
+// written anywhere.
 QStringList readablePlaces(const QString &resources)
 {
-    QStringList places = {resources,
-                          QStringLiteral("/usr"),
-                          QStringLiteral("/lib"),
-                          QStringLiteral("/lib64"),
-                          QStringLiteral("/etc/fonts"),
-                          QStringLiteral("/var/cache/fontconfig"),
-                          QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/..")),
-                          QLibraryInfo::path(QLibraryInfo::PrefixPath)};
-    places += QStandardPaths::standardLocations(QStandardPaths::FontsLocation);
-    places += QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QStringLiteral("/fontconfig");
-    places += QDir::homePath() + QStringLiteral("/.fonts");
+    const QString app = QCoreApplication::applicationDirPath();
+    const QString home = QDir::homePath();
+    QStringList candidates = {resources,
+                              QStringLiteral("/usr"),
+                              QStringLiteral("/lib"),
+                              QStringLiteral("/lib64"),
+                              QStringLiteral("/etc/fonts"),
+                              QStringLiteral("/var/cache/fontconfig"),
+                              app,
+                              QDir::cleanPath(app + QStringLiteral("/../lib")),
+                              QDir::cleanPath(app + QStringLiteral("/../plugins")),
+                              QLibraryInfo::path(QLibraryInfo::LibrariesPath),
+                              QLibraryInfo::path(QLibraryInfo::PluginsPath)};
+    candidates += QStandardPaths::standardLocations(QStandardPaths::FontsLocation);
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    if (!cache.isEmpty())
+        candidates += cache + QStringLiteral("/fontconfig");
+    if (!home.isEmpty())
+        candidates += home + QStringLiteral("/.fonts");
+
+    QStringList places;
+    for (const QString &place : std::as_const(candidates)) {
+        if (place.isEmpty() || isHomeOrParent(place, home) || places.contains(place))
+            continue;
+        places.append(place);
+    }
     return places;
 }
 
