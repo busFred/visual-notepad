@@ -3760,6 +3760,9 @@ void TestTextView::longLineRowsPastEstimateAfterResetup()
     bold.length = 10000;
     bold.format.setFontWeight(QFont::Black);
     bold.format.setFontLetterSpacing(150);
+    // (Colours come with block state, as the highlighter leaves them: a line
+    // without state is not asked for any.)
+    QTextBlock(doc.firstBlock()).setUserData(new QTextBlockUserData);
     doc.firstBlock().layout()->setFormats({bold});
     setup.wrapWidth = 430;
     QVERIFY(layout.resetup(doc.firstBlock(), setup));

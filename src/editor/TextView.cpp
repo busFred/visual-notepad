@@ -1582,7 +1582,7 @@ LineLayout *TextView::layoutForLine(int line)
     layout->setFont(font());
     layout->setTextOption(textOption());
     layout->setCacheEnabled(true);
-    layout->setFormats(block.layout()->formats());
+    layout->setFormats(block.userData() ? block.layout()->formats() : QList<QTextLayout::FormatRange>());
     if (hasPreedit) {
         layout->setPreeditArea(caretInBlock, m_preedit);
         layout->setFormats(layout->formats() + preeditFormats());

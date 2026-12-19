@@ -262,6 +262,9 @@ void Highlighter::setTheme(const KSyntaxHighlighting::Theme &theme)
 void Highlighter::clearAll()
 {
     for (QTextBlock block = m_doc->begin(); block.isValid(); block = block.next()) {
+        // Formats and user data come together (colour()): none without.
+        if (!block.userData())
+            continue;
         if (!block.layout()->formats().isEmpty())
             block.layout()->clearFormats();
         block.setUserData(nullptr);
@@ -397,6 +400,8 @@ void Highlighter::onContentsChange(int from, int charsRemoved, int charsAdded)
         // definition). Its blocks count as not coloured yet.
         moveFrontierBack(block.position());
         for (; block.isValid() && block.position() < end; block = block.next()) {
+            if (!block.userData())
+                continue;
             if (!block.layout()->formats().isEmpty())
                 block.layout()->clearFormats();
             block.setUserData(nullptr);
