@@ -198,20 +198,31 @@ fn shaped(db: &fontdb::Database, base: fontdb::ID, text: &str, setting: Setting)
     glyphs
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScanBudget {
+    missing: usize,
+    present: usize,
+    refused: bool,
+}
+
 // Both the layout callbacks and usvg run synchronously on the render thread.
 thread_local! {
-    static SCANS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static SCANS: std::cell::Cell<Option<ScanBudget>> = const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn with_scan_budget<T>(render: impl FnOnce() -> T) -> T {
-    struct Restore(Option<usize>);
+    struct Restore(Option<ScanBudget>);
     impl Drop for Restore {
         fn drop(&mut self) {
             SCANS.set(self.0);
         }
     }
-    let _restore = Restore(SCANS.replace(Some(64)));
+    let _restore = Restore(SCANS.replace(Some(ScanBudget { missing: 64, present: 2048, refused: false })));
     render()
+}
+
+pub(crate) fn scan_refused() -> bool {
+    SCANS.get().is_some_and(|budget| budget.refused)
 }
 
 /// Same selection order and style filter as usvg. A style mismatch or
@@ -231,8 +242,14 @@ pub(crate) fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> O
         return found;
     }
     let base = db.face(*used.first()?)?;
-    if let Some(left) = SCANS.get() {
-        SCANS.set(Some(left.checked_sub(1)?));
+    // Cache hits need no allowance. Once either limit is reached we
+    // cannot tell which kind the next lookup is without another scan.
+    if let Some(mut budget) = SCANS.get()
+        && (budget.missing == 0 || budget.present == 0)
+    {
+        budget.refused = true;
+        SCANS.set(Some(budget));
+        return None;
     }
     let mut present = false;
     let found = db.faces().find(|face| {
@@ -243,6 +260,14 @@ pub(crate) fn fallback(db: &fontdb::Database, used: &[fontdb::ID], c: char) -> O
         has && !used.contains(&face.id)
             && (face.style == base.style || face.weight == base.weight || face.stretch == base.stretch)
     }).map(|face| face.id);
+    if let Some(mut budget) = SCANS.get() {
+        if present {
+            budget.present -= 1;
+        } else {
+            budget.missing -= 1;
+        }
+        SCANS.set(Some(budget));
+    }
     if !present {
         if let Ok(mut set) = missing.lock() {
             if set.len() >= MAX_CACHED {
@@ -303,7 +328,7 @@ pub(crate) fn text_width(text: &str, font_size: f32, families: &str, weight: u16
             let glyphs = std::sync::Arc::new(shaped(&db, base, &key.3, setting));
             let bytes = shaped_bytes(&key.3, &glyphs);
             // A budget-limited shaping must never affect a later render.
-            if SCANS.get() != Some(0) && key.3.len() <= 1024
+            if !scan_refused() && key.3.len() <= 1024
                 && let Ok(mut cache) = cache.lock()
             {
                 if cache.texts.len() >= MAX_CACHED / 16 || cache.bytes + bytes > MAX_SHAPED_BYTES {
@@ -377,15 +402,57 @@ mod tests {
         let base = base_face(&db, FAMILY, 400).unwrap();
         let c = '\u{10fffd}';
         with_scan_budget(|| {
-            assert_eq!(SCANS.get(), Some(64));
+            assert_eq!(SCANS.get().unwrap().missing, 64);
             assert!(fallback(&db, &[base], c).is_none());
             let left = SCANS.get();
             assert!(fallback(&db, &[base, base], c).is_none());
             assert_eq!(SCANS.get(), left);
-            SCANS.set(Some(0));
+            SCANS.set(Some(ScanBudget { missing: 0, ..left.unwrap() }));
             assert!(fallback(&db, &[base], '\u{10fffc}').is_none());
+            assert_eq!(mermaid::Stop::default().check(), Err("diagram too large".into()));
         });
         assert_eq!(SCANS.get(), None);
+    }
+
+    #[test]
+    fn two_hundred_system_glyphs_share_one_render() {
+        let db = mermaid::fonts();
+        let base = base_face(&db, mermaid::BUNDLED_FAMILY, 400).unwrap();
+        let selawik = db.face(base).unwrap();
+        let bundled = ttf_parser::Face::parse(include_bytes!("../../resources/fonts/Selawik-Regular.ttf"), 0).unwrap();
+        // Discover a supported sample independently of the fallback cache.
+        let mut chars = std::collections::BTreeSet::new();
+        for face in db.faces() {
+            if face.id == base || (face.style != selawik.style && face.weight != selawik.weight && face.stretch != selawik.stretch) {
+                continue;
+            }
+            db.with_face_data(face.id, |data, index| {
+                let Ok(font) = ttf_parser::Face::parse(data, index) else { return };
+                for c in ('\u{370}'..='\u{52f}').chain('\u{4e00}'..='\u{50ff}').chain('\u{600}'..='\u{9ff}') {
+                    if bundled.glyph_index(c).is_none() && font.glyph_index(c).is_some() {
+                        chars.insert(c);
+                        if chars.len() == 200 {
+                            break;
+                        }
+                    }
+                }
+            });
+            if chars.len() == 200 {
+                break;
+            }
+        }
+        if chars.len() < 200 {
+            return;
+        }
+        let text: String = chars.into_iter().collect();
+        eprintln!("Checking {} system glyphs", text.chars().count());
+        with_scan_budget(|| {
+            for c in text.chars() {
+                assert!(fallback(&db, &[base], c).is_some(), "{c:?}");
+            }
+            assert_eq!(SCANS.get().unwrap().missing, 64);
+            assert!(mermaid::Stop::default().check().is_ok());
+        });
     }
 
     /// About how much memory the shaped texts kept take: each text, its

@@ -123,6 +123,7 @@ impl Stop {
     /// Whether it is time to stop.
     fn reached(&self) -> bool {
         self.cancel.as_ref().is_some_and(merman::OperationControl::is_cancelled)
+            || crate::text_width::scan_refused()
             || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
