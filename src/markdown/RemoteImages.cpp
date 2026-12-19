@@ -260,19 +260,25 @@ void RemoteImages::setAllowLocalHostsForTests(bool allow)
     allowLocalHosts = allow;
 }
 
-RemoteImages::State RemoteImages::state(const QUrl &url) const
+bool RemoteImages::isRare(const QUrl &url) const
+{
+    const Download *download = m_cache.object(cacheKey(url));
+    return download && download->rare;
+}
+
+RemoteImages::State RemoteImages::state(const QUrl &url, const PicturePolicy &policy) const
 {
     const QString key = cacheKey(url);
-    if (m_cache.contains(key))
-        return State::Loaded;
+    if (const Download *download = m_cache.object(key))
+        return download->rare && !policy.permitsRare() ? State::Failed : State::Loaded;
     if (m_failed.contains(key))
         return State::Failed;
     return m_loading.contains(key) ? State::Loading : State::Missing;
 }
 
-RemoteImages::State RemoteImages::request(const QUrl &url)
+RemoteImages::State RemoteImages::request(const QUrl &url, const PicturePolicy &policy)
 {
-    if (const State s = state(url); s != State::Missing)
+    if (const State s = state(url, policy); s != State::Missing)
         return s;
     const QString key = cacheKey(url);
     // Not web, or a host on this machine or a local network: never contacted.
@@ -289,30 +295,38 @@ RemoteImages::State RemoteImages::request(const QUrl &url)
     return State::Loading;
 }
 
-QImage RemoteImages::fullImage(const QUrl &url) const
+QImage RemoteImages::fullImage(const QUrl &url, const PicturePolicy &policy) const
 {
     const QString key = cacheKey(url);
-    if (!m_cache.contains(key))
+    if (state(url, policy) != State::Loaded)
         return {};
     if (const QImage *hit = m_decoded.object(key))
         return *hit;
-    const QByteArray *data = m_cache.object(key);
+    Download *data = m_cache.object(key);
     if (!data)
         return {};
-    const QImage image = decodePicture(*data); // SVGs naming other machines are refused.
-    if (!image.isNull())
+    const QImage image = decodePicture(data->data, data->rare ? policy : PicturePolicy{});
+    if (!image.isNull()) {
+        data->decoded = true;
         m_decoded.insert(key, new QImage(image), qMax<qsizetype>(1, image.sizeInBytes() / 1024));
+    }
     return image;
 }
 
 QByteArray RemoteImages::encoded(const QUrl &url) const
 {
-    const QByteArray *data = m_cache.object(cacheKey(url));
-    return data ? *data : QByteArray();
+    const Download *data = m_cache.object(cacheKey(url));
+    return data ? data->data : QByteArray();
 }
 
 void RemoteImages::clearFailures()
 {
+    // An unfamiliar response may be an error page. An explicit retry
+    // should fetch it again unless it has proved to be a picture.
+    for (const QString &key : m_cache.keys()) {
+        if (!m_cache.object(key)->decoded)
+            m_cache.remove(key);
+    }
     m_failed.clear();
     m_attempts.clear();
 }
@@ -331,6 +345,12 @@ void RemoteImages::clear()
     m_active.clear();
     m_queue.clear();
     m_loading.clear();
+    // An unfamiliar response may be an error page. An explicit retry
+    // should fetch it again unless it has proved to be a picture.
+    for (const QString &key : m_cache.keys()) {
+        if (!m_cache.object(key)->decoded)
+            m_cache.remove(key);
+    }
     m_failed.clear();
     m_attempts.clear();
     m_cache.clear();
@@ -528,22 +548,27 @@ void RemoteImages::onFinished(Job *job)
     // (The global pool is drained when the application object goes, before
     // this static instance does.)
     QThreadPool::globalInstance()->start([this, id, data = job->data] {
-        const QImage image = decodePicture(data); // SVGs naming other machines are refused.
-        QMetaObject::invokeMethod(this, [this, id, image] {
+        // Downloads are shared. Keep unfamiliar bytes undecoded until a
+        // particular document with permission asks for the picture.
+        bool rare = false;
+        const QImage image = decodePicture(data, {false, [&rare] { rare = true; }});
+        QMetaObject::invokeMethod(this, [this, id, image, rare] {
             if (Job *job = findJob(id))
-                finish(job, image);
+                finish(job, image, rare);
         }, Qt::QueuedConnection);
     });
 }
 
-void RemoteImages::finish(Job *job, const QImage &image)
+void RemoteImages::finish(Job *job, const QImage &image, bool rare)
 {
     const QString key = cacheKey(job->url);
-    bool ok = !image.isNull();
+    bool ok = rare || !image.isNull();
     if (ok) {
-        // Decoded once, on arrival; the encoded bytes stay for evictions from the decoded cache.
-        ok = m_cache.insert(key, new QByteArray(job->data), qMax<qsizetype>(1, job->data.size() / 1024));
-        if (ok)
+        // A new download replaces any older pixels left in the decoded cache.
+        m_decoded.remove(key);
+        ok = m_cache.insert(key, new Download{job->data, rare, !image.isNull()},
+                            qMax<qsizetype>(1, job->data.size() / 1024));
+        if (ok && !rare)
             m_decoded.insert(key, new QImage(image), qMax<qsizetype>(1, image.sizeInBytes() / 1024));
     }
     m_loading.remove(key);

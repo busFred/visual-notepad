@@ -746,9 +746,9 @@ fn css_sets_marker(css: &str) -> bool {
 /// time it is drawn.
 fn raster_kind(data: Arc<Vec<u8>>) -> Option<usvg::ImageKind> {
     let kind: fn(Arc<Vec<u8>>) -> usvg::ImageKind = match data.as_slice() {
-        [0x89, b'P', b'N', b'G', ..] => usvg::ImageKind::PNG,
+        [0x89, b'P', b'N', b'G', 13, 10, 26, 10, ..] => usvg::ImageKind::PNG,
         [0xff, 0xd8, 0xff, ..] => usvg::ImageKind::JPEG,
-        [b'G', b'I', b'F', b'8', ..] => usvg::ImageKind::GIF,
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => usvg::ImageKind::GIF,
         [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => usvg::ImageKind::WEBP,
         _ => return None,
     };

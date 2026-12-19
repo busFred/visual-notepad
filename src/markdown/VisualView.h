@@ -30,6 +30,7 @@
 class QAbstractButton;
 class QDialog;
 class QFrame;
+class QHBoxLayout;
 class QLabel;
 class QMenu;
 
@@ -542,6 +543,9 @@ private:
     // Shows the bar asking whether to load the document's remote pictures
     // while that is undecided and the document has any.
     void updateRemoteBanner();
+    void showRareBanner();
+    void resetRareBanner();
+    QHBoxLayout *makeBanner(QFrame *&banner, QLabel *&label, const QString &name);
     void layoutBanner();
     void resetRenders();
     // Forgets the stand-ins of blocks still being drawn (diagrams, remote
@@ -929,6 +933,7 @@ private:
 
     // The bar above the text asking about remote pictures (see
     // updateRemoteBanner); the remote addresses are scanned once per parse.
+    QFrame *m_rareBanner = nullptr;
     QFrame *m_banner = nullptr;
     QLabel *m_bannerText = nullptr;
     int m_bannerHeight = 0;

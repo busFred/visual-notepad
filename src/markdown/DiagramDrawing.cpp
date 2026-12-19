@@ -1,10 +1,10 @@
 #include "DiagramDrawing.h"
 
+#include "PicturePolicy.h"
 #include "vn_core_bridge/lib.h"
 
 #include <QBuffer>
 #include <QHash>
-#include <QImageReader>
 #include <QLinearGradient>
 #include <QPaintEngine>
 #include <QRadialGradient>
@@ -86,7 +86,12 @@ QImage decodePicture(const rust::Vec<uint8_t> &data, qint64 *pixels, bool *tooMa
 {
     QByteArray bytes = QByteArray::fromRawData(reinterpret_cast<const char *>(data.data()), qsizetype(data.size()));
     QBuffer buffer(&bytes);
+    // usvg only passes PNG, JPEG, GIF and WebP. Check again at the Qt boundary.
+    const QByteArray format = rasterFormat(bytes);
+    if (format.isEmpty())
+        return {};
     QImageReader reader(&buffer);
+    selectFormat(reader, format);
     const QSize size = reader.size();
     if (!size.isValid() || size.width() > maxPictureSide || size.height() > maxPictureSide)
         return {};

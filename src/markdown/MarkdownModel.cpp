@@ -109,6 +109,18 @@ MarkdownModel::MarkdownModel(QTextDocument *document)
     });
 }
 
+bool MarkdownModel::rareImagesAllowed() const
+{
+    const QString mode = Settings::instance().text(key::rareImages);
+    return mode == u"always" || (mode == u"ask" && m_allowRare);
+}
+
+void MarkdownModel::allowRareImages()
+{
+    m_allowRare = true;
+    Q_EMIT rareConsentChanged();
+}
+
 void MarkdownModel::setRemoteConsent(RemoteConsent consent)
 {
     if (m_remoteConsent == consent)

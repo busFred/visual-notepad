@@ -230,8 +230,6 @@ SvgStyleReferences svgStyleReferences(QString css)
     return references;
 }
 
-bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn);
-
 // True unless the SVG elements `elements`, their ids `byId` and the style
 // sheet `css` draw at most maxSvgDrawn elements; `drawn` is how many.
 // References in a cycle are unsafe too (QtSvg discards such a file).
@@ -336,6 +334,22 @@ bool svgDrawsTooMuch(std::vector<SvgElement> &elements, const QHash<QString, QLi
     return false;
 }
 
+std::atomic<int> rareAttempts{0};
+
+QImage readBytes(const QByteArray &bytes, const PicturePolicy &policy, const QString &directory,
+                 int nesting, quint64 &drawn);
+
+// Read only as far as the first element. Even an unknown file can be
+// enormous, so avoid copying it into memory to decide whether it is XML.
+bool svgRoot(QIODevice &device)
+{
+    QXmlStreamReader xml(&device);
+    xml.setNamespaceProcessing(false);
+    const bool svg = xml.readNextStartElement() && xml.qualifiedName() == u"svg";
+    device.seek(0);
+    return svg;
+}
+
 // True if the SVG in `file` (open for reading, a file or a download) names
 // a file on another machine, which the SVG plugin would open by itself:
 // <image href> pictures and xml-stylesheet style sheets; or would take too
@@ -345,7 +359,8 @@ bool svgDrawsTooMuch(std::vector<SvgElement> &elements, const QHash<QString, QLi
 // is an .svgz, unpacked (every member) before it is parsed. One that cannot
 // be unpacked, or is too big, is unsafe: it is not opened. `drawn` is set to
 // the elements it draws. Any thread.
-bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
+bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn, const PicturePolicy &policy,
+                 const QString &directory, QByteArray &safe)
 {
     QBuffer unpacked;
     QIODevice *source = &file;
@@ -364,6 +379,10 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
     }
     static const QRegularExpression href(QStringLiteral(R"(href\s*=\s*["']([^"']*))"),
                                          QRegularExpression::CaseInsensitiveOption);
+    // QtSvg opens image links itself, choosing plugins again. Give it only
+    // snapshots we decoded explicitly and converted to PNG. It must never
+    // reopen a path that may have changed since we inspected its bytes.
+    QXmlStreamWriter writer(&safe);
     QXmlStreamReader xml(source);
     xml.setNamespaceProcessing(false);
     std::vector<SvgElement> elements;
@@ -372,6 +391,11 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
     QString css;
     while (!xml.atEnd()) {
         const QXmlStreamReader::TokenType token = xml.readNext();
+        if (safe.size() > maxSvgBytes)
+            return true;
+        if (token != QXmlStreamReader::StartElement && token != QXmlStreamReader::DTD
+            && token != QXmlStreamReader::Invalid)
+            writer.writeCurrentToken(xml);
         if (token == QXmlStreamReader::ProcessingInstruction) {
             // Every address in it, not the first: QtSvg takes the first in
             // double quotes, so one in single quotes before it would hide it.
@@ -389,6 +413,7 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
             SvgElement element;
             const QStringView qualified = xml.qualifiedName();
             element.tag = qualified.mid(qualified.lastIndexOf(u':') + 1).toString();
+            writer.writeStartElement(qualified.toString());
             for (const QXmlStreamAttribute &attribute : xml.attributes()) {
                 const QStringView name = attribute.qualifiedName();
                 const QStringView value = attribute.value();
@@ -399,17 +424,36 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
                     const QString target = value.trimmed().toString();
                     if (!target.isEmpty())
                         element.refs.append(target.mid(1));
-                    if (element.tag == u"image" && target.startsWith(u"data", Qt::CaseInsensitive)) {
-                        QBuffer picture;
-                        picture.setData(svgDataUrlBytes(target));
-                        picture.open(QIODevice::ReadOnly);
-                        if (QImageReader(&picture).format().startsWith("svg")) {
-                            quint64 inner = 0;
-                            picture.seek(0);
-                            if (nesting >= maxSvgNesting || svgIsUnsafe(picture, nesting + 1, inner))
-                                return true;
-                            element.own += inner;
+                    if (element.tag == u"image" || element.tag == u"feImage") {
+                        QByteArray data;
+                        if (target.startsWith(u"data:", Qt::CaseInsensitive)) {
+                            data = svgDataUrlBytes(target);
+                        } else {
+                            // As in QtSvg, only a file path, never a URL to fetch.
+                            QFile linked(QDir(directory).filePath(target));
+                            if (!QFileInfo(linked).isFile() || !linked.open(QIODevice::ReadOnly))
+                                continue;
+                            data = linked.read(maxSvgBytes + 1);
+                            // QtSvg does not follow a link to another SVG.
+                            QBuffer snapshot(&data);
+                            snapshot.open(QIODevice::ReadOnly);
+                            if (data.startsWith("\x1f\x8b") || svgRoot(snapshot))
+                                continue;
                         }
+                        if (data.size() > maxSvgBytes)
+                            return true;
+                        quint64 inner = 0;
+                        const QImage image = readBytes(data, policy, directory, nesting + 1, inner);
+                        if (image.isNull())
+                            return true;
+                        element.own += inner;
+                        QBuffer png;
+                        png.open(QIODevice::WriteOnly);
+                        if (!image.save(&png, "PNG") || png.size() > maxSvgBytes)
+                            return true;
+                        writer.writeAttribute(name.toString(), QStringLiteral("data:image/png;base64,")
+                                                               + QString::fromLatin1(png.data().toBase64()));
+                        continue;
                     }
                 } else if (name == u"d" || name == u"points") {
                     element.vertices = qMax(element.vertices, svgVertexBound(value));
@@ -419,6 +463,7 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
                 } else if (name == u"class") {
                     element.classes = value.toString();
                 }
+                writer.writeAttribute(name.toString(), value.toString());
                 const bool markers = name.contains(u"marker", Qt::CaseInsensitive)
                                      || (name == u"style" && value.contains(u"marker", Qt::CaseInsensitive));
                 addSvgUrlReferences(value, markers ? element.markerRefs : element.refs);
@@ -433,31 +478,64 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn)
             css += u'\n';
         }
     }
-    return svgDrawsTooMuch(elements, byId, css, drawn);
+    return xml.hasError() || writer.hasError() || safe.size() > maxSvgBytes
+           || svgDrawsTooMuch(elements, byId, css, drawn);
 }
 
-bool svgIsUnsafe(QIODevice &file)
+QImage readPicture(QIODevice &device, const PicturePolicy &policy, const QString &directory,
+                   int nesting, quint64 &drawn)
 {
-    quint64 drawn = 0;
-    return svgIsUnsafe(file, 0, drawn);
+    const QByteArray header = device.peek(12);
+    if (header.isEmpty())
+        return {};
+    QByteArray format = rasterFormat(header);
+    QBuffer svg;
+    QIODevice *source = &device;
+    if (format.isEmpty()) {
+        if (header.startsWith("\x1f\x8b") || (device.size() <= maxSvgBytes && svgRoot(device))) {
+            QByteArray safe;
+            if (nesting > maxSvgNesting || device.size() > maxSvgBytes
+                || svgIsUnsafe(device, nesting, drawn, policy, directory, safe))
+                return {};
+            svg.setData(safe);
+            svg.open(QIODevice::ReadOnly);
+            source = &svg;
+            format = "svg";
+        } else {
+            if (!policy.permitsRare())
+                return {};
+            ++rareAttempts;
+            // Only after consent may plugins identify an unfamiliar format.
+            format = QImageReader::imageFormat(&device);
+            if (format.isEmpty() || format.startsWith("svg") || !device.seek(0))
+                return {};
+        }
+    }
+    QImageReader reader(source);
+    selectFormat(reader, format);
+    reader.setAutoTransform(true);
+    return reader.read();
 }
 
-// Picture files read, for tests.
+QImage readBytes(const QByteArray &bytes, const PicturePolicy &policy, const QString &directory,
+                 int nesting, quint64 &drawn)
+{
+    QBuffer buffer;
+    buffer.setData(bytes);
+    buffer.open(QIODevice::ReadOnly);
+    return readPicture(buffer, policy, directory, nesting, drawn);
+}
+
 std::atomic<int> localImageReads{0};
 
-// A picture file, unless it is an SVG that would reach another machine or
-// take too long to draw.
-QImage readImage(const QString &path)
+QImage readImage(const QString &path, const PicturePolicy &policy)
 {
     ++localImageReads;
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    if (reader.format().startsWith("svg")) {
-        QFile file(path);
-        if (file.open(QIODevice::ReadOnly) && svgIsUnsafe(file))
-            return {};
-    }
-    return reader.read();
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    quint64 drawn = 0;
+    return readPicture(file, policy, QFileInfo(file).absolutePath(), 0, drawn);
 }
 
 // Decoded picture files, by file version, for as long as their total size
@@ -656,19 +734,19 @@ FigureFit fitFigure(const QSizeF &natural, const RenderContext &context, qreal f
 }
 
 // The key of a file's current version, for caches.
-QString fileVersion(const QString &path)
+QString fileVersion(const QString &path, bool allowRare = false)
 {
     const QFileInfo info(path);
-    return QStringLiteral("%1|%2|").arg(info.lastModified().toMSecsSinceEpoch()).arg(info.size()) + path;
+    return QStringLiteral("%1|%2|%3|").arg(allowRare).arg(info.lastModified().toMSecsSinceEpoch()).arg(info.size()) + path;
 }
 
 // A local picture at its own size, read once (see above); null if unreadable.
-QImage decodedLocalImage(const QString &path)
+QImage decodedLocalImage(const QString &path, const PicturePolicy &policy)
 {
-    const QString version = fileVersion(path);
+    const QString version = fileVersion(path, policy.allowRare);
     QImage image = decodedPictures().find(version);
     if (image.isNull()) {
-        image = readImage(path);
+        image = readImage(path, policy);
         if (!image.isNull())
             decodedPictures().insert(version, image);
     }
@@ -734,10 +812,15 @@ bool isBig(const QSize &size)
 // for an SVG (read on the GUI thread, checked first) or when unknown.
 QSize headerSize(const QString &path)
 {
-    QImageReader reader(path);
-    reader.setAutoTransform(true);
-    if (reader.format().startsWith("svg"))
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
         return {};
+    const QByteArray format = rasterFormat(file.peek(12));
+    if (format.isEmpty())
+        return {};
+    QImageReader reader(&file);
+    selectFormat(reader, format);
+    reader.setAutoTransform(true);
     QSize size = reader.size();
     if (size.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))
         size.transpose();
@@ -763,7 +846,7 @@ void readWaiting()
             bool compact = false;
             qsizetype kib = 0;
             if (laterPictures().generation == generation) {
-                const QImage image = readImage(request.path);
+                const QImage image = readImage(request.path, {});
                 if (!image.isNull()) {
                     fitted = fitToColumn(image, request.width, request.dpr);
                     std::tie(compact, kib) = DecodedPictures::costOf(image);
@@ -823,10 +906,10 @@ QCache<QString, QSize> &pictureSizes()
     return sizes;
 }
 
-QSize localPictureSize(const QString &path, QImage *decoded, bool later = false)
+QSize localPictureSize(const QString &path, const PicturePolicy &policy, QImage *decoded, bool later = false)
 {
     QCache<QString, QSize> &sizes = pictureSizes();
-    const QString version = fileVersion(path);
+    const QString version = fileVersion(path, policy.allowRare);
     if (const QSize *known = sizes.object(version))
         return *known;
     // (Read for its size only: started by cachedLocalImage, at the width
@@ -837,7 +920,7 @@ QSize localPictureSize(const QString &path, QImage *decoded, bool later = false)
         if (const QSize header = headerSize(path); isBig(header))
             return header;
     }
-    *decoded = decodedLocalImage(path);
+    *decoded = decodedLocalImage(path, policy);
     if (decoded->isNull())
         return {};
     sizes.insert(version, new QSize(decoded->size()));
@@ -851,11 +934,11 @@ QSize localPictureSize(const QString &path, QImage *decoded, bool later = false)
 // later (see readsLater; `size` is its own) is blank until it is in, as big
 // as it will be, and `waiting` is set.
 
-QImage cachedLocalImage(const QString &path, qreal width, qreal dpr, QImage decoded = {}, bool later = false,
-                        const QSize &size = {}, bool *waiting = nullptr)
+QImage cachedLocalImage(const QString &path, const PicturePolicy &policy, qreal width, qreal dpr, QImage decoded = {},
+                        bool later = false, const QSize &size = {}, bool *waiting = nullptr)
 {
     QCache<QString, QImage> &cache = scaledLocalImages();
-    const QString version = fileVersion(path);
+    const QString version = fileVersion(path, policy.allowRare);
     const QString key = scaledKey(version, width, dpr);
     if (const QImage *hit = cache.object(key))
         return *hit;
@@ -874,7 +957,7 @@ QImage cachedLocalImage(const QString &path, qreal width, qreal dpr, QImage deco
             blank.setDevicePixelRatio(dpr);
         return blank;
     }
-    QImage image = decoded.isNull() ? decodedLocalImage(path) : decoded;
+    QImage image = decoded.isNull() ? decodedLocalImage(path, policy) : decoded;
     if (image.isNull())
         return image; // Not cached: the file may appear later.
     image = fitToColumn(image, width, dpr);
@@ -892,15 +975,17 @@ QCache<QString, QImage> &scaledRemoteImages()
     return cache;
 }
 
-QImage cachedRemoteImage(const QUrl &url, qreal width, qreal dpr)
+QImage cachedRemoteImage(const QUrl &url, const PicturePolicy &policy, qreal width, qreal dpr)
 {
     QCache<QString, QImage> &cache = scaledRemoteImages();
     RemoteImages &remote = RemoteImages::instance();
-    const QString key = QStringLiteral("%1|%2|%3|").arg(remote.generation()).arg(width).arg(dpr)
+    if (remote.isRare(url) && !policy.permitsRare())
+        return {};
+    const QString key = QStringLiteral("%1|%2|%3|%4|").arg(remote.generation()).arg(width).arg(dpr).arg(policy.allowRare)
                         + url.toString(QUrl::FullyEncoded);
     if (const QImage *hit = cache.object(key))
         return *hit;
-    const QImage image = fitToColumn(remote.fullImage(url), width, dpr);
+    const QImage image = fitToColumn(remote.fullImage(url, policy), width, dpr);
     if (!image.isNull())
         cache.insert(key, new QImage(image), imageCost(image));
     return image;
@@ -924,7 +1009,7 @@ QString dataPictureKey(const QString &address)
     return QStringLiteral("%1:%2").arg(address.size()).arg(qHash(address, size_t(0x5eed)));
 }
 
-QImage decodeDataAddress(const QString &address); // Below decodePicture().
+QImage decodeDataAddress(const QString &address, const PicturePolicy &policy); // Below decodePicture().
 
 struct DataPictures
 {
@@ -938,12 +1023,12 @@ DataPictures &dataPictures()
     return pictures;
 }
 
-QImage cachedDataPicture(const QString &address, qreal width, qreal dpr)
+QImage cachedDataPicture(const QString &address, const PicturePolicy &policy, qreal width, qreal dpr)
 {
     QCache<QString, DataPicture> &decoded = dataPictures().decoded;
     QCache<QString, DataPicture> &fitted = dataPictures().fitted;
     const auto cost = [&](const QImage &image) { return imageCost(image) + address.size() / 512 + 1; };
-    const QString key = dataPictureKey(address);
+    const QString key = (policy.allowRare ? QStringLiteral("all|") : QString()) + dataPictureKey(address);
     const QString sized = QStringLiteral("%1|%2|").arg(width).arg(dpr) + key;
     if (const DataPicture *hit = fitted.object(sized); hit && hit->address == address)
         return hit->image;
@@ -951,19 +1036,15 @@ QImage cachedDataPicture(const QString &address, qreal width, qreal dpr)
     if (const DataPicture *hit = decoded.object(key); hit && hit->address == address) {
         image = hit->image;
     } else {
-        image = decodeDataAddress(address);
+        image = decodeDataAddress(address, policy);
+        if (image.isNull())
+            return {};
         decoded.insert(key, new DataPicture{address, image}, cost(image));
     }
     if (!image.isNull())
         image = fitToColumn(image, width, dpr);
     fitted.insert(sized, new DataPicture{address, image}, cost(image));
     return image;
-}
-
-// A picture file at full size, for the zoom viewer.
-QImage fullSizeImage(const QString &path)
-{
-    return readImage(path);
 }
 
 // Diagrams (Mermaid, Graphviz) by language, look, text size and code, as
@@ -1464,11 +1545,13 @@ public:
             KeptDownloads *kept = nullptr; // A download read from there.
             if (RemoteImages::isWebUrl(url)) {
                 RemoteImages &remote = RemoteImages::instance();
-                if (m_context.allowRemoteImages && m_context.keptDownloads && m_context.keptDownloads->keep(url))
+                if (m_context.allowRemoteImages && m_context.keptDownloads
+                    && m_context.keptDownloads->keep(url, m_context.pictures))
                     kept = m_context.keptDownloads.get();
-                else if (!m_context.allowRemoteImages || remote.state(url) != RemoteImages::State::Loaded)
+                else if (!m_context.allowRemoteImages
+                         || remote.state(url, m_context.pictures) != RemoteImages::State::Loaded)
                     continue;
-                own = kept ? QSizeF(kept->size(url)) : remote.fullImage(url).size();
+                own = kept ? QSizeF(kept->size(url)) : remote.fullImage(url, m_context.pictures).size();
                 if (const QString address = url.toString();
                     !m_remote.contains(address) && RemoteImages::redirectAllowed(QUrl(), url))
                     m_remote.append(address);
@@ -1476,7 +1559,7 @@ public:
                 path = localPath(url);
                 if (path.isEmpty())
                     continue;
-                own = localPictureSize(path, &decoded, m_context.picturesLater);
+                own = localPictureSize(path, m_context.pictures, &decoded, m_context.picturesLater);
             }
             const QSize natural = own.toSize(); // The picture's own, before the HTML's.
             if (own.isEmpty())
@@ -1491,10 +1574,10 @@ public:
             const FigureFit fit = fitFigure(own, m_context, int(index) < factors.size() ? factors[int(index)] : 1);
             const qreal width = qMax<qreal>(1, fit.size.width());
             bool waiting = false;
-            const QImage image = !path.isEmpty() ? cachedLocalImage(path, width, dpr, decoded, m_context.picturesLater,
-                                                                    natural, &waiting)
-                                 : kept         ? kept->fitted(url, width, dpr)
-                                                : cachedRemoteImage(url, width, dpr);
+            const QImage image = !path.isEmpty() ? cachedLocalImage(path, m_context.pictures, width, dpr, decoded,
+                                                                    m_context.picturesLater, natural, &waiting)
+                                 : kept         ? kept->fitted(url, width, dpr, m_context.pictures)
+                                                : cachedRemoteImage(url, m_context.pictures, width, dpr);
             m_pending = m_pending || waiting;
             if (image.isNull())
                 continue;
@@ -1817,6 +1900,8 @@ public:
         documentLayout()->draw(&painter, QAbstractTextDocumentLayout::PaintContext());
     }
 
+    const PicturePolicy &policy() const { return m_context.pictures; }
+
     // The file a picture's source names, or empty (math, remote pictures).
     QString pathOf(const QString &source) const
     {
@@ -1829,7 +1914,7 @@ public:
     {
         const QUrl url(m_figureNames.value(source, source));
         const bool loaded = m_context.allowRemoteImages && RemoteImages::isWebUrl(url)
-                            && RemoteImages::instance().state(url) == RemoteImages::State::Loaded;
+                            && RemoteImages::instance().state(url, m_context.pictures) == RemoteImages::State::Loaded;
         return loaded ? url : QUrl();
     }
 
@@ -1859,14 +1944,15 @@ protected:
             return standIn(type, url);
         // A figure's picture let go (releasePictures): read again as sizeFigures() read it.
         if (const auto figure = m_figureFiles.constFind(url.toString()); figure != m_figureFiles.cend()) {
-            const QImage image = cachedLocalImage(figure->path, figure->width, m_context.devicePixelRatio, {}, false,
-                                                  figure->natural);
+            const QImage image = cachedLocalImage(figure->path, m_context.pictures, figure->width,
+                                                  m_context.devicePixelRatio, {}, false, figure->natural);
             return keep(type, url, image.isNull() ? brokenPicture() : image);
         }
         // Or a download's, from what was kept of it.
         if (const auto figure = m_figureDownloads.constFind(url.toString());
             figure != m_figureDownloads.cend() && m_context.keptDownloads) {
-            const QImage image = m_context.keptDownloads->fitted(figure->url, figure->width, m_context.devicePixelRatio);
+            const QImage image = m_context.keptDownloads->fitted(figure->url, figure->width, m_context.devicePixelRatio,
+                                                                m_context.pictures);
             return keep(type, url, image.isNull() ? brokenPicture() : image);
         }
         // Formulas are MathObjects (placeMath) by the time anything is
@@ -1887,7 +1973,7 @@ protected:
         const QString path = localPath(url);
         if (path.isEmpty())
             return keep(type, url, brokenPicture());
-        const QImage image = cachedLocalImage(path, m_context.width, m_context.devicePixelRatio);
+        const QImage image = cachedLocalImage(path, m_context.pictures, m_context.width, m_context.devicePixelRatio);
         return keep(type, url, image.isNull() ? brokenPicture() : image, !image.isNull());
     }
 
@@ -1944,7 +2030,7 @@ private:
     // to the column; broken if it cannot be read.
     QImage dataPicture(const QString &address) const
     {
-        const QImage image = cachedDataPicture(address, m_context.width, m_context.devicePixelRatio);
+        const QImage image = cachedDataPicture(address, m_context.pictures, m_context.width, m_context.devicePixelRatio);
         return image.isNull() ? brokenPicture() : image;
     }
 
@@ -1963,18 +2049,20 @@ private:
         if (!m_context.allowRemoteImages)
             return brokenPicture();
         // Kept: read from there, again once let go (releasePictures).
-        if (m_context.keptDownloads && m_context.keptDownloads->keep(url)) {
-            const QImage image = m_context.keptDownloads->fitted(url, m_context.width, m_context.devicePixelRatio);
+        if (m_context.keptDownloads && m_context.keptDownloads->keep(url, m_context.pictures)) {
+            const QImage image = m_context.keptDownloads->fitted(url, m_context.width, m_context.devicePixelRatio,
+                                                                m_context.pictures);
             return image.isNull() ? QVariant(brokenPicture()) : keep(type, url, image, true);
         }
         RemoteImages &remote = RemoteImages::instance();
-        const RemoteImages::State state = m_context.requestRemoteImages ? remote.request(url) : remote.state(url);
+        const RemoteImages::State state = m_context.requestRemoteImages ? remote.request(url, m_context.pictures)
+                                                                       : remote.state(url, m_context.pictures);
         switch (state) {
         case RemoteImages::State::Loading:
             m_pending = m_context.requestRemoteImages;
             return brokenPicture();
         case RemoteImages::State::Loaded: {
-            const QImage image = cachedRemoteImage(url, m_context.width, m_context.devicePixelRatio);
+            const QImage image = cachedRemoteImage(url, m_context.pictures, m_context.width, m_context.devicePixelRatio);
             return image.isNull() ? QVariant(brokenPicture()) : keep(type, url, image);
         }
         default:
@@ -2830,30 +2918,22 @@ std::unique_ptr<QTextDocument> codeDocument(const QString &source, const QString
 
 } // namespace
 
-QImage decodePicture(const QByteArray &data)
+int rareDecoderAttempts()
 {
-    QBuffer buffer;
-    buffer.setData(data);
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer);
-    reader.setAutoTransform(true);
-    if (!reader.canRead())
-        return {};
-    if (reader.format().startsWith("svg")) {
-        QBuffer scanned;
-        scanned.setData(data);
-        scanned.open(QIODevice::ReadOnly);
-        if (svgIsUnsafe(scanned))
-            return {};
-    }
-    return reader.read();
+    return rareAttempts;
+}
+
+QImage decodePicture(const QByteArray &data, const PicturePolicy &policy)
+{
+    quint64 drawn = 0;
+    return readBytes(data, policy, QString(), 0, drawn);
 }
 
 namespace {
 
 // A data: address as loadResource() gets it: the picture in it, decoded as a
 // file is (decodePicture), or null.
-QImage decodeDataAddress(const QString &address)
+QImage decodeDataAddress(const QString &address, const PicturePolicy &policy)
 {
     ++dataPictureDecodes;
     // Big enough for any picture worth embedding in a text file.
@@ -2865,7 +2945,7 @@ QImage decodeDataAddress(const QString &address)
     const QByteArray header = encoded.mid(5, comma - 5).toLower(); // After "data:".
     const QByteArray body = QByteArray::fromPercentEncoding(encoded.mid(comma + 1));
     const QByteArray data = header.endsWith(";base64") ? QByteArray::fromBase64(body) : body;
-    return decodePicture(data);
+    return decodePicture(data, policy);
 }
 
 } // namespace
@@ -4598,10 +4678,12 @@ QList<QImage> RenderedBlock::picturePreviews() const
 
 QImage RenderedBlock::pictureImage(const Picture &picture) const
 {
+    const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
+    const PicturePolicy policy = doc ? doc->policy() : PicturePolicy{};
     if (!picture.path.isEmpty())
-        return fullSizeImage(picture.path);
+        return readImage(picture.path, policy);
     if (!picture.url.isEmpty())
-        return RemoteImages::instance().fullImage(QUrl(picture.url)); // Not downloaded again.
+        return RemoteImages::instance().fullImage(QUrl(picture.url), policy); // Not downloaded again.
     if (m_diagram) {
         // Shapes: the viewer draws them (pictureDrawing()); this picture of
         // them is only a small one, never one of the full size (a large
@@ -4744,21 +4826,21 @@ KeptDownloads::KeptDownloads(qsizetype limit)
     m_id = ++ids;
 }
 
-bool KeptDownloads::keep(const QUrl &url)
+bool KeptDownloads::keep(const QUrl &url, const PicturePolicy &policy)
 {
     const QString address = url.toString();
-    if (m_pictures.contains(address))
-        return true;
+    if (const auto it = m_pictures.constFind(address); it != m_pictures.cend())
+        return !it->rare || policy.permitsRare();
     RemoteImages &remote = RemoteImages::instance();
-    if (remote.state(url) != RemoteImages::State::Loaded)
+    if (remote.state(url, policy) != RemoteImages::State::Loaded)
         return false;
     const QByteArray data = remote.encoded(url);
     if (data.isEmpty() || m_bytes + data.size() > m_limit)
         return false;
-    const QSize size = remote.fullImage(url).size(); // (Decoded from these bytes.)
+    const QSize size = remote.fullImage(url, policy).size(); // (Decoded from these bytes.)
     if (size.isEmpty())
         return false;
-    m_pictures.insert(address, {data, size});
+    m_pictures.insert(address, {data, size, remote.isRare(url)});
     m_bytes += data.size();
     return true;
 }
@@ -4768,21 +4850,21 @@ QSize KeptDownloads::size(const QUrl &url) const
     return m_pictures.value(url.toString()).size;
 }
 
-QImage KeptDownloads::fitted(const QUrl &url, qreal width, qreal dpr) const
+QImage KeptDownloads::fitted(const QUrl &url, qreal width, qreal dpr, const PicturePolicy &policy) const
 {
     const auto it = m_pictures.constFind(url.toString());
-    if (it == m_pictures.cend())
+    if (it == m_pictures.cend() || (it->rare && !policy.permitsRare()))
         return {};
     // RemoteImages has the same bytes still (not downloaded again since):
     // its picture, decoded once.
     RemoteImages &remote = RemoteImages::instance();
     if (remote.encoded(url).constData() == it->data.constData())
-        return cachedRemoteImage(url, width, dpr);
+        return cachedRemoteImage(url, policy, width, dpr);
     QCache<QString, QImage> &cache = scaledRemoteImages();
     const QString key = QStringLiteral("kept%1|%2|%3|").arg(m_id).arg(width).arg(dpr) + url.toString(QUrl::FullyEncoded);
     if (const QImage *hit = cache.object(key))
         return *hit;
-    const QImage image = fitToColumn(decodePicture(it->data), width, dpr);
+    const QImage image = fitToColumn(decodePicture(it->data, policy), width, dpr);
     if (!image.isNull())
         cache.insert(key, new QImage(image), imageCost(image));
     return image;

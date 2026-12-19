@@ -774,6 +774,7 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     ctx.diagramFontSize = Settings::instance().number(key::diagramFontSize) * *scale;
     // The web pictures of a document the user agreed to, as the Visual view
     // shows them: those not in yet are downloaded, and waited for.
+    ctx.pictures.allowRare = options.rareImages;
     ctx.allowRemoteImages = options.remoteImages;
     ctx.requestRemoteImages = options.remoteImages;
     // Pictures fit the column, and its height (with room around them: two

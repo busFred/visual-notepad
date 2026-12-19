@@ -4,6 +4,7 @@
 #pragma once
 
 #include "vn_core_bridge/lib.h"
+#include "PicturePolicy.h"
 
 #include <QByteArray>
 #include <QColor>
@@ -51,13 +52,13 @@ public:
     explicit KeptDownloads(qsizetype limit);
     // Keeps the picture at `url` if RemoteImages has it downloaded and it
     // fits; true if it is kept (now or before).
-    bool keep(const QUrl &url);
+    bool keep(const QUrl &url, const PicturePolicy &policy = {});
     bool contains(const QString &address) const { return m_pictures.contains(address); }
     // The picture at full size, decoded from the kept bytes (as RemoteImages
     // decodes them); and fitted to a column (see cachedRemoteImage). Null if
     // not kept.
     QSize size(const QUrl &url) const;
-    QImage fitted(const QUrl &url, qreal width, qreal dpr) const;
+    QImage fitted(const QUrl &url, qreal width, qreal dpr, const PicturePolicy &policy = {}) const;
     qsizetype bytes() const { return m_bytes; }
 
 private:
@@ -65,6 +66,7 @@ private:
     {
         QByteArray data;
         QSize size;
+        bool rare;
     };
     QHash<QString, Picture> m_pictures; // By address
     qsizetype m_limit = 0;
@@ -100,6 +102,7 @@ struct RenderContext
     qreal diagramTextFloor = 0;
     // The user agreed to download the pictures this block names with http(s)
     // addresses; otherwise they show as missing and nothing is requested.
+    PicturePolicy pictures;
     bool allowRemoteImages = false;
     // With allowRemoteImages, false shows only the pictures already
     // downloaded (printing): nothing is requested and nothing is pending.
@@ -619,6 +622,7 @@ private:
 // The picture in downloaded bytes, or null: also for an SVG that names a
 // file on another machine, which the SVG plugin would open by itself, or that
 // would take too long to draw (the rules for local SVG files). Any thread.
-QImage decodePicture(const QByteArray &data);
+QImage decodePicture(const QByteArray &data, const PicturePolicy &policy = {});
+int rareDecoderAttempts();
 
 } // namespace vn

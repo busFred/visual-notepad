@@ -934,6 +934,10 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
             m_model->flushInBackground();
     });
     connect(model, &MarkdownModel::reparsed, this, [this] {
+        if (m_rareBanner && !m_rareBanner->isHidden()) {
+            resetRareBanner();
+            clearRenderCache();
+        }
         // Every block is parsed now: what was live renders from the parse.
         m_liveStart = QTextCursor();
         m_liveEnd = QTextCursor();
@@ -952,6 +956,12 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     connect(model, &MarkdownModel::reparsed, this, &VisualView::updateRemoteBanner);
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, &VisualView::asyncRenderReady);
     connect(&RemoteImages::instance(), &RemoteImages::ready, this, &VisualView::asyncRenderReady);
+    connect(model, &MarkdownModel::rareImageBlocked, this, &VisualView::showRareBanner, Qt::QueuedConnection);
+    connect(model, &MarkdownModel::rareConsentChanged, this, [this] {
+        resetRareBanner();
+        clearRenderCache();
+        relayout();
+    });
     // Pictures are only requested once the user agreed (the bar asks).
     connect(model, &MarkdownModel::remoteConsentChanged, this, [this] {
         clearRenderCache();
@@ -964,7 +974,9 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
                 m_readFlow->setKeptLines(Settings::instance().number(key::readKeptLines));
             return;
         }
-        if (changedKey != QLatin1String(key::remoteImages))
+        if (changedKey == QLatin1String(key::rareImages))
+            resetRareBanner();
+        else if (changedKey != QLatin1String(key::remoteImages))
             return;
         clearRenderCache();
         relayout();
@@ -1202,6 +1214,59 @@ bool VisualView::remoteImagesAllowed() const
            && m_model->remoteConsent() == MarkdownModel::RemoteConsent::Allow;
 }
 
+QHBoxLayout *VisualView::makeBanner(QFrame *&banner, QLabel *&label, const QString &name)
+{
+    banner = new QFrame(this);
+    banner->setObjectName(name);
+    banner->setAttribute(Qt::WA_StyledBackground);
+    auto *layout = new QHBoxLayout(banner);
+    // The right edge is left to the lock/pencil pill floating over it.
+    layout->setContentsMargins(int(sideMargin), 6, 84, 6);
+    layout->setSpacing(8);
+    label = new QLabel(banner);
+    label->setWordWrap(true);
+    label->setTextFormat(Qt::PlainText); // Host names come from the document.
+    layout->addWidget(label, 1);
+    return layout;
+}
+
+void VisualView::resetRareBanner()
+{
+    if (m_rareBanner) {
+        m_rareBanner->hide();
+        layoutBanner();
+    }
+}
+
+void VisualView::showRareBanner()
+{
+    if (!isVisible() || m_model->rareImagesAllowed() || Settings::instance().text(key::rareImages) != u"ask"
+        || (m_rareBanner && !m_rareBanner->isHidden()))
+        return;
+    if (!m_rareBanner) {
+        QLabel *label = nullptr;
+        auto *layout = makeBanner(m_rareBanner, label, QStringLiteral("RareImageBanner"));
+        label->setText(tr("This document has images in rarely used formats. Load them only if you trust this file."));
+        const auto addButton = [&](const QString &text, const QString &mode) {
+            auto *button = new QPushButton(text, m_rareBanner);
+            button->setObjectName(QStringLiteral("BannerButton"));
+            layout->addWidget(button);
+            connect(button, &QPushButton::clicked, this, [this, mode] {
+                if (mode.isEmpty())
+                    m_model->allowRareImages();
+                else
+                    Settings::instance().setValue(key::rareImages, mode);
+                setFocus();
+            });
+        };
+        addButton(tr("Load for this document"), {});
+        addButton(tr("Always load"), QStringLiteral("always"));
+        addButton(tr("Never load"), QStringLiteral("never"));
+    }
+    m_rareBanner->show();
+    layoutBanner();
+}
+
 void VisualView::updateRemoteBanner()
 {
     QStringList urls;
@@ -1245,17 +1310,7 @@ void VisualView::updateRemoteBanner()
     }
 
     if (!m_banner) {
-        m_banner = new QFrame(this);
-        m_banner->setObjectName(QStringLiteral("RemoteImageBanner"));
-        m_banner->setAttribute(Qt::WA_StyledBackground);
-        auto *layout = new QHBoxLayout(m_banner);
-        // The right edge is left to the lock/pencil pill floating over it.
-        layout->setContentsMargins(int(sideMargin), 6, 84, 6);
-        layout->setSpacing(8);
-        m_bannerText = new QLabel(m_banner);
-        m_bannerText->setWordWrap(true);
-        m_bannerText->setTextFormat(Qt::PlainText); // Host names come from the document.
-        layout->addWidget(m_bannerText, 1);
+        auto *layout = makeBanner(m_banner, m_bannerText, QStringLiteral("RemoteImageBanner"));
         const auto addButton = [&](const QString &text, MarkdownModel::RemoteConsent consent) {
             auto *button = new QPushButton(text, m_banner);
             button->setObjectName(QStringLiteral("BannerButton"));
@@ -1299,10 +1354,13 @@ void VisualView::updateRemoteBanner()
 void VisualView::layoutBanner()
 {
     int height = 0;
-    if (m_banner && !m_banner->isHidden()) {
+    for (QFrame *banner : {m_banner, m_rareBanner}) {
+        if (!banner || banner->isHidden())
+            continue;
         const int width = viewport()->width();
-        height = m_banner->layout()->totalHeightForWidth(width);
-        m_banner->setGeometry(0, 0, width, height);
+        const int rows = banner->layout()->totalHeightForWidth(width);
+        banner->setGeometry(0, height, width, rows);
+        height += rows;
     }
     if (height != m_bannerHeight) {
         m_bannerHeight = height;
@@ -3018,6 +3076,13 @@ RenderContext VisualView::context() const
     // text the view draws). It scrolls sideways instead.
     ctx.diagramTextFloor = ctx.diagramFontSize > 0 ? ctx.diagramFontSize : 0.9 * QFontInfo(ctx.font).pixelSize();
     ctx.allowRemoteImages = remoteImagesAllowed();
+    ctx.pictures.allowRare = m_model->rareImagesAllowed();
+    if (!ctx.pictures.allowRare && Settings::instance().text(key::rareImages) == u"ask") {
+        ctx.pictures.blocked = [model = QPointer<MarkdownModel>(m_model)] {
+            if (model)
+                Q_EMIT model->rareImageBlocked();
+        };
+    }
     ctx.figureWidth = qMin(ctx.width, figureColumns * QFontMetricsF(ctx.font).averageCharWidth());
     ctx.figureHeight = figureBoxHeight();
     ctx.figureScales = m_figureScales;

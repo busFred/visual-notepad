@@ -125,12 +125,16 @@ public:
     // for this session. Nothing is fetched while Undecided; Deny is final
     // (the views stop asking).
     enum class RemoteConsent { Undecided, Allow, Deny };
+    bool rareImagesAllowed() const;
+    void allowRareImages();
     RemoteConsent remoteConsent() const { return m_remoteConsent; }
     void setRemoteConsent(RemoteConsent consent);
 
 Q_SIGNALS:
     void optionsChanged();
     void remoteConsentChanged();
+    void rareConsentChanged();
+    void rareImageBlocked();
     // Edits have settled; a visible view calls flush() (hidden ones don't,
     // so Source mode never parses).
     void reparseDue();
@@ -174,6 +178,7 @@ private:
         bool running = false;
         bool again = false; // Asked for while a parse of older text ran.
     } m_job;
+    bool m_allowRare = false;
     RemoteConsent m_remoteConsent = RemoteConsent::Undecided;
 };
 

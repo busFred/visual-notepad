@@ -719,6 +719,9 @@ void PreferencesDialog::buildMarkdownPage()
     addHeading(tr("Images"));
     addCombo(tr("Remote images"), key::remoteImages,
              {{tr("Ask before loading"), QStringLiteral("ask")}, {tr("Never load"), QStringLiteral("never")}});
+    addCombo(tr("Images in rarely used formats"), key::rareImages,
+             {{tr("Ask before loading"), QStringLiteral("ask")}, {tr("Always load"), QStringLiteral("always")},
+              {tr("Never load"), QStringLiteral("never")}});
     addHeading(tr("Links and paste"));
     addTextInput(tr("Folder for pasted images"), key::pasteImageFolder, tr("e.g. images/"));
     addSwitch(tr("Update links when pasting Markdown"), key::updateLinksOnPaste);

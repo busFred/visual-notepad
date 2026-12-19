@@ -59,6 +59,7 @@ struct PrintDocument
     // or as its source text, as the Markdown section of the window says.
     bool markdown = false;
     // The user agreed to the file's remote pictures (see MarkdownSource::Options).
+    bool rareImages = false;
     bool remoteImages = false;
     // Pictures as the user sized them in the Visual view (VisualView::figureScales).
     QHash<QString, QList<qreal>> figureScales;
