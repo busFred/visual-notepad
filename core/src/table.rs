@@ -59,11 +59,18 @@ struct Table {
     align: Vec<(bool, bool)>,
 }
 
+fn within_budget(rows: usize, cols: usize) -> bool {
+    cols <= 1000 && rows.saturating_mul(cols) <= 1_000_000
+}
+
 impl Table {
     fn parse(lines: &[&str]) -> Option<Table> {
         let (header_prefix, header) = split_row(lines.first()?)?;
         let (new_prefix, delimiter) = split_row(lines.get(1)?)?;
         let cols = header.len();
+        if !within_budget(lines.len() - 1, cols) {
+            return None;
+        }
         let align = delimiter
             .iter()
             .map(|c| delimiter_alignment(c).unwrap_or((false, false)))
@@ -247,7 +254,7 @@ pub fn info(text: &str, line: usize, column: usize) -> TableInfo {
         return unfound_info();
     };
     let cols = header.len();
-    if cols == 0 || delimiter.len() != cols {
+    if cols == 0 || delimiter.len() != cols || !within_budget(end - first - 1, cols) {
         return unfound_info();
     }
     let at = line - first;
@@ -257,6 +264,7 @@ pub fn info(text: &str, line: usize, column: usize) -> TableInfo {
     let col = column_at(lines[line], index, cols);
     let alignment = delimiter_alignment(&delimiter[col]).unwrap_or((false, false));
     let aligned = end - first <= ALIGNED_CHECK_MAX
+        && (end - first - 1).saturating_mul(cols) <= 50_000
         && Table::parse(&lines[first..end]).is_some_and(|table| table.lines() == lines[first..end]);
     TableInfo {
         found: true,
@@ -385,6 +393,14 @@ pub(super) fn edit_rect(
     if row >= rows || col >= cols {
         return refused();
     }
+    let grow_row = matches!(op, TableOp::RowAbove | TableOp::RowBelow);
+    let grow_col = matches!(op, TableOp::ColumnLeft | TableOp::ColumnRight);
+    if !within_budget(
+        if grow_row { rows.saturating_add(span_rows) } else { rows },
+        if grow_col { cols.saturating_add(span_cols) } else { cols },
+    ) {
+        return refused();
+    }
     let (mut at_row, mut at_col) = (row, col);
     match op {
         TableOp::RowAbove => {
@@ -510,6 +526,10 @@ pub(super) fn edit_rect(
             if !table.prefixes.iter().chain([&table.new_prefix]).all(|p| p.trim().is_empty()) {
                 return refused();
             }
+            let mut options = crate::md::options(false, false);
+            let rewrite = std::sync::Arc::new(|url: &str| crate::render::document_url(url).to_owned());
+            options.extension.link_url_rewriter = Some(rewrite.clone());
+            options.extension.image_url_rewriter = Some(rewrite);
             let mut out = vec!["<table>".to_string(), "  <thead>".to_string()];
             for (r, cells) in table.cells.iter().enumerate() {
                 if r == 1 {
@@ -522,7 +542,7 @@ pub(super) fn edit_rect(
                     let align = match align_code(table.align[c]) {
                         1 => " align=\"left\"", 2 => " align=\"center\"", 3 => " align=\"right\"", _ => "",
                     };
-                    let rendered = comrak::markdown_to_html(&value.replace("\\|", "|"), &crate::md::options(false, false));
+                    let rendered = comrak::markdown_to_html(&value.replace("\\|", "|"), &options);
                     let rendered = rendered.trim_end_matches('\n');
                     let rendered = rendered.strip_prefix("<p>").and_then(|s| s.strip_suffix("</p>")).unwrap_or(rendered);
                     out.push(format!("      <{tag}{align}>{rendered}</{tag}>"));
@@ -717,6 +737,29 @@ pub(super) fn unchanged_ends(old: &[&str], new: &[String]) -> (usize, usize) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn pipe_table_budgets() {
+        let make = |cols: usize, rows: usize| {
+            format!("|{}\n|{}{}", " a   |".repeat(cols), " --- |".repeat(cols),
+                "\n| a |".repeat(rows - 1))
+        };
+        for doc in [make(1001, 1), make(1000, 1001)] {
+            assert!(!info(&doc, 0, 0).found);
+            assert!(!run(&doc, 0, TableOp::RowBelow, 0, 0).ok);
+        }
+        let wide = make(1000, 1);
+        assert!(info(&wide, 0, 0).found);
+        assert!(!run(&wide, 0, TableOp::ColumnRight, 0, 0).ok);
+        let half = make(500, 1);
+        assert!(!edit_range(&half, 0, TableOp::ColumnRight, 0, 0, 1, 501, "").ok);
+        assert!(!edit_range(&half, 0, TableOp::RowBelow, 0, 0, 2000, 1, "").ok);
+        let row = format!("\n|{}", " a   |".repeat(200));
+        let aligned = make(200, 1) + &row.repeat(249);
+        assert!(info(&aligned, 0, 0).aligned);
+        let large = info(&(aligned + &row), 0, 0);
+        assert!(large.found && !large.aligned);
+    }
+
     const T: &str = "| a   | b   |\n| --- | --- |\n| 1   | 2   |\n| 3   | 4   |";
 
     fn run(text: &str, line: usize, op: TableOp, row: usize, col: usize) -> TableEdit {
@@ -734,6 +777,9 @@ mod tests {
         assert!(!run("> | a |\n> |---|", 0, TableOp::ToHtml, 0, 0).ok);
         let r = run("| a |\n|---|", 0, TableOp::ToHtml, 0, 0);
         assert_eq!(r.replacement, "<table>\n  <thead>\n    <tr>\n      <th>a</th>\n    </tr>\n  </thead>\n</table>");
+        let r = run("| [x](vn-task:0) ![a](VN-data:1) |\n|---|", 0, TableOp::ToHtml, 0, 0);
+        assert!(r.replacement.contains("href=\"#\""));
+        assert!(r.replacement.contains("src=\"#\""));
     }
 
     #[test]

@@ -130,10 +130,15 @@ pub fn drawing(code: &str, font_size: f32) -> Result<ffi::DiagramDrawing, String
 /// already is, else stopped after the layout (which cannot be interrupted)
 /// at the next check, as Mermaid's renders are.
 pub fn drawing_for(code: &str, font_size: f32, cancel: &mermaid::RenderCancel) -> Result<ffi::DiagramDrawing, String> {
-    let stop = mermaid::Stop::new(None, cancel);
+    text_width::with_scan_budget(|| draw_with_budget(code, font_size, cancel))
+}
+
+fn draw_with_budget(code: &str, font_size: f32, cancel: &mermaid::RenderCancel) -> Result<ffi::DiagramDrawing, String> {
+    let mut stop = mermaid::Stop::new(None, cancel);
     stop.check()?;
     let theme = &MODERN;
-    let svg = svg(code, font_size, theme)?;
+    mermaid::fonts();
+    let svg = svg_with_stop(code, font_size, theme, &mut stop)?;
     let mut drawing = mermaid::tree_drawing(&mermaid::svg_tree(&svg, theme.font_family.to_owned(), &stop)?, &stop)?;
     // The size of most of its text (a node's own `fontsize` aside), for the
     // app's least text size of wide diagrams.
@@ -147,7 +152,12 @@ fn text_size_of(font_size: f32, theme: &Theme) -> usize {
 }
 
 /// The diagram's SVG; the limits on the source and the graph apply.
+#[cfg(test)]
 fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
+    svg_with_stop(code, font_size, theme, &mut mermaid::Stop::default())
+}
+
+fn svg_with_stop(code: &str, font_size: f32, theme: &Theme, stop: &mut mermaid::Stop) -> Result<String, String> {
     if code.len() > MAX_SOURCE_BYTES || nesting(code) > MAX_NESTING {
         return Err(too_large());
     }
@@ -162,16 +172,24 @@ fn svg(code: &str, font_size: f32, theme: &Theme) -> Result<String, String> {
         let mut builder = Builder::new();
         builder.graph(&graph)?;
         // (Builds nodes' shapes and counts their labels' text.)
-        let mut visual = builder.visual_graph(theme, font_size)?;
+        stop.deadline = Some(std::time::Instant::now() + crate::merman_svg::DEADLINE);
+        let mut visual = builder.visual_graph(theme, font_size, stop)?;
+        stop.check()?;
+        // do_it combines uninterruptible layout with callbacks to Canvas.
+        // Resume the clock at the first text callback, or after do_it.
+        let remaining = stop.deadline.take().unwrap().saturating_duration_since(std::time::Instant::now());
         if !layout_cost(&builder).affordable() {
             return Err(too_large());
         }
-        let mut canvas = Canvas::new(theme, builder.mirrored());
+        let mut canvas = Canvas::new(theme, builder.mirrored(), stop.clone(), remaining);
         // (layout-rs asserts a graph has nodes; one without draws nothing,
         // as a Mermaid diagram with nothing but its header does.)
         if !builder.nodes.is_empty() {
             visual.do_it(false, false, false, &mut canvas);
         }
+        canvas.resume();
+        *stop = canvas.stop.clone();
+        stop.check()?;
         Ok(canvas.finish())
     }))
     .unwrap_or_else(|_| Err(String::from(LAYOUT_FAILED)))
@@ -408,7 +426,7 @@ impl Builder {
 
     /// The graph for layout-rs: nodes in the look of `theme`, text
     /// `font_size` pixels high unless a node or edge asks otherwise.
-    fn visual_graph(&self, theme: &Theme, font_size: usize) -> Result<VisualGraph, String> {
+    fn visual_graph(&self, theme: &Theme, font_size: usize, stop: &mermaid::Stop) -> Result<VisualGraph, String> {
         let orientation = match self.root.get("rankdir").map(|v| v.trim().to_ascii_uppercase()) {
             Some(dir) if dir == "LR" || dir == "RL" => Orientation::LeftToRight,
             _ => Orientation::TopToBottom,
@@ -426,7 +444,7 @@ impl Builder {
         for (name, attributes) in &self.nodes {
             let label = attributes.get("label").map_or(name.as_str(), |l| l);
             count(label)?;
-            handles.push(visual.add_node(node_element(label, attributes, orientation, theme, font_size)));
+            handles.push(visual.add_node(node_element(label, attributes, orientation, theme, font_size, stop)?));
         }
         for edge in self.ordered_edges() {
             let label = edge.attributes.get("label").map_or("", |l| l);
@@ -748,16 +766,17 @@ fn has_style(attributes: &Attributes, style: &str) -> bool {
 /// drawn, and a character it lacks in the font it is drawn in instead (see
 /// text_width.rs). layout-rs's own guess (a font size for every character)
 /// makes nodes twice too wide.
-fn text_size(label: &str, font_size: usize) -> (f64, f64) {
+fn text_size(label: &str, font_size: usize, stop: &mermaid::Stop) -> Result<(f64, f64), String> {
     let size = font_size as f64;
     let mut lines = 0usize;
     let mut widest = 0f64;
     for line in label.split('\n') {
+        stop.check()?;
         lines += 1;
         let width = f64::from(text_width::text_width(line, size as f32, mermaid::BUNDLED_FAMILY, 400));
         widest = widest.max(width);
     }
-    (widest, lines as f64 * size * LINE_HEIGHT)
+    Ok((widest, lines as f64 * size * LINE_HEIGHT))
 }
 
 fn node_element(
@@ -766,7 +785,8 @@ fn node_element(
     orientation: Orientation,
     theme: &Theme,
     default_font_size: usize,
-) -> Element {
+    stop: &mermaid::Stop,
+) -> Result<Element, String> {
     let font_size = font_size_of(attributes, default_font_size);
     let shape_name = attributes.get("shape").map_or(String::new(), |s| s.trim().to_ascii_lowercase());
     let mut line = color(attributes.get("color")).unwrap_or_else(|| theme_color(&theme.primary_border_color));
@@ -777,7 +797,7 @@ fn node_element(
     // Records lay their fields out across the graph's direction, as in
     // layout-rs (which flips every node's).
     let orientation = orientation.flip();
-    let (text_width, text_height) = text_size(label, font_size);
+    let (text_width, text_height) = text_size(label, font_size, stop)?;
     let boxed = (text_width + 2.0 * BOX_PADDING.0, text_height + 2.0 * BOX_PADDING.1);
     let ellipse = (
         (text_width * std::f64::consts::SQRT_2 + BOX_PADDING.0).max(MIN_ELLIPSE.0),
@@ -807,7 +827,7 @@ fn node_element(
         _ => (ShapeKind::Circle(label.to_owned()), ellipse),
     };
     let look = StyleAttr::new(line, line_width, Some(fill), rounded, font_size);
-    Element::create(shape, look, orientation, Point::new(size.0, size.1))
+    Ok(Element::create(shape, look, orientation, Point::new(size.0, size.1)))
 }
 
 fn edge_arrow(label: &str, edge: &EdgeDesc, theme: &Theme, default_font_size: usize) -> Arrow {
@@ -861,6 +881,8 @@ fn escape(text: &str) -> String {
 /// Draws what layout-rs lays out as SVG of the elements Mermaid's has
 /// (mermaid.rs accepts no others), every value written here, text escaped.
 struct Canvas {
+    stop: mermaid::Stop,
+    remaining: std::time::Duration,
     body: String,
     /// x and y negated as drawn (see `Builder::mirrored`).
     mirror: (bool, bool),
@@ -874,8 +896,14 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(theme: &Theme, mirror: (bool, bool)) -> Self {
+    fn resume(&mut self) {
+        self.stop.deadline.get_or_insert_with(|| std::time::Instant::now() + self.remaining);
+    }
+
+    fn new(theme: &Theme, mirror: (bool, bool), stop: mermaid::Stop, remaining: std::time::Duration) -> Self {
         Canvas {
+            stop,
+            remaining,
             body: String::new(),
             mirror,
             font_family: escape(&theme.font_family),
@@ -1029,7 +1057,8 @@ impl RenderBackend for Canvas {
         let xy = self.at(xy);
         let size = look.font_size as f64;
         let lines: Vec<&str> = text.split('\n').collect();
-        let (width, height) = text_size(text, look.font_size);
+        self.resume();
+        let Ok((width, height)) = text_size(text, look.font_size, &self.stop) else { return };
         self.grow(xy.x - width / 2.0, xy.y - height / 2.0);
         self.grow(xy.x + width / 2.0, xy.y + height / 2.0);
         let first = xy.y - (lines.len() - 1) as f64 * size * LINE_HEIGHT / 2.0;
@@ -1115,6 +1144,13 @@ mod tests {
     /// `n` texts of the SVG.
     fn texts(svg: &str) -> Vec<String> {
         svg.split("<text ").skip(1).map(|t| t[t.find('>').unwrap() + 1..t.find("</text>").unwrap()].to_owned()).collect()
+    }
+
+    #[test]
+    fn expired_measurement_stops() {
+        let mut stop = mermaid::Stop::default();
+        stop.deadline = Some(std::time::Instant::now());
+        assert_eq!(text_size("one\ntwo", 14, &stop), Err(too_large()));
     }
 
     #[test]
@@ -1218,7 +1254,7 @@ mod tests {
     /// are as wide on every system.
     #[test]
     fn labels_are_measured_in_the_bundled_font() {
-        assert_eq!(text_size("Visual Notepad", 100).0.round() as f32, crate::mermaid::tests::SELAWIK_SAMPLE_WIDTH);
+        assert_eq!(text_size("Visual Notepad", 100, &mermaid::Stop::default()).unwrap().0.round() as f32, crate::mermaid::tests::SELAWIK_SAMPLE_WIDTH);
         assert!(MODERN.font_family.starts_with("Selawik, "));
         // The look mermaid-rs-renderer's modern theme gave Graphviz diagrams.
         let modern = mermaid::with_bundled_font(mermaid_rs_renderer::Theme::modern());
@@ -1408,7 +1444,7 @@ mod tests {
     fn affordable(code: &str) -> bool {
         let mut builder = Builder::new();
         builder.graph(&DotParser::new(code).process().expect("parse")).is_ok()
-            && builder.visual_graph(&MODERN, 14).is_ok()
+            && builder.visual_graph(&MODERN, 14, &mermaid::Stop::default()).is_ok()
             && layout_cost(&builder).affordable()
     }
 
@@ -1547,7 +1583,7 @@ mod tests {
         for code in shapes {
             let mut builder = Builder::new();
             builder.graph(&DotParser::new(&code).process().unwrap()).unwrap();
-            let mut graph = builder.visual_graph(&MODERN, 14).unwrap();
+            let mut graph = builder.visual_graph(&MODERN, 14, &mermaid::Stop::default()).unwrap();
             graph.to_valid_dag();
             graph.split_text_edges();
             graph.dag.recompute_node_ranks();

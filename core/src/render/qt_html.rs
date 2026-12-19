@@ -54,17 +54,38 @@ const MAX_STYLE_DIGITS: usize = 5;
 /// `html` with the `<` of opening tags that would nest too deep, or that ask
 /// for sizes no document needs, escaped; or `None` if it can be used as it
 /// is. Linear time.
+#[cfg(test)]
 pub(super) fn limit_nesting(html: &str) -> Option<String> {
+    sanitize(html, &[])
+}
+
+/// Apply the nesting limits and reserve internal URLs for generated tags.
+/// Raw ranges and tags are both visited in source order.
+pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option<String> {
     let b = html.as_bytes();
     let n = b.len();
     let mut tree = Tree::default();
     let mut sizes = Sizes::default();
-    let mut escapes: Vec<usize> = Vec::new();
+    let mut edits = Vec::new();
+    let mut style_start = None;
+    let mut style_text = String::new();
     let mut i = 0;
     // Qt starts a tag at every `<`, which may be followed by spaces.
     while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
         let lt = i + off;
         let j = skip_space(html, lt + 1);
+        // Qt parses the current style node when it sees a closing
+        // tag. Comments do not end that node or contribute CSS text.
+        if let Some(start) = style_start {
+            style_text.push_str(&html[i..lt]);
+            if b.get(j) != Some(&b'!') {
+                if b.get(j) == Some(&b'/') && internal_css(&style_text) {
+                    edits.push((start..lt, ""));
+                }
+                style_start = None;
+                style_text.clear();
+            }
+        }
         i = match b.get(j) {
             Some(b'!') => {
                 if b[j + 1..].starts_with(b"--") {
@@ -83,13 +104,28 @@ pub(super) fn limit_nesting(html: &str) -> Option<String> {
             _ => {
                 let (word, mut after) = qt_word(html, j);
                 // Attributes are only read after a space.
+                while raw.first().is_some_and(|range| range.end <= lt) {
+                    raw = &raw[1..];
+                }
+                let untrusted = raw.first().is_some_and(|range| range.contains(&lt));
+                let before = edits.len();
                 let mut wanted = Sizes::default();
                 if html[after..].starts_with(char::is_whitespace) {
-                    after = qt_attributes(html, after, |key, value| wanted.add(key, value));
+                    after = qt_attributes(html, after, |key, value, start| {
+                        wanted.add(key, value);
+                        if untrusted && let Some(word) = value {
+                            let (Word::Plain(text) | Word::Quoted(text)) = word;
+                            if internal_url(key, text) {
+                                let from = start + usize::from(matches!(word, Word::Quoted(_)));
+                                edits.push((from..from + text.len(), "#"));
+                            }
+                        }
+                    });
                 }
                 if !sizes.allows(&wanted) || !tree.open(word) {
                     // Qt reads the rest of the tag as text.
-                    escapes.push(lt);
+                    edits.truncate(before);
+                    edits.push((lt..lt + 1, "&lt;"));
                     lt + 1
                 } else {
                     sizes.take(&wanted);
@@ -98,21 +134,26 @@ pub(super) fn limit_nesting(html: &str) -> Option<String> {
                     // element at once.
                     if b[after..close.unwrap_or(n)].contains(&b'/') {
                         tree.close_opened();
+                    } else if untrusted {
+                        let (Word::Plain(tag) | Word::Quoted(tag)) = word;
+                        if decode_references(tag).eq_ignore_ascii_case("style") {
+                            style_start = close.map(|end| end + 1);
+                        }
                     }
                     close.map_or(n, |e| e + 1)
                 }
             }
         };
     }
-    if escapes.is_empty() {
+    if edits.is_empty() {
         return None;
     }
-    let mut out = String::with_capacity(n + escapes.len() * 3);
+    let mut out = String::with_capacity(n + edits.len() * 3);
     let mut copied = 0;
-    for lt in escapes {
-        out.push_str(&html[copied..lt]);
-        out.push_str("&lt;");
-        copied = lt + 1;
+    for (range, replacement) in edits {
+        out.push_str(&html[copied..range.start]);
+        out.push_str(replacement);
+        copied = range.end;
     }
     out.push_str(&html[copied..]);
     Some(out)
@@ -180,7 +221,7 @@ fn qt_word(text: &str, from: usize) -> (Word<'_>, usize) {
 fn qt_attributes<'a>(
     text: &'a str,
     mut pos: usize,
-    mut each: impl FnMut(Word<'a>, Option<Word<'a>>),
+    mut each: impl FnMut(Word<'a>, Option<Word<'a>>, usize),
 ) -> usize {
     let b = text.as_bytes();
     loop {
@@ -195,14 +236,64 @@ fn qt_attributes<'a>(
         }
         pos = skip_space(text, pos);
         let mut value = None;
+        let mut start = pos;
         if b.get(pos) == Some(&b'=') {
             pos = skip_space(text, pos + 1);
+            start = pos;
             let (word, after) = qt_word(text, pos);
             value = Some(word);
             pos = after;
         }
-        each(key, value);
+        each(key, value, start);
     }
+}
+
+fn internal_url(key: Word, text: &str) -> bool {
+    let (Word::Plain(key) | Word::Quoted(key)) = key;
+    // parseAttributes lowercases keys before exact string comparisons.
+    let key = decode_references(key).to_lowercase();
+    match key.as_str() {
+        "style" => internal_css(text),
+        "href" | "src" | "source" | "background" => internal_value(&decode_references(text)),
+        _ => false,
+    }
+}
+
+// Reject the affected CSS as a unit so that decoding references and
+// escapes cannot change offsets or leave a second internal URL behind.
+fn internal_css(css: &str) -> bool {
+    let decoded = decode_references(css);
+    let css = css_unescaped(&decoded);
+    for (at, _) in css.match_indices('(') {
+        let function = css[..at].trim_end();
+        if !function.as_bytes().last_chunk::<3>().is_some_and(|name| name.eq_ignore_ascii_case(b"url")) {
+            continue;
+        }
+        let value = css[at + 1..].trim_start();
+        let value = value.strip_prefix(['"', '\''])
+            .or_else(|| value.strip_prefix("&quot;"))
+            .or_else(|| value.strip_prefix("&apos;"))
+            .unwrap_or(value);
+        if internal_value(value) {
+            return true;
+        }
+    }
+    false
+}
+
+fn internal_value(mut rest: &str) -> bool {
+    // Numeric references are decoded above. Named spaces can precede a URL too.
+    const SPACES: &[&str] = &[
+        "&Tab;", "&NewLine;", "&nbsp;", "&NonBreakingSpace;", "&ensp;", "&emsp;", "&emsp13;",
+        "&emsp14;", "&numsp;", "&puncsp;", "&thinsp;", "&ThinSpace;", "&hairsp;", "&VeryThinSpace;",
+        "&MediumSpace;", "&ThickSpace;",
+    ];
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+        let Some(tail) = SPACES.iter().find_map(|space| rest.strip_prefix(space)) else { break };
+        rest = tail;
+    }
+    super::internal_scheme(rest)
 }
 
 /// What the attributes of one tag, or of all the tags let through so far,
@@ -217,10 +308,8 @@ struct Sizes {
 }
 
 impl Sizes {
-    /// Counts one attribute of a tag, read the way Qt reads it: character
-    /// references in the name and the value are decoded, and the name is
-    /// matched without regard to case, by Unicode's rules (a long s is an
-    /// "s", the Kelvin sign a "k").
+    /// Size limits conservatively fold long s as well as lowercasing
+    /// the key. Qt itself only lowercases attribute names.
     fn add(&mut self, key: Word, value: Option<Word>) {
         let (Word::Plain(key) | Word::Quoted(key)) = key;
         let Some(Word::Plain(value) | Word::Quoted(value)) = value else {

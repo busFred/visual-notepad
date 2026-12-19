@@ -227,7 +227,7 @@ const MAX_GRID_SLOTS: usize = 2_000_000;
 
 /// The table between `open` and `close`, or `None` if its grid would be too
 /// large to hold.
-fn parse(src: &str, open: Tag, close: Tag, tokens: &[Tag]) -> Option<Table> {
+fn parse(src: &str, first: usize, open: Tag, close: Tag, tokens: &[Tag]) -> Option<Table> {
     let mut rows = Vec::new();
     let mut row = None;
     let mut cell = None;
@@ -314,8 +314,9 @@ fn parse(src: &str, open: Tag, close: Tag, tokens: &[Tag]) -> Option<Table> {
         r.resize(cols, None);
     }
     Some(Table {
-        first: position(src, open.range.start).0,
-        last: position(src, close.range.end).0,
+        first,
+        // find visits disjoint tables in source order. Count only this table.
+        last: first + src[open.range.start..close.range.end].matches('\n').count(),
         open,
         close,
         rows,
@@ -331,6 +332,7 @@ fn find(src: &str, line: usize) -> Option<Table> {
     let mut fence = None;
     let mut start = 0;
     let mut blocked_until = 0;
+    let mut cursor = 0;
     for (i, text) in src.split('\n').enumerate() {
         if i > line {
             break;
@@ -348,13 +350,14 @@ fn find(src: &str, line: usize) -> Option<Table> {
             }
         }
         let spaces = text.bytes().take_while(|&b| b == b' ').count();
+        while cursor < tokens.len() && tokens[cursor].range.start < start + spaces {
+            cursor += 1;
+        }
+        let n = cursor;
         if fence.is_none()
             && spaces <= 3
             && start + spaces >= blocked_until
-            && let Some(n) = tokens
-                .binary_search_by_key(&(start + spaces), |t| t.range.start)
-                .ok()
-                .filter(|&n| tokens[n].name == "table" && !tokens[n].end)
+            && tokens.get(n).is_some_and(|t| t.range.start == start + spaces && t.name == "table" && !t.end)
         {
             let mut nested = false;
             let mut depth = 1;
@@ -372,7 +375,7 @@ fn find(src: &str, line: usize) -> Option<Table> {
             })?;
             blocked_until = tokens[end].range.end;
             // A table too large for a grid is no table to edit.
-            if let Some(table) = parse(src, tokens[n].clone(), tokens[end].clone(), &tokens[n + 1..=end])
+            if let Some(table) = parse(src, i, tokens[n].clone(), tokens[end].clone(), &tokens[n + 1..=end])
                 && line <= table.last
             {
                 return (!nested).then_some(table);
@@ -913,6 +916,18 @@ pub(super) fn edit_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn last_of_many_tables() {
+        let one = format!("<table><tr><td>{}</td></tr></table>\n", "x".repeat(2000));
+        let mut doc = one.repeat(4000);
+        let table = find(&doc, 3999).unwrap();
+        assert_eq!((table.first, table.last, table.cols), (3999, 3999, 1));
+        assert_eq!(table.open.range.start, 3999 * one.len());
+        doc.push_str("  <table>\n<tr><td>last</td></tr>\n</table>");
+        let table = find(&doc, 4001).unwrap();
+        assert_eq!((table.first, table.last), (4000, 4002));
+    }
+
     const INLINE: &str =
         "<table><tr><th>a</th><th>b</th></tr><tr><td>10</td><td>x</td></tr><tr><td>2</td><td>y</td></tr></table>";
     const LINES: &str = "<table id='t'>\n  <thead>\n    <tr class='h'>\n      <th>a</th>\n      <th>b</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr data-x='1'>\n      <td>10</td>\n      <td>x</td>\n    </tr>\n    <tr>\n      <td>2</td>\n      <td>y</td>\n    </tr>\n  </tbody>\n</table>";

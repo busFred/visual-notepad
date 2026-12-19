@@ -17,6 +17,18 @@ namespace vn {
 
 namespace {
 
+// Count the UTF-16 storage of the joined window, including newlines.
+// QTextBlock::length includes the paragraph separator.
+constexpr int maxWindowUnits = 512 * 1024 / sizeof(QChar);
+
+bool fitsWindow(const QTextBlock &block, int &remaining)
+{
+    if (block.length() > remaining)
+        return false;
+    remaining -= block.length();
+    return true;
+}
+
 // Whether a line can be a row of a pipe table: a pipe after list or quote
 // markers at most, and a pipe at the end. Takes everything the core takes
 // for a row (format.rs, row_parts) and a little more, which is all that is
@@ -160,12 +172,17 @@ TextView::TableWindow TextView::tableWindow(int line)
     if (run.firstLine < 0 || line < run.firstLine || line >= run.firstLine + run.lines.size()) {
         run = {};
         const QTextBlock block = m_doc->findBlockByNumber(line);
-        if (!block.isValid())
+        int remaining = maxWindowUnits + 1;
+        if (!block.isValid() || block.length() > remaining)
             return {};
         if (!rowLike(block.text()))
             return htmlTableWindow(line);
         // (Each line's text is made once: that is most of the cost.)
         for (QTextBlock b = block.previous(); b.isValid(); b = b.previous()) {
+            if (!fitsWindow(b, remaining)) {
+                run = {};
+                return {};
+            }
             const QString text = b.text();
             if (!rowLike(text))
                 break;
@@ -173,6 +190,10 @@ TextView::TableWindow TextView::tableWindow(int line)
         }
         run.firstLine = line - int(run.lines.size());
         for (QTextBlock b = block; b.isValid(); b = b.next()) {
+            if (!fitsWindow(b, remaining)) {
+                run = {};
+                return {};
+            }
             const QString text = b.text();
             if (!rowLike(text))
                 break;
@@ -225,7 +246,8 @@ TextView::TableWindow TextView::htmlTableWindow(int line)
         run.revision = revision;
         const QTextBlock block = m_doc->findBlockByNumber(line);
         QString text;
-        if (!block.isValid() || blankLine(block, &text)) {
+        int remaining = maxWindowUnits + 1;
+        if (!block.isValid() || !fitsWindow(block, remaining) || blankLine(block, &text)) {
             run.firstLine = line;
             run.lineCount = 1;
             return {};
@@ -234,6 +256,8 @@ TextView::TableWindow TextView::htmlTableWindow(int line)
         bool table = tableTagLine(text);
         int first = line;
         for (QTextBlock b = block.previous(); b.isValid() && lines.size() < maxLines; b = b.previous()) {
+            if (!fitsWindow(b, remaining))
+                return {};
             if (blankLine(b, &text))
                 break;
             table = table || tableTagLine(text);
@@ -241,6 +265,8 @@ TextView::TableWindow TextView::htmlTableWindow(int line)
             --first;
         }
         for (QTextBlock b = block.next(); b.isValid() && lines.size() < maxLines; b = b.next()) {
+            if (!fitsWindow(b, remaining))
+                return {};
             if (blankLine(b, &text))
                 break;
             table = table || tableTagLine(text);
@@ -278,9 +304,17 @@ void TextView::spliceTableRun(int first, int oldAffected, int newAffected)
         run = {};
         return;
     }
+    const int at = first - run.firstLine;
+    int remaining = maxWindowUnits - int(run.text.size());
+    for (int n = 0; n < oldAffected; ++n)
+        remaining += int(run.lines.at(at + n).size()) + 1;
     QStringList fresh;
     QTextBlock block = m_doc->findBlockByNumber(first);
     for (int n = 0; n < newAffected && block.isValid(); ++n, block = block.next()) {
+        if (!fitsWindow(block, remaining)) {
+            run = {};
+            return;
+        }
         const QString text = block.text();
         if (!rowLike(text)) {
             run = {};
@@ -288,7 +322,6 @@ void TextView::spliceTableRun(int first, int oldAffected, int newAffected)
         }
         fresh.append(text);
     }
-    const int at = first - run.firstLine;
     run.lines.remove(at, oldAffected);
     for (int n = 0; n < fresh.size(); ++n)
         run.lines.insert(at + n, fresh.at(n));
