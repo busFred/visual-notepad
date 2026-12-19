@@ -2705,7 +2705,9 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     auto *status = dialog->findChild<QLabel *>(QStringLiteral("PrintStatus"));
     QVERIFY(status);
     QVERIFY(status->isVisible());
-    QCOMPARE(status->text(), QStringLiteral("Laying out pages…"));
+    // (Followed by "Drawing N equations…" while formulas not drawn before
+    // are on their way: they are when this test runs by itself.)
+    QVERIFY2(status->text().startsWith(QStringLiteral("Laying out pages…")), qPrintable(status->text()));
     auto *label = dialog->findChild<QLabel *>(QStringLiteral("PrintPageLabel"));
     QCOMPARE(label->text(), QStringLiteral("Page 1 of …"));
     // The footer of a page says so too until the count is known.
