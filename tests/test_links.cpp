@@ -615,6 +615,9 @@ void TestLinks::longAddressesAreElided()
     QString informative;
     inspectNextBox([&](QMessageBox *box) { informative = box->informativeText(); });
     Q_EMIT tab->linkActivated(url);
+    // Places to wrap are put into the long run, for the label alone.
+    QVERIFY(informative.contains(QChar(0x200B)));
+    informative.remove(QChar(0x200B));
     QCOMPARE(informative.size(), 400);
     QVERIFY(informative.startsWith(QLatin1String("https://example.com/aaa")));
     QVERIFY(informative.endsWith(QLatin1String("aaa/end")));
