@@ -9,12 +9,14 @@
 #include "FigureBar.h"
 #include "ImageViewer.h"
 #include "MarkdownModel.h"
+#include "MathRenderer.h"
 #include "RemoteImages.h"
 #include "TableToolbar.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QEventLoop>
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QFrame>
@@ -952,6 +954,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     connect(model, &MarkdownModel::reparsed, this, &VisualView::updateRemoteBanner);
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, &VisualView::asyncRenderReady);
     connect(&RemoteImages::instance(), &RemoteImages::ready, this, &VisualView::asyncRenderReady);
+    connect(&math::Notifier::instance(), &math::Notifier::ready, this, &VisualView::asyncMathReady);
     // Pictures are only requested once the user agreed (the bar asks).
     connect(model, &MarkdownModel::remoteConsentChanged, this, [this] {
         clearRenderCache();
@@ -988,6 +991,7 @@ void VisualView::clearRenderCache()
     m_itemMemo.clear();
     m_cache.clear();
     m_pendingKeys.clear();
+    m_pendingMathToRenderKeys.clear();
     resetRenders();
 }
 
@@ -997,6 +1001,7 @@ void VisualView::resetRenders()
     // blocks no longer there would keep it going for nothing. Blocks still
     // there are asked for again, at once, which keeps theirs.)
     dropPendingRenders();
+    dropPendingMathRenders();
     m_renders.clear();
     m_renderKeys.clear();
     m_renderOrder.clear();
@@ -1038,7 +1043,7 @@ void VisualView::reflowRenders()
                 // key when the diagram is in; under the old one alone the
                 // cache would hand it out for good.
                 if (memo.block->isPending())
-                    m_pendingKeys.insert(key);
+                    trackPending(key, memo.block);
             } else {
                 kept = false;
             }
@@ -1051,12 +1056,37 @@ void VisualView::reflowRenders()
     });
 }
 
+void VisualView::trackPending(const QString &key, const std::shared_ptr<RenderedBlock> &block)
+{
+    if (!block)
+        return;
+    if (block->hasPendingOther())
+        m_pendingKeys.insert(key);
+    if (block->hasPendingMath()) {
+        for (const QString &mathKey : block->pendingMathKeys())
+            m_pendingMathToRenderKeys[mathKey].insert(key);
+    }
+}
+
 void VisualView::dropPendingRenders()
 {
     for (const QString &key : std::as_const(m_pendingKeys))
         m_cache.remove(key);
     m_pendingKeys.clear();
-    std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->isPending(); });
+    std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->hasPendingOther(); });
+}
+
+void VisualView::dropPendingMathRenders()
+{
+    QSet<QString> renderKeys;
+    for (auto it = m_pendingMathToRenderKeys.cbegin(); it != m_pendingMathToRenderKeys.cend(); ++it) {
+        for (const QString &key : it.value())
+            renderKeys.insert(key);
+    }
+    for (const QString &key : std::as_const(renderKeys))
+        m_cache.remove(key);
+    m_pendingMathToRenderKeys.clear();
+    std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->hasPendingMath(); });
 }
 
 void VisualView::asyncRenderReady()
@@ -1068,13 +1098,96 @@ void VisualView::asyncRenderReady()
     dropPendingRenders();
     std::erase_if(m_renderOrder, [this](int line) {
         const auto it = m_renders.find(line);
-        if (!it->second.block->isPending())
+        if (!it->second.block->hasPendingOther())
             return false;
         m_renderKiB -= it->second.cost;
         m_renders.erase(it);
         return true;
     });
     relayout();
+}
+
+void VisualView::asyncMathReady(const QStringList &mathKeys)
+{
+    if (m_pendingMathToRenderKeys.isEmpty() || mathKeys.isEmpty())
+        return;
+    QSet<QString> affectedRenderKeys;
+    const QSet<QString> readySet(mathKeys.cbegin(), mathKeys.cend());
+    for (const QString &mk : std::as_const(readySet)) {
+        const auto it = m_pendingMathToRenderKeys.find(mk);
+        if (it == m_pendingMathToRenderKeys.end())
+            continue;
+        for (const QString &rk : std::as_const(it.value()))
+            affectedRenderKeys.insert(rk);
+        m_pendingMathToRenderKeys.erase(it);
+    }
+    if (affectedRenderKeys.isEmpty())
+        return;
+    for (auto it = m_pendingMathToRenderKeys.begin(); it != m_pendingMathToRenderKeys.end();) {
+        for (const QString &rk : std::as_const(affectedRenderKeys))
+            it.value().remove(rk);
+        if (it.value().isEmpty())
+            it = m_pendingMathToRenderKeys.erase(it);
+        else
+            ++it;
+    }
+    for (const QString &rk : std::as_const(affectedRenderKeys)) {
+        m_cache.remove(rk);
+        m_pendingKeys.remove(rk);
+    }
+    std::erase_if(m_itemMemo, [&](const auto &entry) {
+        if (!entry.second.block->hasPendingMath())
+            return false;
+        for (const QString &mk : entry.second.block->pendingMathKeys()) {
+            if (readySet.contains(mk))
+                return true;
+        }
+        return false;
+    });
+    std::erase_if(m_renderOrder, [&](int line) {
+        const auto it = m_renders.find(line);
+        if (it == m_renders.end())
+            return true;
+        bool affected = affectedRenderKeys.contains(it->second.key);
+        if (!affected && it->second.block->hasPendingMath()) {
+            for (const QString &mk : it->second.block->pendingMathKeys()) {
+                if (readySet.contains(mk)) {
+                    affected = true;
+                    break;
+                }
+            }
+        }
+        if (!affected)
+            return false;
+        m_renderKiB -= it->second.cost;
+        m_renders.erase(it);
+        return true;
+    });
+    refreshRenderedHeights();
+}
+
+bool VisualView::waitForMath(int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    if (rowsMatchModel())
+        refreshScrollBars();
+    while (hasPendingMath() && timer.elapsed() < timeoutMs) {
+        QEventLoop loop;
+        QTimer step;
+        step.setSingleShot(true);
+        connect(&step, &QTimer::timeout, &loop, &QEventLoop::quit);
+        connect(&math::Notifier::instance(), &math::Notifier::ready, &loop, &QEventLoop::quit);
+        connect(&math::Notifier::instance(), &math::Notifier::settled, &loop, &QEventLoop::quit);
+        const int left = qMax(1, int(timeoutMs - timer.elapsed()));
+        step.start(qMin(50, left));
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        if (rowsMatchModel())
+            refreshScrollBars();
+        if (isVisible())
+            viewport()->repaint();
+    }
+    return !hasPendingMath();
 }
 
 void VisualView::setHighlightActiveBlock(bool on)
@@ -2850,7 +2963,11 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
         const bool drawing = spans[s].block >= 0
                              && folding::diagramLanguage(m_model->parsedBlock(spans[s].block))
                                     != folding::DiagramLanguage::None;
-        if (block->isPending() && (set || (kind == ItemRequest::Kind::Diagram) == drawing)
+        if (block->hasPendingMath() && kind == ItemRequest::Kind::Equation) {
+            return {ItemRefresh::Status::Pending, 0, 0, QString(),
+                    std::make_shared<QList<std::shared_ptr<void>>>(block->mathWanted())};
+        }
+        if (block->hasPendingOther() && (set || (kind == ItemRequest::Kind::Diagram) == drawing)
             && (kind == ItemRequest::Kind::Figure || kind == ItemRequest::Kind::Diagram))
             return {ItemRefresh::Status::Pending, 0, 0, QString(), block->diagramWanted()};
         if (set) {
@@ -3327,7 +3444,7 @@ VisualView::Render VisualView::itemRender(const QString &html, const QStringList
     ++m_renderCount;
     Render memo{source, key, created, core::BlockKind::Html, cost, true, 0, made};
     if (created->isPending())
-        m_pendingKeys.insert(key);
+        trackPending(key, created);
     m_cache.insert(key, new Render(memo), cost);
     return memo;
 }
@@ -3377,6 +3494,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     }
     if (const auto it = m_renders.find(r.firstLine); it != m_renders.end()) {
         it->second.used = m_frame;
+        if (m_inPaint && it->second.block->hasPendingMath())
+            math::prioritize(it->second.block->pendingMathKeys());
         return &it->second;
     }
 
@@ -3476,7 +3595,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         memo.chipLabel = text.label;
         memo.chipDetail = text.detail;
         if (created->isPending())
-            m_pendingKeys.insert(key);
+            trackPending(key, created);
         m_cache.insert(key, new Render(memo), cost);
     }
     if (span.block >= 0)
@@ -3484,6 +3603,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     }
     }
     memo.used = m_frame;
+    if (m_inPaint && memo.block->hasPendingMath())
+        math::prioritize(memo.block->pendingMathKeys());
     Render &kept = m_renders[r.firstLine] = std::move(memo);
     if (!m_figuresRendered && RenderedBlock::mayHaveFigure(kept.source))
         m_figuresRendered = true;
@@ -3600,7 +3721,7 @@ VisualView::Render VisualView::liveRender(const core::Block &parsed, const QStri
         memo.chipDetail = text.detail;
     }
     if (created->isPending())
-        m_pendingKeys.insert(key);
+        trackPending(key, created);
     m_cache.insert(key, new Render(memo), cost);
     return memo;
 }
@@ -3883,6 +4004,8 @@ void VisualView::paintEvent(QPaintEvent *event)
         }
     }
     ++m_frame;
+    m_inPaint = true;
+    const auto endPaint = qScopeGuard([this] { m_inPaint = false; });
     // The carets drawn in rendered text (TextView draws those in source rows).
     m_paintCarets.clear();
     if (hasFocus() && caretBlinkOn() && !isReadOnly()) {
@@ -5067,6 +5190,7 @@ void VisualView::changeEvent(QEvent *event)
         m_itemMemo.clear();
         m_cache.clear();
         m_pendingKeys.clear();
+        m_pendingMathToRenderKeys.clear();
         m_fontChanged = true;
     }
     TextView::changeEvent(event);

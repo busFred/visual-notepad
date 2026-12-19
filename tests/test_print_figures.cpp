@@ -9,6 +9,7 @@
 #include "Theme.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/DiagramDrawing.h"
+#include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
@@ -1197,10 +1198,20 @@ void TestPrintFigures::sidewaysEquation()
     MarkdownSource::Options o = options();
     MarkdownSource shrunk(text, o);
     shrunk.paginate(content);
+    while (shrunk.mathDrawing() > 0) {
+        math::waitForSettled();
+        shrunk.picturesArrived();
+        shrunk.paginate(content);
+    }
     QCOMPARE(shrunk.pageCount(), 1);
     o.sidewaysEquations = true;
     MarkdownSource sideways(text, o);
     sideways.paginate(content);
+    while (sideways.mathDrawing() > 0) {
+        math::waitForSettled();
+        sideways.picturesArrived();
+        sideways.paginate(content);
+    }
     QCOMPARE(sideways.pageCount(), 2);
     QVERIFY(sideways.isSideways(1));
     QCOMPARE(pageOfLine(sideways, lineOf(text, QStringLiteral("After."))), 0);
@@ -1649,6 +1660,17 @@ void TestPrintFigures::blocksKeptAreBounded()
     const int limit = 30;
     MarkdownSource::setBlockLimit(limit);
     const auto reset = qScopeGuard([] { MarkdownSource::setBlockLimit(-1); });
+    // Warm the math cache so eviction counts are measured on finished blocks
+    // (pending math blocks are pinned in memory until their formulas arrive).
+    {
+        MarkdownSource warm(text, o);
+        warm.paginate(content);
+        while (warm.mathDrawing() > 0) {
+            math::waitForSettled();
+            warm.picturesArrived();
+            warm.paginate(content);
+        }
+    }
     MarkdownSource source(text, o);
     source.paginate(content);
     // (A table's caption goes with it.)

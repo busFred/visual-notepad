@@ -4272,10 +4272,13 @@ void TestVisualView::formulasAreNotFigures()
     boxed.figureWidth = 40;
     boxed.figureHeight = 16;
     const auto a = RenderedBlock::create(blocks[0], source, plain);
+    if (a->hasPendingMath())
+        math::waitForSettled();
+    const auto a2 = RenderedBlock::create(blocks[0], source, plain);
     const auto b = RenderedBlock::create(blocks[0], source, boxed);
-    QCOMPARE(a->kind(), RenderedBlock::Kind::Image);
-    QCOMPARE(b->height(), a->height());
-    QVERIFY(a->figures().empty());
+    QCOMPARE(a2->kind(), RenderedBlock::Kind::Image);
+    QCOMPARE(b->height(), a2->height());
+    QVERIFY(a2->figures().empty());
     QVERIFY(b->figures().empty());
     QVERIFY(!RenderedBlock::mayHaveFigure(source));
 }
@@ -4339,6 +4342,7 @@ void TestVisualView::longAlgorithmWithFormulasIsFast()
         return timer.elapsed();
     };
     shown(3, true); // (The formula typeset once.)
+    m_view->waitForMath();
     const int lines = 1500;
     const qint64 plain = shown(lines, false);
     const qint64 math = shown(lines, true);
@@ -5556,7 +5560,12 @@ std::unique_ptr<RenderedBlock> renderFirstBlock(const QString &markdown, qreal w
     ctx.font = theme::textFont();
     ctx.codeFont = theme::editorFont();
     ctx.width = width;
-    return RenderedBlock::create(blocks.at(0), markdown, ctx);
+    auto block = RenderedBlock::create(blocks.at(0), markdown, ctx);
+    if (block->hasPendingMath()) {
+        math::waitForSettled();
+        block = RenderedBlock::create(blocks.at(0), markdown, ctx);
+    }
+    return block;
 }
 
 // What differs between two pictures, for a failure message: their sizes, or
@@ -5952,7 +5961,12 @@ void TestVisualView::lineSpacingIsTheTextsBesideFormulas()
         ctx.codeFont = theme::editorFont();
         ctx.width = 300;
         ctx.lineHeight = lineHeight;
-        return RenderedBlock::create(blocks.at(0), markdown, ctx)->height();
+        auto block = RenderedBlock::create(blocks.at(0), markdown, ctx);
+        if (block->hasPendingMath()) {
+            math::waitForSettled();
+            block = RenderedBlock::create(blocks.at(0), markdown, ctx);
+        }
+        return block->height();
     };
     const QString words = QStringLiteral("Words that wrap onto a second line and then a third line of this paragraph ");
     const QString tall = words + QStringLiteral("$\\left(\\frac{\\frac{\\sum_k e^{s_{ik}}}{\\sqrt{d}}}{\\frac{c}{d}}\\right)$");
@@ -6188,7 +6202,12 @@ void TestVisualView::smallFormulasKeepTheLineInEveryFont()
         ctx.codeFont = theme::editorFont();
         ctx.width = 4000; // One line.
         ctx.lineHeight = 1.2;
-        return RenderedBlock::create(blocks.at(0), text, ctx)->height();
+        auto block = RenderedBlock::create(blocks.at(0), text, ctx);
+        if (block->hasPendingMath()) {
+            math::waitForSettled();
+            block = RenderedBlock::create(blocks.at(0), text, ctx);
+        }
+        return block->height();
     };
     int fonts = 0, grew = 0;
     QStringList report;
@@ -7004,6 +7023,7 @@ void TestVisualView::boxesAreSpacedAsParagraphs()
     // The formula is drawn at the top of its block, not a strip lower.
     setDocument(math, 0);
     m_view->grab();
+    QVERIFY(m_view->waitForMath());
     const RenderedBlock *block = view->blockOfLine(0);
     QVERIFY(block && block->stripHeight() > 0);
     QImage image(QSize(400, qCeil(block->height())), QImage::Format_RGB32);
@@ -7036,6 +7056,7 @@ void TestVisualView::stripShowsOverTheSpaceAbove()
         setDocument(math + u'\n' + math + QStringLiteral("\nA paragraph.\n"), 0);
         m_view->clearFocus();
         m_view->grab();
+        QVERIFY(m_view->waitForMath());
         for (const int line : {4, 0}) { // The second formula, then the first block of the document.
             qreal top = 0, bottom = 0;
             QVERIFY(view->boundsOfLine(line, &top, &bottom));
@@ -8996,6 +9017,7 @@ void TestVisualView::equationViewerIsDrawnAsShapes()
     const QString text = wideDocument();
     const int formula = lineHolding(text, QStringLiteral("$$"));
     startReading(text, 1000, 1000);
+    QVERIFY(m_view->waitForMath());
     BlockViewer *viewer = openViewer(m_view, m_view->readOpenRect(formula));
     QVERIFY(viewer);
     QCOMPARE(viewer->windowTitle(), QStringLiteral("Run log \u2014 equation"));
@@ -9657,6 +9679,7 @@ void TestVisualView::zoomedBlocksLookAsFreshOnes()
         zoomed.setPointSizeF(base.pointSizeF() * factor);
         m_view->setFont(zoomed);
         m_view->grab();
+        QVERIFY(m_view->waitForMath());
         QCoreApplication::processEvents();
         m_view->grab();
         const QImage steppedImage = shot(m_view);
@@ -9668,6 +9691,8 @@ void TestVisualView::zoomedBlocksLookAsFreshOnes()
         fresh.setFont(zoomed);
         fresh.show();
         QVERIFY(QTest::qWaitForWindowExposed(&fresh));
+        fresh.grab();
+        QVERIFY(fresh.waitForMath());
         fresh.grab();
         const QImage freshImage = shot(&fresh);
         QVERIFY(!steppedImage.isNull());

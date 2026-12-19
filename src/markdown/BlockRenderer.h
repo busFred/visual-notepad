@@ -356,8 +356,18 @@ public:
     // The [start, end) of the laid-out line holding `position`.
     std::pair<int, int> lineAt(int position) const;
     // Something still arriving: a diagram rendering (shown as its
-    // source for now) or remote pictures downloading (shown as missing).
+    // source for now), a formula rendering (shown as a placeholder), or remote
+    // pictures downloading (shown as missing).
     bool isPending() const { return m_pending; }
+    // True when one or more formulas in this block are still rendering.
+    bool hasPendingMath() const { return !m_pendingMathKeys.isEmpty(); }
+    // True when a non-math async item (diagram, remote image, big local
+    // picture) is still pending.
+    bool hasPendingOther() const { return m_pendingOther; }
+    // Cache keys ("i|<tex>" / "d|<tex>") of formulas this block waits on.
+    const QSet<QString> &pendingMathKeys() const { return m_pendingMathKeys; }
+    // Keeps this block's pending formulas wanted (see diagramWanted()).
+    const QList<std::shared_ptr<void>> &mathWanted() const { return m_mathWanted; }
     // While its diagram is drawn: what keeps the drawing wanted. Whoever
     // waits for it without keeping this block (a picture's own tab) holds
     // it, or the drawing is called off as no one's (see m_diagramWanted).
@@ -560,6 +570,9 @@ private:
     // When none holds it any more (the block was edited, its view or print
     // closed) and none asks for it again soon, the render is called off.
     std::shared_ptr<void> m_diagramWanted;
+    // While formulas in this block are being drawn: keeps their requests alive.
+    QList<std::shared_ptr<void>> m_mathWanted;
+    QSet<QString> m_pendingMathKeys;
     qreal m_diagramScale = 1;
     qreal m_diagramRatio = 1;
     QString m_error;
@@ -571,6 +584,7 @@ private:
     QString m_diagramCode; // Diagram source; null for other blocks.
     bool m_centered = false;
     bool m_pending = false;
+    bool m_pendingOther = false;
     Figure m_diagramFigure; // Of a diagram (m_diagramCode not null), without its rectangle.
     Part m_part; // Of a code box; the whole box by default.
     bool m_reflows = false;   // See reflow().

@@ -7,6 +7,7 @@
 #include "Theme.h"
 #include "TouchScrollArea.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 
 #include <QCloseEvent>
@@ -460,6 +461,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
             updatePreview(true);
     };
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
+    connect(&math::Notifier::instance(), &math::Notifier::ready, this, arrived);
     if (m_document.remoteImages)
         connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
     m_layoutTimer = new QTimer(this);
@@ -1062,6 +1064,7 @@ public:
     {
         QEventLoop loop;
         connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
+        connect(&math::Notifier::instance(), &math::Notifier::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         connect(&RemoteImages::instance(), &RemoteImages::ready, &loop, &QEventLoop::quit, Qt::QueuedConnection);
         QTimer::singleShot(200, &loop, &QEventLoop::quit);
         m_dialog->m_waitLoop = &loop;
@@ -1113,7 +1116,8 @@ PrintDialog::Wait PrintDialog::layOutForPrinting(PageSource &source, const QSize
         // picture downloading. A picture in, not announced yet (it is, a
         // little later): laid out again for it, now. Else (not expected)
         // the pages print as they are.
-        if (markdown->diagramsDrawing() == 0 && (withoutDownloads || markdown->downloading().isEmpty())) {
+        if (markdown->diagramsDrawing() == 0 && markdown->mathDrawing() == 0
+            && (withoutDownloads || markdown->downloading().isEmpty())) {
             if (!withoutDownloads && markdown->picturesIn() && laidOutForPictures++ < 2) {
                 markdown->picturesArrived();
                 beginPaginate(source, firstLineOf(source), content);
@@ -3010,6 +3014,8 @@ void PrintDialog::updateStatus()
     if (const auto *markdown = dynamic_cast<const MarkdownSource *>(&source())) {
         if (const int count = markdown->diagramsDrawing(); count > 0)
             parts.append(count == 1 ? tr("Drawing 1 diagram…") : tr("Drawing %1 diagrams…").arg(count));
+        if (const int count = markdown->mathDrawing(); count > 0)
+            parts.append(count == 1 ? tr("Drawing 1 equation…") : tr("Drawing %1 equations…").arg(count));
         if (const qsizetype count = markdown->downloading().size(); count > 0)
             parts.append(count == 1 ? tr("Downloading 1 picture…") : tr("Downloading %1 pictures…").arg(count));
     }

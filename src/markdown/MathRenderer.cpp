@@ -8,6 +8,7 @@
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
@@ -25,6 +26,8 @@
 #include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
+#include <QThread>
+#include <QTimer>
 #include <QtMath>
 #include <QtGlobal>
 
@@ -36,10 +39,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifndef Q_OS_WIN
 #include <cerrno>
@@ -426,6 +432,117 @@ Formula sourceFormula(const QString &tex)
     if (formula.shapes.isEmpty()) // Only spaces, or no font: a box keeps its place.
         formula.shapes.append({QPainterPath(), textColorMark, true});
     return formula;
+}
+
+// Rough visual width (in characters) of a slice of TeX source, collapsing
+// control sequences like \alpha or \frac so placeholders stay close to the
+// eventual formula width.
+qreal estimateLineWidthChars(QStringView line)
+{
+    qreal units = 0;
+    const qsizetype size = line.size();
+    for (qsizetype i = 0; i < size;) {
+        const QChar c = line.at(i);
+        if (c == u'\\') {
+            qsizetype end = i + 1;
+            if (end < size && line.at(end).isLetter()) {
+                while (end < size && line.at(end).isLetter())
+                    ++end;
+                const QStringView name = line.mid(i + 1, end - i - 1);
+                if (name == u"begin" || name == u"end" || name == u"left" || name == u"right"
+                    || name == u"mathrm" || name == u"mathbf" || name == u"mathit" || name == u"mathcal"
+                    || name == u"mathbb" || name == u"mathfrak" || name == u"mathsf" || name == u"mathtt"
+                    || name == u"operatorname" || name == u"text" || name == u"textbf" || name == u"textit"
+                    || name == u"displaystyle" || name == u"textstyle" || name == u"limits" || name == u"nolimits"
+                    || name == u"newcommand" || name == u"renewcommand" || name == u"frac" || name == u"dfrac"
+                    || name == u"tfrac" || name == u"sqrt" || name == u"overline" || name == u"underline"
+                    || name == u"hat" || name == u"tilde" || name == u"bar" || name == u"vec" || name == u"dot") {
+                    // Formatting/structural wrappers contribute little width of their own.
+                } else if (name == u"quad") {
+                    units += 1.0;
+                } else if (name == u"qquad") {
+                    units += 2.0;
+                } else if (name == u"sum" || name == u"int" || name == u"prod" || name == u"oint") {
+                    units += 1.4;
+                } else {
+                    units += 1.0;
+                }
+                i = end;
+                continue;
+            }
+            // Escaped symbol (\{, \}, \,, \;, \!, ...)
+            units += 0.3;
+            i = qMin(size, end + 1);
+            continue;
+        }
+        if (c == u'{' || c == u'}' || c == u'^' || c == u'_' || c == u'&') {
+            ++i;
+            continue;
+        }
+        if (c.isSpace()) {
+            units += 0.15;
+            ++i;
+            continue;
+        }
+        units += (c == u'i' || c == u'l' || c == u'1' || c == u'.' || c == u',' || c == u'(' || c == u')') ? 0.55 : 0.9;
+        ++i;
+    }
+    return units;
+}
+
+// A quiet placeholder box reserved until the worker returns the real shapes.
+// Inline math reserves roughly one text line; display math scales by line
+// count (\\ separators) and tall operators.
+Formula placeholderFormula(const QString &tex, bool display)
+{
+    Formula formula;
+    formula.pending = true;
+    formula.fellBack = false;
+    // Strip leading \newcommand definitions inserted by withMacros().
+    QStringView body(tex);
+    const QString own = withMacros(QString());
+    if (!own.isEmpty() && tex.startsWith(own))
+        body = QStringView(tex).mid(own.size());
+
+    if (!display) {
+        const qreal estChars = estimateLineWidthChars(body);
+        formula.width = qBound<qreal>(0.8, estChars * 0.55, 24.0) * layoutPixelSize;
+        formula.ascent = 0.72 * layoutPixelSize;
+        formula.depth = 0.20 * layoutPixelSize;
+        return formula;
+    }
+
+    // Display math: count explicit \\ row breaks (ignoring trailing empty line).
+    const QString bodyStr = body.toString();
+    const QStringList rows = bodyStr.split(QStringLiteral("\\\\"));
+    int lineCount = 0;
+    qreal maxRowChars = 0;
+    for (const QString &row : rows) {
+        const QString trimmed = row.trimmed();
+        if (trimmed.isEmpty() && rows.size() > 1)
+            continue;
+        ++lineCount;
+        maxRowChars = qMax(maxRowChars, estimateLineWidthChars(trimmed));
+    }
+    lineCount = qBound(1, lineCount, 20);
+    const bool tall = bodyStr.contains(QLatin1String("\\frac")) || bodyStr.contains(QLatin1String("\\dfrac"))
+                      || bodyStr.contains(QLatin1String("\\sum")) || bodyStr.contains(QLatin1String("\\int"))
+                      || bodyStr.contains(QLatin1String("\\prod")) || bodyStr.contains(QLatin1String("\\oint"))
+                      || bodyStr.contains(QLatin1String("\\lim")) || bodyStr.contains(QLatin1String("\\begin{pmatrix}"))
+                      || bodyStr.contains(QLatin1String("\\begin{bmatrix}"))
+                      || bodyStr.contains(QLatin1String("\\begin{vmatrix}"))
+                      || bodyStr.contains(QLatin1String("\\begin{cases}"));
+    const qreal lineHeight = (tall ? 2.1 : 1.5) * layoutPixelSize;
+    const qreal totalHeight = lineCount * lineHeight;
+    formula.width = qBound<qreal>(2.0, maxRowChars * 0.58, 40.0) * layoutPixelSize;
+    formula.ascent = totalHeight * 0.7;
+    formula.depth = totalHeight * 0.3;
+    return formula;
+}
+
+QString cacheKeyFor(const QString &tex, bool display)
+{
+    return (display ? QStringLiteral("d|") : QStringLiteral("i|")) + tex;
 }
 
 // MicroTeX lays glyphs out in 1pt units and draws them through a painter that
@@ -841,6 +958,24 @@ bool hasRequiredLocks(int locks)
     return (locks & requiredSandboxLocks) == requiredSandboxLocks;
 }
 
+// How long a formula nobody wants any more stays queued or running before it
+// is dropped. Matches DiagramNotifier's grace time so brief relayouts do not
+// cancel visible formulas.
+int abandonedGraceMs = 300;
+// Coalesce burst ready notifications to one per frame.
+constexpr int readyCoalesceMs = 16;
+
+using Completion = std::function<void(std::shared_ptr<const Formula>, bool cacheable)>;
+
+class Worker;
+
+struct MathInterest
+{
+    QByteArray reqKey;
+    quint64 id = 0;
+    ~MathInterest();
+};
+
 class Worker
 {
 public:
@@ -850,12 +985,26 @@ public:
         return worker;
     }
 
-    // The shapes of a formula, or false: it is not TeX MicroTeX reads, or
-    // the worker failed on it.
-    bool layout(const QString &tex, bool display, Formula &formula)
+    RequestResult enqueue(const QString &tex, bool display, bool highPriority, Completion onComplete)
     {
-        if (m_unavailable || tex.size() > maxTexChars)
-            return false;
+        RequestResult result;
+        result.key = cacheKeyFor(tex, display);
+        if (m_unavailable) {
+            result.formula = std::make_shared<Formula>(sourceFormula(tex));
+            result.cacheable = false;
+            return result;
+        }
+        if (tex.size() > maxTexChars) {
+            result.formula = std::make_shared<Formula>(sourceFormula(tex));
+            result.cacheable = true;
+            return result;
+        }
+        const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
+        if (m_sandboxMissing && !allowWithoutSandbox) {
+            result.formula = std::make_shared<Formula>(sourceFormula(tex));
+            result.cacheable = false;
+            return result;
+        }
         QByteArray request;
         {
             QDataStream stream(&request, QIODevice::WriteOnly);
@@ -864,74 +1013,246 @@ public:
         }
         // A request the worker failed on is not sent again: it would fail
         // again, at the same price.
-        const QByteArray key = QCryptographicHash::hash(request, QCryptographicHash::Sha1);
-        if (m_refused.contains(key))
-            return false;
+        const QByteArray reqKey = QCryptographicHash::hash(request, QCryptographicHash::Sha1);
+        if (m_refused.contains(reqKey)) {
+            result.formula = std::make_shared<Formula>(sourceFormula(tex));
+            result.cacheable = true;
+            return result;
+        }
         if (m_failuresInARow >= maxFailuresInARow) {
-            if (m_paused.isValid() && m_paused.elapsed() < pauseMs)
-                return false;
+            if (m_paused.isValid() && m_paused.elapsed() < pauseMs) {
+                result.formula = std::make_shared<Formula>(sourceFormula(tex));
+                result.cacheable = false;
+                return result;
+            }
             m_failuresInARow = 0;
         }
-        if (!start())
-            return false;
 
-        const int allowed = allowedMs();
-        const QDeadlineTimer deadline(allowed);
-        QElapsedTimer spent;
-        spent.start();
-        const quint32 size = quint32(request.size());
-        bool drawn = false;
-        bool answered = false;
-        bool crashed = false;
-        // Where formulas share one worker, one that may leave something
-        // behind in it is its last.
-        const bool usedUp = !formulasAreApart && changesState(tex);
-        m_process->write(reinterpret_cast<const char *>(&size), sizeof size);
-        m_process->write(request);
-        m_inRequest = true;
-        const auto finishRequest = qScopeGuard([this] { m_inRequest = false; });
-        if (flush(deadline)) {
-            qint32 header[3] = {};
-            if (read(reinterpret_cast<char *>(header), sizeof header, deadline) && quint32(header[0]) == answerMagic) {
-                const qint32 status = header[1];
-                const qint64 bytes = header[2];
-                if (status == answerNotTeX && bytes == 0) {
-                    answered = true;
-                } else if (status == answerCrashed && bytes == 0) {
-                    crashed = true; // And the worker lives on.
-                } else if (status == answerShapes && bytes > 0 && bytes <= maxAnswerBytes) {
-                    QByteArray shapes(bytes, Qt::Uninitialized);
-                    answered = read(shapes.data(), bytes, deadline) && decode(shapes, formula);
-                    drawn = answered;
+        ensureTimers();
+
+        // De-duplicate against the active job.
+        if (m_active && !m_active->cancelled && m_active->reqKey == reqKey) {
+            std::shared_ptr<void> held = m_active->wanted.lock();
+            if (!held) {
+                held = std::make_shared<MathInterest>(MathInterest{reqKey, m_active->id});
+                m_active->wanted = held;
+            }
+            m_active->unwantedMarked = false;
+            if (onComplete)
+                m_active->completions.push_back(std::move(onComplete));
+            result.formula = std::make_shared<Formula>(placeholderFormula(tex, display));
+            result.wanted = std::move(held);
+            result.pending = true;
+            result.cacheable = false;
+            return result;
+        }
+
+        // De-duplicate against queued jobs.
+        for (size_t i = 0; i < m_queue.size(); ++i) {
+            if (m_queue[i].reqKey == reqKey) {
+                std::shared_ptr<void> held = m_queue[i].wanted.lock();
+                if (!held) {
+                    held = std::make_shared<MathInterest>(MathInterest{reqKey, m_queue[i].id});
+                    m_queue[i].wanted = held;
+                }
+                m_queue[i].unwantedMarked = false;
+                if (onComplete)
+                    m_queue[i].completions.push_back(std::move(onComplete));
+                if (highPriority && !m_queue[i].highPriority) {
+                    Job job = std::move(m_queue[i]);
+                    m_queue.erase(m_queue.begin() + ptrdiff_t(i));
+                    job.highPriority = true;
+                    insertQueued(std::move(job));
+                }
+                result.formula = std::make_shared<Formula>(placeholderFormula(tex, display));
+                result.wanted = std::move(held);
+                result.pending = true;
+                result.cacheable = false;
+                return result;
+            }
+        }
+
+        static quint64 nextId = 0;
+        Job job;
+        job.id = ++nextId;
+        job.cacheKey = result.key;
+        job.reqKey = reqKey;
+        job.request = std::move(request);
+        job.tex = tex;
+        job.display = display;
+        job.usedUp = !formulasAreApart && changesState(tex);
+        job.highPriority = highPriority;
+        auto held = std::make_shared<MathInterest>(MathInterest{reqKey, job.id});
+        job.wanted = held;
+        if (onComplete)
+            job.completions.push_back(std::move(onComplete));
+        insertQueued(std::move(job));
+
+        result.formula = std::make_shared<Formula>(placeholderFormula(tex, display));
+        result.wanted = std::move(held);
+        result.pending = true;
+        result.cacheable = false;
+
+        pump();
+        return result;
+    }
+
+    // Synchronous convenience wrapper for tests and tools. Never called by
+    // the view or layout code.
+    bool layout(const QString &tex, bool display, Formula &formula)
+    {
+        if (!QCoreApplication::instance())
+            return false;
+        std::shared_ptr<const Formula> received;
+        bool done = false;
+        QEventLoop loop;
+        RequestResult req = enqueue(tex, display, true, [&](std::shared_ptr<const Formula> f, bool) {
+            received = std::move(f);
+            done = true;
+            if (loop.isRunning())
+                loop.quit();
+        });
+        if (!req.pending) {
+            formula = req.formula ? *req.formula : sourceFormula(tex);
+            return !formula.fellBack;
+        }
+        // Keep req.wanted alive while waiting so the job cannot be dropped.
+        if (!done)
+            loop.exec(QEventLoop::ExcludeUserInputEvents);
+        if (!received) {
+            formula = sourceFormula(tex);
+            return false;
+        }
+        formula = *received;
+        return !formula.fellBack;
+    }
+
+    void prioritize(const QSet<QString> &keys)
+    {
+        if (keys.isEmpty() || m_queue.empty())
+            return;
+        std::deque<Job> high;
+        std::deque<Job> rest;
+        for (Job &job : m_queue) {
+            if (!job.highPriority && keys.contains(job.cacheKey)) {
+                job.highPriority = true;
+                high.push_back(std::move(job));
+            } else if (job.highPriority) {
+                high.push_back(std::move(job));
+            } else {
+                rest.push_back(std::move(job));
+            }
+        }
+        m_queue = std::move(high);
+        for (Job &job : rest)
+            m_queue.push_back(std::move(job));
+    }
+
+    int pendingCount() const
+    {
+        return int(m_queue.size()) + (m_active && !m_active->cancelled ? 1 : 0);
+    }
+
+    int cancelledCount() const { return m_cancelled; }
+
+    void noteUnwanted(const QByteArray &reqKey, quint64 id)
+    {
+        if (abandonedGraceMs <= 0) {
+            dropIfUnwanted(reqKey, id);
+            return;
+        }
+        Job *job = findJob(reqKey, id);
+        if (!job || !job->wanted.expired())
+            return;
+        job->unwantedMarked = true;
+        job->unwantedSince.start();
+        QTimer::singleShot(abandonedGraceMs, &Notifier::instance(),
+                           [reqKey, id] { Worker::instance().dropIfUnwanted(reqKey, id); });
+    }
+
+    void dropIfUnwanted(const QByteArray &reqKey, quint64 id)
+    {
+        if (m_active && m_active->id == id && m_active->reqKey == reqKey && !m_active->cancelled) {
+            if (!m_active->wanted.expired())
+                return;
+            if (abandonedGraceMs > 0 && m_active->unwantedMarked) {
+                const qint64 left = abandonedGraceMs - m_active->unwantedSince.elapsed();
+                if (left > 0) {
+                    QTimer::singleShot(int(left), &Notifier::instance(),
+                                       [reqKey, id] { Worker::instance().dropIfUnwanted(reqKey, id); });
+                    return;
                 }
             }
-        }
-        if (!answered) {
-            // Crashed, too slow, or not answering as agreed: whatever state
-            // it is in, the next formula gets a new one.
-            if (!crashed) {
-                // Not deadline.hasExpired(): a wait can end a little before
-                // its deadline (Windows wakes waiting threads every 15.6 ms).
-                // Not counted past the least: it would take as many formulas
-                // drawn to have the whole time back.
-                if (spent.elapsed() >= allowed - 50 && allowed > leastFormulaMs)
-                    ++m_timeouts;
-                stop();
-            }
-            if (m_refused.size() < 10'000)
-                m_refused.insert(key);
-            if (++m_failuresInARow >= maxFailuresInARow)
-                m_paused.start();
-            return false;
-        }
-        m_failuresInARow = 0;
-        // Drawn in its time: the machine is not (or no longer) too busy.
-        // (Not a formula refused as not TeX, which is quick to refuse.)
-        if (drawn && m_timeouts > 0)
-            --m_timeouts;
-        if (usedUp)
+            // Cancel in-flight job without counting as a timeout or refusing it.
+            Job dropped = std::move(*m_active);
+            m_active.reset();
+            ++m_cancelled;
+            if (m_deadlineTimer)
+                m_deadlineTimer->stop();
             stop();
-        return drawn;
+            // Resolve any completion callbacks (none should exist while unwanted,
+            // as sync callers hold their own wanted handle).
+            const auto fallback = std::make_shared<Formula>(sourceFormula(dropped.tex));
+            for (const Completion &cb : dropped.completions) {
+                if (cb)
+                    cb(fallback, false);
+            }
+            pump();
+            if (pendingCount() == 0)
+                flushReadyNow(true);
+            return;
+        }
+
+        for (size_t i = 0; i < m_queue.size(); ++i) {
+            Job &job = m_queue[i];
+            if (job.id == id && job.reqKey == reqKey) {
+                if (!job.wanted.expired())
+                    return;
+                if (abandonedGraceMs > 0 && job.unwantedMarked) {
+                    const qint64 left = abandonedGraceMs - job.unwantedSince.elapsed();
+                    if (left > 0) {
+                        QTimer::singleShot(int(left), &Notifier::instance(),
+                                           [reqKey, id] { Worker::instance().dropIfUnwanted(reqKey, id); });
+                        return;
+                    }
+                }
+                Job dropped = std::move(job);
+                m_queue.erase(m_queue.begin() + ptrdiff_t(i));
+                ++m_cancelled;
+                const auto fallback = std::make_shared<Formula>(sourceFormula(dropped.tex));
+                for (const Completion &cb : dropped.completions) {
+                    if (cb)
+                        cb(fallback, false);
+                }
+                if (pendingCount() == 0)
+                    flushReadyNow(true);
+                return;
+            }
+        }
+    }
+
+    void cancelAll()
+    {
+        if (m_notifyTimer)
+            m_notifyTimer->stop();
+        if (m_deadlineTimer)
+            m_deadlineTimer->stop();
+        std::deque<Job> dropped = std::move(m_queue);
+        m_queue.clear();
+        if (m_active) {
+            dropped.push_front(std::move(*m_active));
+            m_active.reset();
+        }
+        stop();
+        for (Job &job : dropped) {
+            ++m_cancelled;
+            const auto fallback = std::make_shared<Formula>(sourceFormula(job.tex));
+            for (const Completion &cb : job.completions) {
+                if (cb)
+                    cb(fallback, false);
+            }
+        }
+        m_readyKeys.clear();
     }
 
     // How long the worker may take for the next formula.
@@ -941,10 +1262,13 @@ public:
     {
         m_timeouts = 0;
         m_failuresInARow = 0;
+        m_unavailable = false;
         m_sandboxMissing = false;
         m_contain = true;
         m_paused.invalidate();
         m_refused.clear();
+        if (QCoreApplication::instance())
+            Q_EMIT Notifier::instance().failuresForgotten();
     }
 
     // Starts the worker if none is running, without waiting for it to come up:
@@ -958,14 +1282,21 @@ public:
             return;
         if (m_failuresInARow >= maxFailuresInARow && m_paused.isValid() && m_paused.elapsed() < pauseMs)
             return;
+        ensureTimers();
         launch();
     }
 
     void stop()
     {
         m_awaitingHello = false;
-        m_inRequest = false;
+        m_state = State::Idle;
+        m_readBuf.clear();
+        m_headerRead = false;
+        m_answerStatus = 0;
+        m_answerBodyBytes = 0;
         m_workerLocks = 0;
+        if (m_deadlineTimer)
+            m_deadlineTimer->stop();
         if (!m_process)
             return;
         QProcess *process = m_process;
@@ -992,13 +1323,164 @@ public:
     }
 
 private:
+    enum class State { Idle, Starting, Ready, Busy };
+
+    struct Job
+    {
+        quint64 id = 0;
+        QString cacheKey;
+        QByteArray reqKey;
+        QByteArray request;
+        QString tex;
+        bool display = false;
+        bool usedUp = false; // Where formulas share one worker, this is its last.
+        bool highPriority = false;
+        bool cancelled = false;
+        std::weak_ptr<void> wanted;
+        bool unwantedMarked = false;
+        QElapsedTimer unwantedSince;
+        std::vector<Completion> completions;
+    };
+
     static QString workerPath()
     {
         const QString program = workerProgram();
         return program.isEmpty() ? qEnvironmentVariable("VN_MATH_WORKER") : program;
     }
 
-    // Starts the process; its greeting is read by start().
+    void ensureTimers()
+    {
+        if (!QCoreApplication::instance())
+            return;
+        if (!m_deadlineTimer) {
+            m_deadlineTimer = new QTimer(&Notifier::instance());
+            m_deadlineTimer->setSingleShot(true);
+            m_deadlineTimer->setTimerType(Qt::PreciseTimer);
+            QObject::connect(m_deadlineTimer, &QTimer::timeout, m_deadlineTimer, [this] { onDeadline(); });
+        }
+        if (!m_notifyTimer) {
+            m_notifyTimer = new QTimer(&Notifier::instance());
+            m_notifyTimer->setSingleShot(true);
+            QObject::connect(m_notifyTimer, &QTimer::timeout, m_notifyTimer, [this] {
+                flushReadyNow(pendingCount() == 0);
+            });
+        }
+    }
+
+    Job *findJob(const QByteArray &reqKey, quint64 id)
+    {
+        if (m_active && m_active->id == id && m_active->reqKey == reqKey && !m_active->cancelled)
+            return &(*m_active);
+        for (Job &job : m_queue) {
+            if (job.id == id && job.reqKey == reqKey)
+                return &job;
+        }
+        return nullptr;
+    }
+
+    void insertQueued(Job job)
+    {
+        if (!job.highPriority) {
+            m_queue.push_back(std::move(job));
+            return;
+        }
+        // Keep visible/high-priority jobs ahead of background ones, in arrival order.
+        size_t at = 0;
+        while (at < m_queue.size() && m_queue[at].highPriority)
+            ++at;
+        m_queue.insert(m_queue.begin() + ptrdiff_t(at), std::move(job));
+    }
+
+    void pruneExpiredQueued()
+    {
+        for (size_t i = 0; i < m_queue.size();) {
+            Job &job = m_queue[i];
+            if (job.wanted.expired() && (abandonedGraceMs <= 0 || (job.unwantedMarked && job.unwantedSince.elapsed() >= abandonedGraceMs))) {
+                Job dropped = std::move(job);
+                m_queue.erase(m_queue.begin() + ptrdiff_t(i));
+                ++m_cancelled;
+                const auto fallback = std::make_shared<Formula>(sourceFormula(dropped.tex));
+                for (const Completion &cb : dropped.completions) {
+                    if (cb)
+                        cb(fallback, false);
+                }
+            } else {
+                ++i;
+            }
+        }
+    }
+
+    void pump()
+    {
+        pruneExpiredQueued();
+        if (m_active || m_queue.empty()) {
+            if (!m_active && m_queue.empty())
+                flushReadyNow(true);
+            return;
+        }
+
+        const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
+        if (!allowWithoutSandbox)
+            m_contain = true;
+        if (m_unavailable) {
+            failPendingJobs(false);
+            return;
+        }
+        if (m_sandboxMissing && !allowWithoutSandbox) {
+            failPendingJobs(false);
+            return;
+        }
+        if (m_failuresInARow >= maxFailuresInARow) {
+            if (m_paused.isValid() && m_paused.elapsed() < pauseMs) {
+                failPendingJobs(false);
+                return;
+            }
+            m_failuresInARow = 0;
+        }
+
+        if (m_state == State::Starting)
+            return; // Waiting for started() + hello.
+
+        if (m_state == State::Ready) {
+            if (!m_process || m_process->state() != QProcess::Running) {
+                stop();
+            } else if (!hasRequiredLocks(m_workerLocks) && !allowWithoutSandbox) {
+                stop();
+                m_sandboxMissing = true;
+                failPendingJobs(false);
+                return;
+            }
+        }
+
+        if (!m_process) {
+            if (!launch()) {
+                failPendingJobs(false);
+                return;
+            }
+            return; // Wait for greeting.
+        }
+
+        if (m_state != State::Ready)
+            return;
+
+        m_active = std::move(m_queue.front());
+        m_queue.pop_front();
+        m_state = State::Busy;
+        m_readBuf.clear();
+        m_headerRead = false;
+        m_answerStatus = 0;
+        m_answerBodyBytes = 0;
+        m_currentAllowedMs = allowedMs();
+        m_spent.start();
+        if (m_deadlineTimer)
+            m_deadlineTimer->start(m_currentAllowedMs);
+
+        const quint32 size = quint32(m_active->request.size());
+        m_process->write(reinterpret_cast<const char *>(&size), sizeof size);
+        m_process->write(m_active->request);
+    }
+
+    // Starts the process; its greeting is read asynchronously in onReadyRead().
     bool launch()
     {
         stop();
@@ -1007,6 +1489,7 @@ private:
             m_unavailable = true;
             return false;
         }
+        ensureTimers();
         // Owned by the application: it ends before the application does.
         m_process = new QProcess(QCoreApplication::instance());
         m_process->setProgram(program);
@@ -1014,18 +1497,16 @@ private:
         m_process->setStandardErrorFile(QProcess::nullDevice());
         QProcess *process = m_process;
         QObject::connect(process, &QProcess::readyReadStandardOutput, process, [this, process] {
-            if (m_process != process)
-                return;
-            const qint64 buffered = process->bytesAvailable();
-            // Only the hello may arrive before the first request, at most one
-            // maximum answer during a request, and nothing while idle.
-            const qint64 limit = m_inRequest ? qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes)
-                : m_awaitingHello            ? qint64(3 * sizeof(qint32))
-                                             : qint64(0);
-            if (buffered > limit) {
-                process->closeReadChannel(QProcess::StandardOutput);
-                stop();
-            }
+            if (m_process == process)
+                onReadyRead();
+        });
+        QObject::connect(process, &QProcess::errorOccurred, process, [this, process](QProcess::ProcessError err) {
+            if (m_process == process && err == QProcess::FailedToStart)
+                onStartFailed();
+        });
+        QObject::connect(process, &QProcess::finished, process, [this, process] {
+            if (m_process == process)
+                onProcessFinished();
         });
 #ifdef Q_OS_UNIX
         // The worker shows nothing, so it gets no connection to the display
@@ -1065,11 +1546,19 @@ private:
             confineWorkerProcess(*m_process);
         if (starts++ == 0) {
             // Ended with the application, before it deletes the process.
-            qAddPostRoutine([] { Worker::instance().stop(); });
+            qAddPostRoutine([] {
+                Worker::instance().cancelAll();
+            });
+            QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &Notifier::instance(),
+                             [] { Worker::instance().cancelAll(); }, Qt::DirectConnection);
         }
         startWithFewDescriptorsToClose();
         contained = confinedStart; // (Started by now: CreateProcess() is done.)
         m_awaitingHello = true;
+        m_state = State::Starting;
+        m_readBuf.clear();
+        if (m_deadlineTimer)
+            m_deadlineTimer->start(workerStartMs);
         return true;
     }
 
@@ -1102,111 +1591,315 @@ private:
         m_process->start();
     }
 
-    bool start()
+    void onReadyRead()
     {
-        const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
-        if (!allowWithoutSandbox)
-            m_contain = true;
-        if (m_process && !m_awaitingHello && m_process->state() == QProcess::Running) {
-            if (hasRequiredLocks(m_workerLocks) || allowWithoutSandbox)
-                return true;
-            stop();
-            m_sandboxMissing = true;
-            return false;
+        if (!m_process)
+            return;
+        const qint64 limit = (m_state == State::Busy) ? qint64(3 * sizeof(qint32)) + qint64(maxAnswerBytes)
+            : m_awaitingHello                         ? qint64(3 * sizeof(qint32))
+                                                      : qint64(0);
+        const qint64 buffered = m_process->bytesAvailable();
+        if (m_readBuf.size() + buffered > limit) {
+            m_process->closeReadChannel(QProcess::StandardOutput);
+            if (m_state == State::Busy) {
+                finishActiveAnswer(false, false, false, Formula());
+            } else if (m_awaitingHello) {
+                handleGreetingFailed(false, 0, false);
+            } else {
+                stop();
+            }
+            return;
         }
-        if (m_sandboxMissing && !allowWithoutSandbox)
-            return false;
-        for (;;) {
-            if (!(m_process && m_awaitingHello) && !launch())
-                return false;
+        if (buffered > 0)
+            m_readBuf += m_process->read(limit - m_readBuf.size());
+
+        if (m_awaitingHello) {
+            constexpr qint64 helloSize = qint64(3 * sizeof(qint32));
+            if (m_readBuf.size() < helloSize)
+                return;
             qint32 hello[3] = {};
-            const QDeadlineTimer deadline(workerStartMs);
-            const bool greeted = m_process->waitForStarted(workerStartMs)
-                && read(reinterpret_cast<char *>(hello), sizeof hello, deadline) && quint32(hello[0]) == answerMagic;
-            if (greeted && hello[1] == 1) {
+            std::memcpy(hello, m_readBuf.constData(), helloSize);
+            m_readBuf.clear();
+            const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
+            if (quint32(hello[0]) == answerMagic && hello[1] == 1) {
                 if (hasRequiredLocks(hello[2]) || allowWithoutSandbox) {
                     m_workerLocks = hello[2];
                     m_sandboxMissing = false;
                     m_awaitingHello = false;
-                    return true;
+                    m_state = State::Ready;
+                    if (m_deadlineTimer)
+                        m_deadlineTimer->stop();
+                    pump();
+                    return;
                 }
             }
-            // An AppContainer can keep the worker from starting, or from
-            // finding MicroTeX's resources: where the app is on a network
-            // drive, say. Only run without one when the user opted in.
-            if (contained && m_process && (m_process->state() == QProcess::NotRunning || greeted)) {
-                if (allowWithoutSandbox) {
-                    qWarning("The math worker could not run in an AppContainer; it runs without one");
-                    stop();
-                    m_contain = false;
-                    continue;
-                }
-                qWarning("The math worker could not run in an AppContainer; math is shown as source text");
+            handleGreetingFailed(quint32(hello[0]) == answerMagic, hello[1], true);
+            return;
+        }
+
+        if (m_state != State::Busy || !m_active)
+            return;
+
+        constexpr qint64 headerSize = qint64(3 * sizeof(qint32));
+        if (!m_headerRead) {
+            if (m_readBuf.size() < headerSize)
+                return;
+            qint32 header[3] = {};
+            std::memcpy(header, m_readBuf.constData(), headerSize);
+            if (quint32(header[0]) != answerMagic) {
+                finishActiveAnswer(false, false, false, Formula());
+                return;
+            }
+            m_answerStatus = header[1];
+            m_answerBodyBytes = header[2];
+            m_headerRead = true;
+            if (m_answerStatus == answerNotTeX && m_answerBodyBytes == 0) {
+                const bool exact = (m_readBuf.size() == headerSize);
+                finishActiveAnswer(false, exact, false, Formula());
+                return;
+            }
+            if (m_answerStatus == answerCrashed && m_answerBodyBytes == 0) {
+                const bool exact = (m_readBuf.size() == headerSize);
+                finishActiveAnswer(false, false, exact, Formula());
+                return;
+            }
+            if (m_answerStatus != answerShapes || m_answerBodyBytes <= 0 || m_answerBodyBytes > maxAnswerBytes) {
+                finishActiveAnswer(false, false, false, Formula());
+                return;
+            }
+        }
+
+        const qint64 total = headerSize + m_answerBodyBytes;
+        if (m_readBuf.size() < total)
+            return;
+        Formula formula;
+        const bool exact = (m_readBuf.size() == total);
+        const QByteArray shapes = m_readBuf.mid(headerSize, m_answerBodyBytes);
+        const bool ok = exact && decode(shapes, formula);
+        finishActiveAnswer(ok, ok, false, std::move(formula));
+    }
+
+    void handleGreetingFailed(bool magicOk, qint32 readyFlag, bool greeted)
+    {
+        const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
+        if (contained && m_process && (m_process->state() == QProcess::NotRunning || greeted)) {
+            if (allowWithoutSandbox) {
+                qWarning("The math worker could not run in an AppContainer; it runs without one");
                 stop();
-                m_sandboxMissing = true;
-                return false;
+                m_contain = false;
+                launch();
+                return;
             }
+            qWarning("The math worker could not run in an AppContainer; math is shown as source text");
             stop();
-            if (greeted) {
-                if (hello[1] == 1) {
-                    qWarning("The math worker sandbox is unavailable (locks %d); math is shown as source text",
-                             hello[2]);
-                    m_sandboxMissing = true;
-                } else {
-                    // It runs, but MicroTeX has no resources.
-                    m_unavailable = true;
-                }
-                return false;
+            m_sandboxMissing = true;
+            failPendingJobs(false);
+            return;
+        }
+        stop();
+        if (greeted && magicOk) {
+            if (readyFlag == 1) {
+                qWarning("The math worker sandbox is unavailable; math is shown as source text");
+                m_sandboxMissing = true;
+            } else {
+                // It runs, but MicroTeX has no resources.
+                m_unavailable = true;
             }
-            // Not there, not a worker, or the machine is too busy: not
-            // tried for every formula, but again after a while.
-            m_failuresInARow = maxFailuresInARow;
-            m_paused.start();
-            return false;
+            failPendingJobs(false);
+            return;
         }
+        // Not there, not a worker, or the machine is too busy: not tried for
+        // every formula, but again after a while.
+        m_failuresInARow = maxFailuresInARow;
+        m_paused.start();
+        failPendingJobs(false);
     }
 
-    bool flush(const QDeadlineTimer &deadline)
+    void onStartFailed()
     {
-        while (m_process && m_process->bytesToWrite() > 0) {
-            if (m_process->state() != QProcess::Running || deadline.hasExpired()
-                || !m_process->waitForBytesWritten(qMax(1, int(deadline.remainingTime()))))
-                return false;
-        }
-        return m_process != nullptr;
+        if (m_awaitingHello)
+            handleGreetingFailed(false, 0, false);
     }
 
-    bool read(char *to, qint64 size, const QDeadlineTimer &deadline)
+    void onProcessFinished()
     {
-        while (size > 0) {
+        // Drain anything written just before exiting.
+        if (m_process && m_process->bytesAvailable() > 0) {
+            onReadyRead();
             if (!m_process)
-                return false;
-            if (m_process->bytesAvailable() == 0) {
-                if (deadline.hasExpired() || !m_process->waitForReadyRead(qMax(1, int(deadline.remainingTime()))))
-                    return false;
-                continue;
-            }
-            const qint64 got = m_process->read(to, size);
-            if (got <= 0)
-                return false;
-            to += got;
-            size -= got;
+                return;
         }
-        return true;
+        if (m_awaitingHello) {
+            handleGreetingFailed(false, 0, false);
+            return;
+        }
+        if (m_state == State::Busy && m_active) {
+            finishActiveAnswer(false, false, false, Formula());
+            return;
+        }
+        stop();
+    }
+
+    void onDeadline()
+    {
+        if (m_awaitingHello) {
+            handleGreetingFailed(false, 0, false);
+            return;
+        }
+        if (m_state == State::Busy && m_active) {
+            // The window thread may have been busy past the deadline with
+            // the answer already in the pipe (this timer and the pipe are
+            // served by the same event loop): read what is there first, so a
+            // formula drawn in time is not refused for the window's delay.
+            const quint64 id = m_active->id;
+            if (m_process && m_process->waitForReadyRead(0) && (!m_active || m_active->id != id))
+                return;
+            if (m_process && m_process->bytesAvailable() > 0) {
+                onReadyRead();
+                if (!m_active || m_active->id != id)
+                    return;
+            }
+            finishActiveAnswer(false, false, false, Formula(), true);
+        }
+    }
+
+    void finishActiveAnswer(bool drawn, bool answered, bool crashed, Formula formula, bool timedOut = false)
+    {
+        if (!m_active)
+            return;
+        Job done = std::move(*m_active);
+        m_active.reset();
+        if (m_deadlineTimer)
+            m_deadlineTimer->stop();
+        m_readBuf.clear();
+        m_headerRead = false;
+        m_answerStatus = 0;
+        m_answerBodyBytes = 0;
+        m_state = m_process ? State::Ready : State::Idle;
+
+        std::shared_ptr<const Formula> result;
+        bool cacheable = true;
+        if (!answered) {
+            // Crashed, too slow, or not answering as agreed: whatever state
+            // it is in, the next formula gets a new one.
+            if (!crashed) {
+                if ((timedOut || m_spent.elapsed() >= m_currentAllowedMs - 50)
+                    && m_currentAllowedMs > leastFormulaMs)
+                    ++m_timeouts;
+                stop();
+            }
+            if (m_refused.size() < 10'000)
+                m_refused.insert(done.reqKey);
+            if (++m_failuresInARow >= maxFailuresInARow)
+                m_paused.start();
+            result = std::make_shared<Formula>(sourceFormula(done.tex));
+        } else {
+            m_failuresInARow = 0;
+            if (drawn && m_timeouts > 0)
+                --m_timeouts;
+            if (done.usedUp)
+                stop();
+            if (drawn)
+                result = std::make_shared<Formula>(std::move(formula));
+            else
+                result = std::make_shared<Formula>(sourceFormula(done.tex));
+        }
+
+        // Start the next queued formula before delivering callbacks so the
+        // worker stays busy.
+        if (m_failuresInARow >= maxFailuresInARow)
+            failPendingJobs(false);
+        else
+            pump();
+
+        for (const Completion &cb : done.completions) {
+            if (cb)
+                cb(result, cacheable);
+        }
+        queueReadyNotification(done.cacheKey);
+    }
+
+    void failPendingJobs(bool cacheable)
+    {
+        std::deque<Job> pending = std::move(m_queue);
+        m_queue.clear();
+        if (m_active) {
+            pending.push_front(std::move(*m_active));
+            m_active.reset();
+        }
+        for (Job &job : pending) {
+            const auto fallback = std::make_shared<Formula>(sourceFormula(job.tex));
+            for (const Completion &cb : job.completions) {
+                if (cb)
+                    cb(fallback, cacheable);
+            }
+            m_readyKeys.insert(job.cacheKey);
+        }
+        if (!pending.empty())
+            flushReadyNow(true);
+    }
+
+    void queueReadyNotification(const QString &cacheKey)
+    {
+        m_readyKeys.insert(cacheKey);
+        if (pendingCount() == 0) {
+            flushReadyNow(true);
+            return;
+        }
+        if (m_notifyTimer && !m_notifyTimer->isActive())
+            m_notifyTimer->start(readyCoalesceMs);
+    }
+
+    void flushReadyNow(bool isSettled)
+    {
+        if (m_notifyTimer)
+            m_notifyTimer->stop();
+        if (!QCoreApplication::instance()) {
+            m_readyKeys.clear();
+            return;
+        }
+        if (!m_readyKeys.isEmpty()) {
+            const QStringList keys = m_readyKeys.values();
+            m_readyKeys.clear();
+            Q_EMIT Notifier::instance().ready(keys);
+        }
+        if (isSettled && pendingCount() == 0)
+            Q_EMIT Notifier::instance().settled();
     }
 
     QPointer<QProcess> m_process;
-    bool m_awaitingHello = false; // Started (by launch()), its greeting not yet read.
-    bool m_inRequest = false; // Waiting for an answer in layout().
+    QTimer *m_deadlineTimer = nullptr;
+    QTimer *m_notifyTimer = nullptr;
+    State m_state = State::Idle;
+    bool m_awaitingHello = false;
+    QByteArray m_readBuf;
+    bool m_headerRead = false;
+    qint32 m_answerStatus = 0;
+    qint64 m_answerBodyBytes = 0;
+    QElapsedTimer m_spent;
+    int m_currentAllowedMs = formulaMs;
+    std::optional<Job> m_active;
+    std::deque<Job> m_queue;
+    QSet<QString> m_readyKeys;
     bool m_unavailable = false; // No worker program, or it cannot draw at all.
     bool m_sandboxMissing = false; // Sandbox did not take; retry only if mathWithoutSandbox is on.
     bool m_contain = true; // Started in an AppContainer (Windows), unless allowed without one.
     int m_workerLocks = 0; // Lock bits reported by the running worker's hello.
     int m_timeouts = 0;
     int m_failuresInARow = 0;
+    int m_cancelled = 0;
     QElapsedTimer m_paused;
     QSet<QByteArray> m_refused;
 };
+
+MathInterest::~MathInterest()
+{
+    if (QCoreApplication::instance()) {
+        QMetaObject::invokeMethod(&Notifier::instance(), [reqKey = reqKey, id = id] {
+            Worker::instance().noteUnwanted(reqKey, id);
+        }, Qt::QueuedConnection);
+    }
+}
 
 } // namespace
 
@@ -1233,6 +1926,22 @@ qsizetype Formula::elements() const
 
 void Formula::draw(QPainter &painter, const QPointF &origin, qreal scale, const QColor &text) const
 {
+    if (pending) {
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF box(origin.x(), origin.y() - ascent * scale, width * scale, height() * scale);
+        const QRectF drawn = (box.width() > 2 && box.height() > 2) ? box.adjusted(0.5, 0.5, -0.5, -0.5) : box;
+        const qreal radius = qMin<qreal>(4, qMin(drawn.width(), drawn.height()) * 0.25);
+        QColor fill = text;
+        fill.setAlphaF(0.07);
+        QColor border = text;
+        border.setAlphaF(0.18);
+        painter.setBrush(fill);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(drawn, radius, radius);
+        painter.restore();
+        return;
+    }
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
@@ -1245,9 +1954,63 @@ void Formula::draw(QPainter &painter, const QPointF &origin, qreal scale, const 
     painter.restore();
 }
 
+Notifier &Notifier::instance()
+{
+    static Notifier *notifier = new Notifier;
+    return *notifier;
+}
+
 void prepareWorker()
 {
     Worker::instance().prepare();
+}
+
+RequestResult requestAsync(const QString &tex, bool display, bool highPriority,
+                           std::function<void(std::shared_ptr<const Formula>, bool cacheable)> onComplete)
+{
+    return Worker::instance().enqueue(tex, display, highPriority, std::move(onComplete));
+}
+
+void prioritize(const QSet<QString> &keys)
+{
+    Worker::instance().prioritize(keys);
+}
+
+int pendingCount()
+{
+    return Worker::instance().pendingCount();
+}
+
+int cancelledCount()
+{
+    return Worker::instance().cancelledCount();
+}
+
+void setAbandonedGraceMs(int ms)
+{
+    abandonedGraceMs = qMax(0, ms);
+}
+
+bool waitForSettled(int timeoutMs)
+{
+    if (Worker::instance().pendingCount() == 0)
+        return true;
+    if (!QCoreApplication::instance())
+        return false;
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    QObject::connect(&Notifier::instance(), &Notifier::settled, &loop, &QEventLoop::quit);
+    timer.start(qMax(1, timeoutMs));
+    while (Worker::instance().pendingCount() > 0 && timer.isActive())
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    return Worker::instance().pendingCount() == 0;
+}
+
+void cancelAll()
+{
+    Worker::instance().cancelAll();
 }
 
 std::shared_ptr<const Formula> layout(const QString &tex, bool display)

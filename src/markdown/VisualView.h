@@ -136,6 +136,10 @@ public:
     // For tests: whether a diagram is still being drawn; its picture, when it
     // comes, repaints the whole view.
     bool hasPendingDiagrams() const { return !m_pendingKeys.isEmpty(); }
+    // For tests: whether any math formula in this view is still waiting for
+    // the math worker, and a helper that waits until math settles.
+    bool hasPendingMath() const { return !m_pendingMathToRenderKeys.isEmpty(); }
+    bool waitForMath(int timeoutMs = 30'000);
     // For tests: blocks (and parts of blocks) rendered so far.
     int renderCount() const { return m_renderCount; }
     // For tests: the rendered text of the row showing a line (null for
@@ -538,6 +542,10 @@ private:
     void clearRenderCache();
     // Diagrams or downloads finished: blocks that waited for them render again.
     void asyncRenderReady();
+    // Formulas finished: only the blocks waiting on those formulas render again.
+    void asyncMathReady(const QStringList &mathKeys);
+    void trackPending(const QString &key, const std::shared_ptr<RenderedBlock> &block);
+    void dropPendingMathRenders();
     bool remoteImagesAllowed() const;
     // Shows the bar asking whether to load the document's remote pictures
     // while that is undecided and the document has any.
@@ -889,7 +897,9 @@ private:
 
     // Renders by size, fonts and source; bounded by cost (KiB).
     QCache<QString, Render> m_cache;
-    QSet<QString> m_pendingKeys; // Diagrams still rendering.
+    QSet<QString> m_pendingKeys; // Diagrams and remote/big images still rendering.
+    QHash<QString, QSet<QString>> m_pendingMathToRenderKeys; // Math cache key -> render cache keys waiting on it.
+    bool m_inPaint = false; // True while paintEvent() runs (prioritizes visible formulas).
     // The render of rendered rows by first line, for the model revision,
     // width and pixel ratio below, so painting doesn't rebuild sources and
     // keys. Only the latest few (see rendered()) are kept: the rest are in

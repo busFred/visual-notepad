@@ -7,11 +7,13 @@
 #include <QIODevice>
 #include <QString>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -60,9 +62,13 @@ QByteArray shapes(const QString &mode)
     s.setVersion(QDataStream::Qt_6_0);
     s.setFloatingPointPrecision(QDataStream::SinglePrecision);
     const float nan = std::numeric_limits<float>::quiet_NaN();
-    const float width = mode == QLatin1String("nan") ? nan : mode == QLatin1String("huge") ? 1e9f : 50.f;
-    s << width << 40.f << 10.f << quint32(1);
-    QList<Element> elements = {{0, 0, 10}, {1, 50, 10}, {1, 50, -40}, {1, 0, -40}, {1, 0, 10}};
+    const bool tall = (mode == QLatin1String("tall"));
+    const float width = mode == QLatin1String("nan") ? nan : mode == QLatin1String("huge") ? 1e9f : tall ? 220.f : 50.f;
+    const float ascent = tall ? 180.f : 40.f;
+    const float depth = tall ? 60.f : 10.f;
+    s << width << ascent << depth << quint32(1);
+    QList<Element> elements = {{0, 0, depth}, {1, tall ? 220.f : 50.f, depth}, {1, tall ? 220.f : 50.f, -ascent},
+                               {1, 0, -ascent}, {1, 0, depth}};
     if (mode == QLatin1String("line-first"))
         elements[0].type = 1;
     else if (mode == QLatin1String("half-curve"))
@@ -153,6 +159,10 @@ int main()
             std::fflush(stdout);
         }
     }
+    int defaultDelayMs = 0;
+    if (const char *env = std::getenv("VN_FAKE_WORKER_DELAY_MS"))
+        defaultDelayMs = int(std::strtol(env, nullptr, 10));
+    const char *logPath = std::getenv("VN_FAKE_WORKER_LOG");
     for (;;) {
         quint32 size = 0;
         if (!readFully(reinterpret_cast<char *>(&size), sizeof size) || size > 1 << 20)
@@ -165,9 +175,26 @@ int main()
         QByteArray utf8;
         bool display = false;
         stream >> utf8 >> display;
-        const QString mode = QString::fromUtf8(utf8);
+        QString mode = QString::fromUtf8(utf8);
+        if (logPath && logPath[0] != '\0') {
+            if (FILE *f = std::fopen(logPath, "a")) {
+                const QByteArray line = (display ? QByteArrayLiteral("d:") : QByteArrayLiteral("i:")) + utf8 + '\n';
+                std::fwrite(line.constData(), 1, size_t(line.size()), f);
+                std::fclose(f);
+            }
+        }
         if (mode.startsWith(QLatin1String("slow-to-end:")) && slowToEnd(mode))
             continue; // (Never: it is killed.)
+        int delayMs = defaultDelayMs;
+        if (mode.startsWith(QLatin1String("delay:"))) {
+            const qsizetype second = mode.indexOf(u':', 6);
+            if (second > 6) {
+                delayMs = mode.mid(6, second - 6).toInt();
+                mode = mode.mid(second + 1);
+            }
+        }
+        if (delayMs > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         if (mode == QLatin1String("oversize")) {
             write(header(1, 9 * 1024 * 1024)); // And nothing after.
         } else if (mode == QLatin1String("wrong-status")) {
