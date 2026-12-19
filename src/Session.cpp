@@ -234,6 +234,15 @@ struct SessionSnapshot
 
 namespace {
 
+// One count for both kinds of helper job: a finished signal left in the
+// queue by one must never be taken for the other's.
+quint64 nextJobId()
+{
+    static quint64 last = 0;
+    return ++last;
+}
+
+
 std::function<void()> &backupHook()
 {
     static std::function<void()> hook;
@@ -536,8 +545,7 @@ bool SessionManager::startBackup()
     if (job->items.isEmpty())
         return false;
 
-    static quint64 lastId = 0;
-    job->id = ++lastId;
+    job->id = nextJobId();
     job->dataDir = dataDir();
     job->backupsDir = backupsDir();
     job->hook = backupHook();
@@ -582,8 +590,7 @@ void SessionManager::finishBackup()
 void SessionManager::startSessionWrite(SessionSnapshot snapshot)
 {
     auto job = std::make_unique<BackupJob>();
-    static quint64 lastId = 0;
-    job->id = ++lastId;
+    job->id = nextJobId();
     job->dataDir = dataDir();
     job->backupsDir = backupsDir();
     job->sessionFile = sessionFile();

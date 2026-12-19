@@ -1091,6 +1091,7 @@ public:
         job.wanted = held;
         if (onComplete)
             job.completions.push_back(std::move(onComplete));
+        const quint64 id = job.id;
         insertQueued(std::move(job));
 
         result.formula = std::make_shared<Formula>(placeholderFormula(tex, display));
@@ -1099,6 +1100,16 @@ public:
         result.cacheable = false;
 
         pump();
+        // No worker to send it to (none installed, or one not locked down):
+        // the job has failed already, and said so before the caller could
+        // know to listen. A stand-in returned now would never be replaced.
+        const bool waits = (m_active && m_active->id == id)
+                           || std::any_of(m_queue.begin(), m_queue.end(), [id](const Job &queued) { return queued.id == id; });
+        if (!waits) {
+            result.formula = std::make_shared<Formula>(sourceFormula(tex));
+            result.wanted.reset();
+            result.pending = false;
+        }
         return result;
     }
 
@@ -1308,7 +1319,10 @@ public:
         m_process = nullptr;
         process->disconnect();
         if (process->state() == QProcess::NotRunning) {
-            delete process;
+            // Not at once: this is reached from the process's own signals
+            // (it could not start, it ended), and Qt goes on using it when
+            // they return.
+            process->deleteLater();
             return;
         }
         // Not waited for: on a busy machine a killed worker can take seconds
@@ -1812,16 +1826,24 @@ private:
 
         // Start the next queued formula before delivering callbacks so the
         // worker stays busy.
-        if (m_failuresInARow >= maxFailuresInARow)
-            failPendingJobs(false);
-        else
+        const bool givenUp = m_failuresInARow >= maxFailuresInARow;
+        if (!givenUp)
             pump();
 
         for (const Completion &cb : done.completions) {
             if (cb)
                 cb(result, cacheable);
         }
-        queueReadyNotification(done.cacheKey);
+        if (!givenUp) {
+            queueReadyNotification(done.cacheKey);
+            return;
+        }
+        // The rest fail with it. All is told at once, and after this one's
+        // callbacks: whoever hears that all is settled finds it so.
+        m_readyKeys.insert(done.cacheKey);
+        failPendingJobs(false);
+        if (!m_readyKeys.isEmpty())
+            flushReadyNow(true);
     }
 
     void failPendingJobs(bool cacheable)
@@ -2950,7 +2972,7 @@ bool seatbelt(const QString &resources)
         profile += "(allow file-read* (subpath " + profileString(home + QStringLiteral("/Library/Fonts")) + "))\n";
         // Under the home folder when the app was not installed for everyone.
         for (const QString &place : {app, real(resources)}) {
-            if (!place.isEmpty() && place != home && !home.startsWith(place + u'/'))
+            if (!place.isEmpty() && place != QLatin1String("/") && place != home && !home.startsWith(place + u'/'))
                 profile += "(allow file-read* (subpath " + profileString(place) + "))\n";
         }
     }

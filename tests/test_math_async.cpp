@@ -20,6 +20,7 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTest>
 #include <QTextDocument>
 
@@ -90,6 +91,7 @@ private Q_SLOTS:
     void init();
     void cleanup();
     void layoutAndPaintDoNotBlockOnSlowWorker();
+    void noWorkerAnswersWithTheSourceAtOnce();
     void formulaAppearsAndUpdatesHeight();
     void scrollAnchorHoldsWhenFormulaAboveArrives();
     void closingViewOrEditingFormulaDropsRequest();
@@ -127,6 +129,23 @@ void TestMathAsync::cleanup()
     qunsetenv("VN_FAKE_WORKER_DELAY_MS");
     qunsetenv("VN_FAKE_WORKER_LOG");
     math::setAbandonedGraceMs(300);
+}
+
+void TestMathAsync::noWorkerAnswersWithTheSourceAtOnce()
+{
+    math::setWorkerProgram(m_dir.filePath(QStringLiteral("no-such-worker")));
+    const auto restore = qScopeGuard([] {
+        math::setWorkerProgram(QString::fromUtf8(FAKE_MATH_WORKER));
+        math::stopWorker();
+        math::forgetWorkerFailures();
+    });
+    // The first formula finds out that nothing can draw it.
+    math::requestAsync(QStringLiteral("first"), false);
+    QVERIFY(math::waitForSettled(10'000));
+    // The next ones must not come back as stand-ins nobody will replace.
+    const math::RequestResult second = math::requestAsync(QStringLiteral("second"), false);
+    QVERIFY(second.formula);
+    QVERIFY(!second.pending);
 }
 
 void TestMathAsync::layoutAndPaintDoNotBlockOnSlowWorker()

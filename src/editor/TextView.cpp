@@ -3374,6 +3374,8 @@ void TextView::selectAllOccurrences()
     // for every match, which is quadratic on a long line.
     search::Options options;
     options.pattern = needle;
+    // (The search reads a no-break space as a space.)
+    options.pattern.replace(QChar::Nbsp, u' ');
     options.caseSensitive = true;
     QList<CaretRange> found;
     int primaryIndex = 0;

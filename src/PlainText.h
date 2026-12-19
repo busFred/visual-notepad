@@ -15,6 +15,10 @@ namespace vn {
 
 // `text` cut to `maxLength` characters with an ellipsis in the middle.
 QString elideMiddle(const QString &text, qsizetype maxLength);
+// `text` with a place to wrap put into every run of `run` characters without
+// one, for a label: an address without spaces would otherwise run out of
+// the window, and what is past its edge is not seen. For showing only.
+QString wrappable(const QString &text, qsizetype run = 40);
 // Tooltip markup that shows `text` as written (spaces and line breaks kept),
 // cut to `maxLength` characters with a trailing ellipsis.
 QString plainToolTip(const QString &text, qsizetype maxLength = 512);

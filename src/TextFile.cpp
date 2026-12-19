@@ -423,6 +423,7 @@ struct Job
     quint64 expectedSerial = 0;
     bool skipDecode = false;
     QThread *thread = nullptr;
+    quint64 id = 0;
     std::atomic_bool cancel{false};
     bool ok = false;
     Result result;
@@ -1326,6 +1327,14 @@ bool TextFile::finishSave(bool reportFailure)
     if (job->ok) {
         m_disk = job->disk;
         TextFileRegistry::instance().rearm(m_path);
+        if (changed && m_doc->isModified()) {
+            // Qt still takes the undo position of the save before this one
+            // for the clean one: undone back to it, the text would pass for
+            // saved while the disk holds what was just written. No position
+            // on the stack is the clean one now.
+            const QSignalBlocker quiet(m_doc);
+            m_doc->setModified(false);
+        }
         // Undo during a save may have returned to the old clean position.
         m_doc->setModified(changed);
         setOrphaned(false);
@@ -1394,12 +1403,14 @@ void TextFile::finishReload()
         return;
 
     const reload::Result &result = job->result;
+    if (linkChanged(result.disk)) {
+        setChangedOnDisk(true);
+        return;
+    }
     if (result.unchanged) {
         if (m_disk.known && m_disk.hash == job->expectedDisk.hash) {
             m_disk.modified = result.disk.modified;
             m_disk.size = result.disk.size;
-            m_disk.isSymLink = result.disk.isSymLink;
-            m_disk.symLinkTarget = result.disk.symLinkTarget;
             setChangedOnDisk(false);
         }
         return;
@@ -1425,6 +1436,15 @@ void TextFile::finishReload()
     const QFileInfo after(m_path);
     if (after.exists() && (after.lastModified() != result.disk.modified || after.size() != result.disk.size))
         scheduleDiskCheck();
+}
+
+// Whether the path became a link, stopped being one or points elsewhere
+// since it was opened or saved. Never taken up quietly, whatever the bytes
+// behind it: the next save would write to another file than the one opened.
+// Saving reports it, and reverting takes it up.
+bool TextFile::linkChanged(const DiskState &now) const
+{
+    return m_disk.known && (m_disk.isSymLink != now.isSymLink || m_disk.symLinkTarget != now.symLinkTarget);
 }
 
 bool TextFile::revert()
@@ -1514,6 +1534,13 @@ void TextFile::compareWithDisk()
     setOrphaned(false);
     if (!m_disk.known)
         return;
+    // A link put in the file's place can match it in size and time.
+    DiskState link;
+    recordLinkState(info, link);
+    if (linkChanged(link)) {
+        setChangedOnDisk(true);
+        return;
+    }
     if (info.lastModified() == m_disk.modified && info.size() == m_disk.size)
         return;
 
@@ -1526,8 +1553,15 @@ void TextFile::compareWithDisk()
         job->expectedSerial = m_changeSerial;
         job->skipDecode = isModified();
         reload::Job *raw = job.get();
+        static quint64 lastId = 0;
+        job->id = ++lastId;
         job->thread = QThread::create([raw] { reload::run(*raw); });
-        connect(job->thread, &QThread::finished, this, &TextFile::finishReload, Qt::QueuedConnection);
+        // A reload cancelled and waited for leaves its finished signal in
+        // the queue: it must not wait, on the window thread, for the next.
+        connect(job->thread, &QThread::finished, this, [this, id = job->id] {
+            if (m_reload && m_reload->id == id)
+                finishReload();
+        }, Qt::QueuedConnection);
         m_reload = std::move(job);
         m_reload->thread->start();
         return;
@@ -1547,12 +1581,14 @@ void TextFile::compareWithDisk()
         return;
     const QByteArray &bytes = *whole;
     const reload::Result result = reload::processBytes(bytes, beforeDisk, m_disk, m_encoding, m_lineEnding, isModified());
+    if (linkChanged(result.disk)) {
+        setChangedOnDisk(true);
+        return;
+    }
     if (result.unchanged) {
         // Touched, not changed.
         m_disk.modified = result.disk.modified;
         m_disk.size = result.disk.size;
-        m_disk.isSymLink = result.disk.isSymLink;
-        m_disk.symLinkTarget = result.disk.symLinkTarget;
         setChangedOnDisk(false);
         return;
     }

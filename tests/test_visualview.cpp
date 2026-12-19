@@ -591,6 +591,7 @@ private Q_SLOTS:
     void diagramAndFormulaBitmapCacheMatchesDirectPaint();
     void typingInSourceKeepsExistingRenderUntilReparse();
     void resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache();
+    void twinParagraphsKeepTheirLayoutAcrossWidths();
     void referenceLinkFollowsItsDefinition();
     void resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound();
     void paperKeySharedForLightMermaid();
@@ -9933,6 +9934,38 @@ void TestVisualView::resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache()
     m_view->setFont(base);
     m_view->grab();
     QCOMPARE(m_view->renderCount(), rendersAfterZoomIn);
+}
+
+void TestVisualView::twinParagraphsKeepTheirLayoutAcrossWidths()
+{
+    // The same paragraph twice, far apart: the two rows share one render.
+    const QString twin = QStringLiteral("Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho "
+                                        "sigma tau upsilon phi chi psi omega.");
+    QString text = twin + QStringLiteral("\n\n");
+    for (int i = 0; i < 40; ++i)
+        text += QStringLiteral("Filler paragraph number %1 with words of its own, to push the twin off the screen.\n\n").arg(i);
+    text += twin;
+    setDocument(text, 0);
+    auto *view = static_cast<ProbeView *>(m_view);
+    const int last = m_doc->blockCount() - 1;
+    const auto heightOfLast = [&] {
+        m_view->scrollToLine(last);
+        m_view->grab();
+        qreal top = 0;
+        qreal bottom = 0;
+        return view->boundsOfLine(last, &top, &bottom) ? bottom - top : -1;
+    };
+    m_view->resize(700, 300);
+    m_view->grab();
+    const qreal wide = heightOfLast();
+    QVERIFY(wide > 0);
+    // Narrow with the first twin on screen, wide again with the second.
+    m_view->scrollToLine(0);
+    m_view->resize(250, 300);
+    m_view->grab();
+    m_view->scrollToLine(last);
+    m_view->resize(700, 300);
+    QCOMPARE(heightOfLast(), wide);
 }
 
 void TestVisualView::referenceLinkFollowsItsDefinition()

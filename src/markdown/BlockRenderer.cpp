@@ -461,15 +461,25 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn, const PicturePoli
         if (safe.size() > maxSvgBytes)
             return true;
         if (token != QXmlStreamReader::StartElement && token != QXmlStreamReader::DTD
-            && token != QXmlStreamReader::Invalid)
+            && token != QXmlStreamReader::Invalid && token != QXmlStreamReader::ProcessingInstruction)
             writer.writeCurrentToken(xml);
         if (token == QXmlStreamReader::ProcessingInstruction) {
             // Every address in it, not the first: QtSvg takes the first in
             // double quotes, so one in single quotes before it would hide it.
+            // QtSvg opens a style sheet named here itself, whatever it is:
+            // only an ordinary file, and only for a picture that is a file
+            // itself (one downloaded or written into the document names no
+            // files of this machine). A pipe or device would hang the read.
+            bool keep = true;
             for (auto it = href.globalMatchView(xml.processingInstructionData()); it.hasNext();) {
-                if (md::isNetworkPath(it.next().captured(1)))
+                const QString target = it.next().captured(1);
+                if (md::isNetworkPath(target))
                     return true;
+                keep = keep && !directory.isEmpty() && QFileInfo(target).isFile()
+                       && QFileInfo(target).size() <= maxSvgBytes;
             }
+            if (keep)
+                writer.writeCurrentToken(xml);
         } else if (token == QXmlStreamReader::StartElement) {
             if (elements.size() >= size_t(maxSvgElements) || open.size() >= maxSvgDepth)
                 return true;
@@ -497,6 +507,10 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn, const PicturePoli
                             data = svgDataUrlBytes(target);
                         } else {
                             // As in QtSvg, only a file path, never a URL to fetch.
+                            // None for a picture that is no file itself: it
+                            // came from elsewhere, and names no files here.
+                            if (directory.isEmpty())
+                                continue;
                             QFile linked(QDir(directory).filePath(target));
                             if (!QFileInfo(linked).isFile() || !linked.open(QIODevice::ReadOnly))
                                 continue;
@@ -3052,10 +3066,10 @@ int rareDecoderAttempts()
     return rareAttempts;
 }
 
-QImage decodePicture(const QByteArray &data, const PicturePolicy &policy)
+QImage decodePicture(const QByteArray &data, const PicturePolicy &policy, const QString &directory)
 {
     quint64 drawn = 0;
-    return readBytes(data, policy, QString(), 0, drawn);
+    return readBytes(data, policy, directory, 0, drawn);
 }
 
 namespace {
@@ -3780,8 +3794,13 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_tagScale = context.width / r.m_tag->width;
             const qreal tagWidth = r.m_tag->width * r.m_tagScale;
             const qreal gap = QFontInfo(context.font).pixelSize();
+            // (A tag's brackets reach a little above and below a short
+            // formula such as E = mc^2: into the padding, no further.)
+            const qreal over = r.m_tag->ascent * r.m_tagScale - r.m_formula->ascent * r.m_formulaScale;
+            const qreal under = (r.m_tag->height() - r.m_tag->ascent) * r.m_tagScale
+                                - (r.m_formula->height() - r.m_formula->ascent) * r.m_formulaScale;
             r.m_tagBelow = !(r.pictureSize().width() + 2 * (tagWidth + gap) <= context.width
-                             && r.m_tag->height() * r.m_tagScale <= r.pictureSize().height());
+                             && over <= codePadY && under <= codePadY + blockGap / 2);
             if (r.m_tagBelow)
                 r.m_height += gap / 4 + r.m_tag->height() * r.m_tagScale;
         }

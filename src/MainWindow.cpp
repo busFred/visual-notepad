@@ -1818,11 +1818,13 @@ static void showAutoSaveFailure(QStatusBar *bar, DocumentTab *tab)
     // Never overwrite a file changed on disk without asking.
     if (tab->file()->hasSaveConflict()) {
         const QString reason = tab->file()->errorString();
-        bar->showMessage(
-            MainWindow::tr("Auto save skipped: %1. Save it to choose what to do.")
-                .arg(reason.isEmpty() ? MainWindow::tr("%1 changed on disk").arg(QDir::toNativeSeparators(tab->path()))
-                                      : QDir::toNativeSeparators(tab->path()) + QStringLiteral(" — ") + reason),
-            5000);
+        // What to do first, and the file by its name: the status bar cuts
+        // a long message short, and the reason can hold two paths.
+        const QString name = QFileInfo(tab->path()).fileName();
+        bar->showMessage(reason.isEmpty()
+                             ? MainWindow::tr("Auto save skipped: %1 changed on disk. Save it to choose what to do.").arg(name)
+                             : MainWindow::tr("Auto save skipped for %1. Save it to choose what to do. %2").arg(name, reason),
+                         8000);
         return;
     }
     bar->showMessage(
@@ -3622,7 +3624,7 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
         }
         // The address as written (Copy takes all of it): plain text without
         // links, or markup in it would load pictures and links in it open.
-        box.setInformativeText(elideMiddle(md::withVisibleControls(url), 400));
+        box.setInformativeText(wrappable(elideMiddle(md::withVisibleControls(url), 400)));
         makePlainText(box);
         QPushButton *open = box.addButton(tr("Open"), QMessageBox::AcceptRole);
         QPushButton *copy = box.addButton(tr("Copy"), QMessageBox::ActionRole);

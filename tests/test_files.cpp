@@ -57,6 +57,11 @@ private Q_SLOTS:
     void saveThresholdAndLoad();
     void saveDuringReload();
     void queuedSaveWritesTheTextAsRequested();
+#ifdef Q_OS_UNIX
+    void linkSwappedInIsNeverTakenUpQuietly_data();
+    void linkSwappedInIsNeverTakenUpQuietly();
+#endif
+    void undoPastASaveMadeWhileTypingStaysModified();
     void incompleteReadsAreRefused_data();
     void incompleteReadsAreRefused();
     void overlappingSaves();
@@ -289,6 +294,79 @@ void TestFiles::queuedSaveWritesTheTextAsRequested()
     QVERIFY(file->save(path));
     QCOMPARE(read(path), file->text().toUtf8());
     QVERIFY(!file->isModified());
+}
+
+#ifdef Q_OS_UNIX
+void TestFiles::linkSwappedInIsNeverTakenUpQuietly_data()
+{
+    QTest::addColumn<int>("size");
+    QTest::addColumn<bool>("sameBytes");
+    QTest::addColumn<bool>("edited");
+    for (const int size : {64, int(testSaveThreshold + 64)}) {
+        for (const bool same : {true, false}) {
+            for (const bool edited : {true, false}) {
+                QTest::addRow("%d bytes, %s, %s", size, same ? "same bytes" : "other bytes", edited ? "edited" : "clean")
+                    << size << same << edited;
+            }
+        }
+    }
+}
+
+void TestFiles::linkSwappedInIsNeverTakenUpQuietly()
+{
+    QFETCH(int, size);
+    QFETCH(bool, sameBytes);
+    QFETCH(bool, edited);
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QByteArray original(size, 'a');
+    const QByteArray foreign = sameBytes ? original : QByteArray(size, 'v');
+    const QString path = write(QStringLiteral("swapped.txt"), original);
+    const QString target = write(QStringLiteral("swap-target.txt"), foreign);
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    if (edited)
+        QTextCursor(file->document()).insertText(QStringLiteral("mine"));
+
+    QTest::qWait(20);
+    QVERIFY(QFile::remove(path));
+    QVERIFY(QFile::link(target, path));
+    file->checkDisk();
+    QTest::qWait(300);
+    // Not reloaded from the link's file, and flagged.
+    QVERIFY(file->text().endsWith(QString::fromLatin1(original)));
+    QVERIFY(file->isChangedOnDisk());
+    if (!edited)
+        QTextCursor(file->document()).insertText(QStringLiteral("mine"));
+    // The save asks; the file linked to is not written.
+    QVERIFY(!file->save(path));
+    QVERIFY(file->hasSaveConflict());
+    QVERIFY(file->errorString().contains(target));
+    QCOMPARE(read(target), foreign);
+    QVERIFY(QFile::remove(path));
+}
+#endif
+
+void TestFiles::undoPastASaveMadeWhileTypingStaysModified()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QByteArray original(testSaveThreshold, 'a');
+    const QString path = write(QStringLiteral("undo-clean.txt"), original);
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    QTextCursor(file->document()).insertText(QStringLiteral("one "));
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    QTextCursor(file->document()).insertText(QStringLiteral("two "));
+    gate.release();
+    QTRY_VERIFY(!file->isSaving());
+    QCOMPARE(read(path), QByteArray("one ") + original);
+    QVERIFY(file->isModified());
+    // Back to the text as opened: not what is on disk any more.
+    file->document()->undo();
+    file->document()->undo();
+    QCOMPARE(file->text().toUtf8(), original);
+    QVERIFY(file->isModified());
 }
 
 void TestFiles::incompleteReadsAreRefused_data()

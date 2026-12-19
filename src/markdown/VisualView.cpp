@@ -3623,6 +3623,17 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                 memo.laidWidth = ctx.width;
                 memo.laidFont = ctx.font;
                 memo.laidCodeFont = ctx.codeFont;
+                // Rows of the same source share the block just laid out
+                // again: what they note of its layout must follow, or one
+                // of them would later take it for laid out as it noted.
+                for (auto &[line, other] : m_renders) {
+                    if (&other != &memo && other.block == memo.block) {
+                        other.key = key;
+                        other.laidWidth = ctx.width;
+                        other.laidFont = ctx.font;
+                        other.laidCodeFont = ctx.codeFont;
+                    }
+                }
                 m_cache.insert(key, new Render(memo), memo.cost);
                 if (memo.block->isPending())
                     trackPending(key, memo.block);

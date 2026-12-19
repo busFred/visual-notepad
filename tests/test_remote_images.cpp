@@ -34,6 +34,9 @@
 #include <QTextDocument>
 
 #include <algorithm>
+#ifdef Q_OS_UNIX
+#include <sys/stat.h>
+#endif
 #include <functional>
 
 using namespace vn;
@@ -266,6 +269,7 @@ private Q_SLOTS:
     void rarePictures();
     void commonPictureWithRareName();
     void rarePictureInSvg();
+    void svgFromElsewhereReadsNoLocalFiles();
     void rareDownload();
     void rareDataAndZoom();
     void corruptRarePicture();
@@ -927,10 +931,11 @@ void TestRemoteImages::rarePictureInSvg()
     for (const auto &href : {QByteArray("data:image/png;base64,") + tiff.toBase64(), file.fileName().toUtf8()}) {
         bool blocked = false;
         const int before = rareDecoderAttempts();
-        QVERIFY(decodePicture(svg(href), {false, [&] { blocked = true; }}).isNull());
+        // (As the bytes of a file in that folder: the link is to a file.)
+        QVERIFY(decodePicture(svg(href), {false, [&] { blocked = true; }}, dir.path()).isNull());
         QVERIFY(blocked);
         QCOMPARE(rareDecoderAttempts(), before);
-        const QImage allowed = decodePicture(svg(href), {true, {}});
+        const QImage allowed = decodePicture(svg(href), {true, {}}, dir.path());
         QVERIFY(!allowed.isNull());
         QCOMPARE(allowed.pixelColor(20, 20), QColor(Qt::red));
     }
@@ -1009,6 +1014,40 @@ void TestRemoteImages::pictureSignatures()
     QVERIFY(rasterFormat("icns").isEmpty());
     QVERIFY(!decodePicture("<?xml version='1.0'?><!-- Drawing --><svg width='10' height='10'>"
                            "<rect width='10' height='10'/></svg>").isNull());
+}
+
+void TestRemoteImages::svgFromElsewhereReadsNoLocalFiles()
+{
+    // decodePicture() is given the bytes of a download or of a data: URL.
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString secret = dir.filePath(QStringLiteral("secret.png"));
+    QImage blue(40, 20, QImage::Format_ARGB32);
+    blue.fill(Qt::blue);
+    QVERIFY(blue.save(secret));
+    const auto svg = [](const QByteArray &content) {
+        return QByteArray(R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">)"
+                          R"(<rect width="40" height="20" fill="red"/>)") + content + "</svg>";
+    };
+    const QImage linked = decodePicture(svg("<image href=\"" + secret.toUtf8() + "\" width=\"40\" height=\"20\"/>"));
+    QVERIFY(!linked.isNull());
+    QCOMPARE(linked.pixelColor(linked.width() / 2, linked.height() / 2), QColor(Qt::red));
+
+    // Nor a style sheet of this machine, which QtSvg would open itself.
+    const QString sheet = dir.filePath(QStringLiteral("style.css"));
+    QFile css(sheet);
+    QVERIFY(css.open(QIODevice::WriteOnly));
+    css.write("rect { fill: #00ff00; }");
+    css.close();
+    const QImage styled = decodePicture("<?xml-stylesheet type=\"text/css\" href=\"" + sheet.toUtf8() + "\"?>" + svg({}));
+    QVERIFY(!styled.isNull());
+    QCOMPARE(styled.pixelColor(styled.width() / 2, styled.height() / 2), QColor(Qt::red));
+#ifdef Q_OS_UNIX
+    // A pipe nobody writes to: opened, it would hang the read for good.
+    const QString pipe = dir.filePath(QStringLiteral("pipe.css"));
+    QCOMPARE(::mkfifo(QFile::encodeName(pipe).constData(), 0600), 0);
+    QVERIFY(!decodePicture("<?xml-stylesheet type=\"text/css\" href=\"" + pipe.toUtf8() + "\"?>" + svg({})).isNull());
+#endif
 }
 
 void TestRemoteImages::picturePlugins_data()

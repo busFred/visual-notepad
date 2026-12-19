@@ -642,7 +642,9 @@ private:
 // The picture in downloaded bytes, or null: also for an SVG that names a
 // file on another machine, which the SVG plugin would open by itself, or that
 // would take too long to draw (the rules for local SVG files). Any thread.
-QImage decodePicture(const QByteArray &data, const PicturePolicy &policy = {});
+// `directory` is the folder of the file the bytes are from, if they are a
+// file's: only then may an SVG among them show pictures of this machine.
+QImage decodePicture(const QByteArray &data, const PicturePolicy &policy = {}, const QString &directory = {});
 int rareDecoderAttempts();
 
 } // namespace vn

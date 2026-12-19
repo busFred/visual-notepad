@@ -269,6 +269,7 @@ private:
     void queueSave(SaveMode mode);
     bool finishSave(bool reportFailure);
     bool matchesSnapshot() const;
+    bool linkChanged(const DiskState &now) const;
     void cancelReload();
     void finishReload();
     void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly);

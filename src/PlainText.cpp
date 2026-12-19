@@ -44,6 +44,24 @@ QString elideMiddle(const QString &text, qsizetype maxLength)
     return text.left(head) + QChar(0x2026) + text.mid(tail);
 }
 
+QString wrappable(const QString &text, qsizetype run)
+{
+    QString out;
+    out.reserve(text.size() + text.size() / qMax<qsizetype>(1, run));
+    qsizetype since = 0;
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        const QChar c = text.at(i);
+        since = c.isSpace() ? 0 : since + 1;
+        out += c;
+        // (Never between the halves of a pair.)
+        if (since >= run && !c.isHighSurrogate() && i + 1 < text.size()) {
+            out += QChar(0x200B);
+            since = 0;
+        }
+    }
+    return out;
+}
+
 QString plainToolTip(const QString &text, qsizetype maxLength)
 {
     QString shown = text;
