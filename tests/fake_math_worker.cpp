@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -132,7 +133,17 @@ int main()
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
-    const qint32 hello[2] = {magic, 1};
+    qint32 locks =
+#ifdef _WIN32
+        15;
+#elif defined(__linux__)
+        3;
+#else
+        0;
+#endif
+    if (const char *override = std::getenv("VN_FAKE_WORKER_LOCKS"))
+        locks = qint32(std::strtol(override, nullptr, 0));
+    const qint32 hello[3] = {magic, 1, locks};
     write(QByteArray(reinterpret_cast<const char *>(hello), sizeof hello));
     for (;;) {
         quint32 size = 0;

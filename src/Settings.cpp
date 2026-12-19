@@ -53,6 +53,7 @@ const QHash<QString, QVariant> &defaults()
         {key::textFontSize, 0},
         {key::textLineHeight, 1.6},
         {key::renderMath, true},
+        {key::mathWithoutSandbox, false},
         {key::mathMacros, QVariantMap()},
         {key::mermaidTheme, QStringLiteral("auto")},
         {key::diagramFontSize, 0},

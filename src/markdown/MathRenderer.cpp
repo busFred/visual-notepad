@@ -822,6 +822,22 @@ bool changesState(const QString &tex)
     return commands.matchView(tex.startsWith(own) ? QStringView(tex).mid(own.size()) : QStringView(tex)).hasMatch();
 }
 
+// Lock bits from lockDownWorker() that the parent requires before sending
+// formulas to the worker (unless markdown/mathWithoutSandbox is on).
+constexpr int requiredSandboxLocks =
+#ifdef Q_OS_LINUX
+    1 | 2; // Landlock file rules and seccomp filter.
+#elif defined(Q_OS_WIN)
+    1 | 2; // AppContainer with no capabilities.
+#else
+    0; // No sandbox on macOS yet.
+#endif
+
+bool hasRequiredLocks(int locks)
+{
+    return (locks & requiredSandboxLocks) == requiredSandboxLocks;
+}
+
 class Worker
 {
 public:
@@ -920,6 +936,8 @@ public:
     {
         m_timeouts = 0;
         m_failuresInARow = 0;
+        m_sandboxMissing = false;
+        m_contain = true;
         m_paused.invalidate();
         m_refused.clear();
     }
@@ -931,6 +949,8 @@ public:
     {
         if (m_unavailable || m_process || workerPath().isEmpty() || !QCoreApplication::instance())
             return;
+        if (m_sandboxMissing && !Settings::instance().flag(key::mathWithoutSandbox))
+            return;
         if (m_failuresInARow >= maxFailuresInARow && m_paused.isValid() && m_paused.elapsed() < pauseMs)
             return;
         launch();
@@ -939,6 +959,7 @@ public:
     void stop()
     {
         m_awaitingHello = false;
+        m_workerLocks = 0;
         if (!m_process)
             return;
         QProcess *process = m_process;
@@ -1052,33 +1073,58 @@ private:
 
     bool start()
     {
-        if (m_process && !m_awaitingHello && m_process->state() == QProcess::Running)
-            return true;
+        const bool allowWithoutSandbox = Settings::instance().flag(key::mathWithoutSandbox);
+        if (!allowWithoutSandbox)
+            m_contain = true;
+        if (m_process && !m_awaitingHello && m_process->state() == QProcess::Running) {
+            if (hasRequiredLocks(m_workerLocks) || allowWithoutSandbox)
+                return true;
+            stop();
+            m_sandboxMissing = true;
+            return false;
+        }
+        if (m_sandboxMissing && !allowWithoutSandbox)
+            return false;
         for (;;) {
             if (!(m_process && m_awaitingHello) && !launch())
                 return false;
-            qint32 hello[2] = {};
+            qint32 hello[3] = {};
             const QDeadlineTimer deadline(workerStartMs);
             const bool greeted = m_process->waitForStarted(workerStartMs)
                 && read(reinterpret_cast<char *>(hello), sizeof hello, deadline) && quint32(hello[0]) == answerMagic;
             if (greeted && hello[1] == 1) {
-                m_awaitingHello = false;
-                return true;
+                if (hasRequiredLocks(hello[2]) || allowWithoutSandbox) {
+                    m_workerLocks = hello[2];
+                    m_sandboxMissing = false;
+                    m_awaitingHello = false;
+                    return true;
+                }
             }
             // An AppContainer can keep the worker from starting, or from
             // finding MicroTeX's resources: where the app is on a network
-            // drive, say. Then it runs without one (locked down as far as
-            // it can lock itself). Not after a timeout: a busy machine is
-            // no reason to.
+            // drive, say. Only run without one when the user opted in.
             if (contained && (m_process->state() == QProcess::NotRunning || greeted)) {
-                qWarning("The math worker could not run in an AppContainer; it runs without one");
+                if (allowWithoutSandbox) {
+                    qWarning("The math worker could not run in an AppContainer; it runs without one");
+                    stop();
+                    m_contain = false;
+                    continue;
+                }
+                qWarning("The math worker could not run in an AppContainer; math is shown as source text");
                 stop();
-                m_contain = false;
-                continue;
+                m_sandboxMissing = true;
+                return false;
             }
             stop();
-            if (greeted) { // It runs, but MicroTeX has no resources.
-                m_unavailable = true;
+            if (greeted) {
+                if (hello[1] == 1) {
+                    qWarning("The math worker sandbox is unavailable (locks %d); math is shown as source text",
+                             hello[2]);
+                    m_sandboxMissing = true;
+                } else {
+                    // It runs, but MicroTeX has no resources.
+                    m_unavailable = true;
+                }
                 return false;
             }
             // Not there, not a worker, or the machine is too busy: not
@@ -1119,7 +1165,9 @@ private:
     QPointer<QProcess> m_process;
     bool m_awaitingHello = false; // Started (by launch()), its greeting not yet read.
     bool m_unavailable = false; // No worker program, or it cannot draw at all.
-    bool m_contain = true; // Started in an AppContainer (Windows), unless that failed.
+    bool m_sandboxMissing = false; // Sandbox did not take; retry only if mathWithoutSandbox is on.
+    bool m_contain = true; // Started in an AppContainer (Windows), unless allowed without one.
+    int m_workerLocks = 0; // Lock bits reported by the running worker's hello.
     int m_timeouts = 0;
     int m_failuresInARow = 0;
     QElapsedTimer m_paused;
@@ -1934,25 +1982,26 @@ void runWorker(int &argc, char **argv)
     }).detach();
 #endif
 
-    const qint32 hello[2] = {qint32(answerMagic), ensureInitialized() ? 1 : 0};
+    const qint32 ready = ensureInitialized() ? 1 : 0;
     // Draw once before any copy is made (and before the lock-down, which
     // leaves no way to open font files): the copies inherit the font setup
     // and the fonts read, where each would otherwise open the font
     // configuration and some 260 files again for its one formula.
-    if (hello[1] == 1) {
+    if (ready == 1) {
         Formula warm;
         microTeXFormula(QStringLiteral("x_{1}^2+\\frac{a}{b}\\sum_{i=0}^{n}\\int\\sqrt{y}\\,\\mathbf{A}\\mathcal{B}\\mathrm{C}\\alpha\\left(\\frac{1}{2}\\right)"), true, warm);
         microTeXFormula(QStringLiteral("x_{1}^2+\\frac{a}{b}"), false, warm);
     }
-    if (!writeFully(reinterpret_cast<const char *>(hello), sizeof hello))
-        endWorker(1);
 #ifdef Q_OS_LINUX
     // Fail closed if Qt or a plugin opened a socket (such as D-Bus) before
     // lock-down.
     if (hasOpenSocket())
         endWorker(5);
 #endif
-    lockDownWorker();
+    const qint32 locks = lockDownWorker();
+    const qint32 hello[3] = {qint32(answerMagic), ready, locks};
+    if (!writeFully(reinterpret_cast<const char *>(hello), sizeof hello))
+        endWorker(1);
     for (;;) {
         quint32 size = 0;
         if (!readFully(reinterpret_cast<char *>(&size), sizeof size))

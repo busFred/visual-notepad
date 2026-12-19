@@ -90,14 +90,17 @@ def main():
     watchdog = threading.Timer(60, give_up)
     watchdog.start()
     try:
-        hello = read_exactly(worker.stdout, 8)
+        hello = read_exactly(worker.stdout, 12)
         if hello is None:
             sys.exit("the worker ended before it said hello (exit code %s)" % worker.wait())
-        magic, ready = struct.unpack("=Ii", hello)
+        magic, ready, locks = struct.unpack("=Iii", hello)
         if magic != MAGIC:
             sys.exit("not a math worker: its first bytes are %r" % hello)
         if ready != 1:
             sys.exit("the worker runs, but MicroTeX did not start (its resources are missing?)")
+        print("sandbox locks: 0x%x" % locks)
+        if sys.platform.startswith("linux") and (locks & 3) != 3:
+            sys.exit("the Linux worker did not lock down both Landlock and seccomp (locks=0x%x)" % locks)
 
         worker.stdin.write(request(r"x^2+\frac{a}{b}"))
         worker.stdin.flush()

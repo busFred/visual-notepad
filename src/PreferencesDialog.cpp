@@ -691,6 +691,21 @@ void PreferencesDialog::buildMarkdownPage()
     addPictureCacheRow();
     addHeading(tr("Math"));
     addSwitch(tr("Render math"), key::renderMath);
+    {
+        auto *toggle = new Switch;
+        toggle->setObjectName(QString::fromLatin1(key::mathWithoutSandbox));
+        const QString warning = tr("When on, formulas from untrusted documents could reach your files if the sandbox is unavailable.");
+        toggle->setToolTip(warning);
+        QWidget *row = addRow(tr("Draw formulas when the sandbox is unavailable"), toggle);
+        addReset(row, toggle, key::mathWithoutSandbox);
+        addInfo(row, warning);
+        connect(toggle, &QAbstractButton::toggled, this,
+                [](bool on) { Settings::instance().setValue(key::mathWithoutSandbox, on); });
+        track(key::mathWithoutSandbox, [toggle] {
+            const QSignalBlocker blocker(toggle);
+            toggle->setChecked(Settings::instance().flag(key::mathWithoutSandbox));
+        });
+    }
     addMacroTable();
     addHeading(tr("Diagrams"));
     addCombo(tr("Mermaid theme"), key::mermaidTheme,

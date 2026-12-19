@@ -58,6 +58,7 @@ inline constexpr char textFontSize[] = "markdown/textFontSize";     // points; 0
 inline constexpr char textLineHeight[] = "markdown/textLineHeightFactor";
 inline constexpr char legacyTextLineHeight[] = "markdown/textLineHeight"; // old: multiple of the font's line height
 inline constexpr char renderMath[] = "markdown/renderMath";
+inline constexpr char mathWithoutSandbox[] = "markdown/mathWithoutSandbox";
 inline constexpr char mathMacros[] = "markdown/mathMacros"; // QVariantMap command -> expansion
 inline constexpr char mermaidTheme[] = "markdown/mermaidTheme"; // "auto" | "base" | "default" | ...
 // Text size in diagrams, points as body text of that size has; 0 = the diagram
