@@ -25,6 +25,7 @@
 #include <QObject>
 #include <QString>
 
+#include <functional>
 #include <memory>
 
 class QTextDocument;
@@ -43,6 +44,9 @@ struct Job;
 namespace reload {
 struct Job;
 } // namespace reload
+namespace saving {
+struct Job;
+} // namespace saving
 
 class TextFile : public QObject, public std::enable_shared_from_this<TextFile>
 {
@@ -112,6 +116,25 @@ public:
     // showing it) to that path; that fails if the path is open as another
     // file.
     bool save(const QString &path, bool overwrite = false);
+    // Manual and automatic saves to the current path only. False means the
+    // caller should use save() (small or untitled file). A second request
+    // shares the write or queues one more snapshot if it has changed.
+    enum class SaveMode { Manual, Automatic };
+    bool saveInBackground(DocumentTab *requester = nullptr, SaveMode mode = SaveMode::Manual);
+    bool isSaving() const { return m_save != nullptr; }
+    // Finish any pending writes before using the result or replacing the
+    // document. Forced shutdown cannot display a failure dialog.
+    bool waitForSave(bool reportFailure = true);
+    // Keep everyday saves synchronous. At 8 MiB a synchronous UTF-8 save
+    // took a median 19 ms (LF) or 26 ms (CRLF) on the Linux test machine.
+    // Use the same limit for bytes on disk and UTF-16 units in the document
+    // to cover multibyte files and text grown since opening without scanning.
+    static constexpr qsizetype largeSaveChars = 8 * 1024 * 1024;
+    // Tests only. Zero restores the default.
+    static void setSaveThresholdForTests(qsizetype size);
+    // Tests only. Called on the worker before encoding and after writing.
+    enum class SaveStage { BeforeEncode, AfterWrite };
+    static void setSaveHook(std::function<void(SaveStage)> hook);
     // Reloads from disk, discarding unsaved changes, as one undoable edit.
     bool revert();
 
@@ -211,6 +234,8 @@ public:
 Q_SIGNALS:
     // loadAsync() ended; `ok` as load() returns it.
     void loadFinished(bool ok);
+    void savingChanged();
+    void saveFailed(DocumentTab *requester, bool automatic);
     void modificationChanged(bool modified);
     void contentsChanged();
     // The text was replaced wholesale (load, backup, encoding reopen): views
@@ -236,6 +261,9 @@ private:
     // document (loadAsync) or still to be set.
     void applyDecoded(const QString &path, load::Decoded &decoded, bool documentBuilt);
     void finishLoad();
+    void startSave(DocumentTab *requester, SaveMode mode);
+    bool finishSave(bool reportFailure);
+    bool matchesSnapshot() const;
     void cancelReload();
     void finishReload();
     void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly);
@@ -267,6 +295,7 @@ private:
     QList<DocumentTab *> m_views;
     std::unique_ptr<load::Job> m_load;
     std::unique_ptr<reload::Job> m_reload;
+    std::unique_ptr<saving::Job> m_save;
     bool m_deferred = false;
     bool m_loadingDeferred = false;
     bool m_indentationStale = false;

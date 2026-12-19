@@ -5,6 +5,7 @@
 #include "DocumentTab.h"
 #include "EditorGroup.h"
 #include "MainWindow.h"
+#include "SaveGate.h"
 #include "Session.h"
 #include "Settings.h"
 #include "TextFile.h"
@@ -40,6 +41,11 @@ private Q_SLOTS:
     void cleanup();
     void twoTabsShareEdits();
     void saveFromOneClearsBoth();
+    void editDuringSave();
+    void saveRequestsCoalesce();
+    void undoAndFormatDuringSave();
+    void conflictAfterTabSwitch();
+    void closeDuringSave();
     void closePromptsOnlyForLastView();
     void windowClosePromptsOnlyForLastViews();
     void openingAgainSharesAcrossWindows();
@@ -107,6 +113,7 @@ void TestSharedDocs::init()
 
 void TestSharedDocs::cleanup()
 {
+    TextFile::setSaveThresholdForTests(0);
     MainWindow::setSaveConflictHandler({});
     for (const QPointer<MainWindow> &window : std::as_const(m_made))
         delete window.data();
@@ -223,6 +230,167 @@ void TestSharedDocs::saveFromOneClearsBoth()
     QCOMPARE(tabText(*window, first), QFileInfo(path).fileName());
     QCOMPARE(tabText(*window, second), QFileInfo(path).fileName());
     QCOMPARE(m_prompts, 0);
+}
+
+static QByteArray largeText()
+{
+    return (QByteArray(127, 'a') + '\n').repeated(testSaveThreshold / 128);
+}
+
+void TestSharedDocs::editDuringSave()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("typing.txt"), largeText());
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    DocumentTab *other = tab->openAnotherView();
+    window->adoptTab(other);
+    type(tab, QStringLiteral("one"));
+    SaveGate gate(TextFile::SaveStage::AfterWrite);
+    save(tab);
+    QVERIFY(gate.entered());
+    QVERIFY(tabText(*window, other).contains(QStringLiteral("saving")));
+    QVERIFY(tab->file()->isSaving());
+    // The worker replaced the file, but the window still has the old hash.
+    QSignalSpy disk(tab->file(), &TextFile::diskStateChanged);
+    tab->file()->checkDisk();
+    QTimer tick;
+    QSignalSpy ticks(&tick, &QTimer::timeout);
+    tick.setSingleShot(true);
+    tick.start(0);
+    QTRY_COMPARE(ticks.size(), 1);
+    type(other, QStringLiteral("two"));
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    tab->file()->checkDisk();
+    QCOMPARE(disk.size(), 0);
+    QVERIFY(tab->isModified());
+    QCOMPARE(read(path), largeText() + "one");
+    QVERIFY(!tabText(*window, other).contains(QStringLiteral("saving")));
+    save(other);
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QCOMPARE(read(path), largeText() + "onetwo");
+    QVERIFY(!tab->isModified());
+    QVERIFY(!other->isModified());
+    QVERIFY(overwrite(path, "external"));
+    QTRY_COMPARE(tab->text(), QStringLiteral("external"));
+}
+
+void TestSharedDocs::saveRequestsCoalesce()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("again.txt"), largeText());
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    DocumentTab *other = tab->openAnotherView();
+    window->adoptTab(other);
+    type(tab, QStringLiteral("one"));
+    SaveGate gate;
+    save(tab);
+    QVERIFY(gate.entered());
+    type(other, QStringLiteral("two"));
+    save(other);
+    save(tab);
+    type(tab, QStringLiteral("three"));
+    save(tab);
+    QCOMPARE(gate.calls(), 1);
+    QCOMPARE(read(path), largeText());
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QCOMPARE(gate.calls(), 2);
+    QCOMPARE(read(path), largeText() + "onetwothree");
+    QVERIFY(!other->isModified());
+}
+
+void TestSharedDocs::undoAndFormatDuringSave()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("undo.txt"), largeText());
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    QTextCursor(file->document()).insertText(QStringLiteral("one"));
+    {
+        SaveGate gate;
+        QVERIFY(file->saveInBackground());
+        QVERIFY(gate.entered());
+        file->document()->undo();
+        QVERIFY(!file->isModified());
+        gate.release();
+        file->waitForSave();
+        QVERIFY(file->isModified());
+        QCOMPARE(read(path), "one" + largeText());
+    }
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    file->setLineEnding(TextFile::LineEnding::CRLF);
+    file->setEncoding(encoding::utf8Bom);
+    gate.release();
+    QTRY_VERIFY(!file->isSaving());
+    QVERIFY(file->isModified());
+    QCOMPARE(read(path), largeText());
+    QVERIFY(file->saveInBackground());
+    QTRY_VERIFY(!file->isSaving());
+    QCOMPARE(read(path), encoding::bom(encoding::utf8Bom) + largeText().replace("\n", "\r\n"));
+    QVERIFY(!file->isModified());
+}
+
+void TestSharedDocs::conflictAfterTabSwitch()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("changed.txt"), largeText());
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    type(tab, QStringLiteral("mine"));
+    int asked = 0;
+    DocumentTab *prompt = nullptr;
+    MainWindow::setSaveConflictHandler([&](DocumentTab *requester) {
+        ++asked;
+        prompt = requester;
+        return Choice::Overwrite;
+    });
+    SaveGate gate;
+    save(tab);
+    QVERIFY(gate.entered());
+    QVERIFY(overwrite(path, "foreign"));
+    window->newFile();
+    DocumentTab *current = window->currentTab();
+    QVERIFY(tab != current);
+    gate.release();
+    QTRY_COMPARE(asked, 1);
+    QCOMPARE(prompt, tab);
+    QCOMPARE(window->currentTab(), current);
+    QCOMPARE(read(path), largeText() + "mine");
+    QVERIFY(!tab->isModified());
+    QVERIFY(!tab->file()->hasSaveConflict());
+    QVERIFY(current->path().isEmpty());
+}
+
+void TestSharedDocs::closeDuringSave()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("close.txt"), largeText());
+    MainWindow *window = makeWindow();
+    window->newFile();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    type(tab, QStringLiteral("saved"));
+    SaveGate gate;
+    save(tab);
+    QVERIFY(gate.entered());
+    gate.release();
+    // No event processing: the close must take the result itself.
+    QVERIFY(window->closeTabs(window->currentTabIndex(), MainWindow::CloseScope::This));
+    QCOMPARE(window->tabCount(), 1);
+    QCOMPARE(m_prompts, 0);
+    QCOMPARE(read(path), largeText() + "saved");
 }
 
 void TestSharedDocs::closePromptsOnlyForLastView()

@@ -157,6 +157,11 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
         Q_EMIT titleChanged();
     });
     connect(f, &TextFile::diskStateChanged, this, &DocumentTab::titleChanged);
+    connect(f, &TextFile::savingChanged, this, &DocumentTab::titleChanged);
+    connect(f, &TextFile::saveFailed, this, [this](DocumentTab *requester, bool automatic) {
+        if (this == requester)
+            Q_EMIT saveFailed(automatic);
+    });
     connect(f, &TextFile::highlighted, this, [this](int first, int last) {
         forEachView([&](TextView *view) { view->formatsChanged(first, last); });
         updatePlainTextColor();
@@ -169,6 +174,7 @@ DocumentTab::~DocumentTab()
 {
     // The views use the file's document: they go before the file can. No
     // focus moves between dying views may reach this half-destroyed tab.
+    m_file->disconnect(this);
     m_file->removeView(this);
     m_editor->removeEventFilter(this);
     m_editor->disconnect(this);

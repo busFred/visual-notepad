@@ -22,6 +22,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QHash>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringDecoder>
@@ -439,6 +440,105 @@ void run(Job &job)
 
 } // namespace reload
 
+namespace saving {
+
+std::optional<QByteArray> encode(QString content, TextFile::LineEnding ending, const QString &codec, QString &error)
+{
+    if (ending == TextFile::LineEnding::CRLF)
+        content.replace(u'\n', QStringLiteral("\r\n"));
+
+    const std::optional<QByteArray> encoded = encoding::encode(content, codec);
+    if (!encoded) {
+        error = TextFile::tr("The document contains characters that %1 cannot represent. Save it as UTF-8 instead.")
+                    .arg(encoding::label(codec));
+        return std::nullopt;
+    }
+    return encoded;
+}
+
+bool checkDisk(const QString &path, const TextFile::DiskState &disk, bool &conflict, QString &error)
+{
+    // Inspect the path itself without following links so a symlink swapped
+    // in after opening (including a dangling one) is never followed.
+    const QFileInfo info(path);
+    if (info.isSymLink()
+        && (!disk.known || !disk.isSymLink || info.readSymLink() != disk.symLinkTarget || !info.exists())) {
+        conflict = true;
+        const QString target = QDir::toNativeSeparators(linkDestination(info));
+        error = info.exists() ? TextFile::tr("The file is now a link to %1.").arg(target)
+                              : TextFile::tr("The file is now a broken link to %1.").arg(target);
+        return false;
+    }
+    // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
+    if (disk.known && info.exists() && (info.lastModified() != disk.modified || info.size() != disk.size)) {
+        QFile file;
+        if (openRegularFile(file, path, nullptr) && hashOf(file.readAll()) != disk.hash) {
+            conflict = true;
+            error = TextFile::tr("The file has been changed on disk since it was opened or last saved.");
+            return false;
+        }
+    }
+    return true;
+}
+
+TextFile::DiskState baseline(const QString &path, const QByteArray &bytes)
+{
+    const QFileInfo info(path);
+    TextFile::DiskState disk{true, info.lastModified(), info.size(), hashOf(bytes)};
+    recordLinkState(info, disk);
+    return disk;
+}
+
+// Read and changed only on the window thread.
+static qsizetype threshold = TextFile::largeSaveChars;
+
+std::function<void(TextFile::SaveStage)> &saveHook()
+{
+    static std::function<void(TextFile::SaveStage)> hook;
+    return hook;
+}
+
+struct Job
+{
+    // Only the window thread touches these, even while the worker runs.
+    QThread *thread = nullptr;
+    quint64 id = 0;
+    quint64 serial = 0;
+    QPointer<DocumentTab> requester;
+    TextFile::SaveMode mode;
+    std::optional<TextFile::SaveMode> again;
+
+    QString path;
+    QString raw;
+    QString codec;
+    TextFile::LineEnding ending;
+    TextFile::DiskState expected;
+    std::function<void(TextFile::SaveStage)> hook;
+
+    bool ok = false;
+    bool conflict = false;
+    QString error;
+    TextFile::DiskState disk;
+};
+
+void run(Job &job)
+{
+    if (job.hook)
+        job.hook(TextFile::SaveStage::BeforeEncode);
+    job.raw.replace(QChar::ParagraphSeparator, u'\n');
+    const auto encoded = encode(std::move(job.raw), job.ending, job.codec, job.error);
+    if (!encoded || !checkDisk(job.path, job.expected, job.conflict, job.error)
+        || !writeFileSafely(job.path, *encoded, &job.error))
+        return;
+
+    job.disk = baseline(job.path, *encoded);
+    job.ok = true;
+    if (job.hook)
+        job.hook(TextFile::SaveStage::AfterWrite);
+}
+
+} // namespace saving
+
 // Every live TextFile, the path registry and the one file system watcher
 // they share (each watcher costs an inotify instance on Linux).
 class TextFileRegistry : public QObject
@@ -483,7 +583,8 @@ public:
             armCheckTimer();
     }
 
-    TextFile *find(const QString &path) const { return m_byKey.value(keyFor(path)); }
+    TextFile *findByKey(const QString &key) const { return m_byKey.value(key); }
+    TextFile *find(const QString &path) const { return findByKey(keyFor(path)); }
 
     // Files whose loadAsync() has not finished, by path; they are not
     // registered (and so not found) until it has.
@@ -491,8 +592,18 @@ public:
     void endLoading(TextFile *file) { m_loading.remove(file); }
     TextFile *findLoading(const QString &path) const
     {
+        if (m_loading.isEmpty())
+            return nullptr;
         const QString key = keyFor(path);
         return key.isEmpty() ? nullptr : m_loading.key(key);
+    }
+
+    // Only the registered owner may start a writer. Reuse the key computed
+    // on open: canonicalizing a network path can itself block.
+    bool canStartSave(TextFile *file) const
+    {
+        const QString key = m_byKey.key(file);
+        return !key.isEmpty() && !m_loading.key(key);
     }
 
     // Registers the file under its current path if no other file has it.
@@ -756,6 +867,7 @@ TextFile::TextFile()
 
 TextFile::~TextFile()
 {
+    waitForSave(false);
     cancelLoad();
     cancelReload();
     TextFileRegistry::instance().remove(this);
@@ -790,6 +902,7 @@ QString TextFile::notRegularFileError()
 
 bool TextFile::load(const QString &path)
 {
+    waitForSave();
     cancelReload();
     m_deferred = false;
     QFile file;
@@ -801,6 +914,7 @@ bool TextFile::load(const QString &path)
 
 bool TextFile::reopenWithEncoding(const Encoding &encoding)
 {
+    waitForSave();
     ensureLoaded();
     if (m_path.isEmpty() || isModified()) {
         m_error = tr("Only a saved file without changes can be reopened.");
@@ -848,6 +962,7 @@ void TextFile::applyDecoded(const QString &path, load::Decoded &decoded, bool do
 
 void TextFile::loadAsync(const QString &path)
 {
+    waitForSave();
     if (m_load)
         return;
     m_error.clear();
@@ -935,6 +1050,7 @@ void TextFile::finishLoad()
 
 void TextFile::loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding)
 {
+    waitForSave();
     cancelReload();
     m_deferred = false;
     m_encoding = encoding;
@@ -1010,9 +1126,7 @@ void TextFile::setHighlightInSlices(bool on)
 
 void TextFile::rememberDisk(const QByteArray &bytes)
 {
-    const QFileInfo info(m_path);
-    m_disk = {true, info.lastModified(), info.size(), hashOf(bytes)};
-    recordLinkState(info, m_disk);
+    m_disk = saving::baseline(m_path, bytes);
 }
 
 void TextFile::setDiskBaseline(const DiskState &state)
@@ -1022,50 +1136,35 @@ void TextFile::setDiskBaseline(const DiskState &state)
 
 bool TextFile::save(const QString &path, bool overwrite)
 {
-    ensureLoaded();
-    cancelReload();
+    if (m_save && path == m_path && !overwrite) {
+        // This caller needs the result now and reports any error itself.
+        if (!matchesSnapshot())
+            m_save->again = SaveMode::Manual;
+        return waitForSave(false);
+    }
+    waitForSave();
     m_saveConflict = false;
-    QString content = text();
-    if (m_lineEnding == LineEnding::CRLF)
-        content.replace(u'\n', QStringLiteral("\r\n"));
-
-    const std::optional<QByteArray> encoded = encoding::encode(content, m_encoding);
-    if (!encoded) {
-        m_error = tr("The document contains characters that %1 cannot represent. Save it as UTF-8 instead.")
-                      .arg(encoding::label(m_encoding));
+    if (isLoading() || isLoadingPath(path)) {
+        m_error = tr("The file is still loading.");
         return false;
     }
+    ensureLoaded();
+    cancelReload();
+    const auto encoded = saving::encode(text(), m_lineEnding, m_encoding, m_error);
+    if (!encoded)
+        return false;
 
-    const bool renamed = m_path.isEmpty() || keyFor(path) != keyFor(m_path);
-    if (renamed) {
-        // One file per path: saving over another open file would leave two.
-        const std::shared_ptr<TextFile> other = find(path);
-        if (other && other.get() != this) {
-            m_error = tr("The file is open in another tab. Close that tab first.");
-            return false;
-        }
-    } else if (!overwrite) {
-        // Inspect the path itself without following links so a symlink swapped
-        // in after opening (including a dangling one) is never followed.
-        const QFileInfo info(path);
-        if (info.isSymLink()
-            && (!m_disk.known || !m_disk.isSymLink || info.readSymLink() != m_disk.symLinkTarget || !info.exists())) {
-            m_saveConflict = true;
-            const QString target = QDir::toNativeSeparators(linkDestination(info));
-            m_error = info.exists()
-                          ? tr("The file is now a link to %1.").arg(target)
-                          : tr("The file is now a broken link to %1.").arg(target);
-            return false;
-        }
-        // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
-        if (m_disk.known && info.exists() && (info.lastModified() != m_disk.modified || info.size() != m_disk.size)) {
-            QFile file;
-            if (openRegularFile(file, path, nullptr) && hashOf(file.readAll()) != m_disk.hash) {
-                m_saveConflict = true;
-                m_error = tr("The file has been changed on disk since it was opened or last saved.");
-                return false;
-            }
-        }
+    const QString target = keyFor(path);
+    const bool renamed = m_path.isEmpty() || target != keyFor(m_path);
+    // A separate model loaded directly (outside MainWindow) must not race
+    // the registered owner's worker, even if its path has another spelling.
+    const auto *owner = TextFileRegistry::instance().findByKey(target);
+    if (owner && owner != this && (renamed || owner->isSaving())) {
+        m_error = tr("The file is open in another tab. Close that tab first.");
+        return false;
+    }
+    if (!renamed && !overwrite && !saving::checkDisk(path, m_disk, m_saveConflict, m_error)) {
+        return false;
     }
 
     if (!writeFileSafely(path, *encoded, &m_error))
@@ -1082,6 +1181,113 @@ bool TextFile::save(const QString &path, bool overwrite)
     setOrphaned(false);
     setChangedOnDisk(false);
     return true;
+}
+
+void TextFile::setSaveThresholdForTests(qsizetype size)
+{
+    saving::threshold = size > 0 ? size : largeSaveChars;
+}
+
+void TextFile::setSaveHook(std::function<void(SaveStage)> hook)
+{
+    saving::saveHook() = std::move(hook);
+}
+
+bool TextFile::matchesSnapshot() const
+{
+    return m_changeSerial == m_save->serial && m_encoding == m_save->codec && m_lineEnding == m_save->ending;
+}
+
+bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
+{
+    if (m_save) {
+        if (!matchesSnapshot() && (!m_save->again || mode == SaveMode::Manual))
+            m_save->again = mode;
+        // A timer firing during a manual save must not hide its prompt.
+        if (mode == SaveMode::Manual) {
+            m_save->mode = mode;
+            m_save->requester = requester;
+        }
+        return true;
+    }
+    if (isLoading() || m_path.isEmpty() || !ensureLoaded()
+        || (m_doc->characterCount() - 1 < saving::threshold && m_disk.size < saving::threshold)
+        || !TextFileRegistry::instance().canStartSave(this))
+        return false;
+
+    // A reload only reads its own copy. Discard the result without waiting
+    // for a slow read to return on the window thread.
+    if (m_reload)
+        m_reload->cancel = true;
+    m_saveConflict = false;
+    startSave(requester, mode);
+    Q_EMIT savingChanged();
+    return true;
+}
+
+void TextFile::startSave(DocumentTab *requester, SaveMode mode)
+{
+    static quint64 lastId = 0;
+    auto job = std::make_unique<saving::Job>();
+    job->id = ++lastId;
+    job->requester = requester;
+    job->mode = mode;
+    job->serial = m_changeSerial;
+    job->path = m_path;
+    job->codec = m_encoding;
+    job->ending = m_lineEnding;
+    job->expected = m_disk;
+    job->raw = rawText();
+    job->hook = saving::saveHook();
+    job->thread = QThread::create([worker = job.get()] { saving::run(*worker); });
+    // A synchronous wait can leave an old finished signal in the queue.
+    connect(job->thread, &QThread::finished, this, [this, id = job->id] {
+        if (m_save && m_save->id == id)
+            finishSave(true);
+    }, Qt::QueuedConnection);
+    m_save = std::move(job);
+    m_save->thread->start();
+}
+
+bool TextFile::waitForSave(bool reportFailure)
+{
+    bool ok = true;
+    while (m_save)
+        ok = finishSave(reportFailure);
+    return ok;
+}
+
+bool TextFile::finishSave(bool reportFailure)
+{
+    m_save->thread->wait();
+    delete m_save->thread;
+    const bool changed = !matchesSnapshot();
+    const auto job = std::move(m_save);
+    m_saveConflict = job->conflict;
+    if (job->ok) {
+        m_disk = job->disk;
+        TextFileRegistry::instance().rearm(m_path);
+        // Undo during a save may have returned to the old clean position.
+        m_doc->setModified(changed);
+        setOrphaned(false);
+        setChangedOnDisk(false);
+        if (changed && job->again) {
+            startSave(job->requester, *job->again);
+            return true;
+        }
+    } else {
+        m_error = job->error;
+    }
+    // A notification could have arrived before the new baseline was ready.
+    scheduleDiskCheck();
+    Q_EMIT savingChanged();
+    if (!job->ok && reportFailure) {
+        DocumentTab *tab = job->requester;
+        if (!m_views.contains(tab))
+            tab = m_views.value(0);
+        Q_EMIT saveFailed(tab, job->mode == SaveMode::Automatic);
+    }
+    return job->ok;
 }
 
 void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly)
@@ -1163,6 +1369,7 @@ void TextFile::finishReload()
 
 bool TextFile::revert()
 {
+    waitForSave();
     ensureLoaded();
     cancelReload();
     if (m_path.isEmpty()) {
@@ -1233,7 +1440,7 @@ void TextFile::checkDisk()
 
 void TextFile::compareWithDisk()
 {
-    if (m_path.isEmpty() || m_reload)
+    if (m_path.isEmpty() || m_reload || m_save)
         return;
     m_lastDiskCheck = now();
     const QFileInfo info(m_path);

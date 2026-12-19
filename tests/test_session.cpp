@@ -4,6 +4,7 @@
 #include "DocumentTab.h"
 #include "EditorGroup.h"
 #include "MainWindow.h"
+#include "SaveGate.h"
 #include "Session.h"
 #include "Settings.h"
 #include "TextFile.h"
@@ -23,6 +24,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSemaphore>
+#include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
@@ -84,6 +86,11 @@ private Q_SLOTS:
     void crashWhileRestoringKeepsTheSession();
     void fileChangedWhileRestoringIsReloaded();
     void closingAWindowWhileRestoring();
+    void autoSaveWhileSaving();
+    void autoSaveConflict();
+    void backupDuringSave();
+    void quitDuringSave_data();
+    void quitDuringSave();
     void autoSaveAfterDelay();
     void autoSaveOnFocusChange();
     void recoveryDataIsPrivate();
@@ -148,6 +155,7 @@ void TestSession::init()
 
 void TestSession::cleanup()
 {
+    TextFile::setSaveThresholdForTests(0);
     SessionManager::setBackupHook({});
     SessionManager::setBigDocumentChars(0);
     // A failed test must not leave the helper waiting.
@@ -1482,6 +1490,130 @@ void TestSession::closingAWindowWhileRestoring()
     QCOMPARE(left->tabs().at(0)->text().toUtf8(), bigText("shared"));
     QTest::qWait(50); // The stopped load reports nothing.
     QCOMPARE(left->tabCount(), 1);
+}
+
+void TestSession::autoSaveWhileSaving()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    Settings::instance().setValue(key::autoSave, QStringLiteral("onFocusChange"));
+    const QByteArray base = bigText("focus");
+    const QString path = write("focus.txt", base);
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    append(tab, QStringLiteral("first"));
+    SaveGate gate;
+    QVERIFY(tab->file()->saveInBackground(tab));
+    QVERIFY(gate.entered());
+    QEvent deactivate(QEvent::WindowDeactivate);
+    QApplication::sendEvent(window, &deactivate);
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QCOMPARE(gate.calls(), 1);
+    QCOMPARE(read(path), base + "first");
+
+    append(tab, QStringLiteral("second"));
+    QVERIFY(tab->file()->saveInBackground(tab));
+    append(tab, QStringLiteral("third"));
+    QApplication::sendEvent(window, &deactivate);
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QCOMPARE(gate.calls(), 3);
+    QCOMPARE(read(path), base + "firstsecondthird");
+    QVERIFY(!tab->isModified());
+    QCOMPARE(m_prompts, 0);
+}
+
+void TestSession::autoSaveConflict()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    Settings::instance().setValue(key::autoSave, QStringLiteral("onFocusChange"));
+    const QString path = write("conflict.txt", bigText("original"));
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    append(tab, QStringLiteral("mine"));
+    SaveGate gate;
+    QEvent deactivate(QEvent::WindowDeactivate);
+    QApplication::sendEvent(window, &deactivate);
+    QVERIFY(gate.entered());
+    QCOMPARE(write("conflict.txt", "foreign"), path);
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QVERIFY(tab->isModified());
+    QVERIFY(tab->file()->hasSaveConflict());
+    QVERIFY(window->statusBar()->currentMessage().contains(QStringLiteral("Auto save skipped")));
+    QCOMPARE(read(path), QByteArray("foreign"));
+    QCOMPARE(m_prompts, 0);
+}
+
+void TestSession::backupDuringSave()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QByteArray base = bigText("backup");
+    const QString path = write("backup.txt", base);
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    m_entered = false;
+    m_gate.acquire(m_gate.available());
+    SessionManager::setBackupHook([this] {
+        m_entered = true;
+        m_gate.acquire();
+    });
+    append(tab, QStringLiteral("first"));
+    SaveGate gate;
+    QVERIFY(tab->file()->saveInBackground(tab));
+    QVERIFY(gate.entered());
+    QTRY_VERIFY_WITH_TIMEOUT(m_entered.load(), 10000);
+    append(tab, QStringLiteral("second"));
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QVERIFY(tab->isModified());
+    QCOMPARE(read(path), base + "first");
+    SessionManager::setBackupHook({});
+    m_gate.release();
+    QTRY_COMPARE_WITH_TIMEOUT(tab->file()->backupSerial(), tab->file()->changeSerial(), 10000);
+    QTRY_VERIFY_WITH_TIMEOUT(backupsWritten(1), 5000);
+    const QString backup = SessionManager::dataDir() + QStringLiteral("/backups/") + storedBackup();
+    QCOMPARE(read(backup), base + "firstsecond");
+    QVERIFY(tab->file()->saveInBackground(tab));
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QTRY_VERIFY_WITH_TIMEOUT(backupsWritten(0), 5000);
+    QCOMPARE(read(path), base + "firstsecond");
+}
+
+void TestSession::quitDuringSave_data()
+{
+    QTest::addColumn<bool>("lastWindow");
+    QTest::newRow("quit") << false;
+    QTest::newRow("close-window") << true;
+}
+
+void TestSession::quitDuringSave()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    QFETCH(bool, lastWindow);
+    const QByteArray base = bigText("quit");
+    const QString path = write("quit.txt", base);
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    QTRY_VERIFY(!window->isOpening());
+    DocumentTab *tab = window->currentTab();
+    append(tab, QStringLiteral("first"));
+    SaveGate gate;
+    QVERIFY(tab->file()->saveInBackground(tab));
+    QVERIFY(gate.entered());
+    append(tab, QStringLiteral("second"));
+    QVERIFY(tab->file()->saveInBackground(tab));
+    gate.release();
+    QVERIFY(lastWindow ? window->close() : SessionManager::instance().quit());
+    QCOMPARE(gate.calls(), 2);
+    QCOMPARE(m_prompts, 0);
+    QCOMPARE(read(path), base + "firstsecond");
+    QCOMPARE(backupCount(), 0);
 }
 
 void TestSession::autoSaveAfterDelay()

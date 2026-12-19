@@ -287,6 +287,15 @@ void onSignal(int)
 
 } // namespace
 
+// A shutdown that cannot ask still has to finish writes before deciding
+// which documents need recovery. This also covers an application-level quit
+// that bypasses window close events.
+static void finishSaves()
+{
+    for (TextFile *file : TextFile::all())
+        file->waitForSave(false);
+}
+
 SessionManager::SessionManager() = default;
 
 // Waits for a write still running (a static is destroyed after main).
@@ -336,6 +345,7 @@ void SessionManager::start()
     if (m_started)
         return;
     m_started = true;
+    connect(qApp, &QCoreApplication::aboutToQuit, this, finishSaves);
     m_timer = new QTimer(this);
     m_timer->setSingleShot(true);
     m_timer->setInterval(backupDelayMs);
@@ -417,6 +427,7 @@ void SessionManager::terminate()
     m_endedBySystem = true;
     if (m_quitting)
         return;
+    finishSaves();
     if (enabled() && !m_windows.isEmpty())
         saveSession();
     m_quitting = true;
@@ -463,6 +474,7 @@ bool SessionManager::endedBySystem() const
 void SessionManager::onCommitData(QSessionManager &)
 {
     m_saveRequested.start();
+    finishSaves();
     // Never cancel the shutdown. The work is safe in backups and comes back
     // on the next start, so closing the windows must not ask about it.
     if (!enabled() || m_windows.isEmpty())
@@ -560,7 +572,7 @@ void SessionManager::finishBackup()
     if (job->writeSession) {
         if (job->sessionWritten) {
             m_lastSessionJson = job->sessionJson;
-            m_dirty = m_backupStale || m_backupDeferred;
+            m_dirty = m_dirty || m_backupStale || m_backupDeferred;
         } else {
             m_dirty = true;
         }
@@ -575,6 +587,8 @@ void SessionManager::startSessionWrite(SessionSnapshot snapshot)
     job->dataDir = dataDir();
     job->backupsDir = backupsDir();
     job->sessionFile = sessionFile();
+    // Edits and saves after this snapshot still need another round.
+    m_dirty = false;
     job->writeSession = true;
     job->sessionJson = std::move(snapshot.json);
     job->keepBackups = std::move(snapshot.keepBackups);
@@ -598,7 +612,7 @@ void SessionManager::completeBackup()
     if (m_quitting || m_windows.isEmpty() || !enabled())
         return;
     if (wasSessionWrite) {
-        if ((m_backupStale || m_backupDeferred) && m_timer && !m_timer->isActive())
+        if (m_dirty && m_timer && !m_timer->isActive())
             m_timer->start();
         return;
     }
