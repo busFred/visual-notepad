@@ -345,12 +345,6 @@ void RemoteImages::clear()
     m_active.clear();
     m_queue.clear();
     m_loading.clear();
-    // An unfamiliar response may be an error page. An explicit retry
-    // should fetch it again unless it has proved to be a picture.
-    for (const QString &key : m_cache.keys()) {
-        if (!m_cache.object(key)->decoded)
-            m_cache.remove(key);
-    }
     m_failed.clear();
     m_attempts.clear();
     m_cache.clear();

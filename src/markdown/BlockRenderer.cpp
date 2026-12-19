@@ -482,34 +482,52 @@ bool svgIsUnsafe(QIODevice &file, int nesting, quint64 &drawn, const PicturePoli
            || svgDrawsTooMuch(elements, byId, css, drawn);
 }
 
+// Header sizing and the eventual read use the same format decision. The
+// worker checks again because a file can change while its read is queued.
+QByteArray pictureFormat(QIODevice &device, const PicturePolicy &policy)
+{
+    const QByteArray header = device.peek(pictureHeaderBytes);
+    if (header.isEmpty())
+        return {};
+    if (const QByteArray format = rasterFormat(header); !format.isEmpty())
+        return format;
+    if (header.startsWith("\x1f\x8b") || (device.size() <= maxSvgBytes && svgRoot(device)))
+        return "svg";
+    if (!policy.permitsRare())
+        return {};
+    ++rareAttempts;
+    // Qt can misidentify an uncompressed TGA in a buffer as ICO.
+    // Qt's TGA reader requires the Truevision 2.0 footer.
+    if (header.size() >= 18 && header[2] == 2 && device.size() >= 44) {
+        const bool tga = device.seek(device.size() - 18) && device.peek(16) == "TRUEVISION-XFILE";
+        if (!device.seek(0))
+            return {};
+        if (tga)
+            return "tga";
+    }
+    // Only after consent may plugins identify an unfamiliar format.
+    const QByteArray format = QImageReader::imageFormat(&device);
+    if (format.startsWith("svg") || !device.seek(0))
+        return {};
+    return format;
+}
+
 QImage readPicture(QIODevice &device, const PicturePolicy &policy, const QString &directory,
                    int nesting, quint64 &drawn)
 {
-    const QByteArray header = device.peek(12);
-    if (header.isEmpty())
+    const QByteArray format = pictureFormat(device, policy);
+    if (format.isEmpty())
         return {};
-    QByteArray format = rasterFormat(header);
     QBuffer svg;
     QIODevice *source = &device;
-    if (format.isEmpty()) {
-        if (header.startsWith("\x1f\x8b") || (device.size() <= maxSvgBytes && svgRoot(device))) {
-            QByteArray safe;
-            if (nesting > maxSvgNesting || device.size() > maxSvgBytes
-                || svgIsUnsafe(device, nesting, drawn, policy, directory, safe))
-                return {};
-            svg.setData(safe);
-            svg.open(QIODevice::ReadOnly);
-            source = &svg;
-            format = "svg";
-        } else {
-            if (!policy.permitsRare())
-                return {};
-            ++rareAttempts;
-            // Only after consent may plugins identify an unfamiliar format.
-            format = QImageReader::imageFormat(&device);
-            if (format.isEmpty() || format.startsWith("svg") || !device.seek(0))
-                return {};
-        }
+    if (format == "svg") {
+        QByteArray safe;
+        if (nesting > maxSvgNesting || device.size() > maxSvgBytes
+            || svgIsUnsafe(device, nesting, drawn, policy, directory, safe))
+            return {};
+        svg.setData(safe);
+        svg.open(QIODevice::ReadOnly);
+        source = &svg;
     }
     QImageReader reader(source);
     selectFormat(reader, format);
@@ -786,6 +804,7 @@ struct LaterPictures
         QString key; // Of the scaled pictures.
         qreal width = 0;
         qreal dpr = 1;
+        bool allowRare = false; // Never send the view callback to the worker.
     };
     QSet<QString> reading;
     QSet<QString> now;
@@ -810,13 +829,13 @@ bool isBig(const QSize &size)
 
 // The size of a picture file as readImage() turns it, from its header; null
 // for an SVG (read on the GUI thread, checked first) or when unknown.
-QSize headerSize(const QString &path)
+QSize headerSize(const QString &path, bool allowRare)
 {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
-    const QByteArray format = rasterFormat(file.peek(12));
-    if (format.isEmpty())
+    const QByteArray format = pictureFormat(file, {allowRare, {}});
+    if (format.isEmpty() || format == "svg")
         return {};
     QImageReader reader(&file);
     selectFormat(reader, format);
@@ -846,7 +865,7 @@ void readWaiting()
             bool compact = false;
             qsizetype kib = 0;
             if (laterPictures().generation == generation) {
-                const QImage image = readImage(request.path, {});
+                const QImage image = readImage(request.path, {request.allowRare, {}});
                 if (!image.isNull()) {
                     fitted = fitToColumn(image, request.width, request.dpr);
                     std::tie(compact, kib) = DecodedPictures::costOf(image);
@@ -870,13 +889,13 @@ void readWaiting()
 }
 
 // Asks for a big picture file to be read (once), for a column `width` wide.
-void readLater(const QString &path, const QString &version, const QString &key, qreal width, qreal dpr)
+void readLater(const QString &path, const QString &version, const QString &key, qreal width, qreal dpr, bool allowRare)
 {
     LaterPictures &later = laterPictures();
     if (later.reading.contains(version))
         return;
     later.reading.insert(version);
-    later.waiting.push_back({path, version, key, width, dpr});
+    later.waiting.push_back({path, version, key, width, dpr, allowRare});
     while (later.waiting.size() > LaterPictures::waitingMax) {
         later.reading.remove(later.waiting.front().version);
         later.waiting.pop_front();
@@ -887,11 +906,12 @@ void readLater(const QString &path, const QString &version, const QString &key, 
 // Whether a big picture file is to be read later, and starts that (for a
 // column `width` wide): when the context allows it, it is not decoded
 // already, and it is big.
-bool readsLater(const QString &path, const QString &version, const QSize &size, bool later, qreal width, qreal dpr)
+bool readsLater(const QString &path, const QString &version, const QSize &size, bool later, qreal width, qreal dpr,
+                bool allowRare)
 {
     if (!later || laterPictures().now.contains(version) || decodedPictures().contains(version) || !isBig(size))
         return false;
-    readLater(path, version, scaledKey(version, width, dpr), width, dpr);
+    readLater(path, version, scaledKey(version, width, dpr), width, dpr, allowRare);
     return true;
 }
 
@@ -915,9 +935,9 @@ QSize localPictureSize(const QString &path, const PicturePolicy &policy, QImage 
     // (Read for its size only: started by cachedLocalImage, at the width
     // the figure gets.)
     if (later && laterPictures().reading.contains(version))
-        return headerSize(path);
+        return headerSize(path, policy.allowRare);
     if (later && !laterPictures().now.contains(version) && !decodedPictures().contains(version)) {
-        if (const QSize header = headerSize(path); isBig(header))
+        if (const QSize header = headerSize(path, policy.allowRare); isBig(header))
             return header;
     }
     *decoded = decodedLocalImage(path, policy);
@@ -942,7 +962,7 @@ QImage cachedLocalImage(const QString &path, const PicturePolicy &policy, qreal 
     const QString key = scaledKey(version, width, dpr);
     if (const QImage *hit = cache.object(key))
         return *hit;
-    if (decoded.isNull() && readsLater(path, version, size, later, width, dpr)) {
+    if (decoded.isNull() && readsLater(path, version, size, later, width, dpr, policy.allowRare)) {
         *waiting = true;
         // As fitToColumn() would size it (and QImage::scaledToWidth).
         QSize blankSize = size;

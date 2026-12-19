@@ -15,6 +15,8 @@
 #include "print/MarkdownPrint.h"
 
 #include <QBuffer>
+#include <QDataStream>
+#include <QImageReader>
 #include <QFrame>
 #include <QHostInfo>
 #include <QLabel>
@@ -266,6 +268,9 @@ private Q_SLOTS:
     void rareDataAndZoom();
     void corruptRarePicture();
     void pictureSignatures();
+    void picturePlugins_data();
+    void picturePlugins();
+    void largeTiffLoadsInBackground();
     void addressesAreJudged_data();
     void addressesAreJudged();
     void lookedUpAddressesAreJudged();
@@ -943,14 +948,114 @@ void TestRemoteImages::pictureSignatures()
     QCOMPARE(rasterFormat("GIF89a"), QByteArray("gif"));
     QCOMPARE(rasterFormat("RIFF1234WEBP"), QByteArray("webp"));
     QCOMPARE(rasterFormat("BM"), QByteArray("bmp"));
-    QCOMPARE(rasterFormat(QByteArray::fromHex("00000100")), QByteArray("ico"));
-    QCOMPARE(rasterFormat(QByteArray::fromHex("00000200")), QByteArray("cur"));
+    QVERIFY(rasterFormat(QByteArray::fromHex("00000100")).isEmpty());
+    QVERIFY(rasterFormat(QByteArray::fromHex("00000200")).isEmpty());
+    QByteArray icon = QByteArray::fromHex("00000100010020200000010020003000000016000000");
+    QCOMPARE(rasterFormat(icon), QByteArray("ico"));
+    icon[2] = 2;
+    QCOMPARE(rasterFormat(icon), QByteArray("cur"));
+    icon[4] = 0;
+    QVERIFY(rasterFormat(icon).isEmpty());
+    icon[4] = 2; // The image would overlap the second directory entry.
+    QVERIFY(rasterFormat(icon).isEmpty());
     QVERIFY(rasterFormat("RIFF1234WAVE").isEmpty());
     QVERIFY(rasterFormat("\x89PNG").isEmpty());
     QVERIFY(rasterFormat("GIF88a").isEmpty());
     QVERIFY(rasterFormat("icns").isEmpty());
     QVERIFY(!decodePicture("<?xml version='1.0'?><!-- Drawing --><svg width='10' height='10'>"
                            "<rect width='10' height='10'/></svg>").isNull());
+}
+
+void TestRemoteImages::picturePlugins_data()
+{
+    QTest::addColumn<QByteArray>("format");
+    for (const char *name : {"tga", "ico", "icns", "wbmp"})
+        QTest::newRow(name) << QByteArray(name);
+}
+
+void TestRemoteImages::picturePlugins()
+{
+    QFETCH(QByteArray, format);
+    if (!QImageReader::supportedImageFormats().contains(format))
+        QSKIP("No reader for this format");
+    QByteArray bytes;
+    if (format != "icns")
+        bytes = encoded(64, 64, format.constData());
+    if (format == "tga" && !bytes.startsWith(QByteArray::fromHex("000002000000"))) {
+        // Uncompressed 24-bit true colour, no palette, 64 x 64, BGR pixels
+        // and the version 2 footer. Its first four bytes also start a CUR.
+        bytes = QByteArray::fromHex("000002000000000000000000400040001820");
+        bytes += QByteArray::fromHex("0000ff").repeated(64 * 64);
+        bytes += QByteArray(8, '\0') + QByteArray("TRUEVISION-XFILE.\0", 18);
+    } else if (format == "wbmp" && bytes.isEmpty()) {
+        bytes = QByteArray::fromHex("00004040") + QByteArray(64 * 8, '\x55');
+    } else if (format == "icns") {
+        // One 64-pixel PNG, without the optional table of contents.
+        const QByteArray png = encoded(64, 64, "PNG");
+        QDataStream out(&bytes, QIODevice::WriteOnly);
+        out.writeRawData("icns", 4);
+        out << quint32(16 + png.size());
+        out.writeRawData("icp6", 4);
+        out << quint32(8 + png.size());
+        out.writeRawData(png.constData(), png.size());
+    }
+    QVERIFY(!bytes.isEmpty());
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("picture.png"))); // No hint from the extension.
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+
+    const int before = rareDecoderAttempts();
+    const auto view = openView(QStringLiteral("# Notes\n\n![Picture](%1)\n").arg(file.fileName()));
+    const auto banner = [&] { return view->findChild<QFrame *>(QStringLiteral("RareImageBanner")); };
+    if (format == "ico") {
+        QTRY_VERIFY(showsRed(view->grab().toImage()));
+        QCoreApplication::processEvents();
+        QVERIFY(!banner());
+        QCOMPARE(rareDecoderAttempts(), before);
+        return;
+    }
+    QTRY_VERIFY(banner() && banner()->isVisible());
+    QVERIFY(!showsRed(view->grab().toImage()));
+    QCOMPARE(rareDecoderAttempts(), before);
+    m_model->allowRareImages();
+    QTRY_VERIFY(!banner()->isVisible());
+    QTRY_COMPARE(view->figuresAtLine(2).size(), size_t(1));
+    if (format != "wbmp")
+        QTRY_VERIFY(showsRed(view->grab().toImage()));
+    // WBMP is monochrome. Check the actual decoded dimensions in every case.
+    QCOMPARE(decodePicture(bytes, {true, {}}).size(), QSize(64, 64));
+}
+
+void TestRemoteImages::largeTiffLoadsInBackground()
+{
+    const QByteArray tiff = encoded(1500, 900, "TIFF");
+    if (tiff.isEmpty())
+        QSKIP("No TIFF writer");
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("large.tif")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(tiff), tiff.size());
+    file.close();
+    const QString html = imageTag(QUrl::fromLocalFile(file.fileName()));
+    RenderContext ctx = context(false);
+    ctx.picturesLater = true;
+    const int before = rareDecoderAttempts();
+    QVERIFY(!renderHtml(html, ctx)->isPending());
+    QCOMPARE(rareDecoderAttempts(), before);
+
+    ctx.pictures.allowRare = true;
+    const int reads = RenderedBlock::pictureFileReads();
+    const auto waiting = renderHtml(html, ctx);
+    QVERIFY(waiting->isPending());
+    QTRY_VERIFY_WITH_TIMEOUT(!renderHtml(html, ctx)->isPending(), 10000);
+    const auto shown = renderHtml(html, ctx);
+    QCOMPARE(shown->height(), waiting->height());
+    QVERIFY(!shown->picturePreviews().isEmpty());
+    QVERIFY(showsRed(shown->picturePreviews().first()));
+    // A failed worker read followed by a synchronous retry would draw too.
+    QCOMPARE(RenderedBlock::pictureFileReads(), reads + 1);
 }
 
 void TestRemoteImages::corruptRarePicture()

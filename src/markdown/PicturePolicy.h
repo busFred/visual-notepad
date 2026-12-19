@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QImageReader>
+#include <QtEndian>
 #include <functional>
 
 namespace vn {
@@ -19,6 +20,9 @@ struct PicturePolicy
     }
 };
 
+// ICONDIR and its first 16-byte directory entry are the longest header checked.
+inline constexpr int pictureHeaderBytes = 22;
+
 inline QByteArray rasterFormat(QByteArrayView bytes)
 {
     if (bytes.startsWith("\x89PNG\r\n\x1a\n"))
@@ -31,10 +35,16 @@ inline QByteArray rasterFormat(QByteArrayView bytes)
         return "webp";
     if (bytes.startsWith("BM"))
         return "bmp";
-    if (bytes.startsWith(QByteArrayView("\0\0\1\0", 4)))
-        return "ico";
-    if (bytes.startsWith(QByteArrayView("\0\0\2\0", 4)))
-        return "cur";
+    // TGA can start with the same four bytes as a cursor. Require an
+    // actual directory and a nonempty first image after all the entries.
+    if (bytes.size() >= pictureHeaderBytes && bytes[0] == 0 && bytes[1] == 0 && bytes[3] == 0
+        && (bytes[2] == 1 || bytes[2] == 2) && bytes[9] == 0) {
+        const auto count = qFromLittleEndian<quint16>(bytes.data() + 4);
+        const auto size = qFromLittleEndian<quint32>(bytes.data() + 14);
+        const auto offset = qFromLittleEndian<quint32>(bytes.data() + 18);
+        if (count && size && offset >= 6u + 16u * count)
+            return bytes[2] == 1 ? "ico" : "cur";
+    }
     return {};
 }
 
