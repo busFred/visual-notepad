@@ -71,6 +71,17 @@ QList<Range> findAll(QTextDocument *document, const Options &options, int scopeS
 QList<Range> findAllInText(QString rawText, const Compiled &query, int scopeStart = -1, int scopeEnd = -1,
                            const std::atomic<bool> *cancel = nullptr, int limit = maxMatches);
 
+// Brings `matches` (the result of findAll() with `query` and `limit` before an
+// edit, whole document) up to date after QTextDocument::contentsChange(pos,
+// removed, added): matches on the lines the edit touched are searched again,
+// the ones after it move by the change in length. Returns false and leaves
+// `matches` alone when that is not clearly safe (a pattern that could mean
+// more than one line, a result cut off at `limit`, a very large edit): the
+// caller then searches the whole document. Otherwise the result equals
+// findAll()'s on the edited document.
+bool patchMatches(QTextDocument *document, const Compiled &query, QList<Range> &matches, int pos, int removed,
+                  int added, int limit = maxMatches);
+
 // The line a replacement last read, so consecutive matches on one line do not
 // copy it again.
 struct LineText

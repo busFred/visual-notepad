@@ -75,6 +75,7 @@ private:
     // Shows the matches of the latest search and carries on with whatever
     // waited for it.
     void applyMatches(QList<search::Range> matches);
+    void rememberForPatching(const search::Options &options, int limit, const QList<search::Range> &matches);
     void cancelSearch();
     void finishSearch();
     // Runs `action` once the matches are up to date with the query and the
@@ -124,6 +125,23 @@ private:
     QList<std::function<void()>> m_waiting;
     bool m_runningWaiting = false;
     int m_historyIndex = -1;
+    // True while m_matches is a whole-document search with m_matchOptions
+    // that every edit since has patched (search::patchMatches), so the next
+    // search can reuse it instead of scanning again.
+    bool m_incremental = false;
+    int m_patchedEdits = 0;
+    search::Options m_matchOptions;
+public:
+    // How many searches had to read the whole document (for tests).
+    int fullSearches() const { return m_fullSearches; }
+    // Searches the whole document again, whatever was patched (for tests).
+    void searchAgainInFull()
+    {
+        m_incremental = false;
+        research();
+    }
+private:
+    int m_fullSearches = 0;
 };
 
 } // namespace vn

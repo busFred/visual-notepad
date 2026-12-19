@@ -189,6 +189,16 @@ FindBar::FindBar(TextView *view, QWidget *parent)
             m_count->setText(QStringLiteral("\u2026"));
     });
     connect(&m_jobWatcher, &QFutureWatcher<void>::finished, this, &FindBar::finishSearch);
+    connect(m_view->document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+        // Keep the matches in step with the text, line by line, while typing.
+        // A few edits per search; more (Replace All) are cheaper to scan again.
+        if (!m_incremental)
+            return;
+        QTextDocument *document = m_view->document();
+        if (!m_scope.isNull() || ++m_patchedEdits > 16
+            || !search::patchMatches(document, search::Compiled(m_matchOptions), m_matches, pos, removed, added))
+            m_incremental = false;
+    });
     connect(m_view->document(), &QTextDocument::contentsChanged, this, [this] {
         ++m_revision;
         m_snapshot.clear();
@@ -218,6 +228,7 @@ void FindBar::setView(TextView *view)
     m_view = view;
     m_snapshot.clear();
     m_snapshotValid = false;
+    m_incremental = false;
     if (isVisible())
         research();
 }
@@ -316,6 +327,7 @@ void FindBar::close()
     m_snapshotValid = false;
     m_selectAfterResearch = false;
     m_matches.clear();
+    m_incremental = false;
     m_view->setSearchHighlights({}, -1);
     m_view->setFocus();
     Q_EMIT closed();
@@ -341,6 +353,14 @@ void FindBar::research()
 {
     m_researchTimer.stop();
     cancelSearch();
+    const search::Options now = options();
+    if (m_incremental && m_patchedEdits > 0 && m_scope.isNull() && now.pattern == m_matchOptions.pattern
+        && now.caseSensitive == m_matchOptions.caseSensitive && now.wholeWord == m_matchOptions.wholeWord
+        && now.regex == m_matchOptions.regex) {
+        m_patchedEdits = 0;
+        applyMatches(m_matches);
+        return;
+    }
     startSearch(search::maxMatches, false);
 }
 
@@ -355,15 +375,19 @@ void FindBar::startSearch(int limit, bool replaceAll)
         m_findField->style()->polish(m_findField);
     }
 
+    m_incremental = false;
     const int scopeStart = m_scope.isNull() ? -1 : m_scope.selectionStart();
     const int scopeEnd = m_scope.isNull() ? -1 : m_scope.selectionEnd();
     QTextDocument *document = m_view->document();
     if (!valid || query.options().pattern.isEmpty() || document->characterCount() <= asyncThreshold) {
+        ++m_fullSearches;
         QList<search::Range> matches = search::findAll(document, query, scopeStart, scopeEnd, limit);
-        if (replaceAll)
+        if (replaceAll) {
             replaceMatches(matches, options(), m_replace->text(), m_preserveCaseOption->isChecked());
-        else
+        } else {
+            rememberForPatching(query.options(), limit, matches);
             applyMatches(std::move(matches));
+        }
         return;
     }
 
@@ -388,6 +412,7 @@ void FindBar::startSearch(int limit, bool replaceAll)
     m_jobWatcher.setFuture(promise->future());
     m_job = job;
     m_busyTimer.start();
+    ++m_fullSearches;
     searchPool().start([job, promise] {
         // Compile here: a QRegularExpression is cheap to build and this keeps
         // every use of it on one thread.
@@ -414,8 +439,21 @@ void FindBar::finishSearch()
     }
     if (job->replaceAll)
         replaceMatches(job->matches, job->options, job->replacement, job->preserveCase);
-    else
+    else {
+        rememberForPatching(job->options, job->limit, job->matches);
+        if (job->scopeStart >= 0)
+            m_incremental = false;
         applyMatches(job->matches);
+    }
+}
+
+void FindBar::rememberForPatching(const search::Options &options, int limit, const QList<search::Range> &matches)
+{
+    // Only a whole-document search that was not cut short can be patched.
+    m_incremental = m_scope.isNull() && limit == search::maxMatches && matches.size() < limit
+                    && !options.pattern.isEmpty();
+    m_matchOptions = options;
+    m_patchedEdits = 0;
 }
 
 void FindBar::applyMatches(QList<search::Range> matches)
