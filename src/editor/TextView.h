@@ -574,7 +574,7 @@ private:
     bool m_settling = false;
     bool m_painting = false;
     // Drops cached layouts far from [firstLine, lastLine] once too many are live.
-    void trimLayouts(int firstLine, int lastLine);
+    void trimLayouts(int firstLine, int lastLine, bool hidden = false);
     void shiftSearchRanges(int from, int charsRemoved, int charsAdded);
     // Lines laid out in pieces before an edit (old[i] was line first + i)
     // pass the pieces it did not reach on to the lines now there.

@@ -1178,14 +1178,16 @@ void TextView::ensureShownMeasured(bool bottom)
     }
 }
 
-void TextView::trimLayouts(int firstLine, int lastLine)
+void TextView::trimLayouts(int firstLine, int lastLine, bool hidden)
 {
     // Every painted or measured line keeps a QTextLayout; without a bound a
     // long scroll through a big file retains one per line. Layouts are
     // rebuilt on demand, so keep a generous band around the viewport.
+    // A view that is hidden keeps only the lines in the viewport: nothing
+    // paints (and trims) there until it is shown again.
     constexpr int maxLive = 2000;
-    constexpr int keepAround = 500;
-    if (m_liveLayouts <= maxLive)
+    const int keepAround = hidden ? 0 : 500;
+    if (m_liveLayouts <= (hidden ? 0 : maxLive))
         return;
     const int keepFrom = firstLine - keepAround;
     const int keepTo = lastLine + keepAround;
@@ -2221,6 +2223,7 @@ bool TextView::event(QEvent *event)
         }
         m_touchMode = TouchMode::Idle;
         m_touchTap.reset();
+        trimLayouts(topLine(), bottomLine(), true);
     }
     if (event->type() == QEvent::ShortcutOverride) {
         // Keep plain typing, Tab and editing keys in the editor even if a
