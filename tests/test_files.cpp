@@ -3,6 +3,7 @@
 #include "DocumentTab.h"
 #include "Encodings.h"
 #include "MainWindow.h"
+#include "SaveGate.h"
 #include "Settings.h"
 #include "TextFile.h"
 #include "Theme.h"
@@ -40,6 +41,7 @@
 #endif
 
 using vn::DocumentTab;
+using vn::TextFile;
 namespace enc = vn::encoding;
 
 class TestFiles : public QObject
@@ -48,6 +50,13 @@ class TestFiles : public QObject
 
 private Q_SLOTS:
     void initTestCase();
+    void backgroundBytes_data();
+    void backgroundBytes();
+    void backgroundErrors();
+    void saveThresholdAndLoad();
+    void saveDuringReload();
+    void overlappingSaves();
+    void saveAsDuringSave();
     void opensEncodings_data();
     void opensEncodings();
     void setEncodingWritesUtf16();
@@ -110,6 +119,177 @@ void TestFiles::append(DocumentTab &tab, const QString &text)
     QTextCursor cursor(tab.document());
     cursor.movePosition(QTextCursor::End);
     cursor.insertText(text);
+}
+
+void TestFiles::backgroundBytes_data()
+{
+    QTest::addColumn<QString>("codec");
+    QTest::addColumn<bool>("crlf");
+    for (const QString &name : {enc::utf8, enc::utf8Bom, enc::utf16LE, enc::utf16BE, QStringLiteral("windows-1252")}) {
+        QTest::newRow(qPrintable(name + u"-lf")) << name << false;
+        QTest::newRow(qPrintable(name + u"-crlf")) << name << true;
+    }
+}
+
+void TestFiles::backgroundBytes()
+{
+    QFETCH(QString, codec);
+    QFETCH(bool, crlf);
+    const auto file = TextFile::create();
+    const QString path = write(QStringLiteral("bytes.txt"), "old");
+    const QString line = QStringLiteral("café\u00a0") + QString(122, u'a') + u'\n';
+    file->loadBackup(path, line.repeated(TextFile::largeSaveChars / line.size() + 1), codec,
+                     crlf ? TextFile::LineEnding::CRLF : TextFile::LineEnding::LF);
+    QVERIFY2(file->save(path), qPrintable(file->errorString()));
+    const QByteArray expected = read(path);
+    const QByteArray hash = file->diskBaseline().hash;
+    // Force the worker to produce the bytes itself.
+    QVERIFY(QFile::remove(path));
+    file->document()->setModified(true);
+    QVERIFY(file->saveInBackground());
+    QTRY_VERIFY(!file->isSaving());
+    QVERIFY2(!file->isModified(), qPrintable(file->errorString()));
+    QCOMPARE(read(path), expected);
+    QCOMPARE(file->diskBaseline().hash, hash);
+    QCOMPARE(file->diskBaseline().size, expected.size());
+}
+
+void TestFiles::backgroundErrors()
+{
+    const auto file = TextFile::create();
+    const QString path = write(QStringLiteral("error.txt"), "old");
+    file->loadBackup(path, QString(TextFile::largeSaveChars, u'a') + QStringLiteral("中文"),
+                     QStringLiteral("windows-1252"), TextFile::LineEnding::LF);
+    QVERIFY(!file->save(path));
+    const QString reason = file->errorString();
+    QVERIFY(!reason.isEmpty());
+    QSignalSpy failed(file.get(), &TextFile::saveFailed);
+    QVERIFY(file->saveInBackground());
+    file->waitForSave();
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(file->errorString(), reason);
+    QVERIFY(!file->hasSaveConflict());
+    QVERIFY(file->isModified());
+    QCOMPARE(read(path), QByteArray("old"));
+
+#ifdef Q_OS_UNIX
+    file->setEncoding(enc::utf8);
+    const QString target = write(QStringLiteral("target.txt"), "foreign");
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    QVERIFY(QFile::remove(path));
+    QVERIFY(QFile::link(target, path));
+    gate.release();
+    file->waitForSave();
+    QCOMPARE(failed.size(), 2);
+    QVERIFY(file->hasSaveConflict());
+    const QString conflict = file->errorString();
+    QVERIFY(conflict.contains(target));
+    QVERIFY(!file->save(path));
+    QCOMPARE(file->errorString(), conflict);
+    QVERIFY(file->isModified());
+    QCOMPARE(read(target), QByteArray("foreign"));
+#endif
+}
+
+void TestFiles::saveThresholdAndLoad()
+{
+    const QString path = write(QStringLiteral("threshold.txt"), QByteArray(TextFile::largeSaveChars - 1, 's'));
+    const auto file = TextFile::create();
+    file->loadAsync(path);
+    QVERIFY(file->isLoading());
+    QVERIFY(!file->saveInBackground());
+    QVERIFY(!file->save(path));
+    const auto other = TextFile::create();
+    QVERIFY(!other->save(path));
+    QTRY_VERIFY(!file->isLoading());
+    QCOMPARE(file->text().size(), TextFile::largeSaveChars - 1);
+    QVERIFY(!file->saveInBackground());
+    QVERIFY(file->save(path));
+    QTextCursor(file->document()).insertText(QStringLiteral("x"));
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    gate.release();
+    file->waitForSave();
+    QCOMPARE(read(path), file->text().toUtf8());
+}
+
+void TestFiles::saveDuringReload()
+{
+    const QString path = write(QStringLiteral("reload.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    // checkDisk starts a reload. Its completion is queued, even if its
+    // worker has already finished when the save begins.
+    const QByteArray external(TextFile::largeSaveChars + 1, 'b');
+    QCOMPARE(write(QStringLiteral("reload.txt"), external), path);
+    file->checkDisk();
+    QTextCursor(file->document()).insertText(QStringLiteral("mine"));
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    QCoreApplication::processEvents();
+    QVERIFY(file->text().startsWith(QStringLiteral("mine")));
+    gate.release();
+    QTRY_VERIFY(!file->isSaving());
+    QVERIFY(file->hasSaveConflict());
+    QVERIFY(file->isModified());
+    QCOMPARE(read(path), external);
+}
+
+void TestFiles::overlappingSaves()
+{
+    const QString path = write(QStringLiteral("owner.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    const auto owner = TextFile::create();
+    const auto other = TextFile::create();
+    QVERIFY(owner->load(path));
+    QVERIFY(other->load(path));
+    QTextCursor(owner->document()).insertText(QStringLiteral("owner"));
+    SaveGate gate;
+    QVERIFY(owner->saveInBackground());
+    QVERIFY(gate.entered());
+    QVERIFY(!other->saveInBackground());
+    QVERIFY(!other->save(path));
+    gate.release();
+    QVERIFY(owner->save(path));
+    QVERIFY(!owner->isSaving());
+    QCOMPARE(gate.calls(), 1);
+
+    // Process the first writer's queued completion with the next one held.
+    // A stale signal must not join or finish this new worker.
+    SaveGate second;
+    QVERIFY(owner->saveInBackground());
+    QVERIFY(second.entered());
+    QCoreApplication::processEvents();
+    QVERIFY(owner->isSaving());
+    second.release();
+    QTRY_VERIFY(!owner->isSaving());
+    QCOMPARE(read(path), owner->text().toUtf8());
+}
+
+void TestFiles::saveAsDuringSave()
+{
+    const QString path = write(QStringLiteral("original.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    const QString moved = m_dir.filePath(QStringLiteral("moved.txt"));
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    QTextCursor(file->document()).insertText(QStringLiteral("first"));
+    const QByteArray first = file->text().toUtf8();
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    QTextCursor(file->document()).insertText(QStringLiteral("second"));
+    gate.release();
+    QVERIFY(file->save(moved));
+    QVERIFY(!file->isSaving());
+    QCOMPARE(file->path(), moved);
+    QCOMPARE(read(path), first);
+    QCOMPARE(read(moved), file->text().toUtf8());
+    QCOMPARE(TextFile::find(moved).get(), file.get());
+    QVERIFY(!TextFile::find(path));
+    QVERIFY(!file->isModified());
 }
 
 void TestFiles::opensEncodings_data()
