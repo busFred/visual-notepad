@@ -604,6 +604,7 @@ private Q_SLOTS:
     void codeLineNumbers();
     void codeLongLines();
     void codeColoursAndShading();
+    void footnoteAtThePageFootWaitsForItsFormula();
     void equationNumbers();
     void pageBreaks();
     void frontMatterAndTaskBoxes();
@@ -4441,6 +4442,27 @@ void TestPrinting::codeColoursAndShading()
     QVERIFY2(qGray(visual.pixel(empty)) < 252, qPrintable(QString::number(qGray(visual.pixel(empty)))));
     const QImage unshaded = page(true, false, &box);
     QCOMPARE(qGray(unshaded.pixel(empty)), 255);
+}
+
+void TestPrinting::footnoteAtThePageFootWaitsForItsFormula()
+{
+    const PageSetup setup = letter();
+    // (A formula not drawn before in this run.)
+    const QString text = QStringLiteral("Text[^1].\n\n[^1]: A note with $q_{%1} + 1$ in it.\n").arg(QDateTime::currentMSecsSinceEpoch() % 100000);
+    MarkdownSource::Options options = markdownOptions();
+    options.footnotesAtPageBottom = true;
+    MarkdownSource source(text, options);
+    source.paginate(setup.contentRect().size());
+    QVERIFY(source.pageCount() >= 1);
+    QVERIFY(source.isPending());
+    QCOMPARE(source.mathDrawing(), 1);
+    for (int tries = 0; source.mathDrawing() > 0 && tries < 20; ++tries) {
+        math::waitForSettled();
+        source.picturesArrived();
+        source.paginate(setup.contentRect().size());
+    }
+    QCOMPARE(source.mathDrawing(), 0);
+    QVERIFY(!source.isPending());
 }
 
 void TestPrinting::equationNumbers()

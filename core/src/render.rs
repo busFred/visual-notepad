@@ -17,10 +17,16 @@ pub(crate) fn document_url(url: &str) -> &str {
     if internal_scheme(url) { "#" } else { url }
 }
 
+/// Whether a URL has a scheme starting with `vn-`. A relative link to a file
+/// such as `vn-notes.md` has no scheme and stays the document's own.
 fn internal_scheme(url: &str) -> bool {
-    url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control())
-        .get(..3)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-"))
+    let trimmed = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    if !trimmed.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-")) {
+        return false;
+    }
+    // A scheme ends at the first colon, if no path, query or fragment
+    // starts before it.
+    trimmed.find([':', '/', '?', '#', '\\']).is_some_and(|at| trimmed.as_bytes()[at] == b':')
 }
 
 pub(crate) fn is_remote_scheme(url: &str) -> bool {
@@ -863,6 +869,13 @@ mod tests {
         assert_eq!(html.matches("src=\"#\"").count(), 3, "{html}");
         assert!(html.contains("href=\"https://example.org/a\""));
         assert_eq!(document_url(" \u{1f}Vn-math-display:2"), "#");
+        // Files and folders named vn-… are ordinary relative links.
+        for own in ["vn-notes.md", "vn-notes.md#part", "VN-dir/a:b.md", "vn-a?x=1:2", "vn-"] {
+            assert_eq!(document_url(own), own);
+        }
+        assert_eq!(document_url("vn-ta\tsk:3"), "#");
+        let b = blocks("[notes](vn-notes.md)\n", &opts());
+        assert!(b[0].html.contains("href=\"vn-notes.md\""), "{}", b[0].html);
 
         let doc = r#"<table background='vn-data:1'><tr><td style="background-image:url('VN-figure:2')"><img source="vn-math:3"></td></tr></table>
 

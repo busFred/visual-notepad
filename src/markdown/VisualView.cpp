@@ -3734,6 +3734,11 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         key += QStringLiteral("|part:%1%2%3").arg(int(part.first)).arg(int(part.last)).arg(int(part.wrapAnywhere));
     if (!inParts && span.block < 0)
         key += QStringLiteral("|stale:%1:%2").arg(m_model->parseGeneration()).arg(blockIndex);
+    // A reference link is made from a definition elsewhere in the document:
+    // the same source can then render differently, so what it was parsed
+    // into is part of the key.
+    if (!chip && !inParts && source.contains(u'['))
+        key += QStringLiteral("|refs:%1").arg(qHashBits(block.html.data(), block.html.size()));
     const Render *hit = m_cache.object(key);
     if (hit && hit->source == source) {
         memo = *hit;

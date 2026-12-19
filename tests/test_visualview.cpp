@@ -591,6 +591,7 @@ private Q_SLOTS:
     void diagramAndFormulaBitmapCacheMatchesDirectPaint();
     void typingInSourceKeepsExistingRenderUntilReparse();
     void resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache();
+    void referenceLinkFollowsItsDefinition();
     void resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound();
     void paperKeySharedForLightMermaid();
     void pictureNeverUpscaledAndLowerThreshold();
@@ -9932,6 +9933,25 @@ void TestVisualView::resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache()
     m_view->setFont(base);
     m_view->grab();
     QCOMPARE(m_view->renderCount(), rendersAfterZoomIn);
+}
+
+void TestVisualView::referenceLinkFollowsItsDefinition()
+{
+    // The paragraph's own source never changes: only the definition does.
+    setDocument(QStringLiteral("See [the notes] here.\n\nMore text.\n\n[the notes]: https://example.org/a\n"), 20);
+    m_view->grab();
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("See the notes here."));
+    // Renamed, the definition no longer names the link: brackets are text.
+    QTextCursor cursor(m_doc->findBlockByNumber(4));
+    cursor.setPosition(cursor.position() + 1);
+    cursor.insertText(QStringLiteral("x"));
+    QTRY_VERIFY(!m_model->hasPendingEdits());
+    m_view->grab();
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("See [the notes] here."));
+    cursor.deletePreviousChar();
+    QTRY_VERIFY(!m_model->hasPendingEdits());
+    m_view->grab();
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("See the notes here."));
 }
 
 void TestVisualView::resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound()

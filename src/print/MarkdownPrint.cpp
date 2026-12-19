@@ -196,6 +196,7 @@ struct MarkdownSource::Note : Kept
     mutable std::shared_ptr<RenderedBlock> rendered; // (As a row's: noteBlock().)
     std::shared_ptr<const RenderContext> madeIn;
     bool stale = true;
+    bool pending = false; // Waits for a formula, diagram or picture, as a row
     int height = 0;
     QList<int> tops;
 };
@@ -370,7 +371,8 @@ void MarkdownSource::setOptions(const Options &options)
 
 bool MarkdownSource::isPending() const
 {
-    return std::any_of(m_rows.begin(), m_rows.end(), [](const Row &row) { return row.pending; });
+    return std::any_of(m_rows.begin(), m_rows.end(), [](const Row &row) { return row.pending; })
+           || std::any_of(m_notes.begin(), m_notes.end(), [](const Note &note) { return note.pending; });
 }
 
 void MarkdownSource::picturesArrived()
@@ -390,6 +392,11 @@ void MarkdownSource::forEachWaitingBlock(const std::function<void(const Rendered
             if (b.block && m_rows[size_t(b.row)].pending)
                 f(*b.block);
         }
+    }
+    // A footnote at a page's foot is rendered apart from its row.
+    for (const Note &note : m_notes) {
+        if (note.pending && note.rendered)
+            f(*note.rendered);
     }
 }
 
@@ -1212,6 +1219,7 @@ MarkdownSource::Note &MarkdownSource::note(int index)
         n.rendered = RenderedBlock::create(block, n.row >= 0 ? sourceOf(m_rows[size_t(n.row)]) : QString(), *m_context);
         ++m_renderCount;
         n.madeIn = remakeable(*n.rendered) ? m_madeContext : nullptr;
+        n.pending = n.rendered->isPending();
         n.height = qCeil(n.rendered->height());
         n.tops = n.rendered->breaks().lineTops;
         if (n.tops.isEmpty())
@@ -2547,6 +2555,8 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
         changed = true;
         for (Row &row : m_rows)
             row.stale = row.stale || row.pending;
+        for (Note &note : m_notes)
+            note.stale = note.stale || note.pending;
         m_arrived = false;
     }
     // (The header, footer or page range changed: the same pages.)

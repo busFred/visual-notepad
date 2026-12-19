@@ -202,6 +202,34 @@ void normalizeLineEndings(QString &content, TextFile::LineEnding &lineEnding)
 
 } // namespace
 
+// For tests: makes the next reads fail part of the way through.
+std::atomic_bool readFault{false};
+
+// The whole of an open file, or nothing: a read that fails part of the way
+// (a network share gone, a failing disk) must not pass for a shorter file,
+// which would replace the document or become the baseline saves compare to.
+std::optional<QByteArray> readWhole(QFile &file, QString *error = nullptr, const std::atomic_bool *cancel = nullptr)
+{
+    // In pieces, so that a cancel is noticed within a few milliseconds.
+    constexpr qint64 pieceBytes = 8 * 1024 * 1024;
+    QByteArray bytes;
+    bytes.reserve(file.size());
+    for (;;) {
+        if (cancel && *cancel)
+            return std::nullopt;
+        const QByteArray piece = file.read(pieceBytes);
+        if (piece.isEmpty())
+            break;
+        bytes += piece;
+    }
+    if (file.error() != QFileDevice::NoError || readFault) {
+        if (error)
+            *error = readFault ? TextFile::tr("The file could not be read to its end.") : file.errorString();
+        return std::nullopt;
+    }
+    return bytes;
+}
+
 namespace load {
 
 // A file's bytes, decoded and examined: everything load() works out before it
@@ -230,9 +258,8 @@ Decoded decodeBytes(const QString &path, const QByteArray &bytes, const QString 
     return decoded;
 }
 
-// Read and insert the file in pieces this big, so that a cancel is noticed
-// within a few milliseconds.
-constexpr qint64 readPieceBytes = 8 * 1024 * 1024;
+// Insert the file in pieces this big, so that a cancel is noticed within a
+// few milliseconds.
 constexpr qsizetype insertPieceChars = 256 * 1024;
 
 // loadAsync()'s worker. While it runs, the file's document belongs to the
@@ -270,18 +297,11 @@ void run(Job &job)
     QFile file;
     if (!openRegularFile(file, job.path, &job.error))
         return;
-    QByteArray bytes;
-    bytes.reserve(file.size());
-    for (;;) {
-        if (job.cancel)
-            return;
-        const QByteArray piece = file.read(readPieceBytes);
-        if (piece.isEmpty())
-            break;
-        bytes += piece;
-    }
-    if (job.cancel)
+    std::optional<QByteArray> whole = readWhole(file, &job.error, &job.cancel);
+    if (!whole || job.cancel)
         return;
+    QByteArray bytes = std::move(*whole);
+    whole.reset();
     // The SHA-1 of ten megabytes takes as long as decoding them: do both at
     // once (the future's copy of the bytes shares them), and building the
     // document goes on while it finishes.
@@ -421,18 +441,10 @@ void run(Job &job)
     if (!openRegularFile(file, job.path, nullptr))
         return;
 
-    QByteArray bytes;
-    bytes.reserve(file.size());
-    for (;;) {
-        if (job.cancel)
-            return;
-        const QByteArray piece = file.read(load::readPieceBytes);
-        if (piece.isEmpty())
-            break;
-        bytes += piece;
-    }
-    if (job.cancel)
+    const std::optional<QByteArray> whole = readWhole(file, nullptr, &job.cancel);
+    if (!whole || job.cancel)
         return;
+    const QByteArray &bytes = *whole;
 
     job.result = processBytes(bytes, beforeDisk, job.expectedDisk, job.encoding, job.expectedLineEnding, job.skipDecode);
     job.ok = true;
@@ -472,10 +484,16 @@ bool checkDisk(const QString &path, const TextFile::DiskState &disk, bool &confl
     // VS Code's FILE_MODIFIED_SINCE: the disk is not what we last saw.
     if (disk.known && info.exists() && (info.lastModified() != disk.modified || info.size() != disk.size)) {
         QFile file;
-        if (openRegularFile(file, path, nullptr) && hashOf(file.readAll()) != disk.hash) {
-            conflict = true;
-            error = TextFile::tr("The file has been changed on disk since it was opened or last saved.");
-            return false;
+        if (openRegularFile(file, path, nullptr)) {
+            // Unread, it cannot be told apart from a changed file.
+            const std::optional<QByteArray> bytes = readWhole(file, &error);
+            if (!bytes)
+                return false;
+            if (hashOf(*bytes) != disk.hash) {
+                conflict = true;
+                error = TextFile::tr("The file has been changed on disk since it was opened or last saved.");
+                return false;
+            }
         }
     }
     return true;
@@ -498,6 +516,18 @@ std::function<void(TextFile::SaveStage)> &saveHook()
     return hook;
 }
 
+// A save asked for while another runs: the document as it was at that
+// moment. Taken later, the write would carry edits made after the request
+// and mark them saved.
+struct Queued
+{
+    TextFile::SaveMode mode;
+    quint64 serial = 0;
+    QString raw;
+    QString codec;
+    TextFile::LineEnding ending;
+};
+
 struct Job
 {
     // Only the window thread touches these, even while the worker runs.
@@ -506,7 +536,7 @@ struct Job
     quint64 serial = 0;
     QPointer<DocumentTab> requester;
     TextFile::SaveMode mode;
-    std::optional<TextFile::SaveMode> again;
+    std::optional<Queued> again;
 
     QString path;
     QString raw;
@@ -908,8 +938,8 @@ bool TextFile::load(const QString &path)
     QFile file;
     if (!openRegularFile(file, path, &m_error))
         return false;
-    const QByteArray bytes = file.readAll();
-    return applyBytes(path, bytes, encoding::detect(bytes));
+    const std::optional<QByteArray> bytes = readWhole(file, &m_error);
+    return bytes && applyBytes(path, *bytes, encoding::detect(*bytes));
 }
 
 bool TextFile::reopenWithEncoding(const Encoding &encoding)
@@ -924,7 +954,8 @@ bool TextFile::reopenWithEncoding(const Encoding &encoding)
     QFile file;
     if (!openRegularFile(file, m_path, &m_error))
         return false;
-    return applyBytes(m_path, file.readAll(), encoding);
+    const std::optional<QByteArray> bytes = readWhole(file, &m_error);
+    return bytes && applyBytes(m_path, *bytes, encoding);
 }
 
 // Never fails on bad bytes: undecodable input becomes U+FFFD.
@@ -1059,8 +1090,10 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     m_disk = {};
     if (!path.isEmpty()) {
         QFile file;
-        if (openRegularFile(file, path, nullptr))
-            rememberDisk(file.readAll());
+        if (openRegularFile(file, path, nullptr)) {
+            if (const std::optional<QByteArray> bytes = readWhole(file))
+                rememberDisk(*bytes);
+        }
     }
     m_languageOverridden = false;
     updateDefinition();
@@ -1138,8 +1171,7 @@ bool TextFile::save(const QString &path, bool overwrite)
 {
     if (m_save && path == m_path && !overwrite) {
         // This caller needs the result now and reports any error itself.
-        if (!matchesSnapshot())
-            m_save->again = SaveMode::Manual;
+        queueSave(SaveMode::Manual);
         return waitForSave(false);
     }
     waitForSave();
@@ -1183,6 +1215,11 @@ bool TextFile::save(const QString &path, bool overwrite)
     return true;
 }
 
+void TextFile::setReadFaultForTests(bool fail)
+{
+    readFault = fail;
+}
+
 void TextFile::setSaveThresholdForTests(qsizetype size)
 {
     saving::threshold = size > 0 ? size : largeSaveChars;
@@ -1198,11 +1235,28 @@ bool TextFile::matchesSnapshot() const
     return m_changeSerial == m_save->serial && m_encoding == m_save->codec && m_lineEnding == m_save->ending;
 }
 
+void TextFile::queueSave(SaveMode mode)
+{
+    if (matchesSnapshot()) {
+        // Back at what is being written: nothing more to write.
+        m_save->again.reset();
+        return;
+    }
+    auto &again = m_save->again;
+    // A timer must not turn a manual save into a quiet one.
+    if (again && again->mode == SaveMode::Manual)
+        mode = SaveMode::Manual;
+    if (again && again->serial == m_changeSerial && again->codec == m_encoding && again->ending == m_lineEnding) {
+        again->mode = mode;
+        return;
+    }
+    again = saving::Queued{mode, m_changeSerial, rawText(), m_encoding, m_lineEnding};
+}
+
 bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
 {
     if (m_save) {
-        if (!matchesSnapshot() && (!m_save->again || mode == SaveMode::Manual))
-            m_save->again = mode;
+        queueSave(mode);
         // A timer firing during a manual save must not hide its prompt.
         if (mode == SaveMode::Manual) {
             m_save->mode = mode;
@@ -1227,17 +1281,22 @@ bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
 
 void TextFile::startSave(DocumentTab *requester, SaveMode mode)
 {
+    startSave(requester, saving::Queued{mode, m_changeSerial, rawText(), m_encoding, m_lineEnding});
+}
+
+void TextFile::startSave(DocumentTab *requester, saving::Queued &&queued)
+{
     static quint64 lastId = 0;
     auto job = std::make_unique<saving::Job>();
     job->id = ++lastId;
     job->requester = requester;
-    job->mode = mode;
-    job->serial = m_changeSerial;
+    job->mode = queued.mode;
+    job->serial = queued.serial;
     job->path = m_path;
-    job->codec = m_encoding;
-    job->ending = m_lineEnding;
+    job->codec = queued.codec;
+    job->ending = queued.ending;
     job->expected = m_disk;
-    job->raw = rawText();
+    job->raw = std::move(queued.raw);
     job->hook = saving::saveHook();
     job->thread = QThread::create([worker = job.get()] { saving::run(*worker); });
     // A synchronous wait can leave an old finished signal in the queue.
@@ -1272,7 +1331,8 @@ bool TextFile::finishSave(bool reportFailure)
         setOrphaned(false);
         setChangedOnDisk(false);
         if (changed && job->again) {
-            startSave(job->requester, *job->again);
+            // (The text may have moved on since: it stays modified then.)
+            startSave(job->requester, std::move(*job->again));
             return true;
         }
     } else {
@@ -1386,7 +1446,10 @@ bool TextFile::revert()
     QFile file;
     if (!openRegularFile(file, m_path, &m_error))
         return false;
-    const QByteArray bytes = file.readAll();
+    const std::optional<QByteArray> whole = readWhole(file, &m_error);
+    if (!whole)
+        return false;
+    const QByteArray &bytes = *whole;
     disk.hash = hashOf(bytes);
     QString content = encoding::decode(bytes, m_encoding);
     LineEnding lineEnding;
@@ -1479,7 +1542,10 @@ void TextFile::compareWithDisk()
     QFile file;
     if (!openRegularFile(file, m_path, nullptr))
         return;
-    const QByteArray bytes = file.readAll();
+    const std::optional<QByteArray> whole = readWhole(file);
+    if (!whole)
+        return;
+    const QByteArray &bytes = *whole;
     const reload::Result result = reload::processBytes(bytes, beforeDisk, m_disk, m_encoding, m_lineEnding, isModified());
     if (result.unchanged) {
         // Touched, not changed.

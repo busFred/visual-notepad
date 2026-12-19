@@ -56,6 +56,9 @@ private Q_SLOTS:
     void backgroundErrors();
     void saveThresholdAndLoad();
     void saveDuringReload();
+    void queuedSaveWritesTheTextAsRequested();
+    void incompleteReadsAreRefused_data();
+    void incompleteReadsAreRefused();
     void overlappingSaves();
     void saveAsDuringSave();
     void opensEncodings_data();
@@ -260,6 +263,79 @@ void TestFiles::saveDuringReload()
     QTRY_VERIFY(!file->isSaving());
     QVERIFY(file->hasSaveConflict());
     QVERIFY(file->isModified());
+    QCOMPARE(read(path), external);
+}
+
+void TestFiles::queuedSaveWritesTheTextAsRequested()
+{
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("queued.txt"), QByteArray(testSaveThreshold, 'a'));
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    QTextCursor(file->document()).insertText(QStringLiteral("one "));
+    SaveGate gate;
+    QVERIFY(file->saveInBackground());
+    QVERIFY(gate.entered());
+    // Save again while the first write runs, then keep typing.
+    QTextCursor(file->document()).insertText(QStringLiteral("two "));
+    const QByteArray asked = file->text().toUtf8();
+    QVERIFY(file->saveInBackground());
+    QTextCursor(file->document()).insertText(QStringLiteral("three "));
+    gate.release();
+    QTRY_VERIFY(!file->isSaving());
+    // The file holds what Save was pressed on; the rest is still unsaved.
+    QCOMPARE(read(path), asked);
+    QVERIFY(file->isModified());
+    QVERIFY(file->save(path));
+    QCOMPARE(read(path), file->text().toUtf8());
+    QVERIFY(!file->isModified());
+}
+
+void TestFiles::incompleteReadsAreRefused_data()
+{
+    QTest::addColumn<int>("size");
+    QTest::newRow("read at once") << 4096;
+    QTest::newRow("read in the background") << int(testSaveThreshold + 4096);
+}
+
+void TestFiles::incompleteReadsAreRefused()
+{
+    QFETCH(int, size);
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const struct Restore
+    {
+        ~Restore() { TextFile::setReadFaultForTests(false); }
+    } restore;
+    const QByteArray original(size, 'a');
+    const QString path = write(QStringLiteral("fault.txt"), original);
+
+    // A file that cannot be read to its end does not open as a shorter one.
+    TextFile::setReadFaultForTests(true);
+    const auto broken = TextFile::create();
+    QVERIFY(!broken->load(path));
+    QVERIFY(!broken->errorString().isEmpty());
+    TextFile::setReadFaultForTests(false);
+
+    const auto file = TextFile::create();
+    QVERIFY(file->load(path));
+    // Changed on disk, but the reload cannot read it: the text stays.
+    const QByteArray external(size + 7, 'b');
+    QTest::qWait(20);
+    write(QStringLiteral("fault.txt"), external);
+    TextFile::setReadFaultForTests(true);
+    file->checkDisk();
+    QTest::qWait(300);
+    QCOMPARE(file->text().toUtf8(), original);
+    // Nor is it written over: what is there could not be compared.
+    QTextCursor(file->document()).insertText(QStringLiteral("mine"));
+    QVERIFY(!file->save(path));
+    QCOMPARE(read(path), external);
+    QVERIFY(file->isModified());
+
+    // Readable again, the change on disk is still seen as one.
+    TextFile::setReadFaultForTests(false);
+    QVERIFY(!file->save(path));
+    QVERIFY(file->hasSaveConflict());
     QCOMPARE(read(path), external);
 }
 

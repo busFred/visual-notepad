@@ -46,6 +46,7 @@ struct Job;
 } // namespace reload
 namespace saving {
 struct Job;
+struct Queued;
 } // namespace saving
 
 class TextFile : public QObject, public std::enable_shared_from_this<TextFile>
@@ -132,6 +133,8 @@ public:
     static constexpr qsizetype largeSaveChars = 8 * 1024 * 1024;
     // Tests only. Zero restores the default.
     static void setSaveThresholdForTests(qsizetype size);
+    // For tests: reads of files fail as if the disk gave up part of the way.
+    static void setReadFaultForTests(bool fail);
     // Tests only. Called on the worker before encoding and after writing.
     enum class SaveStage { BeforeEncode, AfterWrite };
     static void setSaveHook(std::function<void(SaveStage)> hook);
@@ -262,6 +265,8 @@ private:
     void applyDecoded(const QString &path, load::Decoded &decoded, bool documentBuilt);
     void finishLoad();
     void startSave(DocumentTab *requester, SaveMode mode);
+    void startSave(DocumentTab *requester, saving::Queued &&queued);
+    void queueSave(SaveMode mode);
     bool finishSave(bool reportFailure);
     bool matchesSnapshot() const;
     void cancelReload();
