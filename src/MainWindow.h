@@ -341,7 +341,7 @@ private:
     // The headings of `tab`'s text: from the cache while the text is
     // unchanged, otherwise parsed (and cached).
     const OutlineSnapshot &outlineOf(DocumentTab *tab);
-    const OutlineSnapshot *cachedOutline(const TextFile *file) const;
+    const OutlineSnapshot *availableOutline(TextFile *file);
     const OutlineSnapshot &cacheOutline(TextFile *file, const OutlineSnapshot &snapshot);
     void updateModeControls();
     // Enables the Table menu items that apply to the caret (while it is open).

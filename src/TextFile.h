@@ -147,6 +147,7 @@ public:
     // Created on first use, dropped when the file stops being Markdown
     // (after definitionChanged, so views can let go of it first).
     MarkdownModel *markdownModel();
+    const MarkdownModel *existingMarkdownModel() const { return m_model; }
 
     // The file was deleted (or moved away) on disk.
     bool isOrphaned() const { return m_orphaned; }

@@ -99,16 +99,20 @@ constexpr qsizetype outlineThreadChars = 256 * 1024;
 
 // The headings of a Markdown text. Plain Rust and Qt value types only, so it
 // also runs on a worker thread.
-QList<OutlineHeading> parseHeadings(const QString &text)
+QList<OutlineHeading> copyHeadings(const rust::Vec<core::Heading> &headings)
 {
-    const QByteArray utf8 = text.toUtf8();
-    const auto headings = core::outline(rust::Str(utf8.constData(), utf8.size()));
     QList<OutlineHeading> result;
     result.reserve(qsizetype(headings.size()));
     for (const auto &heading : headings)
         result.append({heading.level, static_cast<int>(heading.line),
                        QString::fromUtf8(heading.text.data(), heading.text.size())});
     return result;
+}
+
+QList<OutlineHeading> parseHeadings(const QString &text)
+{
+    const QByteArray utf8 = text.toUtf8();
+    return copyHeadings(core::outline(rust::Str(utf8.constData(), utf8.size())));
 }
 
 QString productName()
@@ -3307,7 +3311,7 @@ void MainWindow::updateOutline()
     // after switching back to the tab it was built for: kept.
     if (m_outlineDock->isHidden() || (m_outlineFile == file && m_outlineSerial == file->changeSerial()))
         return;
-    if (const OutlineSnapshot *cached = cachedOutline(file)) {
+    if (const OutlineSnapshot *cached = availableOutline(file)) {
         showOutline(file, *cached);
         return;
     }
@@ -3325,19 +3329,26 @@ void MainWindow::updateOutline()
 const OutlineSnapshot &MainWindow::outlineOf(DocumentTab *tab)
 {
     TextFile *file = tab->file();
-    if (const OutlineSnapshot *cached = cachedOutline(file))
+    if (const OutlineSnapshot *cached = availableOutline(file))
         return *cached;
     ++m_outlineParses;
     return cacheOutline(file, {file->changeSerial(), parseHeadings(tab->text())});
 }
 
-const OutlineSnapshot *MainWindow::cachedOutline(const TextFile *file) const
+const OutlineSnapshot *MainWindow::availableOutline(TextFile *file)
 {
     const auto it = m_outlineCache.constFind(file);
     // The pointer is null for a file that closed and whose address was reused.
-    if (it == m_outlineCache.constEnd() || it->file != file || it->snapshot.serial != file->changeSerial())
-        return nullptr;
-    return &it->snapshot;
+    if (it != m_outlineCache.constEnd() && it->file == file && it->snapshot.serial == file->changeSerial())
+        return &it->snapshot;
+
+    // Visual may already have parsed this edit. In Source the model can be
+    // absent or behind, in which case the usual outline parser takes over.
+    if (const auto *model = file->existingMarkdownModel()) {
+        if (const auto *headings = model->currentHeadings())
+            return &cacheOutline(file, {file->changeSerial(), copyHeadings(*headings)});
+    }
+    return nullptr;
 }
 
 const OutlineSnapshot &MainWindow::cacheOutline(TextFile *file, const OutlineSnapshot &snapshot)

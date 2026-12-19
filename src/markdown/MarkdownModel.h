@@ -82,6 +82,14 @@ public:
     // Spans edited since the last parse (block -1).
     int unparsedSpans() const { return m_unparsedSpans; }
     bool hasPendingEdits() const { return m_pending || m_dirty; }
+    // Never wake a hidden Visual view for the outline. A worker's result
+    // only reaches m_parsed if it still matches m_inputSerial.
+    const rust::Vec<core::Heading> *currentHeadings() const
+    {
+        if (hasPendingEdits() || !m_parsed || !m_parsed->has_outline())
+            return nullptr;
+        return &m_parsed->parsed_headings();
+    }
     // Reparses now if edits are pending; emits reparsed if it did. Always
     // synchronous: when it returns, blocks() and spans() match the document.
     void flush();

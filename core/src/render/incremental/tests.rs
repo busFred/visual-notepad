@@ -120,7 +120,7 @@ const SNIPPETS: &[&str] = &[
     "    code 1\n\n    code 2",
     "<div>\n*not md*\n</div>",
     "é中文 ünïcödé line",
-    // Rare on purpose: these force full parses.
+    // Mix in definitions and footnotes.
     "[ref]: http://x.y",
     "[^n]: footnote text",
 ];
@@ -289,6 +289,15 @@ fn check(
             describe(text, line)
         );
     }
+    assert_eq!(
+        inc.references, full.references,
+        "{context}: reference dependencies"
+    );
+    assert_eq!(inc.headings, full.headings, "{context}: headings");
+    assert_eq!(
+        inc.has_outline, full.has_outline,
+        "{context}: reusable outline"
+    );
     assert_eq!(inc.starts, full.starts, "{context}: line starts");
     assert_eq!(
         inc.front_matter_end, full.front_matter_end,
@@ -371,9 +380,8 @@ fn run(
         // background parse runs; now and then a jump to an older version.
         if rng.chance(2) && history.len() > 1 {
             text = rng.pick(&history).clone();
-        } else if !is_local(&text) && rng.chance(20) {
-            // Definitions and `\r` make every parse a full one; take them
-            // out again so that most of the run tests splicing.
+        } else if (text.contains("]:") || text.contains('\r')) && rng.chance(20) {
+            // Clear definitions periodically to cover adding them again.
             text = text.replace("]:", "] :").replace('\r', "");
         } else {
             let n = if rng.chance(25) { 2 + rng.below(4) } else { 1 };
@@ -529,7 +537,7 @@ fn global_constructs_parse_everything() {
     let text = generated(50, 2);
     let doc = Document::parse(&text, &opts());
     let mut stats = Stats::default();
-    for insert in ["[ref]: http://x.y\n\n", "[^n]: note\n\n", "a\r\nb\n\n"] {
+    for insert in ["[^n]: note\n\n", "a\r\nb\n\n"] {
         let mut edited = text.clone();
         let at = text.len() / 2;
         let at = at + text[at..].find("\n\n").unwrap() + 2;
@@ -632,7 +640,8 @@ fn heading_anchors_count_across_the_window() {
 
 #[test]
 fn algorithms_number_through_the_document() {
-    let algorithm = |caption: &str| format!("```pseudocode\n\\caption{{{caption}}}\n\\STATE x\n```\n\n");
+    let algorithm =
+        |caption: &str| format!("```pseudocode\n\\caption{{{caption}}}\n\\STATE x\n```\n\n");
     let base = format!(
         "{}Text\n\n{}More\n\n{}End\n",
         algorithm("A"),
@@ -652,7 +661,11 @@ fn algorithms_number_through_the_document() {
     let doc = Document::parse(&base, &opts());
     assert_eq!(
         titles(&doc),
-        ["<b>Algorithm 1</b> A", "<b>Algorithm 2</b> B", "<b>Algorithm 3</b> C"]
+        [
+            "<b>Algorithm 1</b> A",
+            "<b>Algorithm 2</b> B",
+            "<b>Algorithm 3</b> C"
+        ]
     );
     let mut stats = Stats::default();
     // A new one between them numbers those after it on.
@@ -748,6 +761,11 @@ fn check_windowed(text: &str, options: &RenderOptions, window: usize, context: &
             describe(text, line)
         );
     }
+    assert_eq!(
+        windowed.references, full.references,
+        "{context}: reference dependencies"
+    );
+    assert_eq!(windowed.headings, full.headings, "{context}: headings");
     assert_eq!(windowed.starts, full.starts, "{context}: line starts");
     assert_eq!(
         windowed.front_matter_end, full.front_matter_end,
@@ -798,8 +816,8 @@ fn windowed_parse_matches_whole_parse() {
                 windowed +=
                     check_windowed(&text, &opts(), window, &format!("{name} step {step}")) as usize;
             }
-            if !is_local(&text) && rng.chance(20) {
-                // As in run(): definitions and `\r` make every parse a whole one.
+            if (text.contains("]:") || text.contains('\r')) && rng.chance(20) {
+                // Windowed initial parses still need all definitions up front.
                 text = text.replace("]:", "] :").replace('\r', "");
             } else {
                 edit(&mut rng, &mut text);
@@ -866,7 +884,12 @@ fn large_texts_parse_in_windows() {
     fenced.push_str("```\n\n");
     fenced.push_str(&generated(200, 23));
     assert!(check_windowed(&fenced, &opts(), PARSE_WINDOW, "fenced"));
-    assert!(check_windowed(&fenced, &opts(), 4096, "fenced, small windows"));
+    assert!(check_windowed(
+        &fenced,
+        &opts(),
+        4096,
+        "fenced, small windows"
+    ));
 }
 
 /// `cargo test --release perf_reparse -- --ignored --nocapture`
@@ -898,4 +921,307 @@ fn perf_reparse_large_documents() {
             times[3]
         );
     }
+}
+
+#[test]
+#[ignore]
+fn perf_reference_edit() {
+    let mut text = generated(5000, 9).replace("](https://example.com/page", "][ref] (page");
+    text.push_str("\n\n[ref]: https://example.com/target \"Title\"\n");
+    let mut doc = Document::parse(&text, &opts());
+    let at = text.len() / 2;
+    let at = at + text[at..].find("It keeps going").unwrap();
+    let mut times = Vec::new();
+    for _ in 0..11 {
+        text.insert(at, 'a');
+        let start = std::time::Instant::now();
+        let next = reparse(&doc, &text, &opts());
+        times.push(start.elapsed());
+        doc = next;
+    }
+    times.sort();
+    println!(
+        "{} bytes, {} blocks, median of 11 edits {:?}, spliced {}",
+        text.len(),
+        doc.blocks.len(),
+        times[5],
+        doc.spliced()
+    );
+}
+
+fn check_reference_change(from: &str, to: &str, expected: Option<&str>) {
+    let gap = "Unchanged paragraph.\n\n".repeat(120);
+    let doc = |defs: &str| {
+        format!("See [a][FoO  bar] and [foo bar][] and [foo bar].\n\n{gap}{defs}\n\nTail\n")
+    };
+    let before = Document::parse(&doc(from), &opts());
+    let after = check(
+        &before,
+        &doc(to),
+        &opts(),
+        &mut Stats::default(),
+        "far references",
+    );
+    assert!(after.spliced());
+    let html = &after.blocks[0].html;
+    if let Some(url) = expected {
+        assert_eq!(
+            html.matches(&format!(r#"href="{url}""#)).count(),
+            3,
+            "{html}"
+        );
+    } else {
+        assert!(!html.contains("href=") && html.contains("[a][FoO  bar]"));
+    }
+}
+
+#[test]
+fn changed_definition_updates_far_links() {
+    check_reference_change("[foo bar]: /old", "[foo bar]: /new", Some("/new"));
+}
+
+#[test]
+fn deleted_definition_restores_plain_text() {
+    check_reference_change("[foo bar]: /old", "", None);
+}
+
+#[test]
+fn new_definition_resolves_former_plain_text() {
+    check_reference_change("", "> [foo\t bar]: /new", Some("/new"));
+}
+
+#[test]
+fn first_definition_wins_across_containers() {
+    check_reference_change(
+        "> [foo bar]: /one\n\n- [Foo bar]: /two",
+        "- [Foo bar]: /two\n\n> [foo bar]: /one",
+        Some("/two"),
+    );
+}
+
+#[test]
+fn reference_budget_carries_across_windows() {
+    let text = format!(
+        "{}\n\n{}\n\n[r]: /long-reference\n",
+        "[r] ".repeat(12),
+        "See [r].\n\n".repeat(10)
+    );
+    let doc = Document::parse(&text, &opts());
+    let mut stats = Stats::default();
+    assert!(
+        check(
+            &doc,
+            &text.replacen("See", "Saw", 1),
+            &opts(),
+            &mut stats,
+            "same size"
+        )
+        .spliced()
+    );
+    check(
+        &doc,
+        &text.replacen("[r]", &"a".repeat(100), 1),
+        &opts(),
+        &mut stats,
+        "budget grows",
+    );
+}
+
+#[test]
+fn deleting_first_definition_promotes_a_distant_duplicate() {
+    let gap = "Paragraph.\n\n".repeat(30);
+    let text = format!("> [Straße]: /old\n\n{gap}See [STRASSE].\n\n{gap}- [strasse]: /next\n");
+    let doc = Document::parse(&text, &opts());
+    let next = check(
+        &doc,
+        &text.replace("> [Straße]: /old", ""),
+        &opts(),
+        &mut Stats::default(),
+        "promote duplicate",
+    );
+    assert!(next.spliced());
+    assert!(
+        next.blocks
+            .iter()
+            .any(|b| b.html.contains(r#"href="/next""#))
+    );
+}
+
+#[test]
+fn window_uses_earlier_definition_over_a_local_duplicate() {
+    let text = "[r]: /first\n\nStart\n\nMiddle\n\nSee [r].\n\n[r]: /second\n\nEnd\n";
+    let doc = Document::parse(text, &opts());
+    let next = check(
+        &doc,
+        &text.replace("See", "Look at"),
+        &opts(),
+        &mut Stats::default(),
+        "earlier winner",
+    );
+    assert!(next.spliced());
+    assert!(
+        next.blocks
+            .iter()
+            .any(|b| b.html.contains(r#"href="/first""#))
+    );
+}
+
+const REFERENCES: &[&str] = &[
+    "Text and *emphasis* [one].",
+    "# Title [one]",
+    "Setext [one][]\n---",
+    "## Heading [other][ONE]",
+    "Ordinary text.",
+    "Paragraph\ncontinued",
+    "- [one]\n- [two][]",
+    "1. [text][two]\n2. [ONE][]",
+    "> Quote\nlazy [one]",
+    "> [one]: /quoted\n>\n> [one]",
+    "- [two]: /list\n- [one]",
+    "```md\n[one]: /code\n[two]\n```",
+    "~~~\n[title]: /fake\n~~~",
+    "[one]: /first",
+    "[One]: /second 'title'",
+    "[one]: /a\n[ONE]: /b",
+    "[two]: /two",
+    "[unused]: <a b>",
+    "[two words]: /two-words",
+    "[two\nwords]: /split\n  \"multi\nline\"",
+    "[TWO\t  words][]",
+    "[a][two WORDS]",
+    "[Straße]: /fold",
+    "[STRASSE]",
+    "![pic][one]",
+    "[one] [two][] [unknown]",
+    "[outer [one]][two]",
+    "    [two]: /indented",
+    "[one]: /x\nbody\n===",
+    "[one]: /x\nbody",
+    "| [one] |\n|---|\n| [two][] |",
+    "- [ ] [two]",
+];
+
+fn random_references(seed: u64, documents: usize) {
+    let mut rng = Rng(seed);
+    let mut stats = Stats::default();
+    let mut footnotes = 0;
+    for i in 0..documents {
+        let mut text = String::from("See [one].\n\n");
+        for _ in 0..(8 + rng.below(16)) {
+            text.push_str(rng.pick(REFERENCES));
+            text.push_str("\n\n");
+        }
+        if rng.chance(12) {
+            text.push_str("See [^b] then [^a].\n\n[^a]: first\n\n[^b]: second\n");
+        }
+        let mut doc = Document::parse(&text, &opts());
+        for step in 0..40 {
+            match rng.below(6) {
+                0 => {
+                    let at = line_start(&mut rng, &text);
+                    text.insert_str(at, &format!("{}\n\n", rng.pick(REFERENCES)));
+                }
+                1 => {
+                    let (start, end) = line_range(&mut rng, &text, 3);
+                    text.replace_range(start..end, &format!("{}\n", rng.pick(REFERENCES)));
+                }
+                2 if text.contains("]:") => {
+                    let positions: Vec<_> = text.match_indices("]:").map(|(i, _)| i).collect();
+                    let start = *rng.pick(&positions);
+                    let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+                    text.replace_range(start..end, rng.pick(&["", "]: /new", "]: /x 'T'", "]"]));
+                }
+                _ => edit(&mut rng, &mut text),
+            }
+            let prev_footnotes = !doc.references.footnotes.is_empty();
+            doc = check(
+                &doc,
+                &text,
+                &opts(),
+                &mut stats,
+                &format!("seed {seed:#x} doc {i} step {step}"),
+            );
+            if doc.has_outline() {
+                assert_eq!(
+                    *doc.parsed_headings(),
+                    crate::headings(&text),
+                    "source outline seed {seed:#x} doc {i} step {step}"
+                );
+            }
+            footnotes += (prev_footnotes || !doc.references.footnotes.is_empty()) as usize;
+        }
+    }
+    println!(
+        "seed {seed:#x}: {} checks, {} spliced, {} fallback ({} with footnotes)",
+        stats.checks,
+        stats.spliced,
+        stats.checks - stats.spliced,
+        footnotes
+    );
+    assert!(stats.spliced * 2 > stats.checks);
+}
+
+#[test]
+fn reference_edits_match_full_parse() {
+    random_references(0x21_ca_fe, 125);
+}
+
+#[test]
+#[ignore]
+fn reference_edits_long() {
+    random_references(0x52_45_46_53, 5000);
+}
+
+#[test]
+fn visual_and_source_outlines_agree() {
+    let text = "# Same\n\nSet *title*\n---\n\n> ### Quote **bold**\n\n- ## List `code`\n\nPlain\n\n# Same\n\n## [label][ref] $x$ [link](https://example.org)\n\n[ref]: /x\n";
+    let doc = Document::parse(text, &opts());
+    assert!(doc.has_outline());
+    assert_eq!(*doc.parsed_headings(), crate::headings(text));
+    let edited = text.replace("Plain", "Plain\n\n# Added");
+    let next = reparse(&doc, &edited, &opts());
+    assert!(next.spliced() && next.has_outline());
+    assert_eq!(*next.parsed_headings(), crate::headings(&edited));
+    let footnote = "See [^n]\n\n[^n]: # Nested\n\n# Last\n";
+    let doc = Document::parse(footnote, &opts());
+    assert!(doc.has_outline());
+    assert_eq!(*doc.parsed_headings(), crate::headings(footnote));
+}
+
+#[test]
+fn option_sensitive_outline_uses_source_parser() {
+    let mut options = opts();
+    options.math = false;
+    for text in ["# Math $x$\n", "# URL https://example.com/*em*/more\n"] {
+        assert!(!Document::parse(text, &options).has_outline());
+    }
+    assert!(Document::parse("# Simple\n\nBody $x$ https://example.org\n", &options).has_outline());
+}
+
+#[test]
+#[ignore]
+fn perf_outline() {
+    let text = generated(5000, 9);
+    let doc = Document::parse(&text, &opts());
+    assert!(doc.has_outline());
+    let mut full = Vec::new();
+    let mut reused = Vec::new();
+    for _ in 0..11 {
+        let start = std::time::Instant::now();
+        let headings = crate::headings(&text);
+        full.push(start.elapsed());
+        let start = std::time::Instant::now();
+        let copy = doc.parsed_headings().clone();
+        reused.push(start.elapsed());
+        assert_eq!(copy, headings);
+    }
+    full.sort();
+    reused.sort();
+    println!(
+        "{} bytes, {} headings, median of 11, source {:?}, clone {:?}",
+        text.len(),
+        doc.parsed_headings().len(),
+        full[5],
+        reused[5]
+    );
 }

@@ -14,6 +14,7 @@
 #include "editor/FindBar.h"
 #include "editor/TextView.h"
 
+#include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
 
 #include <QFontMetricsF>
@@ -133,6 +134,7 @@ private Q_SLOTS:
     void textFileHidesOutline();
     void outlineMatchesCore();
     void outlineIsKeptPerTab();
+    void outlineUsesOnlyCurrentVisualParse();
     void unchangedHeadingsLeaveTheOutlineAlone();
     void outlineCloseButtonHides();
     void outlineToggleIsPerWindow();
@@ -319,10 +321,41 @@ void TestMainWindow::outlineMatchesCore()
     QVERIFY(!tricky.contains(QStringLiteral("not a heading")));
 }
 
+void TestMainWindow::outlineUsesOnlyCurrentVisualParse()
+{
+    vn::MainWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const QByteArray text = "# Same\n\nSet *title*\n---\n\n> ### Quote\n\n- ## List `code`\n\n# Same\n";
+    QVERIFY(window.openFile(write(QStringLiteral("shared-outline.md"), text)));
+    auto *tab = window.currentTab();
+    auto *outline = window.findChild<QTreeWidget *>();
+    auto *model = tab->file()->markdownModel();
+    tab->setViewMode(vn::DocumentTab::ViewMode::SourceVisual);
+    const int parses = window.outlineParses();
+    QTextCursor(tab->document()).insertText(QStringLiteral("# Added\n\n"));
+    QVERIFY(!model->currentHeadings());
+    model->flush();
+    QVERIFY(model->currentHeadings());
+    QTRY_COMPARE(firstHeading(outline), QStringLiteral("Added"));
+    QCOMPARE(window.outlineParses(), parses);
+    QCOMPARE(dumpOutline(outline), referenceOutline(tab->text()));
+
+    tab->setViewMode(vn::DocumentTab::ViewMode::Source);
+    const int generation = model->parseGeneration();
+    QTextCursor(tab->document()).insertText(QStringLiteral("# Newest\n\n"));
+    QTRY_COMPARE(firstHeading(outline), QStringLiteral("Newest"));
+    QCOMPARE(window.outlineParses(), parses + 1);
+    QCOMPARE(model->parseGeneration(), generation);
+    QCOMPARE(dumpOutline(outline), referenceOutline(tab->text()));
+}
+
 // Switching tabs, toggling the outline and formatting changes parse nothing;
 // only an edit does, once, however often the tabs are switched afterwards.
 void TestMainWindow::outlineIsKeptPerTab()
 {
+    vn::Settings::instance().setValue(vn::key::defaultMode, QStringLiteral("source"));
+    const auto restore = qScopeGuard([] { vn::Settings::instance().reset(vn::key::defaultMode); });
     const QString a = write(QStringLiteral("keep-a.md"), "# Alpha\n\n## One\n");
     const QString b = write(QStringLiteral("keep-b.md"), "# Beta\n\n## Two\n\n## Three\n");
     vn::MainWindow window;
@@ -382,6 +415,8 @@ void TestMainWindow::outlineIsKeptPerTab()
 // position when headings are unchanged or entries are added/edited.
 void TestMainWindow::unchangedHeadingsLeaveTheOutlineAlone()
 {
+    vn::Settings::instance().setValue(vn::key::defaultMode, QStringLiteral("source"));
+    const auto restore = qScopeGuard([] { vn::Settings::instance().reset(vn::key::defaultMode); });
     vn::MainWindow window;
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -511,6 +546,8 @@ void TestMainWindow::outlineToggleIsPerWindow()
 // edits have outdated is followed by the current one.
 void TestMainWindow::largeOutlineIsParsedOffThread()
 {
+    vn::Settings::instance().setValue(vn::key::defaultMode, QStringLiteral("source"));
+    const auto restore = qScopeGuard([] { vn::Settings::instance().reset(vn::key::defaultMode); });
     QByteArray big;
     for (int i = 0; i < 20000; ++i)
         big += "## Heading " + QByteArray::number(i) + "\n\nsome text in a paragraph of the document\n\n";

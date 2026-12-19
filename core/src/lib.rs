@@ -22,6 +22,7 @@ use comrak::{Arena, parse_document};
 #[cxx::bridge(namespace = "vn::core")]
 mod ffi {
     /// One heading in the document outline.
+    #[derive(Clone, Debug, PartialEq)]
     struct Heading {
         /// 1 to 6.
         level: u8,
@@ -325,6 +326,8 @@ mod ffi {
         /// the blocks around the edits when that is safe.
         fn reparse(previous: &Document, markdown: &str, options: &RenderOptions) -> Box<Document>;
         fn blocks(self: &Document) -> &Vec<Block>;
+        fn has_outline(self: &Document) -> bool;
+        fn parsed_headings(self: &Document) -> &Vec<Heading>;
         /// Whether `reparse` parsed only the blocks around the edits.
         fn spliced(self: &Document) -> bool;
         /// A Mermaid diagram as shapes; throws with the parse error, or
@@ -391,8 +394,7 @@ mod ffi {
 // session restore would reopen the same document and abort again. Every
 // bridged function runs its body through `guarded` and gives a neutral
 // result instead (the document shown as plain text, nothing found, the text
-// unchanged, an error). Document::blocks and Document::spliced, the other
-// two, only read a field.
+// unchanged, an error). The accessors on Document only read fields.
 
 /// `f()`, or `fallback()` if `f` panics.
 fn guarded<T>(f: impl FnOnce() -> T, fallback: impl FnOnce() -> T) -> T {

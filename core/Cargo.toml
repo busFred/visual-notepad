@@ -58,3 +58,5 @@ codegen-units = 1
 [patch.crates-io]
 mermaid-rs-renderer = { path = "vendor/mermaid-rs-renderer" }
 merman-render-core = { path = "vendor/merman-render-core" }
+# Record the parser’s own reference definitions and lookups for incremental edits.
+comrak = { path = "vendor/comrak" }
