@@ -591,6 +591,7 @@ private Q_SLOTS:
     void diagramAndFormulaBitmapCacheMatchesDirectPaint();
     void typingInSourceKeepsExistingRenderUntilReparse();
     void resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache();
+    void resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound();
     void paperKeySharedForLightMermaid();
     void pictureNeverUpscaledAndLowerThreshold();
     void tableLayoutIsQtsLayout();
@@ -9931,6 +9932,26 @@ void TestVisualView::resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache()
     m_view->setFont(base);
     m_view->grab();
     QCOMPARE(m_view->renderCount(), rendersAfterZoomIn);
+}
+
+void TestVisualView::resizeWhileADiagramIsDrawnKeepsTheRenderOrderSound()
+{
+    // A paragraph with a formula is made again at a new width (it cannot
+    // be reflowed), and a diagram not drawn before is still on its way.
+    const QString text = QStringLiteral("Before $a^2 + b^2 = c^2$ wraps with the width of the window.\n\n```mermaid\ngraph LR\n  ResizeRaceA%1[One] --> ResizeRaceB[Two]\n```\n\nAfter.\n")
+                             .arg(QDateTime::currentMSecsSinceEpoch());
+    setDocument(text, 0);
+    m_view->resize(640, 400);
+    m_view->grab();
+    for (const int width : {520, 460, 600}) {
+        m_view->resize(width, 400);
+        m_view->grab();
+        QVERIFY(m_view->renderOrderIsSound());
+    }
+    // The diagram arrives: the stand-ins are dropped by walking the order.
+    const int before = m_view->renderCount();
+    QTRY_VERIFY_WITH_TIMEOUT((m_view->grab(), m_view->renderCount() > before), 20'000);
+    QVERIFY(m_view->renderOrderIsSound());
 }
 
 void TestVisualView::paperKeySharedForLightMermaid()

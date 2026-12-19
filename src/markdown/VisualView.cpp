@@ -13,6 +13,7 @@
 #include "RemoteImages.h"
 #include "TableToolbar.h"
 
+#include <set>
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QCursor>
@@ -1038,6 +1039,8 @@ void VisualView::reflowRenders()
     m_renderKeys.clear();
     std::erase_if(m_renderOrder, [&](int line) {
         const auto it = m_renders.find(line);
+        if (it == m_renders.end())
+            return true;
         Render &memo = it->second;
         const QString oldBase = renderKey(before, memo.kind, memo.source);
         bool kept = memo.key.startsWith(oldBase);
@@ -1103,6 +1106,16 @@ void VisualView::dropPendingMathRenders()
     std::erase_if(m_itemMemo, [](const auto &entry) { return entry.second.block->hasPendingMath(); });
 }
 
+bool VisualView::renderOrderIsSound() const
+{
+    std::set<int> seen;
+    for (const int line : m_renderOrder) {
+        if (!seen.insert(line).second)
+            return false;
+    }
+    return true;
+}
+
 void VisualView::asyncRenderReady()
 {
     // Drop the source stand-ins of diagrams and the blocks with pictures on
@@ -1112,6 +1125,8 @@ void VisualView::asyncRenderReady()
     dropPendingRenders();
     std::erase_if(m_renderOrder, [this](int line) {
         const auto it = m_renders.find(line);
+        if (it == m_renders.end())
+            return true;
         if (!it->second.block->hasPendingOther())
             return false;
         m_renderKiB -= it->second.cost;
@@ -3621,8 +3636,12 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                 math::prioritize(memo.block->pendingMathKeys());
             return &memo;
         }
+        // The render made in its place joins the order again below: an entry
+        // left here would name it twice, and the passes that drop renders
+        // by walking the order would then meet one already gone.
         m_renderKiB -= memo.cost;
         m_renders.erase(it);
+        std::erase(m_renderOrder, r.firstLine);
     }
 
     const RenderContext &ctx = renderContext();

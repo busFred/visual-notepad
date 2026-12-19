@@ -144,6 +144,9 @@ public:
     // For tests: blocks (and parts of blocks) rendered so far.
     int renderCount() const { return m_renderCount; }
     int reflowCount() const { return m_reflowCount; }
+    // For tests: whether the order of the kept renders names each of them
+    // once (twice, and dropping one by the order meets it already gone).
+    bool renderOrderIsSound() const;
     // For tests: the rendered text of the row showing a line (null for
     // source rows).
     QString renderedTextAt(int line);
