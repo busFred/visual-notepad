@@ -41,6 +41,9 @@
 #include <QTreeWidget>
 
 #include <functional>
+#include "SaveGate.h"
+
+#include <QScopeGuard>
 #include <memory>
 
 using namespace vn;
@@ -224,6 +227,7 @@ private Q_SLOTS:
     void linkFolderPrompt();
     void saveConflictLink();
     void autosaveLinkStatus();
+    void savingLargeFile();
     void printStatusEquations();
     void outlineEdit();
     void plainText();
@@ -597,6 +601,39 @@ void TestReleaseShots::autosaveLinkStatus()
 #else
     QSKIP("Symbolic links: Unix only here");
 #endif
+}
+
+// 16: the tab of a large file while it is written in the background.
+void TestReleaseShots::savingLargeFile()
+{
+    NEED_DIR();
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const auto restore = qScopeGuard([] { TextFile::setSaveThresholdForTests(0); });
+    QByteArray big;
+    for (int i = 0; big.size() < testSaveThreshold + 4096; ++i)
+        big += "Line " + QByteArray::number(i) + " of a large log file that is saved in the background.\n";
+    const QString path = write(QStringLiteral("large-log.txt"), big);
+    MainWindow window;
+    window.resize(1000, 700);
+    QVERIFY(window.openFile(path));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    QTRY_VERIFY(window.currentTab() && !window.currentTab()->file()->isLoading());
+    DocumentTab *tab = window.currentTab();
+    QTRY_VERIFY(tab->sourceView());
+    QTest::keyClicks(tab->sourceView(), QStringLiteral("Edited. "));
+    SaveGate gate;
+    QVERIFY(tab->file()->saveInBackground(tab));
+    QVERIFY(gate.entered());
+    // The window stays usable while the write runs: typed during it.
+    QTest::keyClicks(tab->sourceView(), QStringLiteral("Typed while saving. "));
+    QTest::qWait(150);
+    QVERIFY(savePng(dir, QStringLiteral("saving-large.png"), window.grab().toImage()));
+    gate.release();
+    QTRY_VERIFY(!tab->file()->isSaving());
+    QTest::qWait(150);
+    QVERIFY(savePng(dir, QStringLiteral("saving-large-done.png"), window.grab().toImage()));
+    tab->file()->document()->setModified(false);
 }
 
 // 11: the print window while equations are on their way.
