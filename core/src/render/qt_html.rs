@@ -54,12 +54,19 @@ const MAX_STYLE_DIGITS: usize = 5;
 /// `html` with the `<` of opening tags that would nest too deep, or that ask
 /// for sizes no document needs, escaped; or `None` if it can be used as it
 /// is. Linear time.
+#[cfg(test)]
 pub(super) fn limit_nesting(html: &str) -> Option<String> {
+    sanitize(html, &[])
+}
+
+/// Apply the nesting limits and reserve internal URLs for generated tags.
+/// Raw ranges and tags are both visited in source order.
+pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option<String> {
     let b = html.as_bytes();
     let n = b.len();
     let mut tree = Tree::default();
     let mut sizes = Sizes::default();
-    let mut escapes: Vec<usize> = Vec::new();
+    let mut edits = Vec::new();
     let mut i = 0;
     // Qt starts a tag at every `<`, which may be followed by spaces.
     while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
@@ -83,13 +90,28 @@ pub(super) fn limit_nesting(html: &str) -> Option<String> {
             _ => {
                 let (word, mut after) = qt_word(html, j);
                 // Attributes are only read after a space.
+                while raw.first().is_some_and(|range| range.end <= lt) {
+                    raw = &raw[1..];
+                }
+                let untrusted = raw.first().is_some_and(|range| range.contains(&lt));
+                let before = edits.len();
                 let mut wanted = Sizes::default();
                 if html[after..].starts_with(char::is_whitespace) {
-                    after = qt_attributes(html, after, |key, value| wanted.add(key, value));
+                    after = qt_attributes(html, after, |key, value, start| {
+                        wanted.add(key, value);
+                        if untrusted && let Some(word) = value {
+                            let (Word::Plain(text) | Word::Quoted(text)) = word;
+                            if internal_url(key, text) {
+                                let from = start + usize::from(matches!(word, Word::Quoted(_)));
+                                edits.push((from..from + text.len(), "#"));
+                            }
+                        }
+                    });
                 }
                 if !sizes.allows(&wanted) || !tree.open(word) {
                     // Qt reads the rest of the tag as text.
-                    escapes.push(lt);
+                    edits.truncate(before);
+                    edits.push((lt..lt + 1, "&lt;"));
                     lt + 1
                 } else {
                     sizes.take(&wanted);
@@ -104,15 +126,15 @@ pub(super) fn limit_nesting(html: &str) -> Option<String> {
             }
         };
     }
-    if escapes.is_empty() {
+    if edits.is_empty() {
         return None;
     }
-    let mut out = String::with_capacity(n + escapes.len() * 3);
+    let mut out = String::with_capacity(n + edits.len() * 3);
     let mut copied = 0;
-    for lt in escapes {
-        out.push_str(&html[copied..lt]);
-        out.push_str("&lt;");
-        copied = lt + 1;
+    for (range, replacement) in edits {
+        out.push_str(&html[copied..range.start]);
+        out.push_str(replacement);
+        copied = range.end;
     }
     out.push_str(&html[copied..]);
     Some(out)
@@ -180,7 +202,7 @@ fn qt_word(text: &str, from: usize) -> (Word<'_>, usize) {
 fn qt_attributes<'a>(
     text: &'a str,
     mut pos: usize,
-    mut each: impl FnMut(Word<'a>, Option<Word<'a>>),
+    mut each: impl FnMut(Word<'a>, Option<Word<'a>>, usize),
 ) -> usize {
     let b = text.as_bytes();
     loop {
@@ -195,14 +217,38 @@ fn qt_attributes<'a>(
         }
         pos = skip_space(text, pos);
         let mut value = None;
+        let mut start = pos;
         if b.get(pos) == Some(&b'=') {
             pos = skip_space(text, pos + 1);
+            start = pos;
             let (word, after) = qt_word(text, pos);
             value = Some(word);
             pos = after;
         }
-        each(key, value);
+        each(key, value, start);
     }
+}
+
+fn internal_url(key: Word, text: &str) -> bool {
+    let (Word::Plain(key) | Word::Quoted(key)) = key;
+    let key = decode_references(key);
+    if !key.eq_ignore_ascii_case("href") && !key.eq_ignore_ascii_case("src") && !key.eq_ignore_ascii_case("ſrc") {
+        return false;
+    }
+    let decoded = decode_references(text);
+    let mut rest = decoded.as_ref();
+    // Numeric references are decoded above. Named spaces can precede a URL too.
+    const SPACES: &[&str] = &[
+        "&Tab;", "&NewLine;", "&nbsp;", "&NonBreakingSpace;", "&ensp;", "&emsp;", "&emsp13;",
+        "&emsp14;", "&numsp;", "&puncsp;", "&thinsp;", "&ThinSpace;", "&hairsp;", "&VeryThinSpace;",
+        "&MediumSpace;", "&ThickSpace;",
+    ];
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+        let Some(tail) = SPACES.iter().find_map(|space| rest.strip_prefix(space)) else { break };
+        rest = tail;
+    }
+    rest.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-"))
 }
 
 /// What the attributes of one tag, or of all the tags let through so far,

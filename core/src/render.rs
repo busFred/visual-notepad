@@ -291,8 +291,8 @@ struct Html<'a> {
     base_line: usize,
     /// Nesting level of the node being rendered, see `MAX_DEPTH`.
     depth: usize,
-    /// Whether the block's HTML includes raw HTML from the document.
-    raw_html: bool,
+    /// Byte ranges of raw HTML from the document in `out`.
+    raw_html: Vec<std::ops::Range<usize>>,
     /// Added to the parsed source lines to get the document's (the
     /// incremental parser parses part of the document).
     line_offset: usize,
@@ -320,7 +320,7 @@ impl<'r> Html<'r> {
             slugs,
             base_line: 0,
             depth: 0,
-            raw_html: false,
+            raw_html: Vec::new(),
             line_offset,
             heading_slugs: Vec::new(),
             tasks: Vec::new(),
@@ -377,14 +377,13 @@ impl<'r> Html<'r> {
                     self.heading_slugs.clear();
                     self.tasks.clear();
                     self.base_line = first_line;
-                    self.raw_html = false;
+                    self.raw_html.clear();
                     self.node(node);
                     // Copy rather than move: the scratch buffer keeps its
                     // capacity for the next block, and the copy is exact.
                     // Without raw HTML, nesting is bounded by MAX_DEPTH.
-                    match self
-                        .raw_html
-                        .then(|| qt_html::limit_nesting(&self.out))
+                    match (!self.raw_html.is_empty())
+                        .then(|| qt_html::sanitize(&self.out, &self.raw_html))
                         .flatten()
                     {
                         Some(limited) => {
@@ -666,12 +665,14 @@ impl<'r> Html<'r> {
                 self.out.push_str("</pre>");
             }
             NodeValue::HtmlBlock(h) => {
-                self.raw_html = true;
+                let start = self.out.len();
                 self.out.push_str(h.literal.trim_end_matches(['\n', '\r']));
+                self.raw_html.push(start..self.out.len());
             }
             NodeValue::HtmlInline(h) => {
-                self.raw_html = true;
+                let start = self.out.len();
                 self.out.push_str(h);
+                self.raw_html.push(start..self.out.len());
             }
             NodeValue::ThematicBreak => self.out.push_str("<hr />"),
             NodeValue::Table(t) => {
@@ -803,6 +804,19 @@ mod tests {
         let off = blocks("```pseudocode\n\\STATE $x$\n```\n", &RenderOptions { math: false, ..opts() });
         assert!(off[0].inline_math.is_empty());
         assert!(off[0].html.contains("$x$"));
+    }
+
+    #[test]
+    fn only_generated_links_can_use_internal_schemes_in_raw_html() {
+        let doc = "- [x] $x$ <a href='vn-task:3'>one</a> <img SRC=\"Vn-MaTh:2\">\n\n\
+                   <div><a HrEf=&#118;n-task:9>two</a><img src=' &#9;&#x56;N-data:4'>\
+                   <a href=\"&Tab;vn-future:5\">three</a><a href='https://example.com/vn-task:3'>ok</a></div>";
+        let b = blocks(doc, &opts());
+        assert!(b[0].html.contains("href=\"vn-task:0\""));
+        assert!(b[0].html.contains("src=\"vn-math:0\""));
+        assert!(b[0].html.contains("<a href='#'>one</a> <img SRC=\"#\">"));
+        assert!(b[1].html.contains("<a HrEf=#>two</a><img src='#'><a href=\"#\">three</a>"));
+        assert!(b[1].html.contains("href='https://example.com/vn-task:3'"));
     }
 
     #[test]
