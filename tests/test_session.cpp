@@ -54,6 +54,7 @@ private Q_SLOTS:
     void discardedTabIsNotRecovered();
     void closeOthersDropsBackupsAtOnce();
     void unchangedBackupIsNotRewritten();
+    void restoredBackupIsNotRewritten();
     void restoredTabsAreReadWhenShown();
     void neverShownTabsKeepTheirSession();
     void viewOnlyTabComesBackAsItWasLeft();
@@ -430,6 +431,47 @@ void TestSession::unchangedBackupIsNotRewritten()
     QVERIFY(QFile::remove(path));
     QVERIFY(session.saveSession().isEmpty());
     QCOMPARE(read(path), QByteArray("one two"));
+}
+
+void TestSession::restoredBackupIsNotRewritten()
+{
+    auto &session = SessionManager::instance();
+    MainWindow *window = makeWindow();
+    window->newFile();
+    append(window->tabs().at(0), QStringLiteral("restored unsaved"));
+    QVERIFY(session.saveSession().isEmpty());
+    const QString name = window->tabs().at(0)->file()->backupName();
+    QVERIFY(!name.isEmpty());
+    const QString backupPath = SessionManager::dataDir() + QStringLiteral("/backups/") + name;
+#ifdef Q_OS_UNIX
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(backupPath).constData(), &before) == 0);
+#endif
+    const QDateTime beforeMtime = QFileInfo(backupPath).lastModified();
+    closeWindows();
+
+    // First restore keeps the original backup file untouched.
+    QVERIFY(session.restore());
+    QCOMPARE(backupCount(), 1);
+    QVERIFY(QFile::exists(backupPath));
+#ifdef Q_OS_UNIX
+    struct stat after {};
+    QVERIFY(::stat(QFile::encodeName(backupPath).constData(), &after) == 0);
+    QCOMPARE(after.st_ino, before.st_ino);
+#endif
+    QCOMPARE(QFileInfo(backupPath).lastModified(), beforeMtime);
+    QCOMPARE(read(backupPath), QByteArray("restored unsaved"));
+    QCOMPARE(session.windows().at(0)->tabs().at(0)->text(), QStringLiteral("restored unsaved"));
+    QCOMPARE(session.windows().at(0)->tabs().at(0)->file()->backupName(), name);
+    closeWindows();
+
+    // Second restart still restores the same unsaved document.
+    QVERIFY(session.restore());
+    const QList<DocumentTab *> tabs = session.windows().at(0)->tabs();
+    QCOMPARE(tabs.size(), 1);
+    QCOMPARE(tabs.at(0)->text(), QStringLiteral("restored unsaved"));
+    QVERIFY(tabs.at(0)->isModified());
+    QCOMPARE(tabs.at(0)->file()->backupName(), name);
 }
 
 // The timer's backup copies the text and leaves the encoding and writing to a

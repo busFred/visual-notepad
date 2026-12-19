@@ -937,6 +937,10 @@ bool SessionManager::restore()
                     QFile backup(backupsDir() + u'/' + backupName);
                     if (backup.open(QIODevice::ReadOnly)) {
                         tab->loadBackup(path, QString::fromUtf8(backup.readAll()), encoding, lineEnding);
+                        // Keep the existing backup file instead of rewriting it
+                        // with an fsync when saveSession() finishes restore().
+                        tab->file()->setBackupName(backupName);
+                        tab->file()->setBackupSerial(tab->file()->changeSerial());
                         if (!entry.value(QStringLiteral("modified")).toBool(true))
                             tab->document()->setModified(false);
                         if (entry.contains(QStringLiteral("diskHash"))) {
