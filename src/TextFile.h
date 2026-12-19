@@ -40,6 +40,9 @@ namespace load {
 struct Decoded;
 struct Job;
 } // namespace load
+namespace reload {
+struct Job;
+} // namespace reload
 
 class TextFile : public QObject, public std::enable_shared_from_this<TextFile>
 {
@@ -158,6 +161,8 @@ public:
         QDateTime modified;
         qint64 size = 0;
         QByteArray hash;
+        bool isSymLink = false;
+        QString symLinkTarget;
     };
     DiskState diskBaseline() const { return m_disk; }
     void setDiskBaseline(const DiskState &state);
@@ -230,6 +235,9 @@ private:
     // document (loadAsync) or still to be set.
     void applyDecoded(const QString &path, load::Decoded &decoded, bool documentBuilt);
     void finishLoad();
+    void cancelReload();
+    void finishReload();
+    void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly);
     // Replaces the text by the changed middle only, as one undo step.
     void replaceText(const QString &content);
     void setPath(const QString &path);
@@ -257,6 +265,7 @@ private:
     QList<TextView::Diagnostic> m_diagnostics;
     QList<DocumentTab *> m_views;
     std::unique_ptr<load::Job> m_load;
+    std::unique_ptr<reload::Job> m_reload;
     bool m_deferred = false;
     bool m_loadingDeferred = false;
     bool m_indentationStale = false;

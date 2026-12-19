@@ -47,11 +47,14 @@ private Q_SLOTS:
     void undoWithTwoViews();
     void markdownViewsShareParser();
     void externalChangeReloadsWhenClean();
+    void growingLogAppendsCleanly();
+    void largeFileReloadsInBackground();
     void atomicExternalWriteReloads();
     void windowActivationChecksDisk();
     void dirtyIsNotReloaded();
     void conflictOnSave();
     void conflictWithoutNotification();
+    void symlinkSaveHandling();
     void ownSaveDoesNotReload();
     void deletedFileIsOrphaned();
     void saveAsMovesAllViews();
@@ -393,6 +396,99 @@ void TestSharedDocs::externalChangeReloadsWhenClean()
     QVERIFY(!first->isModified());
 }
 
+void TestSharedDocs::growingLogAppendsCleanly()
+{
+    const QString path = write(QStringLiteral("log.txt"), "line 1\nline 2\n");
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    DocumentTab *tab = window->currentTab();
+    QTextCursor caret(tab->document()->findBlockByNumber(1));
+    caret.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 3);
+    tab->sourceView()->setTextCursor(caret);
+
+    // Pure UTF-8 append.
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("line 3 caf\xc3\xa9\n") > 0);
+    }
+    QTRY_COMPARE(tab->text(), QStringLiteral("line 1\nline 2\nline 3 café\n"));
+    QVERIFY(!tab->isModified());
+    QCOMPARE(tab->sourceView()->textCursor().blockNumber(), 1);
+    QCOMPARE(tab->sourceView()->textCursor().positionInBlock(), 3);
+    QVERIFY(tab->document()->isUndoAvailable());
+    tab->document()->undo();
+    QCOMPARE(tab->text(), QStringLiteral("line 1\nline 2\n"));
+    tab->document()->redo();
+    QCOMPARE(tab->text(), QStringLiteral("line 1\nline 2\nline 3 café\n"));
+
+    // Multi-byte UTF-8 character split across the append boundary.
+    const QString splitUtf8 = write(QStringLiteral("split-utf8.txt"), "abc\xc3");
+    MainWindow *w2 = makeWindow();
+    QVERIFY(w2->openFile(splitUtf8));
+    DocumentTab *t2 = w2->currentTab();
+    // Opening the truncated byte auto-detects a legacy encoding; switch to UTF-8
+    // to exercise the append-boundary fallback specifically.
+    QVERIFY(t2->reopenWithEncoding(encoding::utf8));
+    {
+        QFile f(splitUtf8);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("\xa9xyz\n") > 0);
+    }
+    QTRY_COMPARE(t2->text(), QStringLiteral("abcéxyz\n"));
+    QVERIFY(!t2->isModified());
+
+    // CRLF split across the append boundary.
+    const QString splitCrlf = write(QStringLiteral("split-crlf.txt"), "first\r");
+    MainWindow *w3 = makeWindow();
+    QVERIFY(w3->openFile(splitCrlf));
+    DocumentTab *t3 = w3->currentTab();
+    {
+        QFile f(splitCrlf);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QVERIFY(f.write("\nsecond\r\n") > 0);
+    }
+    QTRY_COMPARE(t3->text(), QStringLiteral("first\nsecond\n"));
+    QCOMPARE(t3->lineEnding(), DocumentTab::LineEnding::CRLF);
+    QVERIFY(!t3->isModified());
+}
+
+void TestSharedDocs::largeFileReloadsInBackground()
+{
+    const QByteArray base = QByteArray("0123456789abcdef\n").repeated(36'000); // > 512 KB
+    QVERIFY(base.size() >= TextFile::largeLoadBytes);
+    const QString path = write(QStringLiteral("big.log"), base);
+    const std::shared_ptr<TextFile> file = TextFile::create();
+    QVERIFY(file->load(path));
+    DocumentTab tab(file);
+    QTextCursor caret(tab.document()->findBlockByNumber(10));
+    caret.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 5);
+    tab.sourceView()->setTextCursor(caret);
+
+    // Append to a large file: reloads cleanly in the background.
+    const QByteArray appended = "appended line\n";
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Append));
+        QCOMPARE(f.write(appended), appended.size());
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(file->text().size(), base.size() + appended.size(), 10000);
+    QVERIFY(file->text().endsWith(QStringLiteral("appended line\n")));
+    QVERIFY(!file->isModified());
+    QCOMPARE(tab.sourceView()->textCursor().blockNumber(), 10);
+    QCOMPARE(tab.sourceView()->textCursor().positionInBlock(), 5);
+    QVERIFY(file->document()->isUndoAvailable());
+
+    // Dirty large file is marked changed on disk, never overwritten.
+    QTextCursor end(file->document());
+    end.movePosition(QTextCursor::End);
+    end.insertText(QStringLiteral("unsaved"));
+    QVERIFY(file->isModified());
+    QVERIFY(overwrite(path, base + "different\n"));
+    QTRY_VERIFY_WITH_TIMEOUT(file->isChangedOnDisk(), 10000);
+    QVERIFY(file->text().endsWith(QStringLiteral("unsaved")));
+}
+
 // Editors that save by writing a new file and renaming it over the old one
 // leave the watch on the old file; the next change must still be seen.
 void TestSharedDocs::atomicExternalWriteReloads()
@@ -530,6 +626,92 @@ void TestSharedDocs::conflictWithoutNotification()
     QVERIFY(file->save(path, true));
     QVERIFY(!file->hasSaveConflict());
     QCOMPARE(read(path), QByteArray("more mine alpha\n"));
+}
+
+void TestSharedDocs::symlinkSaveHandling()
+{
+#ifdef Q_OS_UNIX
+    // A file that was already a symlink to the same target saves through.
+    const QString target = write(QStringLiteral("real.txt"), "original\n");
+    const QString link = m_dir.filePath(QStringLiteral("symlinkSaveHandling-link.txt"));
+    QFile::remove(link);
+    QVERIFY(QFile::link(target, link));
+    {
+        const std::shared_ptr<TextFile> file = TextFile::create();
+        QVERIFY(file->load(link));
+        QVERIFY(file->diskBaseline().isSymLink);
+        QTextCursor(file->document()).insertText(QStringLiteral("edited "));
+        QVERIFY2(file->save(link), qPrintable(file->errorString()));
+        QCOMPARE(read(target), QByteArray("edited original\n"));
+
+        // Swapping the symlink to another existing target is refused.
+        const QString other = write(QStringLiteral("other.txt"), "secret\n");
+        QVERIFY(QFile::remove(link));
+        QVERIFY(QFile::link(other, link));
+        QTextCursor(file->document()).insertText(QStringLiteral("more "));
+        QVERIFY(!file->save(link));
+        QVERIFY(file->hasSaveConflict());
+        QVERIFY2(file->errorString().contains(QDir::toNativeSeparators(other)), qPrintable(file->errorString()));
+        QCOMPARE(read(other), QByteArray("secret\n"));
+
+        // Deleting the target of an opened link (making it dangling) is refused.
+        QVERIFY(QFile::remove(other));
+        QVERIFY(!file->save(link));
+        QVERIFY(file->hasSaveConflict());
+        QVERIFY2(file->errorString().contains(QDir::toNativeSeparators(other)), qPrintable(file->errorString()));
+        QVERIFY(!QFileInfo::exists(other));
+    }
+
+    // Regular file replaced with a link to an existing file, and a dangling link.
+    const QString regular = write(QStringLiteral("regular.txt"), "notes\n");
+    const QString victim = write(QStringLiteral("victim.txt"), "keep\n");
+    const QString missing = m_dir.filePath(QStringLiteral("symlinkSaveHandling-missing.txt"));
+    QFile::remove(missing);
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(regular));
+    DocumentTab *tab = window->currentTab();
+    int asked = 0;
+    bool sawConflict = false;
+    Choice answer = Choice::Cancel;
+    MainWindow::setSaveConflictHandler([&](DocumentTab *t) {
+        ++asked;
+        sawConflict = t->file()->hasSaveConflict();
+        return answer;
+    });
+
+    type(tab, QStringLiteral("edit"));
+    QVERIFY(QFile::remove(regular));
+    QVERIFY(QFile::link(victim, regular));
+    save(tab);
+    QCOMPARE(asked, 1);
+    QVERIFY(sawConflict);
+    QVERIFY2(tab->file()->errorString().contains(QDir::toNativeSeparators(victim)), qPrintable(tab->file()->errorString()));
+    QCOMPARE(read(victim), QByteArray("keep\n"));
+    QVERIFY(tab->isModified());
+
+    // Dangling link: refused and destination is not created.
+    QVERIFY(QFile::remove(regular));
+    QVERIFY(QFile::link(missing, regular));
+    sawConflict = false;
+    save(tab);
+    QCOMPARE(asked, 2);
+    QVERIFY(sawConflict);
+    QVERIFY2(tab->file()->errorString().contains(QDir::toNativeSeparators(missing)), qPrintable(tab->file()->errorString()));
+    QVERIFY(!QFileInfo::exists(missing));
+    QVERIFY(tab->isModified());
+
+    // Confirming Overwrite through the conflict flow saves.
+    answer = Choice::Overwrite;
+    sawConflict = false;
+    save(tab);
+    QCOMPARE(asked, 3);
+    QVERIFY(sawConflict);
+    QVERIFY(!tab->isModified());
+    QVERIFY(!tab->file()->hasSaveConflict());
+    QCOMPARE(read(missing), QByteArray("notes\nedit"));
+#else
+    QSKIP("Unix symlinks");
+#endif
 }
 
 void TestSharedDocs::ownSaveDoesNotReload()

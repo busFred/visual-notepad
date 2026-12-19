@@ -54,6 +54,7 @@ private Q_SLOTS:
     void discardedTabIsNotRecovered();
     void closeOthersDropsBackupsAtOnce();
     void unchangedBackupIsNotRewritten();
+    void restoredBackupIsNotRewritten();
     void restoredTabsAreReadWhenShown();
     void neverShownTabsKeepTheirSession();
     void viewOnlyTabComesBackAsItWasLeft();
@@ -65,6 +66,8 @@ private Q_SLOTS:
     void fileGoneBeforeItsTabIsShown();
     void backupIsWrittenOffTheWindowThread();
     void bigDocumentIsBackedUpAfterPause();
+    void deferredBigDocumentDoesNotRewriteSession();
+    void sessionNeverReferencesUnwrittenBackup();
     void bigDocumentIsBackedUpAtQuitDuringPause();
     void bigDocumentBesideASmallOneIsBackedUpWithoutMoreEdits();
     void editDuringBackupIsBackedUpNext();
@@ -430,6 +433,47 @@ void TestSession::unchangedBackupIsNotRewritten()
     QCOMPARE(read(path), QByteArray("one two"));
 }
 
+void TestSession::restoredBackupIsNotRewritten()
+{
+    auto &session = SessionManager::instance();
+    MainWindow *window = makeWindow();
+    window->newFile();
+    append(window->tabs().at(0), QStringLiteral("restored unsaved"));
+    QVERIFY(session.saveSession().isEmpty());
+    const QString name = window->tabs().at(0)->file()->backupName();
+    QVERIFY(!name.isEmpty());
+    const QString backupPath = SessionManager::dataDir() + QStringLiteral("/backups/") + name;
+#ifdef Q_OS_UNIX
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(backupPath).constData(), &before) == 0);
+#endif
+    const QDateTime beforeMtime = QFileInfo(backupPath).lastModified();
+    closeWindows();
+
+    // First restore keeps the original backup file untouched.
+    QVERIFY(session.restore());
+    QCOMPARE(backupCount(), 1);
+    QVERIFY(QFile::exists(backupPath));
+#ifdef Q_OS_UNIX
+    struct stat after {};
+    QVERIFY(::stat(QFile::encodeName(backupPath).constData(), &after) == 0);
+    QCOMPARE(after.st_ino, before.st_ino);
+#endif
+    QCOMPARE(QFileInfo(backupPath).lastModified(), beforeMtime);
+    QCOMPARE(read(backupPath), QByteArray("restored unsaved"));
+    QCOMPARE(session.windows().at(0)->tabs().at(0)->text(), QStringLiteral("restored unsaved"));
+    QCOMPARE(session.windows().at(0)->tabs().at(0)->file()->backupName(), name);
+    closeWindows();
+
+    // Second restart still restores the same unsaved document.
+    QVERIFY(session.restore());
+    const QList<DocumentTab *> tabs = session.windows().at(0)->tabs();
+    QCOMPARE(tabs.size(), 1);
+    QCOMPARE(tabs.at(0)->text(), QStringLiteral("restored unsaved"));
+    QVERIFY(tabs.at(0)->isModified());
+    QCOMPARE(tabs.at(0)->file()->backupName(), name);
+}
+
 // The timer's backup copies the text and leaves the encoding and writing to a
 // helper thread: while the helper is held before its first file, the window
 // thread is free, nothing is written, and a backup file appears, with the
@@ -494,6 +538,94 @@ void TestSession::bigDocumentIsBackedUpAfterPause()
     window->newFile();
     append(window->tabs().at(1), QStringLiteral("small"));
     QTRY_VERIFY_WITH_TIMEOUT(backupsWritten(2), 3500);
+}
+
+// While only a deferred big document is waiting for a typing pause and nothing
+// else changed, session.json is not rewritten on every backup round.
+void TestSession::deferredBigDocumentDoesNotRewriteSession()
+{
+    SessionManager::setBigDocumentChars(100);
+    const QString path = write("keep.txt", "hello\n");
+    MainWindow *window = makeWindow();
+    QVERIFY(window->openFile(path));
+    window->newFile();
+    DocumentTab *big = window->tabs().at(1);
+    append(big, QString(200, u'x'));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(SessionManager::dataDir() + QStringLiteral("/session.json")), 6000);
+    QTRY_VERIFY_WITH_TIMEOUT(!SessionManager::instance().isBackingUp(), 5000);
+
+    const QString sessionPath = SessionManager::dataDir() + QStringLiteral("/session.json");
+    const QByteArray beforeJson = read(sessionPath);
+#ifdef Q_OS_UNIX
+    struct stat before {};
+    QVERIFY(::stat(QFile::encodeName(sessionPath).constData(), &before) == 0);
+#endif
+    const QDateTime beforeMtime = QFileInfo(sessionPath).lastModified();
+
+    // Keep editing the big document across more than one backup round.
+    for (int i = 0; i < 4; ++i) {
+        QTest::qWait(800);
+        append(big, QStringLiteral("y"));
+    }
+    QCOMPARE(backupCount(), 0);
+    QCOMPARE(read(sessionPath), beforeJson);
+#ifdef Q_OS_UNIX
+    struct stat after {};
+    QVERIFY(::stat(QFile::encodeName(sessionPath).constData(), &after) == 0);
+    QCOMPARE(after.st_ino, before.st_ino);
+#endif
+    QCOMPARE(QFileInfo(sessionPath).lastModified(), beforeMtime);
+}
+
+// session.json never names a backup file that is not completely on disk yet,
+// even when another tab's backup write is held in flight.
+void TestSession::sessionNeverReferencesUnwrittenBackup()
+{
+    auto &session = SessionManager::instance();
+    const auto allReferencedBackupsExist = [&] {
+        const QJsonArray windows = QJsonDocument::fromJson(read(SessionManager::dataDir() + QStringLiteral("/session.json")))
+                                       .object()
+                                       .value(QStringLiteral("windows"))
+                                       .toArray();
+        for (const QJsonValue &w : windows) {
+            for (const QJsonValue &t : w.toObject().value(QStringLiteral("tabs")).toArray()) {
+                const QString name = t.toObject().value(QStringLiteral("backup")).toString();
+                if (!name.isEmpty() && !QFile::exists(SessionManager::dataDir() + QStringLiteral("/backups/") + name))
+                    return false;
+            }
+        }
+        return true;
+    };
+
+    m_entered = false;
+    m_gate.acquire(m_gate.available());
+    std::atomic<int> writes{0};
+    SessionManager::setBackupHook([&] {
+        if (writes++ == 1) {
+            m_entered = true;
+            m_gate.acquire();
+        }
+    });
+
+    MainWindow *window = makeWindow();
+    window->newFile();
+    DocumentTab *first = window->tabs().at(0);
+    append(first, QStringLiteral("first saved"));
+    QTRY_VERIFY_WITH_TIMEOUT(backupsWritten(1), 5000);
+    QVERIFY(allReferencedBackupsExist());
+
+    // Now trigger a second backup and hold it on the helper thread.
+    window->newFile();
+    DocumentTab *second = window->tabs().at(1);
+    append(second, QStringLiteral("second pending"));
+    QTRY_VERIFY_WITH_TIMEOUT(m_entered.load(), 5000);
+    QVERIFY(session.isBackingUp());
+    QVERIFY(allReferencedBackupsExist());
+    QCOMPARE(backupCount(), 1);
+
+    m_gate.release();
+    QTRY_VERIFY_WITH_TIMEOUT(backupsWritten(2), 5000);
+    QVERIFY(allReferencedBackupsExist());
 }
 
 // A big document and a small one edited together, then no more typing: the

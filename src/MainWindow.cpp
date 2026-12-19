@@ -2000,8 +2000,11 @@ MainWindow::SaveConflictChoice MainWindow::askSaveConflict(DocumentTab *tab)
     if (const auto &handler = saveConflictHandler())
         return handler(tab);
     // VS Code's save conflict notification, without Compare (not yet).
+    const QString reason = tab->file()->errorString();
     QMessageBox box(QMessageBox::Warning, productName(),
-                    tr("%1 has been changed on disk since you opened or last saved it.").arg(tab->displayName()),
+                    reason.isEmpty()
+                        ? tr("%1 has been changed on disk since you opened or last saved it.").arg(tab->displayName())
+                        : tr("%1\n\n%2").arg(tab->displayName(), reason),
                     QMessageBox::NoButton, this);
     box.setInformativeText(tr("Overwrite it with your version, or revert to the version on disk and lose your changes?"));
     makePlainText(box); // Names the file.
@@ -2903,9 +2906,12 @@ void MainWindow::autoSave(DocumentTab *tab)
     if (!tab->save(tab->path())) {
         // Never overwrite a file changed on disk without asking.
         if (tab->file()->hasSaveConflict()) {
-            statusBar()->showMessage(tr("Auto save skipped: %1 changed on disk. Save it to choose which version to keep.")
-                                         .arg(QDir::toNativeSeparators(tab->path())),
-                                     5000);
+            const QString reason = tab->file()->errorString();
+            statusBar()->showMessage(
+                tr("Auto save skipped: %1. Save it to choose what to do.")
+                    .arg(reason.isEmpty() ? tr("%1 changed on disk").arg(QDir::toNativeSeparators(tab->path()))
+                                          : QDir::toNativeSeparators(tab->path()) + QStringLiteral(" — ") + reason),
+                5000);
             return;
         }
         statusBar()->showMessage(
