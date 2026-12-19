@@ -92,6 +92,23 @@ int leadingWhitespace(const QString &text)
     return i;
 }
 
+// The spaces and tabs a block starts with, looked for in at most `limit`
+// characters. (Read from the document: block.text() copies the whole line,
+// which is long in a minified file.)
+int leadingWhitespace(const QTextBlock &block, int limit = INT_MAX)
+{
+    const QTextDocument *document = block.document();
+    const int count = qMin(limit, block.length() - 1);
+    int i = 0;
+    while (i < count) {
+        const QChar c = document->characterAt(block.position() + i);
+        if (c != u' ' && c != u'\t')
+            break;
+        ++i;
+    }
+    return i;
+}
+
 } // namespace
 
 namespace {
@@ -3074,7 +3091,7 @@ void TextView::moveCaretsHome(bool select)
 {
     for (Caret &caret : m_carets) {
         const QTextBlock block = m_doc->findBlock(caret.position);
-        const int indent = leadingWhitespace(block.text());
+        const int indent = leadingWhitespace(block);
         const int target = caret.position - block.position() == indent ? 0 : indent;
         caret.setPosition(block.position() + target, select ? QTextCursor::KeepAnchor : QTextCursor::MoveAnchor);
         caret.desiredX = -1;
@@ -3611,9 +3628,14 @@ void TextView::deleteAtCarets(QTextCursor::MoveOperation op)
             }
             if (op == QTextCursor::PreviousCharacter && m_insertSpaces && c.positionInBlock() > 0) {
                 // In leading spaces, Backspace removes back to the previous tab stop.
-                const QString text = c.block().text();
+                const QTextBlock block = c.block();
                 const int pos = c.positionInBlock();
-                if (leadingWhitespace(text) >= pos && text.left(pos).count(u' ') == pos) {
+                // Only spaces before the caret.
+                const QTextDocument *document = block.document();
+                int spaces = 0;
+                while (spaces < pos && document->characterAt(block.position() + spaces) == u' ')
+                    ++spaces;
+                if (spaces == pos) {
                     const int remove = ((pos - 1) % m_tabWidth) + 1;
                     c.setPosition(c.position() - remove, QTextCursor::KeepAnchor); // (Spaces.)
                     removeSelectedText(c);
@@ -3666,8 +3688,11 @@ void TextView::insertNewline()
     beginEdit();
     editAtCarets([this](Caret &caret, QTextCursor &c) {
         if (!(m_markdown && continueList(c))) {
-            const QString text = c.block().text();
-            const QString indent = text.left(qMin(leadingWhitespace(text), c.positionInBlock()));
+            const QTextBlock block = c.block();
+            const int length = leadingWhitespace(block, c.positionInBlock());
+            QString indent(length, Qt::Uninitialized);
+            for (int i = 0; i < length; ++i)
+                indent[i] = block.document()->characterAt(block.position() + i);
             insertText(c, QStringLiteral("\n") + indent);
         }
         caret.setPosition(c.position());

@@ -367,8 +367,17 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
     }
     const BlockState *before = stateOf(block.previous());
     m_ranges.clear();
-    const QString text = block.text();
-    KSyntaxHighlighting::State state = highlightLine(QStringView(text).left(maxLineChars),
+    // Only the start of a long line is coloured: not all of it copied. (A
+    // short line is copied whole, which is quicker than a character at a time.)
+    QString text;
+    if (block.length() - 1 <= maxLineChars) {
+        text = block.text();
+    } else {
+        text.resize(maxLineChars);
+        for (int i = 0; i < maxLineChars; ++i)
+            text[i] = m_doc->characterAt(block.position() + i);
+    }
+    KSyntaxHighlighting::State state = highlightLine(text,
                                                      before ? before->state : KSyntaxHighlighting::State());
     QTextLayout *layout = block.layout();
     if (layout->formats() != m_ranges)
