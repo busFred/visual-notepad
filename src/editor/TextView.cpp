@@ -3240,13 +3240,17 @@ void TextView::selectAllOccurrences()
     const QString needle = selectedTextOf(primary);
     if (needle.isEmpty())
         return;
+    // One pass over the lines: QTextDocument::find() copies a block's text
+    // for every match, which is quadratic on a long line.
+    search::Options options;
+    options.pattern = needle;
+    options.caseSensitive = true;
     QList<CaretRange> found;
     int primaryIndex = 0;
-    for (QTextCursor c = m_doc->find(needle, 0, QTextDocument::FindCaseSensitively); !c.isNull();
-         c = m_doc->find(needle, c.selectionEnd(), QTextDocument::FindCaseSensitively)) {
-        if (c.selectionStart() == primary.start())
+    for (const search::Range &match : search::findAll(m_doc, options, -1, -1, search::noLimit)) {
+        if (match.start == primary.start())
             primaryIndex = int(found.size());
-        found.append({c.anchor(), c.position()});
+        found.append({match.start, match.end});
     }
     setCaretRanges(found, primaryIndex);
 }
