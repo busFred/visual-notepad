@@ -291,6 +291,18 @@ void TestLinks::launchableByExecuteBit()
     QVERIFY(!vn::md::isLaunchable(dir.filePath(QStringLiteral("folder"))));
     QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("Thing.app")));
     QVERIFY(vn::md::isLaunchable(dir.filePath(QStringLiteral("Thing.app"))));
+    // Other bundle folders run or install too; plain folders (even with
+    // dots) and plain files with those endings do not.
+    for (const char *name : {"X.prefPane", "X.saver", "X.mpkg", "X.qlgenerator", "X.bundle", "X.plugin", "X.appex",
+                             "X.kext", "X.framework", "X.service", "X.PrefPane", "x.{645FF040-5081-101B-9F08-00AA002F954E}"}) {
+        QVERIFY(QDir(dir.path()).mkdir(QString::fromLatin1(name)));
+        QVERIFY2(vn::md::isLaunchable(dir.filePath(QString::fromLatin1(name))), name);
+    }
+    for (const char *name : {"v1.2", "my.project", "a.b.c", "x.{not closed", "bundled", "x.bundle.d"}) {
+        QVERIFY(QDir(dir.path()).mkdir(QString::fromLatin1(name)));
+        QVERIFY2(!vn::md::isLaunchable(dir.filePath(QString::fromLatin1(name))), name);
+    }
+    QVERIFY(!vn::md::isLaunchable(make(QStringLiteral("file.bundle"), false)));
     // Symlinks: judged by what they point at too.
     QVERIFY(QFile::link(dir.filePath(QStringLiteral("tool")), dir.filePath(QStringLiteral("readme.md"))));
     QVERIFY(vn::md::isLaunchable(dir.filePath(QStringLiteral("readme.md"))));
