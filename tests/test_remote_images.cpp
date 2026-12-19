@@ -15,6 +15,8 @@
 #include "print/MarkdownPrint.h"
 
 #include <QBuffer>
+#include <QDataStream>
+#include <QImageReader>
 #include <QFrame>
 #include <QHostInfo>
 #include <QLabel>
@@ -149,6 +151,8 @@ private:
     {
         if (path.startsWith(QLatin1String("/ok")))
             send(socket, "200 OK", "image/png", m_small, "Set-Cookie: session=1\r\n");
+        else if (path == QLatin1String("/rare.png"))
+            send(socket, "200 OK", "image/png", encoded(80, 50, "TIFF"));
         else if (path == QLatin1String("/wide.png"))
             send(socket, "200 OK", "image/png", m_wide);
         else if (path == QLatin1String("/text"))
@@ -256,6 +260,17 @@ private Q_SLOTS:
     void neverPreferenceDoesNotAsk();
     void consentIsSharedByViews();
     void localImagesStillLoad();
+    void rarePictures_data();
+    void rarePictures();
+    void commonPictureWithRareName();
+    void rarePictureInSvg();
+    void rareDownload();
+    void rareDataAndZoom();
+    void corruptRarePicture();
+    void pictureSignatures();
+    void picturePlugins_data();
+    void picturePlugins();
+    void largeTiffLoadsInBackground();
     void addressesAreJudged_data();
     void addressesAreJudged();
     void lookedUpAddressesAreJudged();
@@ -285,6 +300,7 @@ void TestRemoteImages::init()
     RemoteImages::instance().clear();
     RemoteImages::instance().setTimeout(10000);
     Settings::instance().reset(key::remoteImages);
+    Settings::instance().reset(key::rareImages);
 }
 
 void TestRemoteImages::cleanup()
@@ -297,6 +313,7 @@ void TestRemoteImages::cleanup()
     }
     RemoteImages::setAllowLocalHostsForTests(true);
     RemoteImages::instance().clear();
+    Settings::instance().reset(key::rareImages);
     m_doc.reset();
     m_model = nullptr;
     m_stub.reset();
@@ -745,6 +762,310 @@ void TestRemoteImages::localImagesStillLoad()
     QVERIFY(point);
     QCOMPARE(point->path, dir.filePath(QStringLiteral("local.png")));
     QVERIFY(point->url.isEmpty());
+}
+
+void TestRemoteImages::rarePictures_data()
+{
+    QTest::addColumn<QString>("mode");
+    QTest::addColumn<QString>("action");
+    QTest::addColumn<QString>("after");
+    QTest::addColumn<bool>("loads");
+    QTest::newRow("document") << QStringLiteral("ask") << QStringLiteral("Load for this document") << QStringLiteral("ask") << true;
+    QTest::newRow("always button") << QStringLiteral("ask") << QStringLiteral("Always load") << QStringLiteral("always") << true;
+    QTest::newRow("never button") << QStringLiteral("ask") << QStringLiteral("Never load") << QStringLiteral("never") << false;
+    QTest::newRow("always") << QStringLiteral("always") << QString() << QStringLiteral("always") << true;
+    QTest::newRow("never") << QStringLiteral("never") << QString() << QStringLiteral("never") << false;
+}
+
+namespace {
+
+bool showsRed(const QImage &image)
+{
+    int red = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (image.pixel(x, y) == qRgb(255, 0, 0) && ++red > 500)
+                return true;
+    return false;
+}
+
+} // namespace
+
+void TestRemoteImages::rarePictures()
+{
+    QFETCH(QString, mode);
+    QFETCH(QString, action);
+    QFETCH(QString, after);
+    QFETCH(bool, loads);
+    const QByteArray tiff = encoded(160, 90, "TIFF");
+    if (tiff.isEmpty())
+        QSKIP("No TIFF writer");
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("scan.png")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(tiff), tiff.size());
+    file.close();
+    const QString picture = QStringLiteral("![Scan](%1)\n").arg(file.fileName());
+    Settings::instance().setValue(key::rareImages, mode);
+    const int before = rareDecoderAttempts();
+    const auto view = openView(QStringLiteral("# Field notes\n\nThe original scan is attached below.\n\n") + picture);
+    view->resize(1000, 420);
+    view->grab();
+    QCoreApplication::processEvents();
+    const auto banner = [&] { return view->findChild<QFrame *>(QStringLiteral("RareImageBanner")); };
+    const auto prints = [&] {
+        print::MarkdownSource::Options options;
+        options.rareImages = m_model->rareImagesAllowed();
+        print::MarkdownSource source(picture, options);
+        source.paginate(QSizeF(468, 648));
+        QImage page(468, 648, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        QPainter painter(&page);
+        source.paintPage(painter, 0);
+        painter.end();
+        return showsRed(page);
+    };
+    if (mode != u"always") {
+        QVERIFY(!showsRed(view->grab().toImage()));
+        QVERIFY(!prints());
+        QCOMPARE(rareDecoderAttempts(), before);
+    }
+    if (!action.isEmpty()) {
+        QTRY_VERIFY(banner() && banner()->isVisible());
+        if (const QString shot = qEnvironmentVariable("VN_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(view->grab().save(shot));
+        auto *choice = button(banner(), action);
+        QVERIFY(choice);
+        QTest::mouseClick(choice, Qt::LeftButton);
+    }
+    QTRY_COMPARE(showsRed(view->grab().toImage()), loads);
+    QCOMPARE(prints(), loads);
+    QCOMPARE(Settings::instance().text(key::rareImages), after);
+    QVERIFY(!banner() || !banner()->isVisible());
+    if (!loads)
+        QCOMPARE(rareDecoderAttempts(), before);
+    if (after == u"ask") {
+        QTextDocument other;
+        MarkdownModel model(&other);
+        QVERIFY(!model.rareImagesAllowed());
+        QVERIFY(renderHtml(imageTag(QUrl::fromLocalFile(file.fileName())), context(false))->figures().empty());
+    }
+}
+
+void TestRemoteImages::commonPictureWithRareName()
+{
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("scan.tif")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write(encoded(80, 50, "PNG")) > 0);
+    file.close();
+    const auto view = openView(QStringLiteral("# Notes\n\n![Scan](%1)\n").arg(file.fileName()));
+    QTRY_VERIFY(showsRed(view->grab().toImage()));
+    QCoreApplication::processEvents();
+    QVERIFY(!view->findChild<QFrame *>(QStringLiteral("RareImageBanner")));
+}
+
+void TestRemoteImages::rarePictureInSvg()
+{
+    const QByteArray tiff = encoded(80, 50, "TIFF");
+    if (tiff.isEmpty())
+        QSKIP("No TIFF writer");
+    const auto svg = [](const QByteArray &href) {
+        return QByteArray(R"(<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50">)"
+                          R"(<image width="80" height="50" href=")") + href + R"("/></svg>)";
+    };
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("linked.png")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(tiff), tiff.size());
+    file.close();
+    for (const auto &href : {QByteArray("data:image/png;base64,") + tiff.toBase64(), file.fileName().toUtf8()}) {
+        bool blocked = false;
+        const int before = rareDecoderAttempts();
+        QVERIFY(decodePicture(svg(href), {false, [&] { blocked = true; }}).isNull());
+        QVERIFY(blocked);
+        QCOMPARE(rareDecoderAttempts(), before);
+        const QImage allowed = decodePicture(svg(href), {true, {}});
+        QVERIFY(!allowed.isNull());
+        QCOMPARE(allowed.pixelColor(20, 20), QColor(Qt::red));
+    }
+}
+
+void TestRemoteImages::rareDataAndZoom()
+{
+    const QByteArray tiff = encoded(80, 50, "TIFF");
+    if (tiff.isEmpty())
+        QSKIP("No TIFF writer");
+    const QString html = QStringLiteral("<p><img src=\"data:image/png;base64,%1\"></p>").arg(QString::fromLatin1(tiff.toBase64()));
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("scan.png")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(tiff), tiff.size());
+    file.close();
+    // A second document cannot borrow the first one's data or zoom permission.
+    for (const bool allowed : {true, false}) {
+        RenderContext ctx = context(false);
+        ctx.pictures.allowRare = allowed;
+        const int before = rareDecoderAttempts();
+        const auto embedded = renderHtml(html, ctx);
+        QImage image(int(ctx.width), int(embedded->height()) + 1, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        embedded->paint(painter, QPointF(), ctx.width);
+        painter.end();
+        QCOMPARE(showsRed(image), allowed);
+        const auto local = renderHtml(imageTag(QUrl::fromLocalFile(file.fileName())), ctx);
+        const auto picture = local->firstPicture();
+        QVERIFY(picture);
+        QCOMPARE(!local->pictureImage(*picture).isNull(), allowed);
+        if (!allowed)
+            QCOMPARE(rareDecoderAttempts(), before);
+    }
+}
+
+void TestRemoteImages::rareDownload()
+{
+    if (encoded(80, 50, "TIFF").isEmpty())
+        QSKIP("No TIFF writer");
+    const QUrl url = m_stub->url(QStringLiteral("/rare.png"));
+    const int before = rareDecoderAttempts();
+    const auto view = openView(QStringLiteral("# Notes\n\n![Scan](%1)\n").arg(url.toString()));
+    m_model->setRemoteConsent(MarkdownModel::RemoteConsent::Allow);
+    QTRY_VERIFY(view->findChild<QFrame *>(QStringLiteral("RareImageBanner")));
+    QVERIFY(!showsRed(view->grab().toImage()));
+    QCOMPARE(rareDecoderAttempts(), before);
+    m_model->allowRareImages();
+    QTRY_VERIFY(showsRed(view->grab().toImage()));
+    QVERIFY(RemoteImages::instance().fullImage(url).isNull());
+    QCOMPARE(m_stub->requests.size(), 1);
+}
+
+void TestRemoteImages::pictureSignatures()
+{
+    QCOMPARE(rasterFormat("\x89PNG\r\n\x1a\n"), QByteArray("png"));
+    QCOMPARE(rasterFormat("\xff\xd8\xff"), QByteArray("jpeg"));
+    QCOMPARE(rasterFormat("GIF87a"), QByteArray("gif"));
+    QCOMPARE(rasterFormat("GIF89a"), QByteArray("gif"));
+    QCOMPARE(rasterFormat("RIFF1234WEBP"), QByteArray("webp"));
+    QCOMPARE(rasterFormat("BM"), QByteArray("bmp"));
+    QVERIFY(rasterFormat(QByteArray::fromHex("00000100")).isEmpty());
+    QVERIFY(rasterFormat(QByteArray::fromHex("00000200")).isEmpty());
+    QByteArray icon = QByteArray::fromHex("00000100010020200000010020003000000016000000");
+    QCOMPARE(rasterFormat(icon), QByteArray("ico"));
+    icon[2] = 2;
+    QCOMPARE(rasterFormat(icon), QByteArray("cur"));
+    icon[4] = 0;
+    QVERIFY(rasterFormat(icon).isEmpty());
+    icon[4] = 2; // The image would overlap the second directory entry.
+    QVERIFY(rasterFormat(icon).isEmpty());
+    QVERIFY(rasterFormat("RIFF1234WAVE").isEmpty());
+    QVERIFY(rasterFormat("\x89PNG").isEmpty());
+    QVERIFY(rasterFormat("GIF88a").isEmpty());
+    QVERIFY(rasterFormat("icns").isEmpty());
+    QVERIFY(!decodePicture("<?xml version='1.0'?><!-- Drawing --><svg width='10' height='10'>"
+                           "<rect width='10' height='10'/></svg>").isNull());
+}
+
+void TestRemoteImages::picturePlugins_data()
+{
+    QTest::addColumn<QByteArray>("format");
+    for (const char *name : {"tga", "ico", "icns", "wbmp"})
+        QTest::newRow(name) << QByteArray(name);
+}
+
+void TestRemoteImages::picturePlugins()
+{
+    QFETCH(QByteArray, format);
+    if (!QImageReader::supportedImageFormats().contains(format))
+        QSKIP("No reader for this format");
+    QByteArray bytes;
+    if (format != "icns")
+        bytes = encoded(64, 64, format.constData());
+    if (format == "tga" && !bytes.startsWith(QByteArray::fromHex("000002000000"))) {
+        // Uncompressed 24-bit true colour, no palette, 64 x 64, BGR pixels
+        // and the version 2 footer. Its first four bytes also start a CUR.
+        bytes = QByteArray::fromHex("000002000000000000000000400040001820");
+        bytes += QByteArray::fromHex("0000ff").repeated(64 * 64);
+        bytes += QByteArray(8, '\0') + QByteArray("TRUEVISION-XFILE.\0", 18);
+    } else if (format == "wbmp" && bytes.isEmpty()) {
+        bytes = QByteArray::fromHex("00004040") + QByteArray(64 * 8, '\x55');
+    } else if (format == "icns") {
+        // One 64-pixel PNG, without the optional table of contents.
+        const QByteArray png = encoded(64, 64, "PNG");
+        QDataStream out(&bytes, QIODevice::WriteOnly);
+        out.writeRawData("icns", 4);
+        out << quint32(16 + png.size());
+        out.writeRawData("icp6", 4);
+        out << quint32(8 + png.size());
+        out.writeRawData(png.constData(), png.size());
+    }
+    QVERIFY(!bytes.isEmpty());
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("picture.png"))); // No hint from the extension.
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), bytes.size());
+    file.close();
+
+    const int before = rareDecoderAttempts();
+    const auto view = openView(QStringLiteral("# Notes\n\n![Picture](%1)\n").arg(file.fileName()));
+    const auto banner = [&] { return view->findChild<QFrame *>(QStringLiteral("RareImageBanner")); };
+    if (format == "ico") {
+        QTRY_VERIFY(showsRed(view->grab().toImage()));
+        QCoreApplication::processEvents();
+        QVERIFY(!banner());
+        QCOMPARE(rareDecoderAttempts(), before);
+        return;
+    }
+    QTRY_VERIFY(banner() && banner()->isVisible());
+    QVERIFY(!showsRed(view->grab().toImage()));
+    QCOMPARE(rareDecoderAttempts(), before);
+    m_model->allowRareImages();
+    QTRY_VERIFY(!banner()->isVisible());
+    QTRY_COMPARE(view->figuresAtLine(2).size(), size_t(1));
+    if (format != "wbmp")
+        QTRY_VERIFY(showsRed(view->grab().toImage()));
+    // WBMP is monochrome. Check the actual decoded dimensions in every case.
+    QCOMPARE(decodePicture(bytes, {true, {}}).size(), QSize(64, 64));
+}
+
+void TestRemoteImages::largeTiffLoadsInBackground()
+{
+    const QByteArray tiff = encoded(1500, 900, "TIFF");
+    if (tiff.isEmpty())
+        QSKIP("No TIFF writer");
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("large.tif")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(tiff), tiff.size());
+    file.close();
+    const QString html = imageTag(QUrl::fromLocalFile(file.fileName()));
+    RenderContext ctx = context(false);
+    ctx.picturesLater = true;
+    const int before = rareDecoderAttempts();
+    QVERIFY(!renderHtml(html, ctx)->isPending());
+    QCOMPARE(rareDecoderAttempts(), before);
+
+    ctx.pictures.allowRare = true;
+    const int reads = RenderedBlock::pictureFileReads();
+    const auto waiting = renderHtml(html, ctx);
+    QVERIFY(waiting->isPending());
+    QTRY_VERIFY_WITH_TIMEOUT(!renderHtml(html, ctx)->isPending(), 10000);
+    const auto shown = renderHtml(html, ctx);
+    QCOMPARE(shown->height(), waiting->height());
+    QVERIFY(!shown->picturePreviews().isEmpty());
+    QVERIFY(showsRed(shown->picturePreviews().first()));
+    // A failed worker read followed by a synchronous retry would draw too.
+    QCOMPARE(RenderedBlock::pictureFileReads(), reads + 1);
+}
+
+void TestRemoteImages::corruptRarePicture()
+{
+    const QByteArray truncated = QByteArray::fromHex("49492a0008000000");
+    const int before = rareDecoderAttempts();
+    QVERIFY(decodePicture(truncated).isNull());
+    QCOMPARE(rareDecoderAttempts(), before);
+    QVERIFY(decodePicture(truncated, {true, {}}).isNull());
+    QCOMPARE(rareDecoderAttempts(), before + 1);
 }
 
 void TestRemoteImages::addressesAreJudged_data()

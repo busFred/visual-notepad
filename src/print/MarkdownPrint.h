@@ -90,6 +90,7 @@ public:
         QString baseDirectory;      // For pictures named by relative paths
         // The user agreed to this document's remote pictures: those already
         // downloaded print (nothing is downloaded for printing).
+        bool rareImages = false;
         bool remoteImages = false;
 
         // Figures and tables (PrintSettings's): numbered (Figure 1, Table

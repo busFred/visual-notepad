@@ -67,6 +67,7 @@ inline constexpr char diagramFontSize[] = "markdown/diagramFontSize";
 // Not in Preferences: "merman" (Mermaid's own layout) or "legacy" for the
 // renderer before it (mermaid-rs-renderer), as a fallback; read at start.
 inline constexpr char mermaidRenderer[] = "markdown/mermaidRenderer";
+inline constexpr char rareImages[] = "markdown/rareImages"; // "ask" | "always" | "never"
 inline constexpr char remoteImages[] = "markdown/remoteImages"; // "ask" | "never"
 inline constexpr char pasteImageFolder[] = "markdown/pasteImageFolder";
 inline constexpr char updateLinksOnPaste[] = "markdown/updateLinksOnPaste";

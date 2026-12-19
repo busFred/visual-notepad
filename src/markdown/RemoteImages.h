@@ -13,6 +13,8 @@
 // then goes to the address that was checked (see send()).
 #pragma once
 
+#include "PicturePolicy.h"
+
 #include <QByteArray>
 #include <QCache>
 #include <QHash>
@@ -98,14 +100,15 @@ public:
     static void setAllowLocalHostsForTests(bool allow);
 
     enum class State { Missing, Loading, Loaded, Failed };
-    State state(const QUrl &url) const;
+    State state(const QUrl &url, const PicturePolicy &policy = {}) const;
+    bool isRare(const QUrl &url) const;
     // Starts downloading unless it was tried; returns the state afterwards.
     // Only call this for documents the user agreed to.
-    State request(const QUrl &url);
+    State request(const QUrl &url, const PicturePolicy &policy = {});
     // A downloaded picture at full size; null unless Loaded. Decoded once
     // (when it arrives, on a worker thread), then kept in a bounded cache of
     // decoded pictures.
-    QImage fullImage(const QUrl &url) const;
+    QImage fullImage(const QUrl &url, const PicturePolicy &policy = {}) const;
     // A downloaded picture as downloaded (its encoded bytes); null unless
     // Loaded. (Shared, not copied: kept, it outlives its eviction.)
     QByteArray encoded(const QUrl &url) const;
@@ -134,13 +137,19 @@ private:
     void get(Job *job, const QHostAddress &address);
     bool viaProxy(const QUrl &url) const;
     void onFinished(Job *job);
-    void finish(Job *job, const QImage &image);
+    void finish(Job *job, const QImage &image, bool rare = false);
     void releaseReply(Job *job);
     void notify();
 
     QNetworkAccessManager m_manager;
     QNetworkProxyFactory *m_proxies = nullptr; // Owned by m_manager.
-    QCache<QString, QByteArray> m_cache; // Encoded pictures by address, KiB.
+    struct Download
+    {
+        QByteArray data;
+        bool rare;
+        bool decoded;
+    };
+    QCache<QString, Download> m_cache; // Encoded pictures by address, KiB.
     mutable QCache<QString, QImage> m_decoded; // Their decoded form, KiB.
     QSet<QString> m_seen;                // Every address asked for.
     QSet<QString> m_loading;             // Queued and running.

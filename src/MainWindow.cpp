@@ -3631,6 +3631,7 @@ void MainWindow::print(DocumentTab *tab)
     document.tabSize = tab->indentation().tabSize;
     document.markdown = tab->isMarkdown();
     // As the Visual view shows them (VisualView::remoteImagesAllowed).
+    document.rareImages = document.markdown && tab->file()->markdownModel()->rareImagesAllowed();
     document.remoteImages = document.markdown && Settings::instance().text(key::remoteImages) != QLatin1String("never")
                             && tab->file()->markdownModel()->remoteConsent() == MarkdownModel::RemoteConsent::Allow;
     // Pictures as the user sized them in the Visual view.

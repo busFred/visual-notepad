@@ -357,7 +357,7 @@ QPushButton#FindButton { background: @button; border: 1px solid @divider; border
 QPushButton#FindButton:hover { background: @buttonHover; }
 QPushButton#FindButton:pressed { background: @panelTitle; }
 
-#RemoteImageBanner, #ItemNote { background: @sideBar; border-bottom: 1px solid @divider; }
+#RemoteImageBanner, #RareImageBanner, #ItemNote { background: @sideBar; border-bottom: 1px solid @divider; }
 
 /* A figure floating over the window (FigureLightbox). */
 #LightboxCard { background: @editor; border: 1px solid @divider; border-radius: 6px; }

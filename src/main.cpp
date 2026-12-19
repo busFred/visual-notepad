@@ -12,6 +12,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QIcon>
+#include <QImageReader>
 #include <QProcess>
 #include <QCommandLineParser>
 
@@ -38,6 +39,9 @@ int main(int argc, char *argv[])
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     SetDllDirectoryW(L"");
 #endif
+    // Keep Qt's usual per-picture memory ceiling in both the app and the worker.
+    constexpr int pictureLimitMiB = 256;
+    QImageReader::setAllocationLimit(pictureLimitMiB);
     // Started by the app itself to draw formulas (see MathRenderer.h): no
     // window, no session, no settings.
     if (argc == 2 && std::strcmp(argv[1], "--math-worker") == 0)

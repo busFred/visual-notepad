@@ -702,6 +702,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
 {
     MarkdownSource::Options options;
     options.baseDirectory = m_baseDirectory;
+    options.rareImages = m_document.rareImages;
     options.remoteImages = m_document.remoteImages;
     if (!m_columns)
         return options;
