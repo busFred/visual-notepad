@@ -155,6 +155,7 @@ void TestSession::init()
 
 void TestSession::cleanup()
 {
+    TextFile::setSaveThresholdForTests(0);
     SessionManager::setBackupHook({});
     SessionManager::setBigDocumentChars(0);
     // A failed test must not leave the helper waiting.
@@ -1493,6 +1494,7 @@ void TestSession::closingAWindowWhileRestoring()
 
 void TestSession::autoSaveWhileSaving()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     Settings::instance().setValue(key::autoSave, QStringLiteral("onFocusChange"));
     const QByteArray base = bigText("focus");
     const QString path = write("focus.txt", base);
@@ -1524,6 +1526,7 @@ void TestSession::autoSaveWhileSaving()
 
 void TestSession::autoSaveConflict()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     Settings::instance().setValue(key::autoSave, QStringLiteral("onFocusChange"));
     const QString path = write("conflict.txt", bigText("original"));
     MainWindow *window = makeWindow();
@@ -1547,6 +1550,7 @@ void TestSession::autoSaveConflict()
 
 void TestSession::backupDuringSave()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QByteArray base = bigText("backup");
     const QString path = write("backup.txt", base);
     MainWindow *window = makeWindow();
@@ -1590,6 +1594,7 @@ void TestSession::quitDuringSave_data()
 
 void TestSession::quitDuringSave()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     QFETCH(bool, lastWindow);
     const QByteArray base = bigText("quit");
     const QString path = write("quit.txt", base);

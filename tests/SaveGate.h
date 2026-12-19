@@ -7,6 +7,9 @@
 #include <atomic>
 #include <memory>
 
+// Keep the race fixtures small, but large enough to exercise background reloads.
+inline constexpr qsizetype testSaveThreshold = 512 * 1024;
+
 // Hold just the first write at a known point. An assertion that leaves the
 // test early must release the worker before the document is destroyed.
 class SaveGate

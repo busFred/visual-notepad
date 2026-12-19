@@ -113,6 +113,7 @@ void TestSharedDocs::init()
 
 void TestSharedDocs::cleanup()
 {
+    TextFile::setSaveThresholdForTests(0);
     MainWindow::setSaveConflictHandler({});
     for (const QPointer<MainWindow> &window : std::as_const(m_made))
         delete window.data();
@@ -233,11 +234,12 @@ void TestSharedDocs::saveFromOneClearsBoth()
 
 static QByteArray largeText()
 {
-    return (QByteArray(127, 'a') + '\n').repeated(TextFile::largeSaveChars / 128);
+    return (QByteArray(127, 'a') + '\n').repeated(testSaveThreshold / 128);
 }
 
 void TestSharedDocs::editDuringSave()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QString path = write(QStringLiteral("typing.txt"), largeText());
     MainWindow *window = makeWindow();
     QVERIFY(window->openFile(path));
@@ -278,6 +280,7 @@ void TestSharedDocs::editDuringSave()
 
 void TestSharedDocs::saveRequestsCoalesce()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QString path = write(QStringLiteral("again.txt"), largeText());
     MainWindow *window = makeWindow();
     QVERIFY(window->openFile(path));
@@ -305,6 +308,7 @@ void TestSharedDocs::saveRequestsCoalesce()
 
 void TestSharedDocs::undoAndFormatDuringSave()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QString path = write(QStringLiteral("undo.txt"), largeText());
     const auto file = TextFile::create();
     QVERIFY(file->load(path));
@@ -337,6 +341,7 @@ void TestSharedDocs::undoAndFormatDuringSave()
 
 void TestSharedDocs::conflictAfterTabSwitch()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QString path = write(QStringLiteral("changed.txt"), largeText());
     MainWindow *window = makeWindow();
     QVERIFY(window->openFile(path));
@@ -369,6 +374,7 @@ void TestSharedDocs::conflictAfterTabSwitch()
 
 void TestSharedDocs::closeDuringSave()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const QString path = write(QStringLiteral("close.txt"), largeText());
     MainWindow *window = makeWindow();
     window->newFile();

@@ -50,6 +50,7 @@ class TestFiles : public QObject
 
 private Q_SLOTS:
     void initTestCase();
+    void cleanup();
     void backgroundBytes_data();
     void backgroundBytes();
     void backgroundErrors();
@@ -121,6 +122,11 @@ void TestFiles::append(DocumentTab &tab, const QString &text)
     cursor.insertText(text);
 }
 
+void TestFiles::cleanup()
+{
+    TextFile::setSaveThresholdForTests(0);
+}
+
 void TestFiles::backgroundBytes_data()
 {
     QTest::addColumn<QString>("codec");
@@ -133,12 +139,13 @@ void TestFiles::backgroundBytes_data()
 
 void TestFiles::backgroundBytes()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     QFETCH(QString, codec);
     QFETCH(bool, crlf);
     const auto file = TextFile::create();
     const QString path = write(QStringLiteral("bytes.txt"), "old");
     const QString line = QStringLiteral("café\u00a0") + QString(122, u'a') + u'\n';
-    file->loadBackup(path, line.repeated(TextFile::largeSaveChars / line.size() + 1), codec,
+    file->loadBackup(path, line.repeated(testSaveThreshold / line.size() + 1), codec,
                      crlf ? TextFile::LineEnding::CRLF : TextFile::LineEnding::LF);
     QVERIFY2(file->save(path), qPrintable(file->errorString()));
     const QByteArray expected = read(path);
@@ -156,9 +163,10 @@ void TestFiles::backgroundBytes()
 
 void TestFiles::backgroundErrors()
 {
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
     const auto file = TextFile::create();
     const QString path = write(QStringLiteral("error.txt"), "old");
-    file->loadBackup(path, QString(TextFile::largeSaveChars, u'a') + QStringLiteral("中文"),
+    file->loadBackup(path, QString(testSaveThreshold, u'a') + QStringLiteral("中文"),
                      QStringLiteral("windows-1252"), TextFile::LineEnding::LF);
     QVERIFY(!file->save(path));
     const QString reason = file->errorString();
@@ -195,7 +203,10 @@ void TestFiles::backgroundErrors()
 
 void TestFiles::saveThresholdAndLoad()
 {
-    const QString path = write(QStringLiteral("threshold.txt"), QByteArray(TextFile::largeSaveChars - 1, 's'));
+    // Exercise the production cutoff without the override used by the races.
+    QCOMPARE(TextFile::largeSaveChars, 8 * 1024 * 1024);
+    const QByteArray below = (QByteArray(127, 's') + '\n').repeated(TextFile::largeSaveChars / 128).chopped(1);
+    const QString path = write(QStringLiteral("threshold.txt"), below);
     const auto file = TextFile::create();
     file->loadAsync(path);
     QVERIFY(file->isLoading());
@@ -207,23 +218,36 @@ void TestFiles::saveThresholdAndLoad()
     QCOMPARE(file->text().size(), TextFile::largeSaveChars - 1);
     QVERIFY(!file->saveInBackground());
     QVERIFY(file->save(path));
-    QTextCursor(file->document()).insertText(QStringLiteral("x"));
+    QVERIFY(!file->isSaving());
+    QCOMPARE(read(path), below);
+
+    // One above the cutoff in memory, still one below it on disk.
+    QTextCursor(file->document()).insertText(QStringLiteral("xx"));
     SaveGate gate;
     QVERIFY(file->saveInBackground());
     QVERIFY(gate.entered());
     gate.release();
     file->waitForSave();
     QCOMPARE(read(path), file->text().toUtf8());
+
+    // Undo the growth. Only the previous disk size now qualifies.
+    file->document()->undo();
+    QCOMPARE(file->text().size(), below.size());
+    QVERIFY(file->saveInBackground());
+    QVERIFY(file->waitForSave());
+    QCOMPARE(read(path), below);
+    QVERIFY(!file->saveInBackground());
 }
 
 void TestFiles::saveDuringReload()
 {
-    const QString path = write(QStringLiteral("reload.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("reload.txt"), QByteArray(testSaveThreshold, 'a'));
     const auto file = TextFile::create();
     QVERIFY(file->load(path));
     // checkDisk starts a reload. Its completion is queued, even if its
     // worker has already finished when the save begins.
-    const QByteArray external(TextFile::largeSaveChars + 1, 'b');
+    const QByteArray external(testSaveThreshold + 1, 'b');
     QCOMPARE(write(QStringLiteral("reload.txt"), external), path);
     file->checkDisk();
     QTextCursor(file->document()).insertText(QStringLiteral("mine"));
@@ -241,7 +265,8 @@ void TestFiles::saveDuringReload()
 
 void TestFiles::overlappingSaves()
 {
-    const QString path = write(QStringLiteral("owner.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("owner.txt"), QByteArray(testSaveThreshold, 'a'));
     const auto owner = TextFile::create();
     const auto other = TextFile::create();
     QVERIFY(owner->load(path));
@@ -271,7 +296,8 @@ void TestFiles::overlappingSaves()
 
 void TestFiles::saveAsDuringSave()
 {
-    const QString path = write(QStringLiteral("original.txt"), QByteArray(TextFile::largeSaveChars, 'a'));
+    TextFile::setSaveThresholdForTests(testSaveThreshold);
+    const QString path = write(QStringLiteral("original.txt"), QByteArray(testSaveThreshold, 'a'));
     const QString moved = m_dir.filePath(QStringLiteral("moved.txt"));
     const auto file = TextFile::create();
     QVERIFY(file->load(path));

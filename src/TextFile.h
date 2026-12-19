@@ -125,9 +125,13 @@ public:
     // Finish any pending writes before using the result or replacing the
     // document. Forced shutdown cannot display a failure dialog.
     bool waitForSave(bool reportFailure = true);
-    // The previous file size (largeLoadBytes) covers multibyte encodings.
-    // For text grown since opening, count UTF-16 code units without scanning.
-    static constexpr qsizetype largeSaveChars = largeLoadBytes;
+    // Keep everyday saves synchronous. At 8 MiB a synchronous UTF-8 save
+    // took a median 19 ms (LF) or 26 ms (CRLF) on the Linux test machine.
+    // Use the same limit for bytes on disk and UTF-16 units in the document
+    // to cover multibyte files and text grown since opening without scanning.
+    static constexpr qsizetype largeSaveChars = 8 * 1024 * 1024;
+    // Tests only. Zero restores the default.
+    static void setSaveThresholdForTests(qsizetype size);
     // Tests only. Called on the worker before encoding and after writing.
     enum class SaveStage { BeforeEncode, AfterWrite };
     static void setSaveHook(std::function<void(SaveStage)> hook);

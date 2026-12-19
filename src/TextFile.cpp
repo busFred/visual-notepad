@@ -489,6 +489,9 @@ TextFile::DiskState baseline(const QString &path, const QByteArray &bytes)
     return disk;
 }
 
+// Read and changed only on the window thread.
+static qsizetype threshold = TextFile::largeSaveChars;
+
 std::function<void(TextFile::SaveStage)> &saveHook()
 {
     static std::function<void(TextFile::SaveStage)> hook;
@@ -1180,6 +1183,11 @@ bool TextFile::save(const QString &path, bool overwrite)
     return true;
 }
 
+void TextFile::setSaveThresholdForTests(qsizetype size)
+{
+    saving::threshold = size > 0 ? size : largeSaveChars;
+}
+
 void TextFile::setSaveHook(std::function<void(SaveStage)> hook)
 {
     saving::saveHook() = std::move(hook);
@@ -1203,7 +1211,7 @@ bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
         return true;
     }
     if (isLoading() || m_path.isEmpty() || !ensureLoaded()
-        || (m_doc->characterCount() - 1 < largeSaveChars && m_disk.size < largeLoadBytes)
+        || (m_doc->characterCount() - 1 < saving::threshold && m_disk.size < saving::threshold)
         || !TextFileRegistry::instance().canStartSave(this))
         return false;
 
