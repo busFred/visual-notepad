@@ -25,6 +25,7 @@ class DocumentTab;
 class MainWindow;
 class TextFile;
 struct BackupJob;
+struct SessionSnapshot;
 
 class SessionManager : public QObject
 {
@@ -108,6 +109,8 @@ private:
     // updated, see completeBackup) keeps the backups as they are, old ones
     // included; saveSession() writes them.
     QList<DocumentTab *> writeSession(const QList<DocumentTab *> &skipBackup, bool writeBackups);
+    SessionSnapshot buildSession(const QList<DocumentTab *> &skipBackup, bool writeBackups);
+    void startSessionWrite(SessionSnapshot snapshot);
     QString writeBackup(DocumentTab *tab, bool write);
     // The backup `file` already has is of its current text and still there.
     bool backupCurrent(const TextFile *file) const;
@@ -131,6 +134,9 @@ private:
     // Big documents are copied once their change serial is the one the
     // previous round saw; true when a round left one for the next.
     bool m_backupDeferred = false;
+    // Last session.json contents known to be on disk, to skip redundant writes
+    // while only a deferred big document is waiting for a typing pause.
+    QByteArray m_lastSessionJson;
     QHash<const TextFile *, quint64> m_bigSerials;
     bool m_quitting = false;
     bool m_endedBySystem = false;

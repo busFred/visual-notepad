@@ -47,7 +47,7 @@ constexpr int backupDelayMs = 2000;
 // A document of this many characters (UTF-16 units: at least as many bytes in
 // any encoding the app writes) is copied for its backup only after a pause in
 // typing, because the copy runs on the window thread.
-constexpr qint64 bigDocumentChars = 20'000'000;
+constexpr qint64 bigDocumentChars = 2'000'000;
 
 qint64 &bigDocumentThreshold()
 {
@@ -215,9 +215,21 @@ struct BackupJob
     quint64 id = 0;
     QString dataDir;
     QString backupsDir;
+    QString sessionFile;
     std::function<void()> hook;
     QList<BackupItem> items;
+    bool writeSession = false;
+    QByteArray sessionJson;
+    QSet<QString> keepBackups;
+    bool sessionWritten = false;
     QThread *thread = nullptr;
+};
+
+struct SessionSnapshot
+{
+    QByteArray json;
+    QSet<QString> keepBackups;
+    QList<DocumentTab *> failed;
 };
 
 namespace {
@@ -228,20 +240,38 @@ std::function<void()> &backupHook()
     return hook;
 }
 
+void removeStaleBackupsInDir(const QString &dirPath, const QSet<QString> &keep)
+{
+    const QDir dir(dirPath);
+    for (const QString &name : dir.entryList(QDir::Files)) {
+        if (!keep.contains(name))
+            QFile::remove(dir.filePath(name));
+    }
+}
+
 // Only values and files: runs on the helper thread. Each file is written as
 // writeBackup() always did: in the private folders, to a temporary file
 // (0600) that replaces the backup in one step once complete.
 void runBackupJob(BackupJob &job)
 {
-    if (!makePrivateDir(job.dataDir) || !makePrivateDir(job.backupsDir))
+    if (!makePrivateDir(job.dataDir))
         return;
-    for (BackupItem &item : job.items) {
-        if (job.hook)
-            job.hook();
-        // As TextFile::text() would give it.
-        item.text.replace(QChar::ParagraphSeparator, u'\n');
-        const QByteArray bytes = std::exchange(item.text, QString()).toUtf8();
-        item.written = writeFileSafely(job.backupsDir + u'/' + item.name, bytes, nullptr, makePrivate);
+    if (!job.items.isEmpty()) {
+        if (!makePrivateDir(job.backupsDir))
+            return;
+        for (BackupItem &item : job.items) {
+            if (job.hook)
+                job.hook();
+            // As TextFile::text() would give it.
+            item.text.replace(QChar::ParagraphSeparator, u'\n');
+            const QByteArray bytes = std::exchange(item.text, QString()).toUtf8();
+            item.written = writeFileSafely(job.backupsDir + u'/' + item.name, bytes, nullptr, makePrivate);
+        }
+    }
+    if (job.writeSession) {
+        job.sessionWritten = writeFileSafely(job.sessionFile, job.sessionJson, nullptr, makePrivate);
+        if (job.sessionWritten)
+            removeStaleBackupsInDir(job.backupsDir, job.keepBackups);
     }
 }
 
@@ -271,6 +301,7 @@ SessionManager &SessionManager::instance()
 void SessionManager::setDataDir(const QString &path)
 {
     dataDirStorage() = path;
+    instance().m_lastSessionJson.clear();
 }
 
 QString SessionManager::dataDir()
@@ -403,16 +434,25 @@ void SessionManager::backupIfDirty()
         return;
     if (startBackup())
         return;
+    SessionSnapshot snapshot = buildSession({}, false);
     if (m_backupDeferred) {
-        // Only big documents still being typed in are left: the session file
-        // is written with the older backups (a complete one each), and the
-        // next round looks again.
-        writeSession({}, false);
-        if (m_timer && !m_timer->isActive())
-            m_timer->start();
+        // Only big documents still being typed in are left: skip rewriting
+        // session.json if nothing else changed (the deferred document itself
+        // sets m_backupStale inside buildSession), and look again next round.
+        if (snapshot.json == m_lastSessionJson) {
+            m_dirty = true;
+            if (m_timer && !m_timer->isActive())
+                m_timer->start();
+            return;
+        }
+        startSessionWrite(std::move(snapshot));
         return;
     }
-    saveSession();
+    if (m_backupStale) {
+        saveSession();
+        return;
+    }
+    startSessionWrite(std::move(snapshot));
 }
 
 bool SessionManager::endedBySystem() const
@@ -517,19 +557,63 @@ void SessionManager::finishBackup()
         item.file->setBackupName(item.name);
         item.file->setBackupSerial(item.serial);
     }
+    if (job->writeSession) {
+        if (job->sessionWritten) {
+            m_lastSessionJson = job->sessionJson;
+            m_dirty = m_backupStale || m_backupDeferred;
+        } else {
+            m_dirty = true;
+        }
+    }
+}
+
+void SessionManager::startSessionWrite(SessionSnapshot snapshot)
+{
+    auto job = std::make_unique<BackupJob>();
+    static quint64 lastId = 0;
+    job->id = ++lastId;
+    job->dataDir = dataDir();
+    job->backupsDir = backupsDir();
+    job->sessionFile = sessionFile();
+    job->writeSession = true;
+    job->sessionJson = std::move(snapshot.json);
+    job->keepBackups = std::move(snapshot.keepBackups);
+    BackupJob *raw = job.get();
+    job->thread = QThread::create([raw] { runBackupJob(*raw); });
+    connect(
+        job->thread, &QThread::finished, this,
+        [this, id = job->id] {
+            if (m_backup && m_backup->id == id)
+                completeBackup();
+        },
+        Qt::QueuedConnection);
+    m_backup = std::move(job);
+    m_backup->thread->start();
 }
 
 void SessionManager::completeBackup()
 {
+    const bool wasSessionWrite = m_backup && m_backup->writeSession;
     finishBackup();
     if (m_quitting || m_windows.isEmpty() || !enabled())
         return;
+    if (wasSessionWrite) {
+        if ((m_backupStale || m_backupDeferred) && m_timer && !m_timer->isActive())
+            m_timer->start();
+        return;
+    }
     // The backups the helper wrote are complete; the session file may now
-    // point at them. Text changed meanwhile is written next round, and until
-    // then the session keeps the older backup of it.
-    writeSession({}, false);
-    if ((m_backupStale || m_backupDeferred) && m_timer && !m_timer->isActive())
-        m_timer->start();
+    // point at them (written on the helper thread too). Text changed
+    // meanwhile is written next round, and until then the session keeps the
+    // older backup of it.
+    SessionSnapshot snapshot = buildSession({}, false);
+    if (m_backupDeferred && snapshot.json == m_lastSessionJson) {
+        m_dirty = true;
+        if (m_timer && !m_timer->isActive())
+            m_timer->start();
+        return;
+    }
+    startSessionWrite(std::move(snapshot));
 }
 
 QString SessionManager::writeBackup(DocumentTab *tab, bool write)
@@ -568,13 +652,10 @@ QList<DocumentTab *> SessionManager::saveSession(const QList<DocumentTab *> &ski
     return writeSession(skipBackup, true);
 }
 
-QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &skipBackup, bool writeBackups)
+SessionSnapshot SessionManager::buildSession(const QList<DocumentTab *> &skipBackup, bool writeBackups)
 {
-    if (!enabled())
-        return {};
-
+    SessionSnapshot snapshot;
     m_backupStale = false;
-    QList<DocumentTab *> failed;
     QJsonArray windows;
     // Tabs sharing a document share its backup, written once.
     QHash<const TextFile *, QString> written;
@@ -604,7 +685,7 @@ QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &sk
                 const auto it = written.constFind(tab->file());
                 backup = it != written.constEnd() ? *it : writeBackup(tab, writeBackups);
                 if (backup.isEmpty())
-                    failed.append(tab);
+                    snapshot.failed.append(tab);
                 else
                     written.insert(tab->file(), backup);
             }
@@ -664,25 +745,40 @@ QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &sk
     for (const QJsonValue &carried : std::as_const(m_carried))
         windows.append(carried);
 
+    for (const QJsonValue &window : windows) {
+        for (const QJsonValue &tab : window.toObject().value(QStringLiteral("tabs")).toArray())
+            snapshot.keepBackups.insert(tab.toObject().value(QStringLiteral("backup")).toString());
+    }
+
     QJsonObject root;
     root[QStringLiteral("version")] = 1;
     root[QStringLiteral("windows")] = windows;
-    const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    if (!makePrivateDir(dataDir()) || !writeFileSafely(sessionFile(), json, nullptr, makePrivate)) {
+    snapshot.json = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    return snapshot;
+}
+
+QList<DocumentTab *> SessionManager::writeSession(const QList<DocumentTab *> &skipBackup, bool writeBackups)
+{
+    if (!enabled())
+        return {};
+
+    SessionSnapshot snapshot = buildSession(skipBackup, writeBackups);
+    if (!makePrivateDir(dataDir()) || !writeFileSafely(sessionFile(), snapshot.json, nullptr, makePrivate)) {
         // Backups exist but nothing points at them: the content is not safe.
-        failed.clear();
+        snapshot.failed.clear();
         for (MainWindow *window : std::as_const(m_windows)) {
             for (DocumentTab *tab : window->tabs()) {
                 if (tab->isModified() && !skipBackup.contains(tab))
-                    failed.append(tab);
+                    snapshot.failed.append(tab);
             }
         }
-        return failed;
+        return snapshot.failed;
     }
-    removeStaleBackups(windows);
+    m_lastSessionJson = snapshot.json;
+    removeStaleBackupsInDir(backupsDir(), snapshot.keepBackups);
     // (A big document left for a pause in typing is still to be backed up.)
-    m_dirty = !failed.isEmpty() || m_backupStale || m_backupDeferred;
-    return failed;
+    m_dirty = !snapshot.failed.isEmpty() || m_backupStale || m_backupDeferred;
+    return snapshot.failed;
 }
 
 void SessionManager::removeStaleBackups(const QJsonArray &windows)
@@ -692,11 +788,7 @@ void SessionManager::removeStaleBackups(const QJsonArray &windows)
         for (const QJsonValue &tab : window.toObject().value(QStringLiteral("tabs")).toArray())
             keep.insert(tab.toObject().value(QStringLiteral("backup")).toString());
     }
-    const QDir dir(backupsDir());
-    for (const QString &name : dir.entryList(QDir::Files)) {
-        if (!keep.contains(name))
-            QFile::remove(dir.filePath(name));
-    }
+    removeStaleBackupsInDir(backupsDir(), keep);
 }
 
 bool SessionManager::prepareQuit()
