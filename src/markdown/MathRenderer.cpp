@@ -977,7 +977,15 @@ public:
         // to end, all of them this thread's (the GUI's), and QProcess's
         // destructor waits up to 30 s for it. Deleted once it has ended (by
         // the application, at its end, if not before).
+#ifdef Q_OS_UNIX
+        // Kill the whole process group so a forked formula copy cannot
+        // outlive the worker.
+        const qint64 pid = process->processId();
+        if (pid <= 0 || ::kill(-pid_t(pid), SIGKILL) != 0)
+            process->kill();
+#else
         process->kill();
+#endif
         QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
     }
 
@@ -1046,8 +1054,10 @@ private:
 #endif
 #ifdef Q_OS_UNIX
         // The worker gets the pipes and nothing else the app has open
-        // (documents, connections).
-        m_process->setUnixProcessParameters(QProcess::UnixProcessFlag::CloseFileDescriptors);
+        // (documents, connections), and its own session/process group so
+        // stop() can kill the worker together with any forked copy.
+        m_process->setUnixProcessParameters(QProcess::UnixProcessFlag::CloseFileDescriptors
+                                            | QProcess::UnixProcessFlag::CreateNewSession);
 #endif
         confinedStart = false;
         if (m_contain)
