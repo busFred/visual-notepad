@@ -2,12 +2,13 @@ name: visnotepad-linux
 channels:
   - conda-forge
 dependencies:
+  # The build tools are pinned: a release is built with the versions that were tested.
   - qt6-main 6.12.0
-  - rust
-  - cmake
-  - ninja
-  - cxx-compiler
-  - c-compiler
+  - rust 1.99.1
+  - cmake 4.4.5
+  - ninja 1.13.2
+  - cxx-compiler 2.0.0
+  - c-compiler 2.0.0
   - libgl-devel
   - libegl-devel
   - pkg-config

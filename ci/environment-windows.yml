@@ -2,8 +2,9 @@ name: visnotepad-windows
 channels:
   - conda-forge
 dependencies:
+  # The build tools are pinned: a release is built with the versions that were tested.
   - qt6-main 6.12.0
-  - rust
-  - cmake
-  - ninja
+  - rust 1.99.1
+  - cmake 4.4.5
+  - ninja 1.13.2
   - icu
