@@ -1092,8 +1092,16 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     if (!path.isEmpty()) {
         QFile file;
         if (openRegularFile(file, path, nullptr)) {
-            if (const std::optional<QByteArray> bytes = readWhole(file))
+            if (const std::optional<QByteArray> bytes = readWhole(file)) {
                 rememberDisk(*bytes);
+            } else {
+                // There, but unread: a baseline that nothing on disk
+                // matches, so that the save asks before writing over it.
+                rememberDisk(QByteArray());
+                m_disk.modified = QDateTime();
+                m_disk.size = -1;
+                m_disk.hash = QByteArrayLiteral("unread");
+            }
         }
     }
     m_languageOverridden = false;

@@ -64,6 +64,7 @@ private Q_SLOTS:
     void undoPastASaveMadeWhileTypingStaysModified();
     void incompleteReadsAreRefused_data();
     void incompleteReadsAreRefused();
+    void backupOverAnUnreadFileAsksBeforeSaving();
     void overlappingSaves();
     void saveAsDuringSave();
     void opensEncodings_data();
@@ -415,6 +416,26 @@ void TestFiles::incompleteReadsAreRefused()
     QVERIFY(!file->save(path));
     QVERIFY(file->hasSaveConflict());
     QCOMPARE(read(path), external);
+}
+
+void TestFiles::backupOverAnUnreadFileAsksBeforeSaving()
+{
+    const struct Restore
+    {
+        ~Restore() { TextFile::setReadFaultForTests(false); }
+    } restore;
+    const QString path = write(QStringLiteral("unread.txt"), "on disk");
+    const auto file = TextFile::create();
+    TextFile::setReadFaultForTests(true);
+    file->loadBackup(path, QStringLiteral("restored"), enc::utf8, TextFile::LineEnding::LF);
+    TextFile::setReadFaultForTests(false);
+    write(QStringLiteral("unread.txt"), "changed since, by someone else");
+    QVERIFY(!file->save(path));
+    QVERIFY(file->hasSaveConflict());
+    QCOMPARE(read(path), QByteArray("changed since, by someone else"));
+    // Asked, and told to: written.
+    QVERIFY(file->save(path, true));
+    QCOMPARE(read(path), QByteArray("restored"));
 }
 
 void TestFiles::overlappingSaves()
