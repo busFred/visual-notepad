@@ -4,7 +4,10 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include <QPainter>
+#include <QProcess>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QVariantMap>
@@ -12,8 +15,10 @@
 
 #ifdef Q_OS_LINUX
 #include <cerrno>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -67,6 +72,9 @@ private Q_SLOTS:
     void init();
     void aPreparedWorkerIsTheOneThatDraws();
     void lockedDownWorkerReadsNoUserFiles();
+    void workerHoldsNoSocketDescriptors();
+    void missingSandboxFailsClosedUnlessAllowed();
+    void floodingWorkerIsStopped();
     void lockedDownWorkerStillDrawsEveryFont();
     void fractionIsTallerThanText();
     void displayIsLargerThanInline();
@@ -572,6 +580,21 @@ void TestMath::lockedDownWorkerReadsNoUserFiles()
         }
         if (socket(AF_INET, SOCK_STREAM, 0) >= 0 || socket(AF_UNIX, SOCK_STREAM, 0) >= 0)
             code |= 32;
+        if (locks & 2) {
+            // Seccomp denies metadata changes, truncation, signals and exec.
+            if (chmod(secret.constData(), 0777) == 0 || errno != EPERM)
+                code |= 64;
+            if (utimensat(AT_FDCWD, secret.constData(), nullptr, 0) == 0 || errno != EPERM)
+                code |= 64;
+            if (truncate(secret.constData(), 0) == 0 || errno != EPERM)
+                code |= 64;
+            if (kill(getpid(), 0) == 0 || errno != EPERM)
+                code |= 64;
+            char *const argv[] = {const_cast<char *>("/bin/true"), nullptr};
+            char *const envp[] = {nullptr};
+            if (execve("/bin/true", argv, envp) == 0 || errno != EPERM)
+                code |= 64;
+        }
         _exit(code);
     }
     QVERIFY(child > 0);
@@ -583,6 +606,8 @@ void TestMath::lockedDownWorkerReadsNoUserFiles()
         qWarning("Landlock is not available on this kernel: only the socket ban was checked");
     QCOMPARE(code & ~16, 0);
     QVERIFY(!QFile::exists(QFile::decodeName(written)));
+    QFileInfo secretInfo(QFile::decodeName(secret));
+    QCOMPARE(secretInfo.size(), qint64(6));
 #elif defined(Q_OS_WIN)
     // This program again, started as the worker is (lockDownCheck below
     // does the checking): no fork() here.
@@ -689,6 +714,207 @@ static void lockDownCheck()
 }
 Q_COREAPP_STARTUP_FUNCTION(lockDownCheck)
 #endif
+
+static QString fakeWorkerPath()
+{
+    QString name = QStringLiteral("fake_math_worker");
+#ifdef Q_OS_WIN
+    name += QStringLiteral(".exe");
+#endif
+    return QDir(QCoreApplication::applicationDirPath()).filePath(name);
+}
+
+static QString runningWorkerProgram()
+{
+    for (QProcess *p : QCoreApplication::instance()->findChildren<QProcess *>()) {
+        if (p->state() == QProcess::Running)
+            return p->program();
+    }
+    return {};
+}
+
+static qint64 currentRssBytes()
+{
+#ifdef Q_OS_LINUX
+    QFile statm(QStringLiteral("/proc/self/statm"));
+    if (!statm.open(QIODevice::ReadOnly))
+        return 0;
+    const QList<QByteArray> parts = statm.readAll().simplified().split(' ');
+    if (parts.size() < 2)
+        return 0;
+    return parts[1].toLongLong() * sysconf(_SC_PAGESIZE);
+#else
+    return 0;
+#endif
+}
+
+void TestMath::workerHoldsNoSocketDescriptors()
+{
+#ifdef Q_OS_LINUX
+    const QByteArray oldTheme = qgetenv("QT_QPA_PLATFORMTHEME");
+    const QByteArray oldDbus = qgetenv("DBUS_SESSION_BUS_ADDRESS");
+    const QByteArray oldRuntime = qgetenv("XDG_RUNTIME_DIR");
+    const auto restoreEnv = qScopeGuard([&] {
+        if (oldTheme.isNull())
+            qunsetenv("QT_QPA_PLATFORMTHEME");
+        else
+            qputenv("QT_QPA_PLATFORMTHEME", oldTheme);
+        if (oldDbus.isNull())
+            qunsetenv("DBUS_SESSION_BUS_ADDRESS");
+        else
+            qputenv("DBUS_SESSION_BUS_ADDRESS", oldDbus);
+        if (oldRuntime.isNull())
+            qunsetenv("XDG_RUNTIME_DIR");
+        else
+            qputenv("XDG_RUNTIME_DIR", oldRuntime);
+    });
+
+    qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+    qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus");
+    qputenv("XDG_RUNTIME_DIR", "/run/user/1000");
+
+    math::stopWorker();
+    math::forgetWorkerFailures();
+    const QImage image = math::render(QStringLiteral("x+1"), inlineStyle());
+    QVERIFY(!image.isNull());
+    QVERIFY(!math::lastRenderFellBack());
+
+    QProcess *worker = nullptr;
+    for (QProcess *p : QCoreApplication::instance()->findChildren<QProcess *>()) {
+        if (p->state() == QProcess::Running)
+            worker = p;
+    }
+    QVERIFY(worker != nullptr);
+    const qint64 pid = worker->processId();
+    QVERIFY(pid > 0);
+    // Worker runs in its own process group so stop() kills any forked copy.
+    QCOMPARE(getpgid(pid_t(pid)), pid_t(pid));
+
+    const QByteArray fdPath = QByteArrayLiteral("/proc/") + QByteArray::number(pid) + QByteArrayLiteral("/fd");
+    DIR *dir = opendir(fdPath.constData());
+    QVERIFY2(dir != nullptr, fdPath.constData());
+    const auto closeDir = qScopeGuard([dir] { closedir(dir); });
+    int socketCount = 0;
+    while (const dirent *entry = readdir(dir)) {
+        if (entry->d_name[0] == '.')
+            continue;
+        const QByteArray link = fdPath + '/' + entry->d_name;
+        struct stat st = {};
+        if (stat(link.constData(), &st) == 0 && S_ISSOCK(st.st_mode))
+            ++socketCount;
+    }
+    QCOMPARE(socketCount, 0);
+
+    // Starting the worker directly with an inherited socket must fail closed
+    // with exit code 5.
+    const QString program = worker->program();
+    int pair[2] = {-1, -1};
+    QVERIFY(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    const pid_t child = fork();
+    QVERIFY(child >= 0);
+    if (child == 0) {
+        close(pair[1]);
+        // Ensure pair[0] is NOT close-on-exec so runWorker() sees it.
+        const int flags = fcntl(pair[0], F_GETFD);
+        if (flags >= 0)
+            fcntl(pair[0], F_SETFD, flags & ~FD_CLOEXEC);
+        const int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            close(devnull);
+        }
+        unsetenv("QT_QPA_PLATFORMTHEME");
+        unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        setenv("QT_QPA_PLATFORM", "offscreen", 1);
+        const QByteArray exe = QFile::encodeName(program);
+        execl(exe.constData(), exe.constData(), "--math-worker", static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    close(pair[0]);
+    int status = 0;
+    QVERIFY(waitpid(child, &status, 0) == child);
+    close(pair[1]);
+    QVERIFY(WIFEXITED(status));
+    QCOMPARE(WEXITSTATUS(status), 5);
+#else
+    QSKIP("Linux /proc fd check");
+#endif
+}
+
+void TestMath::missingSandboxFailsClosedUnlessAllowed()
+{
+#ifndef Q_OS_MACOS
+    const QString fake = fakeWorkerPath();
+    if (!QFileInfo::exists(fake))
+        QSKIP("fake_math_worker not found next to test_math");
+    math::render(QStringLiteral("a"), inlineStyle());
+    const QString originalProgram = runningWorkerProgram();
+    QVERIFY(!originalProgram.isEmpty());
+
+    const auto restore = qScopeGuard([&] {
+        qunsetenv("VN_FAKE_WORKER_LOCKS");
+        Settings::instance().setValue(key::mathWithoutSandbox, false);
+        math::stopWorker();
+        math::setWorkerProgram(originalProgram);
+        math::forgetWorkerFailures();
+    });
+
+    qputenv("VN_FAKE_WORKER_LOCKS", "0");
+    math::stopWorker();
+    math::setWorkerProgram(fake);
+    math::forgetWorkerFailures();
+
+    Settings::instance().setValue(key::mathWithoutSandbox, false);
+    math::render(QStringLiteral("valid"), inlineStyle());
+    QVERIFY(math::lastRenderFellBack());
+
+    Settings::instance().setValue(key::mathWithoutSandbox, true);
+    math::render(QStringLiteral("valid"), inlineStyle());
+    QVERIFY(!math::lastRenderFellBack());
+
+    // Turning the setting back off stops the unsandboxed worker immediately.
+    Settings::instance().setValue(key::mathWithoutSandbox, false);
+    math::render(QStringLiteral("valid"), inlineStyle());
+    QVERIFY(math::lastRenderFellBack());
+#else
+    QSKIP("macOS has no sandbox yet");
+#endif
+}
+
+void TestMath::floodingWorkerIsStopped()
+{
+    const QString fake = fakeWorkerPath();
+    if (!QFileInfo::exists(fake))
+        QSKIP("fake_math_worker not found next to test_math");
+    math::render(QStringLiteral("a"), inlineStyle());
+    const QString originalProgram = runningWorkerProgram();
+    QVERIFY(!originalProgram.isEmpty());
+
+    const auto restore = qScopeGuard([&] {
+        qunsetenv("VN_FAKE_WORKER_FLOOD");
+        math::stopWorker();
+        math::setWorkerProgram(originalProgram);
+        math::forgetWorkerFailures();
+    });
+
+    qputenv("VN_FAKE_WORKER_FLOOD", "1");
+    math::stopWorker();
+    math::setWorkerProgram(fake);
+    math::forgetWorkerFailures();
+
+    const qint64 rssBefore = currentRssBytes();
+    const auto processes = [] { return QCoreApplication::instance()->findChildren<QProcess *>().size(); };
+    QTRY_COMPARE_WITH_TIMEOUT(processes(), 0, 10'000);
+
+    math::prepareWorker();
+    QTRY_COMPARE_WITH_TIMEOUT(processes(), 0, 10'000);
+    const qint64 rssAfter = currentRssBytes();
+    if (rssBefore > 0 && rssAfter > 0)
+        QVERIFY2(rssAfter - rssBefore < 64 * 1024 * 1024,
+                 qPrintable(QStringLiteral("RSS grew by %1 bytes").arg(rssAfter - rssBefore)));
+}
 
 // The worker locks itself down after MicroTeX starts; fonts MicroTeX or Qt
 // load only when a formula first needs them must still be readable.

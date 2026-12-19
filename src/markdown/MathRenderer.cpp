@@ -1331,6 +1331,11 @@ void forgetWorkerFailures()
     Worker::instance().forgetFailures();
 }
 
+void stopWorker()
+{
+    Worker::instance().stop();
+}
+
 #ifdef Q_OS_LINUX
 namespace {
 

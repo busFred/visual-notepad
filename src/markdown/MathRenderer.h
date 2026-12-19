@@ -128,5 +128,7 @@ int formulaTimeLimitMs();
 // gets the whole time a formula may take, and is tried again. For tests,
 // which run formulas that run out of time on purpose.
 void forgetWorkerFailures();
+// Stops the running worker process, if any (for tests).
+void stopWorker();
 
 } // namespace vn::math
