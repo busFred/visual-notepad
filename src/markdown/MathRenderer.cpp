@@ -468,9 +468,11 @@ QString findResources(const QString &app = QCoreApplication::applicationDirPath(
         // A macOS bundle: the executable is in Contents/MacOS.
         app + QStringLiteral("/../Resources/microtex/res"),
     };
-#ifdef VN_MICROTEX_RES
-    candidates << QStringLiteral(VN_MICROTEX_RES);
-#endif
+    // A build's tests name the build's own copy (tests/test_worker.cpp):
+    // their programs, and on macOS the app's bundle, are not beside it. No
+    // folder of the machine the app was built on is compiled into it.
+    if (const QString named = qEnvironmentVariable("VN_MICROTEX_RES"); !named.isEmpty())
+        candidates << named;
     for (const QString &dir : std::as_const(candidates)) {
         if (QFile::exists(dir + QStringLiteral("/.clatexmath-res_root")))
             return QDir::cleanPath(dir);
@@ -1839,6 +1841,17 @@ void letWorkerRead(const QString &program)
         allowedRoots.append(normalizedDir(resources));
     if (!plugins.isEmpty() && QFileInfo(plugins).isDir())
         allowedRoots.append(normalizedDir(plugins));
+    // The folders of Qt's and KDE's libraries: the program's own once it is
+    // installed, but the toolchain's in a build, whose tests start the
+    // worker too. (Their other libraries, ICU and the like, are beside them.)
+    for (const wchar_t *library : {L"Qt6Core.dll", L"Qt6Cored.dll", L"KF6SyntaxHighlighting.dll"}) {
+        std::array<wchar_t, 32768> name;
+        if (const HMODULE module = GetModuleHandleW(library)) {
+            const DWORD n = GetModuleFileNameW(module, name.data(), DWORD(name.size()));
+            if (n > 0 && n < name.size())
+                allowedRoots.append(normalizedDir(QFileInfo(QString::fromWCharArray(name.data(), int(n))).absolutePath()));
+        }
+    }
     const auto isAllowed = [&allowedRoots](const QString &path) {
         const QString clean = QDir::fromNativeSeparators(QDir::cleanPath(path));
         for (const QString &root : std::as_const(allowedRoots)) {

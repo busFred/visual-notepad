@@ -158,7 +158,6 @@ qt_add_resources(vn_app vn_resources
         resources/fonts/VisualNotepadDepth.ttf
 )
 target_compile_definitions(vn_app PUBLIC VN_VERSION="${PROJECT_VERSION}")
-target_compile_definitions(vn_app PRIVATE VN_MICROTEX_RES="${VN_MICROTEX_RES_BUILD}")
 target_link_libraries(vn_app PUBLIC
     Qt6::Widgets
     Qt6::Network

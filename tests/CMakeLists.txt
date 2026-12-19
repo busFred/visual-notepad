@@ -13,7 +13,8 @@ target_link_libraries(fake_math_worker PRIVATE Qt6::Core)
 
 add_library(vn_test_worker OBJECT test_worker.cpp)
 target_link_libraries(vn_test_worker PRIVATE vn_app)
-target_compile_definitions(vn_test_worker PRIVATE VN_APP_PATH="$<TARGET_FILE:visnotepad>")
+target_compile_definitions(vn_test_worker PRIVATE VN_APP_PATH="$<TARGET_FILE:visnotepad>"
+                           VN_TEST_MICROTEX_RES="${VN_MICROTEX_RES_BUILD}")
 set_target_properties(vn_test_worker PROPERTIES AUTOMOC OFF)
 add_dependencies(vn_test_worker visnotepad)
 link_libraries(vn_test_worker)
