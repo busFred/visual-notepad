@@ -9,6 +9,23 @@ set(CMAKE_AUTOMOC ON)
 find_package(Qt6 6.10 REQUIRED COMPONENTS Widgets Gui Network PrintSupport)
 find_package(KF6SyntaxHighlighting 6.31 REQUIRED)
 
+# Hardening, for the app and the C++ it builds with it (MicroTeX): a memory
+# error in a parser is stopped where it would be exploited.
+if(MSVC)
+    add_compile_options(/guard:cf)
+    add_link_options(/guard:cf)
+else()
+    add_compile_options(-fstack-protector-strong)
+    # Checked string and memory calls; they need an optimised build.
+    add_compile_options($<$<NOT:$<CONFIG:Debug>>:-U_FORTIFY_SOURCE>
+                        $<$<NOT:$<CONFIG:Debug>>:-D_FORTIFY_SOURCE=3>)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_compile_options(-fstack-clash-protection)
+        # The tables of function addresses are read-only once the app has started.
+        add_link_options(-Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack)
+    endif()
+endif()
+
 include(FetchContent)
 FetchContent_Declare(
     Corrosion
