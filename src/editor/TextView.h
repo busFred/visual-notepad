@@ -428,6 +428,10 @@ protected:
     bool lineBounds(int line, qreal *top, qreal *bottom);
     // Forgets cached row heights and repaints.
     void relayout();
+    // Refreshes scrollbars, columns and viewport after rendered blocks change
+    // height without invalidating raw text line layouts.
+    void refreshRenderedHeights();
+    void refreshScrollBars();
     void requestRelayout();
 
     bool event(QEvent *event) override;

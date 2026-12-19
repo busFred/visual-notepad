@@ -16,9 +16,13 @@
 #include <QColor>
 #include <QImage>
 #include <QList>
+#include <QObject>
 #include <QPainterPath>
+#include <QSet>
 #include <QString>
+#include <QStringList>
 
+#include <functional>
 #include <memory>
 
 class QPainter;
@@ -47,6 +51,8 @@ struct Formula
     qreal depth = 0; // Below it.
     // Shown as its source text: MicroTeX could not lay it out.
     bool fellBack = false;
+    // Waiting for the worker to draw it: draw() paints a quiet placeholder.
+    bool pending = false;
 
     qreal height() const { return ascent + depth; }
     // Path elements in all shapes: what drawing it costs.
@@ -60,6 +66,69 @@ struct Formula
 // the first formula of a document with math does not wait for it to come up.
 // Does nothing without a worker program.
 void prepareWorker();
+
+// Tells views and print dialogs when background math requests finish.
+class Notifier : public QObject
+{
+    Q_OBJECT
+
+public:
+    static Notifier &instance();
+
+Q_SIGNALS:
+    // Emitted with the cache keys ("i|<tex>" or "d|<tex>") that just settled
+    // (drawn or permanently refused/failed).
+    void ready(const QStringList &keys);
+    // Emitted when no math requests remain queued or in flight.
+    void settled();
+    // Emitted when forgetWorkerFailures() clears worker failure state so
+    // callers holding a formula cache drop entries made under that state.
+    void failuresForgotten();
+
+private:
+    using QObject::QObject;
+};
+
+struct RequestResult
+{
+    std::shared_ptr<const Formula> formula;
+    // Hold while the caller still wants this pending formula; once every
+    // holder drops it and the grace period elapses, the request is cancelled.
+    std::shared_ptr<void> wanted;
+    // Cache key ("i|<tex>" or "d|<tex>").
+    QString key;
+    // True if the formula is still queued or running (formula is a placeholder).
+    bool pending = false;
+    // True if formula is a final result worth storing in a formula cache.
+    bool cacheable = true;
+};
+
+// Asks the worker to lay out `tex` without blocking the calling thread.
+// Always returns immediately: either a final fallback/refused Formula
+// (pending == false) or a placeholder Formula (pending == true) whose request
+// is de-duplicated by key and delivered via `onComplete` and Notifier::ready.
+RequestResult requestAsync(const QString &tex, bool display, bool highPriority = false,
+                           std::function<void(std::shared_ptr<const Formula>, bool cacheable)> onComplete = {});
+
+// Moves any queued requests for `keys` ahead of background requests (used when
+// visible rows paint).
+void prioritize(const QSet<QString> &keys);
+
+// Number of queued and in-flight math requests, and how many were dropped
+// because nobody wanted them any more.
+int pendingCount();
+int cancelledCount();
+
+// How long a formula nobody wants any more stays queued or running before it
+// is dropped (default 300 ms). For tests.
+void setAbandonedGraceMs(int ms);
+
+// Processes events until no math requests remain queued or in flight, or
+// `timeoutMs` elapses. Returns true if math settled in time. For tests.
+bool waitForSettled(int timeoutMs = 30'000);
+
+// Drops all queued and in-flight math requests (e.g. on application quit).
+void cancelAll();
 
 // The formula's shapes; never empty for non-empty input (source text when
 // MicroTeX cannot draw it). Asks the worker every time: cache the result.

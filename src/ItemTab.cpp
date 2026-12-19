@@ -5,6 +5,7 @@
 #include "markdown/BlockViewer.h"
 #include "markdown/ImageViewer.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 #include "markdown/ZoomBar.h"
 
@@ -96,6 +97,7 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
             refresh();
     };
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, arrived);
+    connect(&math::Notifier::instance(), &math::Notifier::ready, this, arrived);
     connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
     connect(this, &ItemTab::titleChanged, this, [this] {
         if (isWindow())

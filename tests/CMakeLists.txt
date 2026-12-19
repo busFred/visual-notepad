@@ -79,6 +79,13 @@ add_dependencies(test_math_answers fake_math_worker)
 add_test(NAME math_answers COMMAND test_math_answers)
 set_tests_properties(math_answers PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 
+qt_add_executable(test_math_async test_math_async.cpp)
+target_link_libraries(test_math_async PRIVATE vn_app Qt6::Test)
+target_compile_definitions(test_math_async PRIVATE FAKE_MATH_WORKER="$<TARGET_FILE:fake_math_worker>")
+add_dependencies(test_math_async fake_math_worker)
+add_test(NAME math_async COMMAND test_math_async)
+set_tests_properties(math_async PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+
 qt_add_executable(test_files test_files.cpp)
 target_link_libraries(test_files PRIVATE vn_app Qt6::Test)
 add_test(NAME files COMMAND test_files)

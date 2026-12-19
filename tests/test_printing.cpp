@@ -10,6 +10,7 @@
 #include "editor/TextView.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/DiagramDrawing.h"
+#include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintDialog.h"
@@ -2730,11 +2731,17 @@ void TestPrinting::markdownWindowLaysOutInSteps()
     probe.stop();
     qInfo("longest wait between events while laying out: %lld ms", worst);
     QVERIFY2(worst < 300, qPrintable(QString::number(worst)));
-    QVERIFY(!status->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(!markdown->isPending(), 30000);
+    QTRY_VERIFY_WITH_TIMEOUT(!status->isVisible(), 30000);
     QCOMPARE(label->text(), QStringLiteral("Page 1 of %1").arg(markdown->pageCount()));
     // The same pages as laid out at once.
     MarkdownSource whole(text, markdown->options());
     whole.paginate(dialog->pageSetup().contentRect().size());
+    while (whole.mathDrawing() > 0) {
+        math::waitForSettled();
+        whole.picturesArrived();
+        whole.paginate(dialog->pageSetup().contentRect().size());
+    }
     QVERIFY(samePages(*markdown, whole));
 
     // Saving in the middle of a layout: all of it is laid out first.
@@ -4382,6 +4389,11 @@ void TestPrinting::codeLongLines()
         options.codeLines = lines;
         MarkdownSource source(text, options);
         source.paginate(setup.contentRect().size());
+        while (source.mathDrawing() > 0) {
+            math::waitForSettled();
+            source.picturesArrived();
+            source.paginate(setup.contentRect().size());
+        }
         const QList<MarkdownSource::Placed> placed = source.pageContents(0);
         QCOMPARE(placed.size(), 1);
         heights[int(lines)] = placed.constFirst().height;
@@ -4408,6 +4420,11 @@ void TestPrinting::codeColoursAndShading()
         options.codeShading = shading;
         MarkdownSource source(text, options);
         source.paginate(setup.contentRect().size());
+        while (source.mathDrawing() > 0) {
+            math::waitForSettled();
+            source.picturesArrived();
+            source.paginate(setup.contentRect().size());
+        }
         *box = placedRect(source.pageContents(0).constFirst(), setup, 2);
         return renderPage(setup, DocumentInfo(), source, 0, 612 * 2);
     };
@@ -4433,6 +4450,11 @@ void TestPrinting::equationNumbers()
         options.numberEquations = numbers;
         MarkdownSource source(text, options);
         source.paginate(setup.contentRect().size());
+        while (source.mathDrawing() > 0) {
+            math::waitForSettled();
+            source.picturesArrived();
+            source.paginate(setup.contentRect().size());
+        }
         rows->clear();
         for (const MarkdownSource::Placed &p : source.pageContents(0)) {
             if (p.firstLine == 2 || p.firstLine == 8)

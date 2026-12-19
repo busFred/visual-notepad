@@ -81,20 +81,60 @@ qsizetype imageCost(const QImage &image)
     return qMax<qsizetype>(1, image.sizeInBytes() / 1024);
 }
 
-// Formulas laid out, by TeX and style (inline or display); any size is drawn
-// from one. Blocks are re-created after edits, zooming and option changes,
-// and MicroTeX is slow enough to notice; GUI thread only.
-std::shared_ptr<const math::Formula> cachedFormula(const QString &tex, bool display)
+// Formulas laid out, by TeX and style (inline or display); any size or colour
+// is drawn from one. Filled asynchronously by the math worker; GUI thread only.
+QCache<QString, std::shared_ptr<const math::Formula>> &formulaCache()
+{
+    static QCache<QString, std::shared_ptr<const math::Formula>> cache(32 * 1024); // KiB
+    static bool connected = [] {
+        if (QCoreApplication::instance()) {
+            QObject::connect(&math::Notifier::instance(), &math::Notifier::failuresForgotten,
+                             &math::Notifier::instance(), [] { formulaCache().clear(); });
+        }
+        return true;
+    }();
+    Q_UNUSED(connected);
+    return cache;
+}
+
+void insertCachedFormula(const QString &key, const std::shared_ptr<const math::Formula> &formula)
+{
+    if (!formula || formula->pending)
+        return;
+    const qsizetype kib = 1 + formula->elements() * qsizetype(sizeof(QPainterPath::Element)) / 1024;
+    formulaCache().insert(key, new std::shared_ptr<const math::Formula>(formula), kib);
+}
+
+std::shared_ptr<const math::Formula> requestFormula(const QString &tex, bool display,
+                                                    QList<std::shared_ptr<void>> *wanted,
+                                                    QSet<QString> *pendingKeys, bool *isPending)
 {
     using Kept = std::shared_ptr<const math::Formula>;
-    static QCache<QString, Kept> cache(32 * 1024); // KiB
     const QString key = (display ? QStringLiteral("d|") : QStringLiteral("i|")) + tex;
-    if (const Kept *hit = cache.object(key))
+    if (const Kept *hit = formulaCache().object(key)) {
+        if (isPending)
+            *isPending = false;
         return *hit;
-    Kept formula = math::layout(tex, display);
-    const qsizetype kib = 1 + formula->elements() * qsizetype(sizeof(QPainterPath::Element)) / 1024;
-    cache.insert(key, new Kept(formula), kib);
-    return formula;
+    }
+    const math::RequestResult req = math::requestAsync(
+        tex, display, false, [key](const Kept &formula, bool cacheable) {
+            if (cacheable && formula)
+                insertCachedFormula(key, formula);
+        });
+    if (req.pending) {
+        if (wanted && req.wanted)
+            wanted->append(req.wanted);
+        if (pendingKeys)
+            pendingKeys->insert(req.key);
+        if (isPending)
+            *isPending = true;
+    } else {
+        if (req.cacheable)
+            insertCachedFormula(key, req.formula);
+        if (isPending)
+            *isPending = false;
+    }
+    return req.formula;
 }
 
 // How much larger than the text around them formulas are drawn.
@@ -110,16 +150,19 @@ struct TaggedFormula
 {
     std::shared_ptr<const math::Formula> body;
     std::shared_ptr<const math::Formula> tag;
+    bool bodyPending = false;
+    bool tagPending = false;
 };
 
-TaggedFormula taggedFormula(const QString &tex, bool display, bool showTag)
+TaggedFormula taggedFormula(const QString &tex, bool display, bool showTag,
+                            QList<std::shared_ptr<void>> *wanted, QSet<QString> *pendingKeys)
 {
     const mathtag::Split split = mathtag::split(tex);
     TaggedFormula result;
-    result.body = cachedFormula(math::withMacros(split.body), display);
+    result.body = requestFormula(math::withMacros(split.body), display, wanted, pendingKeys, &result.bodyPending);
     if (showTag) {
         if (const QString label = mathtag::label(split); !label.isEmpty())
-            result.tag = cachedFormula(math::withMacros(label), false);
+            result.tag = requestFormula(math::withMacros(label), false, wanted, pendingKeys, &result.tagPending);
     }
     return result;
 }
@@ -1623,6 +1666,7 @@ public:
                                  : kept         ? kept->fitted(url, width, dpr, m_context.pictures)
                                                 : cachedRemoteImage(url, m_context.pictures, width, dpr);
             m_pending = m_pending || waiting;
+            m_pendingOther = m_pendingOther || waiting;
             if (image.isNull())
                 continue;
             // The picture's own pixels, unless it is made for another size
@@ -1750,7 +1794,12 @@ public:
                 const bool display = name.startsWith(QLatin1String("vn-math-display:"));
                 if (!display && !name.startsWith(QLatin1String("vn-math:")))
                     continue;
-                const auto formula = taggedFormula(m_math.value(name.section(u':', 1).toInt()), display, false).body;
+                bool formulaPending = false;
+                const auto formula = taggedFormula(m_math.value(name.section(u':', 1).toInt()), display, false,
+                                                   &m_mathWanted, &m_pendingMathKeys).body;
+                formulaPending = formula && formula->pending;
+                if (formulaPending)
+                    m_pending = true;
                 // The font Qt measures the character with: the text's (as the
                 // document resolves it).
                 const QFont font = old.font();
@@ -1932,6 +1981,9 @@ public:
 
     // Some picture is still downloading.
     bool hasPendingDownload() const { return m_pending; }
+    bool hasPendingOther() const { return m_pendingOther; }
+    const QList<std::shared_ptr<void>> &mathWanted() const { return m_mathWanted; }
+    const QSet<QString> &pendingMathKeys() const { return m_pendingMathKeys; }
     // Every http(s) address asked for so far that may be fetched once
     // allowed (not those of this machine or a local network, which never are).
     const QStringList &remoteUrls() const { return m_remote; }
@@ -2104,6 +2156,7 @@ private:
         switch (state) {
         case RemoteImages::State::Loading:
             m_pending = m_context.requestRemoteImages;
+            m_pendingOther = m_pendingOther || m_context.requestRemoteImages;
             return brokenPicture();
         case RemoteImages::State::Loaded: {
             const QImage image = cachedRemoteImage(url, m_context.pictures, m_context.width, m_context.devicePixelRatio);
@@ -2161,6 +2214,9 @@ private:
     QHash<QString, FigureDownload> m_figureDownloads;
     QStringList m_remote;
     bool m_pending = false;
+    bool m_pendingOther = false;
+    QList<std::shared_ptr<void>> m_mathWanted;
+    QSet<QString> m_pendingMathKeys;
     QStringList m_dataNames; // The addresses of "vn-data:N", by N.
     // The names sizeFigures() gave pictures, with the names they had.
     QHash<QString, QString> m_figureNames;
@@ -3672,7 +3728,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         // Drawn as shapes (see paint()), shrunk to the column if wider (in
         // read mode it keeps its size, and the view scrolls it).
         r.m_kind = Kind::Image;
-        const TaggedFormula tagged = taggedFormula(text, true, true);
+        const TaggedFormula tagged = taggedFormula(text, true, true, &r.m_mathWanted, &r.m_pendingMathKeys);
+        r.m_pending = tagged.bodyPending || tagged.tagPending;
         r.m_formula = tagged.body;
         r.m_formulaScale = QFontInfo(context.font).pixelSize() * displayMathScale / math::layoutPixelSize;
         const qreal fontScale = r.m_formulaScale; // The tag keeps it when the formula shrinks.
@@ -3709,6 +3766,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             language != folding::DiagramLanguage::None) {
             Diagram diagram;
             r.m_pending = !renderedDiagram(text, diagramStyle(language, context), context, &diagram, &r.m_diagramWanted);
+            r.m_pendingOther = r.m_pending;
             if (!diagram.error.isEmpty())
                 r.m_error = QObject::tr("Diagram error: %1").arg(diagram.error);
             if (diagram.drawing && !diagram.drawing->size().isEmpty()) {
@@ -3843,6 +3901,9 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         if (context.allowRemoteImages && mayLoadPictures(QByteArrayView(block.html.data(), qsizetype(block.html.size()))))
             doc->loadPaintedPictures();
         r.m_pending = doc->hasPendingDownload();
+        r.m_pendingOther = doc->hasPendingOther();
+        r.m_mathWanted = doc->mathWanted();
+        r.m_pendingMathKeys = doc->pendingMathKeys();
         r.m_pictureBytes = doc->pictureBytes() // Resolved by the layout (and the dry paint).
                            + doc->mathElements() * qsizetype(sizeof(QPainterPath::Element));
         r.m_reflows = block.inline_math.empty() && !r.m_pending && r.m_pictureBytes == 0 && !asksForPictures(*doc);
@@ -4765,7 +4826,7 @@ QImage RenderedBlock::pictureImage(const Picture &picture) const
         const qreal scale = longer > diagramPreviewSide ? diagramViewerScale * diagramPreviewSide / longer : diagramViewerScale;
         return m_diagram->toImage(scale);
     }
-    if (m_formula) {
+    if (m_formula && !m_formula->pending) {
         // Shapes: drawn larger rather than magnified, as diagrams are.
         math::Style style;
         style.pixelSize = 3 * m_formulaScale * math::layoutPixelSize;

@@ -400,6 +400,13 @@ int MarkdownSource::diagramsDrawing() const
     return count;
 }
 
+int MarkdownSource::mathDrawing() const
+{
+    int count = 0;
+    forEachWaitingBlock([&](const RenderedBlock &b) { count += bool(b.hasPendingMath()); });
+    return count;
+}
+
 bool MarkdownSource::picturesIn() const
 {
     if (!m_options.remoteImages)

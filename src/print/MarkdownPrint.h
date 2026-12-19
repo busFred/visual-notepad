@@ -195,6 +195,8 @@ public:
     QList<QUrl> downloading() const;
     // How many of its diagrams are being drawn (on workers).
     int diagramsDrawing() const;
+    // How many of its blocks are waiting on formulas being drawn.
+    int mathDrawing() const;
     // Whether a web picture a block waits for is in (or failed) but the
     // block is not laid out again yet: RemoteImages says it is in a little
     // later (see picturesArrived).

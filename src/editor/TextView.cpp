@@ -1244,6 +1244,19 @@ void TextView::relayout()
     viewport()->update();
 }
 
+void TextView::refreshRenderedHeights()
+{
+    columnsRowsChanged(true);
+    rowsMayHaveChanged();
+    updateScrollBars();
+    viewport()->update();
+}
+
+void TextView::refreshScrollBars()
+{
+    updateScrollBars();
+}
+
 void TextView::formatsChanged(int firstLine, int lastLine)
 {
     // Highlighting in slices reports every few milliseconds: only the lines
