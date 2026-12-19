@@ -5,6 +5,7 @@
 #include "Settings.h"
 #include "TextFile.h"
 #include "Theme.h"
+#include "editor/DocumentLayout.h"
 #include "editor/Highlighter.h"
 #include "editor/TextView.h"
 
@@ -14,6 +15,7 @@
 #include <KSyntaxHighlighting/Theme>
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QRandomGenerator>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -111,6 +113,7 @@ private Q_SLOTS:
     void firstUseOfADefinitionWaitsForThePaint();
     void firstUseWithoutAPaintStillColours();
     void visualOnlyFilesDoNotColourUntilTheSourceShows();
+    void caretsFarApartColourOnlyTheirLines();
 
 private:
     QString write(const QString &name, const QByteArray &content);
@@ -612,6 +615,57 @@ void TestHighlighting::visualOnlyFilesDoNotColourUntilTheSourceShows()
     finish(file.get());
     QVERIFY(coloured(tab.document(), 0));
     QCOMPARE(formatsOf(tab.document()), expected);
+}
+
+// A key pressed with carets on line 1 and line 100,000: the document tells of
+// one change from the first to the last, and the lines between must not be
+// coloured again for it.
+void TestHighlighting::caretsFarApartColourOnlyTheirLines()
+{
+    TextFile::setHighlightInSlices(false);
+    constexpr int lines = 100'001;
+    QString text;
+    text.reserve(lines * 24);
+    for (int i = 0; i < lines; ++i)
+        text += QStringLiteral("int a%1 = 1; // line\n").arg(i);
+    const auto definition = vn::theme::syntaxRepository().definitionForName(QStringLiteral("C++"));
+    QTextDocument doc;
+    doc.setDocumentLayout(new vn::DocumentLayout(&doc));
+    doc.setPlainText(text);
+    vn::Highlighter highlighter;
+    highlighter.setTheme(vn::theme::syntaxTheme());
+    highlighter.setDefinition(definition);
+    highlighter.attach(&doc);
+    vn::TextView view(&doc);
+    view.resize(600, 400);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+
+    const int lineA = doc.findBlockByNumber(1).position() + 4;
+    const int lineB = doc.findBlockByNumber(100'000).position() + 4;
+    view.setCaretRanges({{lineA, lineA}, {lineB, lineB}}, 0);
+    const qint64 before = highlighter.colouredLines();
+    QElapsedTimer clock;
+    clock.start();
+    QTest::keyClick(&view, Qt::Key_Y);
+    const qint64 ms = clock.elapsed();
+    const qint64 recoloured = highlighter.colouredLines() - before;
+    qInfo() << "carets on lines 1 and 100000: lines coloured" << recoloured << "in" << ms << "ms";
+    QVERIFY2(recoloured <= 10, qPrintable(QString::number(recoloured)));
+    QCOMPARE(doc.findBlockByNumber(1).text(), QStringLiteral("int ya1 = 1; // line"));
+    QCOMPARE(doc.findBlockByNumber(100'000).text(), QStringLiteral("int ya100000 = 1; // line"));
+
+    // A new line and a comment opener at both: the state runs on (as colouring
+    // everything again would have it), and the colours are the same.
+    view.setCaretRanges({{lineA, lineA}, {lineB, lineB}}, 0);
+    QTest::keyClicks(&view, QStringLiteral("/* "));
+    QTextDocument fresh;
+    fresh.setPlainText(doc.toPlainText());
+    vn::Highlighter reference;
+    reference.setTheme(vn::theme::syntaxTheme());
+    reference.setDefinition(definition);
+    reference.attach(&fresh);
+    QCOMPARE(formatsOf(&doc), formatsOf(&fresh));
 }
 
 QTEST_MAIN(TestHighlighting)

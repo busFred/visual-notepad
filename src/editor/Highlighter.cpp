@@ -382,6 +382,7 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
     QTextLayout *layout = block.layout();
     if (layout->formats() != m_ranges)
         layout->setFormats(m_ranges);
+    ++m_colouredLines;
     BlockState *data = stateOf(block);
     if (!data) {
         data = new BlockState(std::move(state));
@@ -398,7 +399,113 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
     return true;
 }
 
+namespace {
+
+QTextDocument *notedDocument = nullptr;
+std::vector<Highlighter::Change> notedChanges;
+
+// The changes `changes` made one after the other, as the one change
+// QTextDocument::contentsChange() tells of (see QTextDocumentPrivate::
+// adjustDocumentChangesAndCursors()).
+Highlighter::Change merged(const std::vector<Highlighter::Change> &changes)
+{
+    Highlighter::Change all;
+    bool first = true;
+    const auto add = [&](int at, int removed, int added) {
+        if (first) {
+            all = {at, removed, added};
+            first = false;
+            return;
+        }
+        int diff = 0;
+        if (at + removed < all.at)
+            diff = all.at - at - removed;
+        else if (at > all.at + all.added)
+            diff = at - (all.at + all.added);
+        const int overlapStart = qMax(at, all.at);
+        const int overlapEnd = qMin(at + removed, all.at + all.added);
+        const int removedInside = qMax(0, overlapEnd - overlapStart);
+        removed -= removedInside;
+        all.at = qMin(all.at, at);
+        all.removed += removed + diff;
+        all.added += added - removedInside + diff;
+    };
+    // As TextView's Journal does: the removal, then the insertion.
+    for (const Highlighter::Change &change : changes) {
+        if (change.removed > 0)
+            add(change.at, change.removed, 0);
+        if (change.added > 0)
+            add(change.at, 0, change.added);
+    }
+    return all;
+}
+
+// Where a position goes when `removed` characters at `at` go and then `added`
+// come there.
+int movedBy(int p, const Highlighter::Change &change, bool keepAtInsert)
+{
+    if (p < change.at || (keepAtInsert && p == change.at))
+        return p;
+    if (p > change.at)
+        p = p >= change.at + change.removed ? p - change.removed : change.at;
+    return p + change.added;
+}
+
+} // namespace
+
+void Highlighter::noteChanges(QTextDocument *doc, std::vector<Change> changes)
+{
+    notedDocument = doc;
+    notedChanges = std::move(changes);
+}
+
+void Highlighter::clearChanges(QTextDocument *doc)
+{
+    if (notedDocument == doc) {
+        notedDocument = nullptr;
+        notedChanges.clear();
+    }
+}
+
 void Highlighter::onContentsChange(int from, int charsRemoved, int charsAdded)
+{
+    if (notedDocument == m_doc && notedChanges.size() > 1) {
+        const Change all = merged(notedChanges);
+        if (all.at == from && all.removed == charsRemoved && all.added == charsAdded) {
+            // Where each change's text is now: the stretches the changes made,
+            // later changes moving the earlier ones' (the carets are in order,
+            // so mostly none does).
+            std::vector<std::pair<int, int>> stretches;
+            for (const Change &change : notedChanges) {
+                for (auto it = stretches.rbegin(); it != stretches.rend() && it->second >= change.at; ++it) {
+                    it->first = movedBy(it->first, change, true);
+                    it->second = movedBy(it->second, change, false);
+                }
+                stretches.emplace_back(change.at, change.at + change.added);
+                // A stretch is where lines joined or split too, even with no
+                // text added.
+            }
+            std::sort(stretches.begin(), stretches.end());
+            // Edits in order: each as the document reports one change. A
+            // stretch inside the lines the one before coloured goes on from
+            // there: its lines are done.
+            int doneTo = -1;
+            for (const auto &[start, end] : stretches) {
+                if (start < doneTo) {
+                    if (end <= doneTo)
+                        continue;
+                }
+                colourEdit(start, 1, end - start);
+                const QTextBlock last = m_doc->findBlock(end + 1);
+                doneTo = last.isValid() ? last.position() + last.length() : m_doc->characterCount();
+            }
+            return;
+        }
+    }
+    colourEdit(from, charsRemoved, charsAdded);
+}
+
+void Highlighter::colourEdit(int from, int charsRemoved, int charsAdded)
 {
     // Plain text has no colours, and recolourAll() cleared what was there
     // when its definition went: nothing to keep up to date.

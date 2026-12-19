@@ -46,6 +46,7 @@
 
 #include <functional>
 #include <utility>
+#include <vector>
 
 class QTextBlock;
 
@@ -86,6 +87,23 @@ public:
     // Drops the colours and stops colouring.
     void detach();
     QTextDocument *document() const { return m_doc; }
+    // One change to the text: `removed` characters at `at` went, then `added`
+    // came there.
+    struct Change
+    {
+        int at = 0;
+        int removed = 0;
+        int added = 0;
+    };
+    // A view making several changes in one edit block (carets far apart tell
+    // the document of one change from the first to the last) names them, in
+    // the order made, before the block ends, and clears them after it. The
+    // lines between are then left as they were. Ignored if they do not add up
+    // to the change the document reports.
+    static void noteChanges(QTextDocument *doc, std::vector<Change> changes);
+    static void clearChanges(QTextDocument *doc);
+    // Lines coloured so far, for tests.
+    qint64 colouredLines() const { return m_colouredLines; }
     // Whether slices are still to come.
     bool isPending() const { return !m_frontier.isNull(); }
 
@@ -115,6 +133,9 @@ private:
     void clearAll();
     void settle();
     void onContentsChange(int from, int charsRemoved, int charsAdded);
+    // One edited stretch: the lines it touched, and on while a line ends in
+    // another state than it did.
+    void colourEdit(int from, int charsRemoved, int charsAdded);
     void onContentsChanged();
     // Colours for about `budgetNs` (at least a line), and has the scheduler
     // come back if there is more.
@@ -157,6 +178,7 @@ private:
     bool m_sliceAfterEdit = false;
     // The definition has coloured a line (here or in another highlighter).
     bool m_warm = false;
+    qint64 m_colouredLines = 0;
     // applyFormat()'s output for the block being coloured.
     QList<QTextLayout::FormatRange> m_ranges;
     // Qt formats by KSyntaxHighlighting format id (0: the default format).

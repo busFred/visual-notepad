@@ -4,6 +4,7 @@
 #include "../Settings.h"
 #include "../Theme.h"
 #include "DocumentLayout.h"
+#include "Highlighter.h"
 #include "TableSizePicker.h"
 #include "TextViewColumns.h"
 
@@ -150,6 +151,18 @@ public:
     }
 
     std::vector<TextView *> views;
+
+    // The changes of the edit block now ending, for the highlighter.
+    void noteChangesForHighlighter() const
+    {
+        if (m_undoing || m_block.size() < 2)
+            return;
+        std::vector<Highlighter::Change> changes;
+        changes.reserve(m_block.size());
+        for (const Change &change : m_block)
+            changes.push_back({change.at, change.removed, change.added});
+        Highlighter::noteChanges(static_cast<QTextDocument *>(parent()), std::move(changes));
+    }
 
     // A change through insertText() or removeSelectedText() is about to be
     // made.
@@ -3542,7 +3555,17 @@ void TextView::beginEdit()
 
 void TextView::endEdit()
 {
+    // The block's changes, for the highlighter to colour only where they were
+    // made (see Highlighter::noteChanges()): the document tells of one change
+    // from the first to the last.
+    const bool outermost = m_editDepth == 1;
+    if (outermost) {
+        if (const Journal *journal = Journal::of(m_doc, false))
+            journal->noteChangesForHighlighter();
+    }
     QTextCursor(m_doc).endEditBlock();
+    if (outermost)
+        Highlighter::clearChanges(m_doc);
     if (--m_editDepth > 0)
         return;
     const int steps = m_doc->availableUndoSteps();
