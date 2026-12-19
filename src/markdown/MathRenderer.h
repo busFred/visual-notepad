@@ -22,6 +22,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -54,12 +55,33 @@ struct Formula
     // Waiting for the worker to draw it: draw() paints a quiet placeholder.
     bool pending = false;
 
+    // Lazy unique ID for the screen bitmap cache (reset on copy/move).
+    struct CacheId
+    {
+        mutable std::atomic<uint64_t> value{0};
+        CacheId() = default;
+        CacheId(const CacheId &) {}
+        CacheId(CacheId &&) noexcept {}
+        CacheId &operator=(const CacheId &)
+        {
+            value.store(0, std::memory_order_relaxed);
+            return *this;
+        }
+        CacheId &operator=(CacheId &&) noexcept
+        {
+            value.store(0, std::memory_order_relaxed);
+            return *this;
+        }
+    } cacheId;
+
     qreal height() const { return ascent + depth; }
     // Path elements in all shapes: what drawing it costs.
     qsizetype elements() const;
     // Draws it `scale` times the size it was laid out at, the left end of its
-    // baseline at `origin`.
+    // baseline at `origin` (cached as a bitmap on raster/screen devices).
     void draw(QPainter &painter, const QPointF &origin, qreal scale, const QColor &text) const;
+    // Draws vector paths directly without using the bitmap cache.
+    void drawDirect(QPainter &painter, const QPointF &origin, qreal scale, const QColor &text) const;
 };
 
 // Starts the worker now, if it is not running, without waiting for it, so
@@ -129,6 +151,13 @@ bool waitForSettled(int timeoutMs = 30'000);
 
 // Drops all queued and in-flight math requests (e.g. on application quit).
 void cancelAll();
+
+// Screen bitmap cache controls and counters (for tests and memory pressure).
+void setBitmapCacheEnabled(bool enabled);
+void clearBitmapCache();
+int bitmapCacheHits();
+int bitmapCacheMisses();
+int bitmapCacheCostKiB();
 
 // The formula's shapes; never empty for non-empty input (source text when
 // MicroTeX cannot draw it). Asks the worker every time: cache the result.

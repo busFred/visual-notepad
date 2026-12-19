@@ -87,6 +87,7 @@ namespace vn {
 namespace {
 
 constexpr int outlineLineRole = Qt::UserRole;
+constexpr int outlineLevelRole = Qt::UserRole + 1;
 constexpr int outlineWidth = 200;
 // The window whose outline toggle is being written to the settings, so that
 // the other windows leave their own outline as it is.
@@ -3355,32 +3356,99 @@ const OutlineSnapshot &MainWindow::cacheOutline(TextFile *file, const OutlineSna
 
 void MainWindow::showOutline(TextFile *file, const OutlineSnapshot &snapshot)
 {
+    const bool sameFile = (file == m_outlineFile);
     m_outlineFile = file;
     m_outlineSerial = snapshot.serial;
-    // Same headings, and the tree as a rebuild leaves it (every branch open,
-    // nothing current or selected): it already is what a rebuild would make,
-    // but for the scroll position, which a rebuild puts at the top.
-    if (snapshot.headings == m_outlineShown && !m_outlineCollapsed && !m_outline->currentItem()
-        && m_outline->selectedItems().isEmpty()) {
-        m_outline->verticalScrollBar()->setValue(0);
-        m_outline->horizontalScrollBar()->setValue(0);
+    if (sameFile && snapshot.headings == m_outlineShown)
         return;
-    }
-    m_outline->clear();
-    m_outlineShown = snapshot.headings;
-    m_outlineCollapsed = false;
 
+    struct OutlineNode
+    {
+        int level = 0;
+        QString text;
+        int line = 0;
+        QList<int> children;
+    };
     // Nest each heading under the nearest previous heading of lower level.
-    QList<QPair<int, QTreeWidgetItem *>> stack;
+    QList<OutlineNode> pool;
+    pool.reserve(snapshot.headings.size());
+    QList<int> roots;
+    QList<int> stack;
     for (const OutlineHeading &heading : snapshot.headings) {
-        while (!stack.isEmpty() && stack.last().first >= heading.level)
+        while (!stack.isEmpty() && pool[stack.last()].level >= heading.level)
             stack.removeLast();
-        auto *item = stack.isEmpty() ? new QTreeWidgetItem(m_outline) : new QTreeWidgetItem(stack.last().second);
-        item->setText(0, heading.text);
-        item->setData(0, outlineLineRole, heading.line);
-        stack.append({heading.level, item});
+        const int idx = int(pool.size());
+        pool.append({heading.level, heading.text, heading.line, {}});
+        if (stack.isEmpty())
+            roots.append(idx);
+        else
+            pool[stack.last()].children.append(idx);
+        stack.append(idx);
     }
-    m_outline->expandAll();
+
+    auto createNode = [&](int idx, auto &&self) -> QTreeWidgetItem * {
+        const OutlineNode &node = pool[idx];
+        auto *item = new QTreeWidgetItem();
+        item->setText(0, node.text);
+        item->setData(0, outlineLineRole, node.line);
+        item->setData(0, outlineLevelRole, node.level);
+        for (const int childIdx : node.children)
+            item->addChild(self(childIdx, self));
+        item->setExpanded(true);
+        return item;
+    };
+
+    auto syncChildren = [&](QTreeWidgetItem *parent, const QList<int> &indices, auto &&self) -> void {
+        const int oldCount = parent->childCount();
+        const int newCount = int(indices.size());
+        const auto matches = [&](QTreeWidgetItem *item, const OutlineNode &node) {
+            return item->data(0, outlineLevelRole).toInt() == node.level && item->text(0) == node.text;
+        };
+        int prefix = 0;
+        while (prefix < oldCount && prefix < newCount && matches(parent->child(prefix), pool[indices[prefix]]))
+            ++prefix;
+        int oldEnd = oldCount;
+        int newEnd = newCount;
+        while (oldEnd > prefix && newEnd > prefix && matches(parent->child(oldEnd - 1), pool[indices[newEnd - 1]])) {
+            --oldEnd;
+            --newEnd;
+        }
+        auto updateItem = [&](QTreeWidgetItem *item, const OutlineNode &node) {
+            if (item->text(0) != node.text)
+                item->setText(0, node.text);
+            if (item->data(0, outlineLineRole).toInt() != node.line)
+                item->setData(0, outlineLineRole, node.line);
+            if (item->data(0, outlineLevelRole).toInt() != node.level)
+                item->setData(0, outlineLevelRole, node.level);
+            self(item, node.children, self);
+        };
+        for (int i = 0; i < prefix; ++i)
+            updateItem(parent->child(i), pool[indices[i]]);
+        const int oldMid = oldEnd - prefix;
+        const int newMid = newEnd - prefix;
+        const int commonMid = qMin(oldMid, newMid);
+        for (int i = 0; i < commonMid; ++i)
+            updateItem(parent->child(prefix + i), pool[indices[prefix + i]]);
+        for (int i = oldMid - 1; i >= commonMid; --i)
+            delete parent->takeChild(prefix + i);
+        for (int i = commonMid; i < newMid; ++i)
+            parent->insertChild(prefix + i, createNode(indices[prefix + i], createNode));
+        for (int i = 0; i < newCount - newEnd; ++i)
+            updateItem(parent->child(newEnd + i), pool[indices[newEnd + i]]);
+    };
+
+    const int vScroll = sameFile ? m_outline->verticalScrollBar()->value() : 0;
+    const int hScroll = sameFile ? m_outline->horizontalScrollBar()->value() : 0;
+    m_outline->setUpdatesEnabled(false);
+    if (!sameFile) {
+        m_outline->clear();
+        m_outlineCollapsed = false;
+    }
+    syncChildren(m_outline->invisibleRootItem(), roots, syncChildren);
+    m_outlineShown = snapshot.headings;
+    m_outline->setUpdatesEnabled(true);
+    m_outline->verticalScrollBar()->setValue(vScroll);
+    m_outline->horizontalScrollBar()->setValue(hScroll);
 }
 
 void MainWindow::clearOutline()
@@ -3411,7 +3479,8 @@ void MainWindow::startOutlineJob(DocumentTab *tab)
             text.replace(QChar::ParagraphSeparator, u'\n');
             promise->addResult(OutlineSnapshot{serial, parseHeadings(text)});
             promise->finish();
-        });
+        },
+        5);
 }
 
 void MainWindow::finishOutlineJob()

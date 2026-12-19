@@ -2,6 +2,7 @@
 
 #include "../Settings.h"
 
+#include <QCache>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDataStream>
@@ -15,6 +16,8 @@
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QLibraryInfo>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QPaintDevice>
 #include <QPaintEngine>
 #include <QPainter>
@@ -1924,7 +1927,187 @@ qsizetype Formula::elements() const
     return count;
 }
 
+namespace {
+std::atomic<uint64_t> nextFormulaId{1};
+std::atomic<bool> formulaBitmapCacheEnabled{true};
+std::atomic<int> formulaCacheHits{0};
+std::atomic<int> formulaCacheMisses{0};
+
+constexpr int formulaBitmapCacheMaxKiB = 16 * 1024;
+constexpr qint64 formulaBitmapMaxPixels = 4096LL * 4096LL;
+
+struct FormulaBitmapKey
+{
+    uint64_t id = 0;
+    qint64 scaleXMilli = 0; // effScaleX * 10000
+    qint64 scaleYMilli = 0; // effScaleY * 10000
+    QRgb color = 0;
+    bool operator==(const FormulaBitmapKey &) const = default;
+};
+
+size_t qHash(const FormulaBitmapKey &k, size_t seed = 0) noexcept
+{
+    return qHashMulti(seed, k.id, k.scaleXMilli, k.scaleYMilli, k.color);
+}
+
+struct CachedFormulaBitmap
+{
+    QImage image;
+    QPoint topLeftPx;
+};
+
+QMutex &formulaBitmapMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QCache<FormulaBitmapKey, CachedFormulaBitmap> &formulaBitmapCache()
+{
+    static QCache<FormulaBitmapKey, CachedFormulaBitmap> cache(formulaBitmapCacheMaxKiB);
+    return cache;
+}
+
+uint64_t formulaCacheIdOf(const Formula &f)
+{
+    uint64_t id = f.cacheId.value.load(std::memory_order_relaxed);
+    if (id == 0) {
+        const uint64_t assigned = nextFormulaId.fetch_add(1, std::memory_order_relaxed);
+        if (f.cacheId.value.compare_exchange_strong(id, assigned, std::memory_order_relaxed))
+            id = assigned;
+    }
+    return id;
+}
+
+bool canUseFormulaBitmapCache(const QPainter &painter)
+{
+    if (!formulaBitmapCacheEnabled.load(std::memory_order_relaxed))
+        return false;
+    const QPaintEngine *engine = painter.paintEngine();
+    if (!engine)
+        return false;
+    const QPaintEngine::Type type = engine->type();
+    if (type == QPaintEngine::Pdf || type == QPaintEngine::Picture || type == QPaintEngine::SVG)
+        return false;
+    if (painter.device() && (painter.device()->devType() == QInternal::Printer
+                             || painter.device()->devType() == QInternal::Picture))
+        return false;
+    if (painter.opacity() < 1.0 || painter.compositionMode() != QPainter::CompositionMode_SourceOver)
+        return false;
+    const QTransform t = painter.transform();
+    return t.type() <= QTransform::TxScale && t.m11() > 0 && t.m22() > 0;
+}
+} // namespace
+
+void setBitmapCacheEnabled(bool enabled)
+{
+    formulaBitmapCacheEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void clearBitmapCache()
+{
+    QMutexLocker lock(&formulaBitmapMutex());
+    formulaBitmapCache().clear();
+    formulaCacheHits.store(0, std::memory_order_relaxed);
+    formulaCacheMisses.store(0, std::memory_order_relaxed);
+}
+
+int bitmapCacheHits()
+{
+    return formulaCacheHits.load(std::memory_order_relaxed);
+}
+
+int bitmapCacheMisses()
+{
+    return formulaCacheMisses.load(std::memory_order_relaxed);
+}
+
+int bitmapCacheCostKiB()
+{
+    QMutexLocker lock(&formulaBitmapMutex());
+    return int(formulaBitmapCache().totalCost());
+}
+
 void Formula::draw(QPainter &painter, const QPointF &origin, qreal scale, const QColor &text) const
+{
+    if (pending || shapes.isEmpty() || !(scale > 0)) {
+        drawDirect(painter, origin, scale, text);
+        return;
+    }
+    if (!canUseFormulaBitmapCache(painter)) {
+        drawDirect(painter, origin, scale, text);
+        return;
+    }
+    const QTransform t = painter.transform();
+    const qreal deviceDpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+    const qreal devPerLogicalX = t.m11() * deviceDpr;
+    const qreal devPerLogicalY = t.m22() * deviceDpr;
+    const qreal effScaleX = scale * devPerLogicalX;
+    const qreal effScaleY = scale * devPerLogicalY;
+    const FormulaBitmapKey key{formulaCacheIdOf(*this), qRound64(effScaleX * 10000), qRound64(effScaleY * 10000),
+                               text.rgba()};
+    CachedFormulaBitmap entry;
+    bool hit = false;
+    {
+        QMutexLocker lock(&formulaBitmapMutex());
+        if (const CachedFormulaBitmap *found = formulaBitmapCache().object(key)) {
+            entry = *found;
+            hit = true;
+            formulaCacheHits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (!hit) {
+        QRectF bounds;
+        for (const Shape &shape : shapes) {
+            if (!shape.path.isEmpty())
+                bounds = bounds.isEmpty() ? shape.path.boundingRect() : bounds.united(shape.path.boundingRect());
+        }
+        if (bounds.isEmpty())
+            return;
+        const int minX = qFloor(bounds.left() * effScaleX) - 1;
+        const int minY = qFloor(bounds.top() * effScaleY) - 1;
+        const int maxX = qCeil(bounds.right() * effScaleX) + 1;
+        const int maxY = qCeil(bounds.bottom() * effScaleY) + 1;
+        const int pixW = maxX - minX;
+        const int pixH = maxY - minY;
+        const qint64 pixels = qint64(pixW) * pixH;
+        const int costKiB = qMax(1, int((pixels * 4 + 1023) / 1024));
+        if (pixW <= 0 || pixH <= 0 || pixels > formulaBitmapMaxPixels || costKiB > formulaBitmapCacheMaxKiB / 2) {
+            drawDirect(painter, origin, scale, text);
+            return;
+        }
+        formulaCacheMisses.fetch_add(1, std::memory_order_relaxed);
+        QImage image(QSize(pixW, pixH), QImage::Format_ARGB32_Premultiplied);
+        if (image.isNull()) {
+            drawDirect(painter, origin, scale, text);
+            return;
+        }
+        image.fill(Qt::transparent);
+        QPainter imgPainter(&image);
+        imgPainter.setRenderHint(QPainter::Antialiasing);
+        imgPainter.setPen(Qt::NoPen);
+        imgPainter.translate(-minX, -minY);
+        imgPainter.scale(effScaleX, effScaleY);
+        for (const Shape &shape : shapes) {
+            if (!shape.path.isEmpty())
+                imgPainter.fillPath(shape.path, shape.textColor ? text : QColor::fromRgba(shape.color));
+        }
+        imgPainter.end();
+        entry = {std::move(image), QPoint(minX, minY)};
+        QMutexLocker lock(&formulaBitmapMutex());
+        formulaBitmapCache().insert(key, new CachedFormulaBitmap(entry),
+                                    qMax(1, int((entry.image.sizeInBytes() + 1023) / 1024)));
+    }
+    const QRectF dest(origin.x() + entry.topLeftPx.x() / devPerLogicalX,
+                      origin.y() + entry.topLeftPx.y() / devPerLogicalY,
+                      entry.image.width() / devPerLogicalX, entry.image.height() / devPerLogicalY);
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(dest, entry.image);
+    painter.restore();
+}
+
+void Formula::drawDirect(QPainter &painter, const QPointF &origin, qreal scale, const QColor &text) const
 {
     if (pending) {
         painter.save();
@@ -2042,7 +2225,7 @@ QImage toImage(const Formula &formula, const Style &style)
     image.setDevicePixelRatio(dpr);
     image.fill(Qt::transparent);
     QPainter painter(&image);
-    formula.draw(painter, QPointF(padding, padding + formula.ascent * scale), scale, style.color);
+    formula.drawDirect(painter, QPointF(padding, padding + formula.ascent * scale), scale, style.color);
     painter.end();
     setBaselineRow(image, (padding + formula.ascent * scale) * dpr);
     return image;

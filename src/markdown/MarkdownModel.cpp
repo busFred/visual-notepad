@@ -232,7 +232,7 @@ void MarkdownModel::startJob()
         releaseFreedMemory();
         promise->addResult(std::move(result));
         promise->finish();
-    });
+    }, 10);
 }
 
 void MarkdownModel::backgroundParseDone()
@@ -333,7 +333,7 @@ void MarkdownModel::apply(std::shared_ptr<const core::Document> parsed)
         QThreadPool::globalInstance()->start([old = std::move(m_parsed)]() mutable {
             old.reset();
             releaseFreedMemory();
-        });
+        }, -2);
     }
     m_parsed = std::move(parsed);
     m_draft.reset();

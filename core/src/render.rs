@@ -23,6 +23,12 @@ fn internal_scheme(url: &str) -> bool {
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("vn-"))
 }
 
+pub(crate) fn is_remote_scheme(url: &str) -> bool {
+    let trimmed = url.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+    trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("http:"))
+        || trimmed.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("https:"))
+}
+
 mod incremental;
 pub(crate) mod pseudocode;
 mod qt_html;
@@ -145,6 +151,7 @@ fn hidden_block(first_line: usize, last_line: usize) -> Block {
         lang: String::new(),
         text: String::new(),
         inline_math: Vec::new(),
+        has_remote_image: false,
     }
 }
 
@@ -314,6 +321,8 @@ struct Html<'a> {
     /// Algorithms (pseudocode blocks) rendered so far, counting those before
     /// the part of the document being parsed: the next is one more.
     algorithms: usize,
+    /// Whether a Markdown image in the block being rendered uses http/https.
+    has_remote_image: bool,
 }
 
 impl<'r> Html<'r> {
@@ -336,6 +345,7 @@ impl<'r> Html<'r> {
             heading_slugs: Vec::new(),
             tasks: Vec::new(),
             algorithms: 0,
+            has_remote_image: false,
         }
     }
 
@@ -354,6 +364,7 @@ impl<'r> Html<'r> {
             lang: String::new(),
             text: String::new(),
             inline_math: Vec::new(),
+            has_remote_image: false,
         };
         let mut meta = Meta {
             slugs: Vec::new(),
@@ -389,14 +400,17 @@ impl<'r> Html<'r> {
                     self.tasks.clear();
                     self.base_line = first_line;
                     self.raw_html.clear();
+                    self.has_remote_image = false;
                     self.node(node);
                     // Copy rather than move: the scratch buffer keeps its
                     // capacity for the next block, and the copy is exact.
                     // Without raw HTML, nesting is bounded by MAX_DEPTH.
-                    match (!self.raw_html.is_empty())
-                        .then(|| qt_html::sanitize(&self.out, &self.raw_html))
-                        .flatten()
-                    {
+                    let (limited, html_remote) = if self.raw_html.is_empty() {
+                        (None, false)
+                    } else {
+                        qt_html::sanitize_with_remote(&self.out, &self.raw_html)
+                    };
+                    match limited {
                         Some(limited) => {
                             block.html = limited;
                             // Offsets into the HTML before escaping.
@@ -409,6 +423,7 @@ impl<'r> Html<'r> {
                             meta.tasks = Some(std::mem::take(&mut self.tasks));
                         }
                     }
+                    block.has_remote_image = self.has_remote_image || html_remote;
                     block.inline_math = std::mem::take(&mut self.inline_math);
                     meta.slugs = std::mem::take(&mut self.heading_slugs);
                 }
@@ -605,8 +620,12 @@ impl<'r> Html<'r> {
             NodeValue::Image(i) => {
                 let mut alt = String::new();
                 md::plain_text(node, &mut alt);
+                let url = document_url(&i.url);
+                if is_remote_scheme(url) {
+                    self.has_remote_image = true;
+                }
                 self.out.push_str("<img src=\"");
-                escape_into(&mut self.out, document_url(&i.url));
+                escape_into(&mut self.out, url);
                 self.out.push_str("\" alt=\"");
                 escape_into(&mut self.out, &alt);
                 self.out.push('"');
@@ -1222,6 +1241,41 @@ mod tests {
                 assert!(qt_html::limit_nesting(&block.html).is_none());
             }
         }
+    }
+
+    #[test]
+    fn records_remote_image_flag() {
+        let has = |md: &str| blocks(md, &opts()).iter().any(|b| b.has_remote_image);
+        // Positive cases: Markdown images, raw HTML img src/source, background, style url().
+        assert!(has("![a](http://example.com/a.png)\n"));
+        assert!(has("![a](HTTPS://example.com/a.png)\n"));
+        assert!(has("<img src=\"http://example.com/a.png\">\n"));
+        assert!(has("<IMG SRC='&#104;ttp://example.com/a.png'>\n"));
+        assert!(has("<img src=\"&#x68;ttp://example.com/a.png\">\n"));
+        assert!(has("<img source=\"https://example.com/a.png\">\n"));
+        assert!(has("<img src=\"&Tab;http://example.com/a.png\">\n"));
+        assert!(has("<table background=\"http://example.com/bg.png\"><tr><td>x</td></tr></table>\n"));
+        assert!(has("<table><tr><td bac\u{212A}ground=\"http://example.com/k.png\">x</td></tr></table>\n"));
+        assert!(has("<p style=\"background-image: url('http://example.com/b.png')\">x</p>\n"));
+        assert!(has("<p style=\"background: url(\\68 ttp://example.com/e.png)\">x</p>\n"));
+        assert!(has("<div><\u{017F}tyle>p { background-image: url(http://example.com/s.png) }</\u{017F}tyle></div>\n"));
+        assert!(has("<style>p { background: url('https://example.com/u.png') }"));
+        // Negative cases: prose, code, local/data/ftp, links, data-src, comments, &colon;, internal.
+        assert!(!has("<\u{017F}tyle>p { background-image: url(http://example.com/s.png) }</\u{017F}tyle><p>x</p>\n"));
+        assert!(!has("This prose mentions <img, background, and style without loading anything.\n"));
+        assert!(!has("Use `<img src=\"http://example.com/a.png\">` and `style=\"background:url(http://x)\"`.\n"));
+        assert!(!has("```html\n<img src=\"http://example.com/a.png\">\n```\n"));
+        assert!(!has("![local](images/a.png)\n"));
+        assert!(!has("![data](data:image/png;base64,AAAA)\n"));
+        assert!(!has("![ftp](ftp://example.com/a.png)\n"));
+        assert!(!has("[link](https://example.com/page)\n"));
+        assert!(!has("<p><a href=\"http://example.com/page\">link</a></p>\n"));
+        assert!(!has("<p><img data-src=\"http://example.com/lazy.png\" src=\"local.png\"></p>\n"));
+        assert!(!has("<p><img src=\"http&colon;//example.com/no.png\"></p>\n"));
+        assert!(!has("<p style=\"color: red\">styled</p>\n"));
+        assert!(!has("<!-- <img src=\"http://example.com/hidden.png\"> -->\n"));
+        assert!(!has("<p>&lt;img src=\"http://example.com/escaped.png\"&gt;</p>\n"));
+        assert!(!has("<p><img src=\"vn-data:1\"></p>\n"));
     }
 
     #[test]

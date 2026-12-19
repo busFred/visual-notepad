@@ -2464,8 +2464,8 @@ void TestPrintFigures::downloadedPicturesHeldAreBounded()
     MarkdownSource whole(text, o);
     settle(whole);
     QCOMPARE(server.requests, count);
-    // (Each is some 9.6 MiB decoded as printed: 150 MiB in all.)
-    const int limitKiB = 40 * 1024;
+    // (Each is 900x700 = ~2.4 MiB un-upscaled: ~38 MiB in all.)
+    const int limitKiB = 16 * 1024;
     QVERIFY(whole.pictureBytes() > qsizetype(limitKiB) * 1024);
     MarkdownSource::setPictureLimitKiB(limitKiB);
     MarkdownSource source(text, o);

@@ -143,6 +143,7 @@ public:
     bool waitForMath(int timeoutMs = 30'000);
     // For tests: blocks (and parts of blocks) rendered so far.
     int renderCount() const { return m_renderCount; }
+    int reflowCount() const { return m_reflowCount; }
     // For tests: the rendered text of the row showing a line (null for
     // source rows).
     QString renderedTextAt(int line);
@@ -392,6 +393,10 @@ private:
         // folding::chipText), for its strip and chip.
         QString chipLabel;
         QString chipDetail;
+        // Width and fonts this block's layout was made for (for lazy reflow on resize/zoom).
+        qreal laidWidth = -1;
+        QFont laidFont;
+        QFont laidCodeFont;
     };
     // What the view knows of a block it may show in parts (see
     // RenderedBlock::createPart), for one parse.
@@ -921,6 +926,10 @@ private:
         bool inParts = false;
     };
     std::unordered_map<int, RenderKey> m_renderKeys;
+    // Last valid cache key per parsed block index in m_blockKeysGeneration, so
+    // an edited block keeps showing its existing render until reparse lands.
+    std::unordered_map<int, QString> m_blockRenderKeys;
+    int m_blockKeysGeneration = -1;
     qint64 m_renderKiB = 0;
     int m_rendersRevision = -1;
     qreal m_rendersWidth = -1;
@@ -933,6 +942,7 @@ private:
     // Bumped by every paint: what a paint shows is kept until the next one.
     quint64 m_frame = 0;
     int m_renderCount = 0;
+    int m_reflowCount = 0;
     // Blocks made in parts, by block index of m_longBoxesGeneration's parse.
     std::unordered_map<int, LongBox> m_longBoxes;
     int m_longBoxesGeneration = -1;
