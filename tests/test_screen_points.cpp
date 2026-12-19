@@ -159,6 +159,8 @@ void TestScreenPoints::zoomAndChosenSizesHaveThePixelsOf96Dpi()
     QCOMPARE(tab->visualView()->rendersDiagramTextFloor(), 12 * 96 / 72.0);
     tab->setZoom(150);
     QCOMPARE(tab->zoom(), 150);
+    // (The zoom is the source view's: the Visual view keeps its own.)
+    QCOMPARE(tab->visualView()->rendersDiagramTextFloor(), 12 * 96 / 72.0);
     code.setPointSizeF(code.pointSizeF() * 1.5);
     QCOMPARE(QFontInfo(tab->sourceView()->font()).pixelSize(), QFontInfo(at96Dpi(code)).pixelSize());
     m_measured[QStringLiteral("zoomedSourceLineHeight")] = QFontMetricsF(tab->sourceView()->font()).height();

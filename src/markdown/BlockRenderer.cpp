@@ -636,7 +636,8 @@ QImage readImage(const QString &path, const PicturePolicy &policy)
     if (!openRegularFile(file, path))
         return {};
     quint64 drawn = 0;
-    return readPicture(file, policy, QFileInfo(file).absolutePath(), 0, drawn);
+    // (Of the path: a file opened by its descriptor has no name to ask.)
+    return readPicture(file, policy, QFileInfo(path).absolutePath(), 0, drawn);
 }
 
 // Decoded picture files, by file version, for as long as their total size

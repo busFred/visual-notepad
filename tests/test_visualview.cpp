@@ -830,6 +830,9 @@ void TestVisualView::caretBlinkRepaintsOnlyTheCaretsRow()
     // which on a busy machine is seconds in, the whole view is repainted, and
     // that is no blink.)
     QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingDiagrams(), 60000);
+    // (Nor is a formula arriving: they are drawn by the worker, later.)
+    m_view->grab();
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingMath(), 60000);
     QWidget *viewport = m_view->viewport();
     PaintSpy spy;
     viewport->installEventFilter(&spy);

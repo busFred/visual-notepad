@@ -3213,7 +3213,9 @@ RenderContext VisualView::context() const
     // text is smaller than the text size the user set; or, automatic, than
     // footnotes (0.9 of body text, as the renderer sizes them: the smallest
     // text the view draws). It scrolls sideways instead.
-    if (const qreal base = theme::editorFont().pointSizeF(); base > 0 && font().pointSizeF() > 0)
+    // (The view's font is the setting's times the zoom and, where the screen
+    // takes a point as a pixel, times theme::screenPointScale.)
+    if (const qreal base = theme::editorFont().pointSizeF() * theme::screenPointScale(); base > 0 && font().pointSizeF() > 0)
         ctx.diagramZoom = font().pointSizeF() / base;
     ctx.diagramTextFloor = ctx.diagramFontSize > 0 ? ctx.diagramFontSize * ctx.diagramZoom
                                                    : 0.9 * QFontInfo(ctx.font).pixelSize();
