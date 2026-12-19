@@ -336,6 +336,8 @@ public:
     // False if remoteImages() is sure to be empty without laying the block
     // out (it has no picture, background or style at all). Quick.
     static bool mayAskForPictures(const core::Block &block);
+    // For tests: how many blocks remoteImages() laid out.
+    static int remoteImageScanCount();
     // The http(s) addresses of the pictures this block asked for when it was
     // made (rich text; empty for other blocks).
     QStringList remoteUrls() const;

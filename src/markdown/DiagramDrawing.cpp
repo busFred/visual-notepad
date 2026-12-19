@@ -4,8 +4,12 @@
 #include "vn_core_bridge/lib.h"
 
 #include <QBuffer>
+#include <QCache>
 #include <QHash>
 #include <QLinearGradient>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPaintDevice>
 #include <QPaintEngine>
 #include <QRadialGradient>
 
@@ -109,11 +113,97 @@ QImage decodePicture(const rust::Vec<uint8_t> &data, qint64 *pixels, bool *tooMa
 
 namespace {
 std::atomic<qsizetype> liveDrawingBytes{0};
+std::atomic<uint64_t> nextDiagramId{1};
+std::atomic<bool> diagramBitmapCacheEnabled{true};
+std::atomic<int> diagramCacheHits{0};
+std::atomic<int> diagramCacheMisses{0};
+
+constexpr int diagramBitmapCacheMaxKiB = 32 * 1024;
+constexpr qint64 diagramBitmapMaxPixels = 4096LL * 4096LL;
+
+struct DiagramBitmapKey
+{
+    uint64_t id = 0;
+    int w = 0;
+    int h = 0;
+    qint64 dprMilli = 1000;
+    bool operator==(const DiagramBitmapKey &) const = default;
+};
+
+size_t qHash(const DiagramBitmapKey &k, size_t seed = 0) noexcept
+{
+    return qHashMulti(seed, k.id, k.w, k.h, k.dprMilli);
+}
+
+QMutex &diagramBitmapMutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
+QCache<DiagramBitmapKey, QImage> &diagramBitmapCache()
+{
+    static QCache<DiagramBitmapKey, QImage> cache(diagramBitmapCacheMaxKiB);
+    return cache;
+}
+
+bool canUseDiagramBitmapCache(const QPainter &painter)
+{
+    if (!diagramBitmapCacheEnabled.load(std::memory_order_relaxed))
+        return false;
+    const QPaintEngine *engine = painter.paintEngine();
+    if (!engine)
+        return false;
+    const QPaintEngine::Type type = engine->type();
+    if (type == QPaintEngine::Pdf || type == QPaintEngine::Picture || type == QPaintEngine::SVG)
+        return false;
+    if (painter.device() && (painter.device()->devType() == QInternal::Printer
+                             || painter.device()->devType() == QInternal::Picture))
+        return false;
+    if (painter.opacity() < 1.0 || painter.compositionMode() != QPainter::CompositionMode_SourceOver)
+        return false;
+    const QTransform t = painter.transform();
+    return t.type() <= QTransform::TxScale && t.m11() > 0 && t.m22() > 0;
+}
+}
+
+DiagramDrawing::DiagramDrawing()
+    : m_id(nextDiagramId.fetch_add(1, std::memory_order_relaxed))
+{
 }
 
 qsizetype DiagramDrawing::liveBytes()
 {
     return liveDrawingBytes;
+}
+
+void DiagramDrawing::setBitmapCacheEnabled(bool enabled)
+{
+    diagramBitmapCacheEnabled.store(enabled, std::memory_order_relaxed);
+}
+
+void DiagramDrawing::clearBitmapCache()
+{
+    QMutexLocker lock(&diagramBitmapMutex());
+    diagramBitmapCache().clear();
+    diagramCacheHits.store(0, std::memory_order_relaxed);
+    diagramCacheMisses.store(0, std::memory_order_relaxed);
+}
+
+int DiagramDrawing::bitmapCacheHits()
+{
+    return diagramCacheHits.load(std::memory_order_relaxed);
+}
+
+int DiagramDrawing::bitmapCacheMisses()
+{
+    return diagramCacheMisses.load(std::memory_order_relaxed);
+}
+
+int DiagramDrawing::bitmapCacheCostKiB()
+{
+    QMutexLocker lock(&diagramBitmapMutex());
+    return int(diagramBitmapCache().totalCost());
 }
 
 DiagramDrawing::~DiagramDrawing()
@@ -282,6 +372,56 @@ void DiagramDrawing::draw(QPainter &painter, const QRectF &target) const
 {
     if (m_size.isEmpty() || target.isEmpty())
         return;
+    if (!canUseDiagramBitmapCache(painter)) {
+        drawDirect(painter, target);
+        return;
+    }
+    const QTransform t = painter.transform();
+    const qreal deviceDpr = painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+    const qreal scaleX = t.m11() * deviceDpr;
+    const qreal scaleY = t.m22() * deviceDpr;
+    const int pixW = qMax(1, qCeil(target.width() * scaleX));
+    const int pixH = qMax(1, qCeil(target.height() * scaleY));
+    const qint64 pixels = qint64(pixW) * pixH;
+    const int costKiB = qMax(1, int((pixels * 4 + 1023) / 1024));
+    if (pixels > diagramBitmapMaxPixels || costKiB > diagramBitmapCacheMaxKiB / 2) {
+        drawDirect(painter, target);
+        return;
+    }
+    const DiagramBitmapKey key{m_id, pixW, pixH, qRound64(deviceDpr * 1000)};
+    QImage cached;
+    {
+        QMutexLocker lock(&diagramBitmapMutex());
+        if (const QImage *hit = diagramBitmapCache().object(key)) {
+            cached = *hit;
+            diagramCacheHits.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (cached.isNull()) {
+        diagramCacheMisses.fetch_add(1, std::memory_order_relaxed);
+        cached = QImage(QSize(pixW, pixH), QImage::Format_ARGB32_Premultiplied);
+        if (cached.isNull()) {
+            drawDirect(painter, target);
+            return;
+        }
+        cached.fill(Qt::transparent);
+        cached.setDevicePixelRatio(deviceDpr);
+        QPainter imgPainter(&cached);
+        drawDirect(imgPainter, QRectF(0, 0, target.width() * t.m11(), target.height() * t.m22()));
+        imgPainter.end();
+        QMutexLocker lock(&diagramBitmapMutex());
+        diagramBitmapCache().insert(key, new QImage(cached), qMax(1, int((cached.sizeInBytes() + 1023) / 1024)));
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(QRectF(target.topLeft(), QSizeF(pixW / scaleX, pixH / scaleY)), cached);
+    painter.restore();
+}
+
+void DiagramDrawing::drawDirect(QPainter &painter, const QRectF &target) const
+{
+    if (m_size.isEmpty() || target.isEmpty())
+        return;
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -344,7 +484,7 @@ QImage DiagramDrawing::toImage(qreal scale, qreal devicePixelRatio) const
     image.fill(Qt::transparent);
     image.setDevicePixelRatio(devicePixelRatio);
     QPainter painter(&image);
-    draw(painter, QRectF(QPointF(0, 0), size));
+    drawDirect(painter, QRectF(QPointF(0, 0), size));
     painter.end();
     return image;
 }

@@ -32,16 +32,24 @@ public:
     QSizeF size() const { return m_size; }
     // The size of its text in the same units; 0 if not known.
     qreal textSize() const { return m_textSize; }
-    // Draws it filling `target`.
+    // Draws it filling `target` (cached as a bitmap on raster/screen devices).
     void draw(QPainter &painter, const QRectF &target) const;
+    // Draws vector shapes directly without using the bitmap cache.
+    void drawDirect(QPainter &painter, const QRectF &target) const;
     // It `scale` times its size, as pixels at a device pixel ratio.
     QImage toImage(qreal scale, qreal devicePixelRatio = 1) const;
     // Memory it holds, in bytes (about).
     qsizetype bytes() const { return m_bytes; }
     // For tests: the bytes() of all drawings made and not yet deleted.
     static qsizetype liveBytes();
+    // Bitmap cache controls and counters (for tests and memory pressure).
+    static void setBitmapCacheEnabled(bool enabled);
+    static void clearBitmapCache();
+    static int bitmapCacheHits();
+    static int bitmapCacheMisses();
+    static int bitmapCacheCostKiB();
 
-    DiagramDrawing() = default;
+    DiagramDrawing();
     ~DiagramDrawing();
     DiagramDrawing(const DiagramDrawing &) = delete;
     DiagramDrawing &operator=(const DiagramDrawing &) = delete;
@@ -69,6 +77,7 @@ private:
     // in the diagram's coordinates.
     std::vector<QPainterPath> m_clips;
     qsizetype m_bytes = 0;
+    uint64_t m_id = 0;
     bool m_counted = false; // In liveBytes()
 };
 

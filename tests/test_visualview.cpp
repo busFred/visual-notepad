@@ -45,6 +45,7 @@
 #include <QPointingDevice>
 #include <QDateTime>
 #include <QPainter>
+#include <QPicture>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QRandomGenerator>
@@ -587,6 +588,11 @@ private Q_SLOTS:
     void reflowedBlocksAreMadeBlocks();
     void zoomedBlocksLookAsFreshOnes_data();
     void zoomedBlocksLookAsFreshOnes();
+    void diagramAndFormulaBitmapCacheMatchesDirectPaint();
+    void typingInSourceKeepsExistingRenderUntilReparse();
+    void resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache();
+    void paperKeySharedForLightMermaid();
+    void pictureNeverUpscaledAndLowerThreshold();
     void tableLayoutIsQtsLayout();
     void tableLayoutBreaksOnlyChangedColumns();
     void equationViewerIsDrawnAsShapes();
@@ -9701,6 +9707,312 @@ void TestVisualView::zoomedBlocksLookAsFreshOnes()
         const QRect text = read ? QRect(45, 50, steppedImage.width() - 90, steppedImage.height() - 100) : steppedImage.rect();
         QVERIFY2(steppedImage.copy(text) == freshImage.copy(text), qPrintable(QStringLiteral("zoom %1").arg(factor)));
     }
+}
+
+void TestVisualView::diagramAndFormulaBitmapCacheMatchesDirectPaint()
+{
+    const auto maxChannelDiff = [](const QImage &a, const QImage &b) {
+        if (a.size() != b.size() || !qFuzzyCompare(a.devicePixelRatio(), b.devicePixelRatio()))
+            return 999;
+        const QImage ia = a.convertToFormat(QImage::Format_ARGB32);
+        const QImage ib = b.convertToFormat(QImage::Format_ARGB32);
+        int worst = 0;
+        for (int y = 0; y < ia.height(); ++y) {
+            const QRgb *pa = reinterpret_cast<const QRgb *>(ia.constScanLine(y));
+            const QRgb *pb = reinterpret_cast<const QRgb *>(ib.constScanLine(y));
+            for (int x = 0; x < ia.width(); ++x) {
+                worst = qMax(worst, qAbs(qRed(pa[x]) - qRed(pb[x])));
+                worst = qMax(worst, qAbs(qGreen(pa[x]) - qGreen(pb[x])));
+                worst = qMax(worst, qAbs(qBlue(pa[x]) - qBlue(pb[x])));
+                worst = qMax(worst, qAbs(qAlpha(pa[x]) - qAlpha(pb[x])));
+            }
+        }
+        return worst;
+    };
+
+    // Build a real Mermaid diagram drawing and a multi-path formula.
+    const auto cancel = core::new_render_cancel();
+    const core::DiagramDrawing raw =
+        core::mermaid_drawing("graph LR\n  A[Start] --> B{Check}\n  B -->|Yes| C[Done]\n", "default", 14.0f, false, *cancel);
+    const auto diagram = DiagramDrawing::make(raw);
+    QVERIFY(diagram);
+
+    math::Formula formula;
+    formula.width = 120;
+    formula.ascent = 70;
+    formula.depth = 30;
+    QPainterPath p1;
+    p1.addEllipse(QRectF(4, -60, 48, 48));
+    p1.moveTo(60, 0);
+    p1.cubicTo(75, -55, 95, -55, 110, 0);
+    QPainterPath p2;
+    p2.addRect(QRectF(56, 8, 56, 8));
+    formula.shapes.append({p1, 0, true});
+    formula.shapes.append({p2, qRgb(20, 90, 200), false});
+
+    struct Case
+    {
+        const char *name;
+        QColor bg;
+        QColor fg;
+        qreal zoom;
+        qreal dpr;
+        bool selected;
+    };
+    const Case cases[] = {
+        {"light", Qt::white, Qt::black, 1.0, 1.0, false},
+        {"dark", QColor(30, 30, 34), QColor(235, 235, 240), 1.0, 1.0, false},
+        {"zoom", Qt::white, Qt::black, 1.5, 1.0, false},
+        {"hidpi", Qt::white, Qt::black, 1.0, 2.0, false},
+        {"selected", Qt::white, Qt::black, 1.0, 1.0, true},
+    };
+
+    DiagramDrawing::clearBitmapCache();
+    math::clearBitmapCache();
+    DiagramDrawing::setBitmapCacheEnabled(true);
+    math::setBitmapCacheEnabled(true);
+
+    for (const Case &c : cases) {
+        const QSizeF dsize = diagram->size();
+        const int dw = qCeil((dsize.width() * c.zoom + 20) * c.dpr);
+        const int dh = qCeil((dsize.height() * c.zoom + 20) * c.dpr);
+        const auto paintDiagram = [&](bool direct) {
+            QImage img(dw, dh, QImage::Format_ARGB32_Premultiplied);
+            img.setDevicePixelRatio(c.dpr);
+            img.fill(c.bg);
+            QPainter p(&img);
+            p.scale(c.zoom, c.zoom);
+            const QRectF target(QPointF(10, 10), dsize);
+            if (direct)
+                diagram->drawDirect(p, target);
+            else
+                diagram->draw(p, target);
+            if (c.selected) {
+                QColor tint = QColor(40, 120, 240, 56);
+                p.fillRect(target, tint);
+                p.setPen(QPen(QColor(40, 120, 240), 1));
+                p.drawRect(target.toAlignedRect().adjusted(0, 0, -1, -1));
+            }
+            p.end();
+            return img;
+        };
+        const QImage directD = paintDiagram(true);
+        const int missesBeforeD = DiagramDrawing::bitmapCacheMisses();
+        const int hitsBeforeD = DiagramDrawing::bitmapCacheHits();
+        const QImage cachedD1 = paintDiagram(false);
+        const QImage cachedD2 = paintDiagram(false);
+        // Selection highlight and background color are outside the diagram's
+        // own bitmap, so "dark" and "selected" reuse the "light" entry when
+        // painting the same DiagramDrawing instance.
+        const bool expectDiagramHit = std::strcmp(c.name, "dark") == 0 || std::strcmp(c.name, "selected") == 0;
+        QCOMPARE(DiagramDrawing::bitmapCacheMisses(), missesBeforeD + (expectDiagramHit ? 0 : 1));
+        QCOMPARE(DiagramDrawing::bitmapCacheHits(), hitsBeforeD + (expectDiagramHit ? 2 : 1));
+        const int diffD = maxChannelDiff(directD, cachedD1);
+        qInfo().noquote() << QStringLiteral("diagram %1 maxChannelDiff=%2").arg(c.name).arg(diffD);
+        QVERIFY2(diffD <= 2, qPrintable(QStringLiteral("diagram %1 diff=%2").arg(c.name).arg(diffD)));
+        QCOMPARE(cachedD1, cachedD2);
+
+        const int fw = qCeil((160 * c.zoom) * c.dpr);
+        const int fh = qCeil((120 * c.zoom) * c.dpr);
+        const auto paintFormula = [&](bool direct) {
+            QImage img(fw, fh, QImage::Format_ARGB32_Premultiplied);
+            img.setDevicePixelRatio(c.dpr);
+            img.fill(c.bg);
+            QPainter p(&img);
+            p.scale(c.zoom, c.zoom);
+            if (direct)
+                formula.drawDirect(p, QPointF(12, 72), 0.75, c.fg);
+            else
+                formula.draw(p, QPointF(12, 72), 0.75, c.fg);
+            if (c.selected)
+                p.fillRect(QRectF(12, 72 - 70 * 0.75, 120 * 0.75, 100 * 0.75), QColor(40, 120, 240, 56));
+            p.end();
+            return img;
+        };
+        const QImage directF = paintFormula(true);
+        const int missesBeforeF = math::bitmapCacheMisses();
+        const int hitsBeforeF = math::bitmapCacheHits();
+        const QImage cachedF1 = paintFormula(false);
+        const QImage cachedF2 = paintFormula(false);
+        const bool expectFormulaHit = std::strcmp(c.name, "selected") == 0;
+        QCOMPARE(math::bitmapCacheMisses(), missesBeforeF + (expectFormulaHit ? 0 : 1));
+        QCOMPARE(math::bitmapCacheHits(), hitsBeforeF + (expectFormulaHit ? 2 : 1));
+        const int diffF = maxChannelDiff(directF, cachedF1);
+        qInfo().noquote() << QStringLiteral("formula %1 maxChannelDiff=%2").arg(c.name).arg(diffF);
+        QVERIFY2(diffF <= 2, qPrintable(QStringLiteral("formula %1 diff=%2").arg(c.name).arg(diffF)));
+        QCOMPARE(cachedF1, cachedF2);
+    }
+
+    // Vector paint engine (QPicture) must bypass the bitmap cache.
+    const int dHits = DiagramDrawing::bitmapCacheHits();
+    const int dMisses = DiagramDrawing::bitmapCacheMisses();
+    const int fHits = math::bitmapCacheHits();
+    const int fMisses = math::bitmapCacheMisses();
+    {
+        QPicture pic;
+        QPainter p(&pic);
+        diagram->draw(p, QRectF(QPointF(0, 0), diagram->size()));
+        formula.draw(p, QPointF(0, 50), 0.5, Qt::black);
+        p.end();
+    }
+    QCOMPARE(DiagramDrawing::bitmapCacheHits(), dHits);
+    QCOMPARE(DiagramDrawing::bitmapCacheMisses(), dMisses);
+    QCOMPARE(math::bitmapCacheHits(), fHits);
+    QCOMPARE(math::bitmapCacheMisses(), fMisses);
+}
+
+void TestVisualView::typingInSourceKeepsExistingRenderUntilReparse()
+{
+    QString table = QStringLiteral("| A | B | C |\n|---|---|---|\n");
+    for (int i = 0; i < 20; ++i)
+        table += QStringLiteral("| row%1 | val%1 | note%1 |\n").arg(i);
+    table += QStringLiteral("\nTrailing line.\n");
+    // Side-by-side: Visual is unfocused while Source edits the shared document.
+    m_view->setReadOnly(true);
+    setDocument(table, 0);
+    QTextCursor endCursor(m_doc);
+    endCursor.movePosition(QTextCursor::End);
+    m_view->setTextCursor(endCursor);
+    m_view->clearFocus();
+    m_view->verticalScrollBar()->setValue(0);
+    m_view->grab();
+    const int rendersAfterOpen = m_view->renderCount();
+    QVERIFY(rendersAfterOpen > 0);
+
+    // Edit the table from Source (reparse not flushed yet).
+    QTextCursor c(m_doc);
+    c.setPosition(m_doc->toPlainText().indexOf(QStringLiteral("val0")));
+    c.insertText(QStringLiteral("X"));
+    m_view->grab();
+    c.insertText(QStringLiteral("Y"));
+    m_view->grab();
+    QCOMPARE(m_view->renderCount(), rendersAfterOpen);
+
+    // Once reparse lands, the block renders once with the updated text.
+    m_model->flush();
+    m_view->grab();
+    QCOMPARE(m_view->renderCount(), rendersAfterOpen + 1);
+}
+
+void TestVisualView::resizeReflowsOnlyVisibleBlocksAndZoomKeepsCache()
+{
+    QString text;
+    for (int i = 0; i < 60; ++i)
+        text += QStringLiteral("Paragraph %1 with enough words to wrap neatly when the window width changes.\n\n").arg(i);
+    setDocument(text, 0);
+    m_view->resize(640, 260);
+    m_view->grab();
+    // Scroll through the document so many blocks are kept in m_renders.
+    QScrollBar *bar = m_view->verticalScrollBar();
+    for (int pos = 0; pos <= bar->maximum(); pos += 180) {
+        bar->setValue(pos);
+        m_view->grab();
+    }
+    bar->setValue(bar->maximum() / 2);
+    m_view->grab();
+    const int topBefore = m_view->topLine();
+    const int reflowsBefore = m_view->reflowCount();
+
+    m_view->resize(420, 260);
+    m_view->grab();
+    const int reflowsAfterResize = m_view->reflowCount() - reflowsBefore;
+    QVERIFY2(reflowsAfterResize > 0 && reflowsAfterResize < 30,
+             qPrintable(QStringLiteral("reflowsAfterResize=%1").arg(reflowsAfterResize)));
+    QVERIFY2(qAbs(m_view->topLine() - topBefore) <= 2,
+             qPrintable(QStringLiteral("topBefore=%1 topAfter=%2").arg(topBefore).arg(m_view->topLine())));
+
+    // Zoom out and back in: returning to the previous zoom reuses cached renders.
+    const QFont base = m_view->font();
+    QFont bigger = base;
+    bigger.setPointSizeF(base.pointSizeF() * 1.25);
+    m_view->setFont(bigger);
+    m_view->grab();
+    const int rendersAfterZoomIn = m_view->renderCount();
+    m_view->setFont(base);
+    m_view->grab();
+    QCOMPARE(m_view->renderCount(), rendersAfterZoomIn);
+}
+
+void TestVisualView::paperKeySharedForLightMermaid()
+{
+    DiagramNotifier::setCacheLimitKiB(64 * 1024);
+    const QString lightCode = QStringLiteral("graph LR\n  PaperA[One] --> PaperB[Two]\n");
+    core::Block block;
+    block.kind = core::BlockKind::Code;
+    block.lang = "mermaid";
+    const QByteArray lightUtf8 = lightCode.toUtf8();
+    block.text = rust::String(lightUtf8.constData(), lightUtf8.size());
+
+    RenderContext screenCtx;
+    screenCtx.font = theme::textFont();
+    screenCtx.codeFont = theme::editorFont();
+    screenCtx.width = 500;
+    screenCtx.mermaidTheme = QStringLiteral("default");
+    screenCtx.diagramsOnPaper = false;
+    RenderContext paperCtx = screenCtx;
+    paperCtx.diagramsOnPaper = true;
+
+    const int before = DiagramNotifier::renderCount();
+    auto s = RenderedBlock::create(block, lightCode, screenCtx);
+    QTRY_VERIFY(!RenderedBlock::create(block, lightCode, screenCtx)->isPending());
+    const int afterScreen = DiagramNotifier::renderCount();
+    QVERIFY(afterScreen > before);
+    // Same light theme and no dark init directive: print reuses the screen entry.
+    auto p = RenderedBlock::create(block, lightCode, paperCtx);
+    QVERIFY(!p->isPending());
+    QCOMPARE(DiagramNotifier::renderCount(), afterScreen);
+
+    // Own dark theme directive: print must render separately (light on paper).
+    const QString darkOwn = QStringLiteral("%%{init: {'theme': 'dark'}}%%\ngraph LR\n  PaperD[One] --> PaperE[Two]\n");
+    const QByteArray darkUtf8 = darkOwn.toUtf8();
+    block.text = rust::String(darkUtf8.constData(), darkUtf8.size());
+    auto ds = RenderedBlock::create(block, darkOwn, screenCtx);
+    QTRY_VERIFY(!RenderedBlock::create(block, darkOwn, screenCtx)->isPending());
+    const int afterDarkScreen = DiagramNotifier::renderCount();
+    auto dp = RenderedBlock::create(block, darkOwn, paperCtx);
+    QVERIFY(dp->isPending());
+    QTRY_VERIFY(!RenderedBlock::create(block, darkOwn, paperCtx)->isPending());
+    QCOMPARE(DiagramNotifier::renderCount(), afterDarkScreen + 1);
+}
+
+void TestVisualView::pictureNeverUpscaledAndLowerThreshold()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString picPath = dir.filePath(QStringLiteral("mid.png"));
+    QImage src(600, 400, QImage::Format_RGB32); // 240,000 px (> 200,000 threshold, < 1,000,000 old threshold)
+    src.fill(QColor(30, 120, 210));
+    QVERIFY(src.save(picPath, "PNG"));
+
+    RenderedBlock::releasePictureCaches();
+    RenderContext ctx;
+    ctx.font = theme::textFont();
+    ctx.codeFont = theme::editorFont();
+    ctx.baseDirectory = dir.path();
+    ctx.width = 450;
+    ctx.devicePixelRatio = 2.0; // target = 900 > 600: must NOT upscale!
+    ctx.picturesLater = true;
+
+    const QString html = QStringLiteral("<p><img src=\"mid.png\"></p>");
+    core::Block block;
+    block.kind = core::BlockKind::Html;
+    const QByteArray utf8 = html.toUtf8();
+    block.html = rust::String(utf8.constData(), utf8.size());
+
+    // 240k px must now load in the background instead of blocking the GUI thread.
+    const auto pending = RenderedBlock::create(block, html, ctx);
+    QVERIFY(pending->isPending());
+    QSignalSpy ready(&DiagramNotifier::instance(), &DiagramNotifier::ready);
+    QTRY_VERIFY(ready.count() > 0);
+    const auto done = RenderedBlock::create(block, html, ctx);
+    QVERIFY(!done->isPending());
+
+    // Verify stored picture is never upscaled beyond its own 600x400 pixels,
+    // while still displaying at the 450 px column width.
+    const auto figures = done->figures();
+    QVERIFY(!figures.empty());
+    QCOMPARE(qRound(figures.front().rect.width()), 450);
+    QCOMPARE(done->heldPictureBytes(), qsizetype(600) * 400 * 4);
 }
 
 QTEST_MAIN(TestVisualView)

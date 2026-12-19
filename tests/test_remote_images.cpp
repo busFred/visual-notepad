@@ -245,6 +245,8 @@ private Q_SLOTS:
     void entityEncodedAddressesAreListedAndFetchedOnlyAfterConsent();
     void redirectRules();
     void nothingIsRequestedWithoutConsent();
+    void emptyListItemDoesNotRequestRemoteWithoutConsent();
+    void proseMentioningImageWordsIsNotScanned();
     void downloadsAfterConsent();
     void wideDownloadsShrinkAndZoom();
     void downloadsFitTheFigureBox();
@@ -473,6 +475,49 @@ void TestRemoteImages::nothingIsRequestedWithoutConsent()
     const auto refused = renderHtml(imageTag(url), context(false));
     QVERIFY(!refused->pictureAt(QPointF(5, 5)));
     QCOMPARE(m_stub->requests.size(), 1);
+}
+
+void TestRemoteImages::emptyListItemDoesNotRequestRemoteWithoutConsent()
+{
+    const QUrl url = m_stub->url(QStringLiteral("/ok.png"));
+    const QString html = QStringLiteral("<ul><li><span style=\"background-image:url('%1')\"></span></li></ul>")
+                             .arg(url.toString());
+    const auto item = RenderedBlock::createItem(htmlBlock(html), html, context(false));
+    QVERIFY(!item->isPending());
+    QImage img(400, 100, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::white);
+    QPainter painter(&img);
+    item->paint(painter, QPointF(0, 0), 400);
+    QTest::qWait(300);
+    QVERIFY(m_stub->requests.isEmpty());
+    QCOMPARE(RemoteImages::instance().state(url), RemoteImages::State::Missing);
+}
+
+void TestRemoteImages::proseMentioningImageWordsIsNotScanned()
+{
+    const QString prose = QStringLiteral(
+        "The background color and CSS style matter here.\n\n"
+        "Mentioning <img without a remote address or `<img src=\"http://example.com/a.png\">`.\n\n"
+        "<p style=\"color: red\">styled text only</p>\n\n"
+        "<p><a href=\"http://example.com/page\">a link</a></p>\n\n"
+        "```html\n<img src=\"http://example.com/code.png\">\n```\n");
+    const int before = RenderedBlock::remoteImageScanCount();
+    const auto view = openView(prose);
+    view->grab();
+    QCOMPARE(RenderedBlock::remoteImageScanCount() - before, 0);
+    auto *banner = view->findChild<QFrame *>(QStringLiteral("RemoteImageBanner"));
+    QVERIFY(!banner || banner->isHidden());
+    QVERIFY(m_stub->requests.isEmpty());
+
+    // Adding one real remote image scans only that block, not the prose ones.
+    const QString host = m_stub->host();
+    const int beforeMixed = RenderedBlock::remoteImageScanCount();
+    const auto mixed = openView(prose + QStringLiteral("\n![pic](http://%1/ok.png)\n").arg(host));
+    mixed->grab();
+    QCOMPARE(RenderedBlock::remoteImageScanCount() - beforeMixed, 1);
+    auto *mixedBanner = mixed->findChild<QFrame *>(QStringLiteral("RemoteImageBanner"));
+    QVERIFY(mixedBanner && mixedBanner->isVisible());
+    QVERIFY(m_stub->requests.isEmpty());
 }
 
 void TestRemoteImages::downloadsAfterConsent()

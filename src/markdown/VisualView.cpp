@@ -1004,6 +1004,8 @@ void VisualView::clearRenderCache()
     m_cache.clear();
     m_pendingKeys.clear();
     m_pendingMathToRenderKeys.clear();
+    m_blockRenderKeys.clear();
+    m_blockKeysGeneration = -1;
     resetRenders();
 }
 
@@ -1396,7 +1398,7 @@ void VisualView::updateRemoteBanner()
             for (int i = 0, n = m_model->parsedBlockCount(); i < n; ++i) {
                 const core::Block &block = m_model->parsedBlock(i);
                 // (Most blocks can't ask for any: no need to keep their scans.)
-                if (!RenderedBlock::mayAskForPictures(block))
+                if (!block.has_remote_image)
                     continue;
                 const size_t hash = qHash(QByteArrayView(block.html.data(), qsizetype(block.html.size())));
                 const auto known = m_remoteScans.constFind(hash);
@@ -1509,8 +1511,12 @@ void VisualView::updateScrollMargins()
 void VisualView::resizeEvent(QResizeEvent *event)
 {
     invalidateReadChips();
+    const bool anchor = event->oldSize().isValid() && !m_rows.empty() && rowsMatchModel();
+    const std::optional<Place> kept = anchor ? std::optional<Place>(place()) : std::nullopt;
     updateScrollMargins(); // (Before the relayout the resize brings.)
     TextView::resizeEvent(event);
+    if (kept)
+        restorePlace(*kept);
     layoutBanner();
     scheduleToolbarUpdate();
     placeReadControls();
@@ -2524,6 +2530,7 @@ void VisualView::foldsChanged()
     const Place kept = place();
     m_rowsStale = true;
     hideFigureBar();
+    m_blockRenderKeys.clear();
     resetRenders();
     relayout();
     restorePlace(kept);
@@ -3536,7 +3543,13 @@ const VisualView::Render *VisualView::rendered(const Row &r)
 
     const qreal width = textWidth();
     const qreal dpr = devicePixelRatioF();
+    if (m_blockKeysGeneration != m_model->parseGeneration()) {
+        m_blockRenderKeys.clear();
+        m_blockKeysGeneration = m_model->parseGeneration();
+    }
     if (m_rendersRevision != m_model->revision() || m_rendersDpr != dpr || m_rendersOverflow != readActive()) {
+        if (m_rendersDpr != dpr || m_rendersOverflow != readActive())
+            m_blockRenderKeys.clear();
         resetRenders();
         m_rendersRevision = m_model->revision();
         m_rendersWidth = width;
@@ -3546,7 +3559,10 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         m_rendersCodeFont = font();
         m_fontChanged = false;
     } else if (m_rendersWidth != width || m_fontChanged) {
-        reflowRenders();
+        // Lazy reflow: keep m_renders at their old widths/fonts and reflow
+        // only blocks when they are actually needed on screen.
+        m_renderKeys.clear();
+        m_blockRenderKeys.clear();
         m_rendersWidth = width;
         m_rendersFont = bodyFont();
         m_rendersCodeFont = font();
@@ -3554,14 +3570,59 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     }
     if (m_rendersFigureHeight != figureBoxHeight() || m_rendersFigureRevision != m_figureRevision) {
         dropFigureRenders();
+        m_blockRenderKeys.clear();
         m_rendersFigureHeight = figureBoxHeight();
         m_rendersFigureRevision = m_figureRevision;
     }
     if (const auto it = m_renders.find(r.firstLine); it != m_renders.end()) {
-        it->second.used = m_frame;
-        if (m_inPaint && it->second.block->hasPendingMath())
-            math::prioritize(it->second.block->pendingMathKeys());
-        return &it->second;
+        Render &memo = it->second;
+        const bool sameLayout = (memo.laidWidth < 0 || memo.laidWidth == width)
+                                && (memo.laidFont.pointSizeF() <= 0 || memo.laidFont == bodyFont())
+                                && (memo.laidCodeFont.pointSizeF() <= 0 || memo.laidCodeFont == font());
+        if (sameLayout) {
+            memo.used = m_frame;
+            if (m_inPaint && memo.block->hasPendingMath())
+                math::prioritize(memo.block->pendingMathKeys());
+            return &memo;
+        }
+        const RenderContext &ctx = renderContext();
+        RenderContext before = ctx;
+        before.width = memo.laidWidth;
+        before.font = memo.laidFont;
+        before.codeFont = memo.laidCodeFont;
+        before.figureWidth = qMin(before.width, figureColumns * QFontMetricsF(before.font).averageCharWidth());
+        const QString oldBase = renderKey(before, memo.kind, memo.source);
+        bool kept = memo.key.startsWith(oldBase);
+        if (kept) {
+            const QString key = renderKey(ctx, memo.kind, memo.source) + QStringView(memo.key).mid(oldBase.size());
+            if (const Render *made = m_cache.object(key); made && made->source == memo.source && made->html == memo.html) {
+                const quint64 used = memo.used;
+                m_renderKiB += made->cost - memo.cost;
+                memo = *made;
+                memo.used = used;
+            } else if (memo.block->reflow(ctx)) {
+                ++m_reflowCount;
+                if (const Render *old = m_cache.object(memo.key); old && old->block == memo.block)
+                    m_cache.remove(memo.key);
+                memo.key = key;
+                memo.laidWidth = ctx.width;
+                memo.laidFont = ctx.font;
+                memo.laidCodeFont = ctx.codeFont;
+                m_cache.insert(key, new Render(memo), memo.cost);
+                if (memo.block->isPending())
+                    trackPending(key, memo.block);
+            } else {
+                kept = false;
+            }
+        }
+        if (kept) {
+            memo.used = m_frame;
+            if (m_inPaint && memo.block->hasPendingMath())
+                math::prioritize(memo.block->pendingMathKeys());
+            return &memo;
+        }
+        m_renderKiB -= memo.cost;
+        m_renders.erase(it);
     }
 
     const RenderContext &ctx = renderContext();
@@ -3605,11 +3666,21 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     // Rendered before in this revision and context, and let go since (see
     // below): the cache may still have it, found without reading the
     // source (a block can be megabytes: a picture carried in the text).
+    // Likewise, when a block is being edited in Source and awaiting reparse
+    // (span.block < 0), keep showing its last render from this parse rather
+    // than re-rendering the old parse against the new text on every key.
     const Render *known = nullptr;
     if (const auto it = m_renderKeys.find(r.firstLine);
         it != m_renderKeys.end() && span.block >= 0 && it->second.lastLine == r.lastLine
         && it->second.blockIndex == blockIndex && it->second.chip == chip && it->second.inParts == inParts)
         known = m_cache.object(it->second.key);
+    else if (!chip && !inParts && m_blockKeysGeneration == m_model->parseGeneration()) {
+        if (const auto bk = m_blockRenderKeys.find(blockIndex); bk != m_blockRenderKeys.end()) {
+            if (const Render *cached = m_cache.object(bk->second);
+                cached && (span.block < 0 || cached->source == m_model->sourceText(span.first, span.last)))
+                known = cached;
+        }
+    }
     if (known) {
         memo = *known;
     } else {
@@ -3659,13 +3730,24 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         memo = {source, key, created, block.kind, cost, isTextual(block, source)};
         memo.chipLabel = text.label;
         memo.chipDetail = text.detail;
+        memo.laidWidth = ctx.width;
+        memo.laidFont = ctx.font;
+        memo.laidCodeFont = ctx.codeFont;
         if (created->isPending())
             trackPending(key, created);
         m_cache.insert(key, new Render(memo), cost);
     }
-    if (span.block >= 0)
+    if (span.block >= 0) {
         m_renderKeys[r.firstLine] = {key, r.lastLine, blockIndex, chip, inParts};
+        if (!chip && !inParts)
+            m_blockRenderKeys[blockIndex] = key;
     }
+    }
+    }
+    if (memo.laidWidth < 0) {
+        memo.laidWidth = ctx.width;
+        memo.laidFont = ctx.font;
+        memo.laidCodeFont = ctx.codeFont;
     }
     memo.used = m_frame;
     if (m_inPaint && memo.block->hasPendingMath())
@@ -3687,6 +3769,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         const int oldest = m_renderOrder.front();
         m_renderOrder.pop_front();
         const auto it = m_renders.find(oldest);
+        if (it == m_renders.end())
+            continue;
         if (oldest == r.firstLine || (it->second.used == m_frame && int(m_renders.size()) <= renderHardMax)) {
             m_renderOrder.push_back(oldest);
             ++rotated;
@@ -3702,13 +3786,14 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
 {
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key.
-    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10")
+    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11")
                       .arg(int(ctx.width))
                       .arg(ctx.font.pointSizeF())
                       .arg(ctx.font.family())
                       .arg(ctx.lineHeight)
                       .arg(int(kind))
                       .arg(ctx.codeFont.family())
+                      .arg(ctx.codeFont.pointSizeF())
                       .arg(ctx.devicePixelRatio)
                       .arg(source.size())
                       .arg(qHash(source))
@@ -3813,9 +3898,8 @@ const RenderedBlock *VisualView::renderedForRow(const Row &r)
 
 const VisualView::Render *VisualView::memoized(const Row &r) const
 {
-    if (m_fontChanged || m_rendersRevision != m_model->revision() || m_rendersWidth != textWidth()
-        || m_rendersDpr != devicePixelRatioF() || m_rendersOverflow != readActive()
-        || m_rendersFigureHeight != figureBoxHeight()
+    if (m_rendersRevision != m_model->revision() || m_rendersDpr != devicePixelRatioF()
+        || m_rendersOverflow != readActive() || m_rendersFigureHeight != figureBoxHeight()
         || m_rendersFigureRevision != m_figureRevision)
         return nullptr;
     const auto it = m_renders.find(r.firstLine);
@@ -3964,6 +4048,24 @@ qreal VisualView::ownRowHeight(const Row &r, const int index)
             return bodyLineHeight() * (span ? span->last - span->first + 1 : r.lastLine - r.firstLine + 1);
         }
         return bodyLineHeight() * (r.lastLine - r.firstLine + 1);
+    }
+    if (!m_inPaint) {
+        if (const Render *memo = memoized(r)) {
+            const qreal newW = textWidth();
+            const bool stale = (memo->laidWidth > 0 && memo->laidWidth != newW) || m_fontChanged
+                               || (memo->laidFont.pointSizeF() > 0 && memo->laidFont != bodyFont())
+                               || (memo->laidCodeFont.pointSizeF() > 0 && memo->laidCodeFont != font());
+            if (stale) {
+                const qreal oldW = memo->laidWidth;
+                const qreal wScale = (memo->block->kind() == RenderedBlock::Kind::Image)
+                                         ? (oldW > 0 && newW > 0 && newW < oldW ? newW / oldW : 1.0)
+                                         : (oldW > 0 && newW > 0 ? oldW / newW : 1.0);
+                const qreal oldF = memo->laidFont.pointSizeF();
+                const qreal newF = bodyFont().pointSizeF();
+                const qreal fScale = (oldF > 0 && newF > 0) ? (newF / oldF) : 1.0;
+                return qMax(bodyLineHeight(), memo->block->height() * wScale * fScale * fScale);
+            }
+        }
     }
     const Render *render = rendered(r);
     if (!render)
@@ -5248,14 +5350,13 @@ void VisualView::focusOutEvent(QFocusEvent *event)
 void VisualView::changeEvent(QEvent *event)
 {
     if (event->type() == QEvent::FontChange) {
-        // The renders at hand are laid out again at the new size where they
-        // can be (reflowRenders, when one is asked for); the rest is made
-        // again. (The cache's are the old size's.)
+        // Keep m_cache (keyed by font size) and zoom-independent caches
+        // (formula shapes, diagram drawings, decoded pictures). Only
+        // laid-out renders for visible blocks reflow lazily on demand.
         m_contextValid = false;
         m_itemMemo.clear();
-        m_cache.clear();
-        m_pendingKeys.clear();
-        m_pendingMathToRenderKeys.clear();
+        m_renderKeys.clear();
+        m_blockRenderKeys.clear();
         m_fontChanged = true;
     }
     TextView::changeEvent(event);

@@ -775,12 +775,19 @@ DecodedPictures &decodedPictures()
     return pictures;
 }
 
-// One image pixel per logical pixel, shrunk to fit the column.
+// One image pixel per device pixel when downscaling; never upscale (the
+// painter scales smaller pictures at draw time, keeping exact logical width
+// via devicePixelRatio).
 QImage fitToColumn(QImage image, qreal width, qreal dpr)
 {
-    if (image.width() > width) {
-        image = image.scaledToWidth(int(width * dpr), Qt::SmoothTransformation);
-        image.setDevicePixelRatio(dpr);
+    if (image.width() > width && width > 0) {
+        const int target = int(width * dpr);
+        if (target > 0 && target < image.width()) {
+            image = image.scaledToWidth(target, Qt::SmoothTransformation);
+            image.setDevicePixelRatio(dpr);
+        } else {
+            image.setDevicePixelRatio(qreal(image.width()) / width);
+        }
     }
     return image;
 }
@@ -851,9 +858,11 @@ QString scaledKey(const QString &version, qreal width, qreal dpr)
 }
 
 // Picture files at least this big are read on the thread pool when the
-// context allows it (RenderContext::picturesLater): reading one of 12
-// million pixels takes 0.1 s.
-constexpr qint64 bigPicturePixels = 1000 * 1000;
+// context allows it (RenderContext::picturesLater): measured on this machine,
+// 250k px takes ~5.8 ms (PNG) / ~9.0 ms (WebP), and 1M px takes ~14.4 ms (PNG)
+// / ~39.1 ms (WebP). At 200k px (~447x447), smaller pictures stay under ~4-5 ms
+// without flashing a placeholder while larger ones stay off the GUI thread.
+constexpr qint64 bigPicturePixels = 200 * 1000;
 
 // Big picture files on their way (by file version): asked for (waiting or
 // being read), or to be read on the GUI thread as small ones are
@@ -951,7 +960,7 @@ void readWaiting()
                 }
                 readWaiting();
             });
-        });
+        }, -1);
     }
 }
 
@@ -1031,17 +1040,18 @@ QImage cachedLocalImage(const QString &path, const PicturePolicy &policy, qreal 
         return *hit;
     if (decoded.isNull() && readsLater(path, version, size, later, width, dpr, policy.allowRare)) {
         *waiting = true;
-        // As fitToColumn() would size it (and QImage::scaledToWidth).
+        // As fitToColumn() would size it (never upscaling).
         QSize blankSize = size;
-        const bool scaled = size.width() > width;
-        if (scaled) {
-            const int w = int(width * dpr);
-            blankSize = QSize(w, qRound(qreal(w) / size.width() * size.height()));
-        }
+        const int target = int(width * dpr);
+        const bool scaled = size.width() > width && width > 0 && target > 0 && target < size.width();
+        if (scaled)
+            blankSize = QSize(target, qRound(qreal(target) / size.width() * size.height()));
         QImage blank(blankSize, QImage::Format_ARGB32_Premultiplied);
         blank.fill(Qt::transparent);
         if (scaled)
             blank.setDevicePixelRatio(dpr);
+        else if (size.width() > width && width > 0)
+            blank.setDevicePixelRatio(qreal(size.width()) / width);
         return blank;
     }
     QImage image = decoded.isNull() ? decodedLocalImage(path, policy) : decoded;
@@ -1167,14 +1177,31 @@ struct DiagramStyle
 
     // For the diagrams' cache. (The size to the hundredth of a unit: no
     // setting or screen needs more.)
-    QString key() const
+    QString key(bool includePaper = true) const
     {
         const QString size = QString::number(fontSize, 'f', 2);
         if (language == folding::DiagramLanguage::Graphviz)
             return QStringLiteral("dot|") + size;
-        return QString::fromUtf8(mermaidTheme) + u'|' + size + (onPaper ? QStringLiteral("|paper") : QString());
+        return QString::fromUtf8(mermaidTheme) + u'|' + size + (includePaper && onPaper ? QStringLiteral("|paper") : QString());
     }
 };
+
+// Matches core/src/merman_svg.rs: on_paper only alters output when the
+// diagram's own %%{init:...}%% asks for theme "dark" or darkMode: true.
+bool mermaidDiffersOnPaper(const QString &code)
+{
+    qsizetype at = 0;
+    while ((at = code.indexOf(QLatin1String("%%{"), at)) >= 0) {
+        const qsizetype end = code.indexOf(QLatin1String("}%%"), at + 3);
+        const qsizetype len = end >= 0 ? end - (at + 3) : code.size() - (at + 3);
+        if (QStringView(code).mid(at + 3, len).contains(QLatin1String("dark"), Qt::CaseInsensitive))
+            return true;
+        if (end < 0)
+            break;
+        at = end + 3;
+    }
+    return false;
+}
 
 DiagramStyle diagramStyle(folding::DiagramLanguage language, const RenderContext &context)
 {
@@ -1331,7 +1358,9 @@ struct RenderInterest
 bool renderedDiagram(const QString &code, const DiagramStyle &style, const RenderContext &context, Diagram *result,
                      std::shared_ptr<void> *wanted)
 {
-    const QString key = style.key() + u'|' + code;
+    const bool paperDiffers = style.onPaper && style.language == folding::DiagramLanguage::Mermaid
+                              && mermaidDiffersOnPaper(code);
+    const QString key = style.key(paperDiffers) + u'|' + code;
     if (const Diagram *hit = diagramCache().object(key)) {
         *result = *hit;
         return true;
@@ -1386,7 +1415,7 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
             cacheDiagram(key, diagram);
             Q_EMIT DiagramNotifier::instance().ready();
         }, Qt::QueuedConnection);
-    });
+    }, -1);
     return false;
 }
 
@@ -3068,6 +3097,8 @@ void RenderedBlock::releasePictureCaches()
     later.waiting.clear();
     later.reading.clear();
     later.now.clear();
+    DiagramDrawing::clearBitmapCache();
+    math::clearBitmapCache();
 }
 
 int RenderedBlock::pictureFileReads()
@@ -3826,6 +3857,17 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->setDefaultStyleSheet(styleSheet(context));
         const QString html = QString::fromUtf8(block.html.data(), block.html.size());
         doc->setHtml(html);
+        if (item && !doc->begin().textList() && doc->blockCount() == 1 && doc->begin().text().isEmpty()) {
+            // An empty item, which Qt drops: an empty line of the list as one
+            // with text would make it (the text taken out again).
+            const qsizetype li = html.indexOf(QLatin1String("<li>"));
+            if (li >= 0) {
+                doc->setHtml(QString(html).insert(li + 4, u'x'));
+                QTextCursor text(doc.get());
+                text.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+                text.removeSelectedText();
+            }
+        }
         clampFontSizes(doc.get(), html);
         sizeHeadings(doc.get(), context);
         doc->nameDataPictures();
@@ -3835,18 +3877,6 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->fitImages(context.width);
         if (algorithm)
             r.layOutAlgorithm(doc.get(), context);
-        if (item && !doc->begin().textList() && doc->blockCount() == 1 && doc->begin().text().isEmpty()) {
-            // An empty item, which Qt drops: an empty line of the list as one
-            // with text would make it (the text taken out again).
-            const qsizetype li = html.indexOf(QLatin1String("<li>"));
-            if (li >= 0) {
-                doc->setHtml(QString(html).insert(li + 4, u'x'));
-                clampFontSizes(doc.get(), html);
-                QTextCursor text(doc.get());
-                text.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
-                text.removeSelectedText();
-            }
-        }
         if (item) {
             // The item's list is the one at the first level (its own lists
             // are deeper). Its marker is drawn by paintItemMarker instead,
@@ -3930,6 +3960,15 @@ QStringList RenderedBlock::remoteUrls() const
     return static_cast<const ResourceDocument *>(m_doc.get())->remoteUrls();
 }
 
+namespace {
+std::atomic<int> remoteImageScans{0};
+} // namespace
+
+int RenderedBlock::remoteImageScanCount()
+{
+    return remoteImageScans.load();
+}
+
 QStringList RenderedBlock::remoteImages(const core::Block &block, const RenderContext &context)
 {
     if (!mayAskForPictures(block))
@@ -3939,6 +3978,7 @@ QStringList RenderedBlock::remoteImages(const core::Block &block, const RenderCo
     // it out would take as long as create() avoids.
     if (layoutGuard && tooHeavyForRichText(block.html.data(), block.html.size()))
         return {};
+    ++remoteImageScans;
     RenderContext asking = context;
     asking.allowRemoteImages = false;
     ResourceDocument doc(block, asking, true);

@@ -62,6 +62,10 @@ mod ffi {
         text: String,
         /// TeX for each vn-math image, by index.
         inline_math: Vec<String>,
+        /// True if this block can make Qt request an http/https picture
+        /// (Markdown image, raw HTML img src/source, background attribute,
+        /// or CSS url() in a style attribute or element).
+        has_remote_image: bool,
     }
 
     /// Markdown rendering settings from Preferences.
@@ -409,6 +413,7 @@ fn unparsed_blocks(markdown: &str) -> Vec<ffi::Block> {
         lang: String::new(),
         text: markdown.to_owned(),
         inline_math: Vec::new(),
+        has_remote_image: false,
     }]
 }
 

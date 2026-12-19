@@ -56,12 +56,17 @@ const MAX_STYLE_DIGITS: usize = 5;
 /// is. Linear time.
 #[cfg(test)]
 pub(super) fn limit_nesting(html: &str) -> Option<String> {
-    sanitize(html, &[])
+    sanitize_with_remote(html, &[]).0
 }
 
-/// Apply the nesting limits and reserve internal URLs for generated tags.
+/// Apply the nesting limits, reserve internal URLs for generated tags, and
+/// report whether the surviving raw HTML can make Qt request an http/https
+/// picture (img src/source, background attribute, or CSS url()).
 /// Raw ranges and tags are both visited in source order.
-pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option<String> {
+pub(super) fn sanitize_with_remote(
+    html: &str,
+    mut raw: &[std::ops::Range<usize>],
+) -> (Option<String>, bool) {
     let b = html.as_bytes();
     let n = b.len();
     let mut tree = Tree::default();
@@ -69,6 +74,7 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
     let mut edits = Vec::new();
     let mut style_start = None;
     let mut style_text = String::new();
+    let mut has_remote = false;
     let mut i = 0;
     // Qt starts a tag at every `<`, which may be followed by spaces.
     while let Some(off) = b[i..].iter().position(|&c| c == b'<') {
@@ -79,8 +85,12 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
         if let Some(start) = style_start {
             style_text.push_str(&html[i..lt]);
             if b.get(j) != Some(&b'!') {
-                if b.get(j) == Some(&b'/') && internal_css(&style_text) {
-                    edits.push((start..lt, ""));
+                if b.get(j) == Some(&b'/') {
+                    if internal_css(&style_text) {
+                        edits.push((start..lt, ""));
+                    } else if remote_css(&style_text) {
+                        has_remote = true;
+                    }
                 }
                 style_start = None;
                 style_text.clear();
@@ -108,8 +118,13 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
                     raw = &raw[1..];
                 }
                 let untrusted = raw.first().is_some_and(|range| range.contains(&lt));
+                let tag_name = untrusted.then(|| {
+                    let (Word::Plain(tag) | Word::Quoted(tag)) = word;
+                    fold_name(tag)
+                });
                 let before = edits.len();
                 let mut wanted = Sizes::default();
+                let mut tag_remote = false;
                 if html[after..].starts_with(char::is_whitespace) {
                     after = qt_attributes(html, after, |key, value, start| {
                         wanted.add(key, value);
@@ -118,6 +133,10 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
                             if internal_url(key, text) {
                                 let from = start + usize::from(matches!(word, Word::Quoted(_)));
                                 edits.push((from..from + text.len(), "#"));
+                            } else if let Some(tag) = tag_name.as_deref()
+                                && remote_url(tag, key, text)
+                            {
+                                tag_remote = true;
                             }
                         }
                     });
@@ -128,25 +147,29 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
                     edits.push((lt..lt + 1, "&lt;"));
                     lt + 1
                 } else {
+                    has_remote |= tag_remote;
                     sizes.take(&wanted);
                     let close = find(b, after, b">");
                     // Any `/` between the attributes and the `>` closes the
                     // element at once.
                     if b[after..close.unwrap_or(n)].contains(&b'/') {
                         tree.close_opened();
-                    } else if untrusted {
-                        let (Word::Plain(tag) | Word::Quoted(tag)) = word;
-                        if decode_references(tag).eq_ignore_ascii_case("style") {
-                            style_start = close.map(|end| end + 1);
-                        }
+                    } else if tag_name.as_deref() == Some("style") {
+                        style_start = close.map(|end| end + 1);
                     }
                     close.map_or(n, |e| e + 1)
                 }
             }
         };
     }
+    if style_start.is_some() {
+        style_text.push_str(&html[i..]);
+        if remote_css(&style_text) {
+            has_remote = true;
+        }
+    }
     if edits.is_empty() {
-        return None;
+        return (None, has_remote);
     }
     let mut out = String::with_capacity(n + edits.len() * 3);
     let mut copied = 0;
@@ -156,7 +179,7 @@ pub(super) fn sanitize(html: &str, mut raw: &[std::ops::Range<usize>]) -> Option
         copied = range.end;
     }
     out.push_str(&html[copied..]);
-    Some(out)
+    (Some(out), has_remote)
 }
 
 /// A tag name or attribute word as Qt reads it.
@@ -248,6 +271,18 @@ fn qt_attributes<'a>(
     }
 }
 
+fn fold_name(text: &str) -> String {
+    decode_references(text)
+        .chars()
+        .map(|c| match c {
+            '\u{17f}' => 's',
+            '\u{212a}' => 'k',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn internal_url(key: Word, text: &str) -> bool {
     let (Word::Plain(key) | Word::Quoted(key)) = key;
     // parseAttributes lowercases keys before exact string comparisons.
@@ -259,9 +294,28 @@ fn internal_url(key: Word, text: &str) -> bool {
     }
 }
 
+fn remote_url(tag: &str, key: Word, text: &str) -> bool {
+    let (Word::Plain(key) | Word::Quoted(key)) = key;
+    let key = fold_name(key);
+    match key.as_str() {
+        "style" => remote_css(text),
+        "background" => remote_value(&decode_references(text)),
+        "src" | "source" if tag == "img" => remote_value(&decode_references(text)),
+        _ => false,
+    }
+}
+
 // Reject the affected CSS as a unit so that decoding references and
 // escapes cannot change offsets or leave a second internal URL behind.
 fn internal_css(css: &str) -> bool {
+    css_has_url(css, internal_value)
+}
+
+fn remote_css(css: &str) -> bool {
+    css_has_url(css, remote_value)
+}
+
+fn css_has_url(css: &str, matches: fn(&str) -> bool) -> bool {
     let decoded = decode_references(css);
     let css = css_unescaped(&decoded);
     for (at, _) in css.match_indices('(') {
@@ -274,14 +328,14 @@ fn internal_css(css: &str) -> bool {
             .or_else(|| value.strip_prefix("&quot;"))
             .or_else(|| value.strip_prefix("&apos;"))
             .unwrap_or(value);
-        if internal_value(value) {
+        if matches(value) {
             return true;
         }
     }
     false
 }
 
-fn internal_value(mut rest: &str) -> bool {
+fn strip_leading_spaces(mut rest: &str) -> &str {
     // Numeric references are decoded above. Named spaces can precede a URL too.
     const SPACES: &[&str] = &[
         "&Tab;", "&NewLine;", "&nbsp;", "&NonBreakingSpace;", "&ensp;", "&emsp;", "&emsp13;",
@@ -293,7 +347,15 @@ fn internal_value(mut rest: &str) -> bool {
         let Some(tail) = SPACES.iter().find_map(|space| rest.strip_prefix(space)) else { break };
         rest = tail;
     }
-    super::internal_scheme(rest)
+    rest
+}
+
+fn internal_value(rest: &str) -> bool {
+    super::internal_scheme(strip_leading_spaces(rest))
+}
+
+fn remote_value(rest: &str) -> bool {
+    super::is_remote_scheme(strip_leading_spaces(rest))
 }
 
 /// What the attributes of one tag, or of all the tags let through so far,
@@ -315,15 +377,7 @@ impl Sizes {
         let Some(Word::Plain(value) | Word::Quoted(value)) = value else {
             return;
         };
-        let key: String = decode_references(key)
-            .chars()
-            .map(|c| match c {
-                '\u{17f}' => 's',
-                '\u{212a}' => 'k',
-                c => c,
-            })
-            .flat_map(char::to_lowercase)
-            .collect();
+        let key = fold_name(key);
         let value = decode_references(value);
         if key == "style" {
             // Not the digits of a colour ("#123456").

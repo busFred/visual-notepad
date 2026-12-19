@@ -377,9 +377,9 @@ void TestMainWindow::outlineIsKeptPerTab()
     QCOMPARE(outline->topLevelItem(0)->text(0), QStringLiteral("Gamma"));
 }
 
-// An edit that leaves the headings as they are does not rebuild the tree (its
-// items stay), unless the user's selection or a collapsed branch is there:
-// then the rebuild clears it, as it always did.
+// An edit updates the outline incrementally: existing items stay in place,
+// preserving expanded/collapsed state, selection, current item and scroll
+// position when headings are unchanged or entries are added/edited.
 void TestMainWindow::unchangedHeadingsLeaveTheOutlineAlone()
 {
     vn::MainWindow window;
@@ -389,8 +389,6 @@ void TestMainWindow::unchangedHeadingsLeaveTheOutlineAlone()
     QVERIFY(window.openFile(write(QStringLiteral("same.md"), "# A\n\n## B\n\ntext\n\n## C\n")));
     vn::DocumentTab *tab = window.currentTab();
     QVERIFY(outline->topLevelItem(0));
-    // A mark on the item, not its address: a rebuilt tree's new item can be
-    // allocated where the old one was (it was, on macOS).
     constexpr int markRole = Qt::UserRole + 1000;
     outline->topLevelItem(0)->setData(0, markRole, true);
     const auto marked = [&] { return outline->topLevelItem(0) && outline->topLevelItem(0)->data(0, markRole).toBool(); };
@@ -400,26 +398,26 @@ void TestMainWindow::unchangedHeadingsLeaveTheOutlineAlone()
     end.movePosition(QTextCursor::End);
     end.insertText(QStringLiteral("more text\n"));
     QTRY_COMPARE(window.outlineParses(), parses + 1);
-    QVERIFY(marked()); // not rebuilt
+    QVERIFY(marked()); // unchanged items stay
     QCOMPARE(dumpOutline(outline), referenceOutline(tab->text()));
 
-    // A changed heading is rebuilt.
+    // Adding a heading updates in place: existing root and siblings stay.
+    outline->topLevelItem(0)->child(0)->setData(0, markRole, true);
     end.insertText(QStringLiteral("## D\n"));
-    QTRY_COMPARE(outline->topLevelItem(0)->child(0)->parent()->childCount(), 3);
-    QVERIFY(!marked());
+    QTRY_COMPARE(outline->topLevelItem(0)->childCount(), 3);
+    QVERIFY(marked());
+    QVERIFY(outline->topLevelItem(0)->child(0)->data(0, markRole).toBool());
     QCOMPARE(dumpOutline(outline), referenceOutline(tab->text()));
 
-    // A selected item, or a collapsed branch, is gone after the next one.
+    // Selection and collapsed state are preserved across edits.
     outline->setCurrentItem(outline->topLevelItem(0)->child(1));
     QVERIFY(outline->currentItem());
-    end.insertText(QStringLiteral("typing\n"));
-    QTRY_COMPARE(window.outlineParses(), parses + 3);
-    QVERIFY(!outline->currentItem());
-    QVERIFY(outline->topLevelItem(0)->isExpanded());
     outline->topLevelItem(0)->setExpanded(false);
-    end.insertText(QStringLiteral("typing\n"));
-    QTRY_COMPARE(window.outlineParses(), parses + 4);
-    QVERIFY(outline->topLevelItem(0)->isExpanded());
+    end.insertText(QStringLiteral("typing\n## E\n"));
+    QTRY_COMPARE(outline->topLevelItem(0)->childCount(), 4);
+    QVERIFY(outline->currentItem());
+    QCOMPARE(outline->currentItem()->text(0), QStringLiteral("C"));
+    QVERIFY(!outline->topLevelItem(0)->isExpanded());
     QCOMPARE(dumpOutline(outline), referenceOutline(tab->text()));
 }
 
