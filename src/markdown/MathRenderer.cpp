@@ -949,8 +949,10 @@ constexpr int requiredSandboxLocks =
     1 | 2; // Landlock file rules and seccomp filter.
 #elif defined(Q_OS_WIN)
     1 | 2; // AppContainer with no capabilities.
+#elif defined(Q_OS_MACOS)
+    1; // The sandbox profile (see seatbelt()).
 #else
-    0; // No sandbox on macOS yet.
+    0;
 #endif
 
 bool hasRequiredLocks(int locks)
@@ -2726,6 +2728,57 @@ bool noNewProcesses()
 } // namespace
 #endif
 
+#ifdef Q_OS_MACOS
+// sandbox_init() with a profile text: deprecated in the SDK's header for
+// years and still what the system's own tools use; there is no other way
+// for a process to confine itself. Declared here so that the deprecation
+// does not fail a build with warnings as errors.
+extern "C" int sandbox_init(const char *profile, uint64_t flags, char **errorbuf);
+extern "C" void sandbox_free_error(char *errorbuf);
+
+QByteArray profileString(const QString &path)
+{
+    QString escaped = path;
+    escaped.replace(u'\\', QStringLiteral("\\\\")).replace(u'"', QStringLiteral("\\\""));
+    return '"' + escaped.toUtf8() + '"';
+}
+
+// Takes the network, writing files, starting programs and reading the
+// user's folder (but for the app itself, MicroTeX's files and fonts) from
+// the worker, for good. The system's text drawing still reaches the font
+// service, so the rest stays allowed: a list of what to deny, not of what to
+// allow, which a system update could not break formulas with.
+bool seatbelt(const QString &resources)
+{
+    const auto real = [](const QString &path) {
+        const QString canonical = QFileInfo(path).canonicalFilePath();
+        return canonical.isEmpty() ? path : canonical;
+    };
+    const QString home = real(QDir::homePath());
+    QString app = real(QCoreApplication::applicationDirPath());
+    // The bundle, where the app is in one (Contents/MacOS).
+    if (const qsizetype at = app.lastIndexOf(QLatin1String(".app/Contents/")); at >= 0)
+        app.truncate(at + 4);
+    QByteArray profile = "(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n"
+                         "(allow file-write-data (literal \"/dev/null\"))\n"
+                         "(deny process-exec*)\n(deny process-fork)\n";
+    if (!home.isEmpty() && home != QLatin1String("/")) {
+        profile += "(deny file-read* (subpath " + profileString(home) + "))\n";
+        profile += "(allow file-read* (subpath " + profileString(home + QStringLiteral("/Library/Fonts")) + "))\n";
+        // Under the home folder when the app was not installed for everyone.
+        for (const QString &place : {app, real(resources)}) {
+            if (!place.isEmpty() && place != home && !home.startsWith(place + u'/'))
+                profile += "(allow file-read* (subpath " + profileString(place) + "))\n";
+        }
+    }
+    char *error = nullptr;
+    const bool done = sandbox_init(profile.constData(), 0, &error) == 0;
+    if (error)
+        sandbox_free_error(error);
+    return done;
+}
+#endif
+
 // MicroTeX is not to be trusted with what it reads (see the top of the
 // header): once it has started, the worker can no longer open the user's
 // files, write anywhere or reach the network, so a formula that takes it
@@ -2747,6 +2800,9 @@ int lockDownWorker()
         locks |= 4;
     if (noNewProcesses())
         locks |= 8;
+#elif defined(Q_OS_MACOS)
+    if (seatbelt(findResources()))
+        locks |= 1;
 #endif
     return locks;
 }

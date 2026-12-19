@@ -99,6 +99,8 @@ def main():
         if ready != 1:
             sys.exit("the worker runs, but MicroTeX did not start (its resources are missing?)")
         print("sandbox locks: 0x%x" % locks)
+        if sys.platform == "darwin" and (locks & 1) != 1:
+            sys.exit("the macOS worker did not enter its sandbox (locks=0x%x)" % locks)
         if sys.platform.startswith("linux") and (locks & 3) != 3:
             sys.exit("the Linux worker did not lock down both Landlock and seccomp (locks=0x%x)" % locks)
 

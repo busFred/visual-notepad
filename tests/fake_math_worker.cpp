@@ -144,6 +144,8 @@ int main()
         15;
 #elif defined(__linux__)
         3;
+#elif defined(__APPLE__)
+        1;
 #else
         0;
 #endif
