@@ -12,6 +12,7 @@
 #include "markdown/VisualView.h"
 
 #include <KSyntaxHighlighting/Definition>
+#include <KSyntaxHighlighting/Format>
 #include <KSyntaxHighlighting/Repository>
 #include <KSyntaxHighlighting/SyntaxHighlighter>
 #include <KSyntaxHighlighting/Theme>
@@ -158,6 +159,7 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     connect(f, &TextFile::diskStateChanged, this, &DocumentTab::titleChanged);
     connect(f, &TextFile::highlighted, this, [this](int first, int last) {
         forEachView([&](TextView *view) { view->formatsChanged(first, last); });
+        updatePlainTextColor();
     });
     onDefinitionChanged();
     applyDiagnostics();
@@ -646,9 +648,24 @@ void DocumentTab::onDefinitionChanged()
     const auto def = name.isEmpty() ? KSyntaxHighlighting::Definition() : theme::syntaxRepository().definitionForName(name);
     // Markdown has no line comment, and asking would load its definition (72 ms) before the first paint.
     const bool markdown = def.name() == QLatin1String("Markdown");
-    m_editor->setCommentMarker(markdown ? QString() : def.singleLineCommentMarker());
+    if (markdown)
+        m_editor->setCommentMarker(QString());
+    else
+        m_editor->setCommentMarkerSource([def] { return def.singleLineCommentMarker(); });
     m_editor->setCodeEditing(def.isValid() && !markdown);
+    m_plainDefinition = !def.isValid();
+    updatePlainTextColor();
     updateViews();
+}
+
+// Text with no syntax definition is left to the view to draw: the colour the
+// highlighter used to give it (the syntax theme's) while one is attached.
+void DocumentTab::updatePlainTextColor()
+{
+    const QColor color = m_plainDefinition && m_file->isHighlighting()
+                             ? KSyntaxHighlighting::Format().textColor(theme::syntaxTheme())
+                             : QColor();
+    m_editor->setPlainTextColor(color);
 }
 
 bool DocumentTab::showsSource() const

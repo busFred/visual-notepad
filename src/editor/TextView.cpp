@@ -40,6 +40,7 @@
 #include <climits>
 #include <cmath>
 #include <tuple>
+#include <utility>
 
 namespace vn {
 
@@ -579,6 +580,21 @@ void TextView::requestRelayout()
 void TextView::setCommentMarker(const QString &marker)
 {
     m_commentMarker = marker;
+    m_commentMarkerSource = nullptr;
+}
+
+void TextView::setPlainTextColor(const QColor &color)
+{
+    if (m_plainTextColor == color)
+        return;
+    m_plainTextColor = color;
+    viewport()->update();
+}
+
+void TextView::setCommentMarkerSource(std::function<QString()> source)
+{
+    m_commentMarker.clear();
+    m_commentMarkerSource = std::move(source);
 }
 
 void TextView::setReadOnly(bool on)
@@ -2050,7 +2066,7 @@ void TextView::paintSourceLine(QPainter &painter, int lineNo, const QPointF &ori
         }
     }
 
-    painter.setPen(theme::color(theme::Role::text));
+    painter.setPen(m_plainTextColor.isValid() ? m_plainTextColor : theme::color(theme::Role::text));
     // (The clip is a line taller each way: it is only to skip rows.)
     layout->draw(&painter, origin, selectedText, visible.adjusted(0, -m_lineHeight, 0, m_lineHeight));
 
@@ -4019,7 +4035,11 @@ void TextView::trimTrailingWhitespace()
 
 void TextView::toggleLineComment()
 {
-    if (!canEdit() || m_commentMarker.isEmpty())
+    if (!canEdit())
+        return;
+    if (m_commentMarkerSource)
+        m_commentMarker = std::exchange(m_commentMarkerSource, nullptr)();
+    if (m_commentMarker.isEmpty())
         return;
     const QList<int> lines = caretLines();
     bool allCommented = true;

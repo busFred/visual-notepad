@@ -8,6 +8,11 @@
 #include "editor/Highlighter.h"
 #include "editor/TextView.h"
 
+#include <KSyntaxHighlighting/Definition>
+#include <KSyntaxHighlighting/Format>
+#include <KSyntaxHighlighting/Repository>
+#include <KSyntaxHighlighting/Theme>
+
 #include <QApplication>
 #include <QRandomGenerator>
 #include <QScopeGuard>

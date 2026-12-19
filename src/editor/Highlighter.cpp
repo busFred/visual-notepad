@@ -287,6 +287,12 @@ void Highlighter::recolourAll(bool afterPaint)
 {
     stopSlices();
     clearAll();
+    if (!definition().isValid()) {
+        // Plain text: nothing to colour, no state to keep (see colour()).
+        settle();
+        Q_EMIT highlighted(0, m_doc->blockCount() - 1);
+        return;
+    }
     const bool cold = isCold();
     if (cold || (afterPaint && sliced()) || slicesFor(m_doc->characterCount())) {
         m_frontier = QTextCursor(m_doc);
@@ -385,6 +391,10 @@ bool Highlighter::colour(const QTextBlock &block, bool inOrder)
 
 void Highlighter::onContentsChange(int from, int charsRemoved, int charsAdded)
 {
+    // Plain text has no colours, and recolourAll() cleared what was there
+    // when its definition went: nothing to keep up to date.
+    if (!definition().isValid())
+        return;
     // The start of the line the pass goes on from. (Its cursor can be inside
     // the line after an edit: text typed where it is, or a removal around it.
     // That line is not coloured in order yet, all of it.)

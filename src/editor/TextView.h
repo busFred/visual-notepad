@@ -69,6 +69,12 @@ public:
     void beginSettingsUpdate();
     void endSettingsUpdate();
     void setCommentMarker(const QString &marker);
+    // The colour of text the highlighter gives none (plain text); the theme's
+    // text colour while invalid.
+    void setPlainTextColor(const QColor &color);
+    // The marker asked for when a line is first commented, not now (it may
+    // load a syntax definition).
+    void setCommentMarkerSource(std::function<QString()> source);
     bool isReadOnly() const { return m_readOnly; }
     void setReadOnly(bool on);
     // Modifier that adds a caret on click: Alt (default) or Ctrl.
@@ -822,6 +828,8 @@ private:
     int m_tabWidth = 4;
     qreal m_lineSpacing = 1.35; // times the font size
     QString m_commentMarker;
+    QColor m_plainTextColor;
+    std::function<QString()> m_commentMarkerSource; // Until asked.
     qreal m_leftMargin = 4;
     qreal m_rightMargin = 8;
     qreal m_topMargin = 0;
