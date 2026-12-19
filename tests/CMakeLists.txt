@@ -204,6 +204,13 @@ qt_add_executable(test_figure_lightbox test_figure_lightbox.cpp)
 target_link_libraries(test_figure_lightbox PRIVATE vn_app Qt6::Test)
 add_test(NAME figure_lightbox COMMAND test_figure_lightbox)
 set_tests_properties(figure_lightbox PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+qt_add_executable(test_release_shots test_release_shots.cpp)
+target_link_libraries(test_release_shots PRIVATE vn_app Qt6::Test)
+target_compile_definitions(test_release_shots PRIVATE VN_APP_PATH="$<TARGET_FILE:visnotepad>"
+                           FAKE_MATH_WORKER="$<TARGET_FILE:fake_math_worker>")
+add_dependencies(test_release_shots fake_math_worker visnotepad)
+add_test(NAME release_shots COMMAND test_release_shots)
+set_tests_properties(release_shots PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 # The .deb's launcher and the bundled libcups (scripts/package-deb.sh).
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME launcher_env COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_launcher_env.sh ${PROJECT_SOURCE_DIR})
