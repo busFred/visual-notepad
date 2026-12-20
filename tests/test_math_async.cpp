@@ -270,8 +270,12 @@ void TestMathAsync::printPdfWaitsForPendingFormula()
     const auto *source = dynamic_cast<const MarkdownSource *>(&dialog.source());
     QVERIFY(source);
     QCOMPARE(source->mathDrawing(), 0);
+    // (Not on Windows: the stand-in worker runs in the AppContainer there,
+    // which lets it write no file, its log included.)
+#ifndef Q_OS_WIN
     const QByteArray log = readLog(m_logPath);
     QVERIFY2(log.contains("tall"), log.constData());
+#endif
 }
 
 void TestMathAsync::taggedFormulaCompletesBothParts()
@@ -289,9 +293,13 @@ void TestMathAsync::taggedFormulaCompletesBothParts()
     QVERIFY(dv.view->waitForMath(10'000));
     const QImage shot = dv.view->grab().toImage();
     QVERIFY(!dv.view->hasPendingMath());
+    // (Not on Windows: the stand-in worker runs in the AppContainer there,
+    // which lets it write no file, its log included.)
+#ifndef Q_OS_WIN
     const QByteArray log = readLog(m_logPath);
     QVERIFY2(log.contains("d:valid"), log.constData());
     QVERIFY2(log.contains("i:\\text{(1)}"), log.constData());
+#endif
     // Body in the middle and tag at the right edge both painted with solid ink.
     QVERIFY(darkPixelCount(shot, QRect(shot.width() / 2 - 40, 0, 80, 120)) > 0);
     QVERIFY(darkPixelCount(shot, QRect(shot.width() - 160, 0, 160, 120)) > 0);
@@ -301,6 +309,9 @@ void TestMathAsync::cacheHitPaintsImmediatelyWithoutPlaceholder()
 {
     // (g) A previously drawn formula renders immediately at another zoom with
     // no placeholder and no new worker request.
+#ifdef Q_OS_WIN
+    QSKIP("The stand-in worker's log tells; in the AppContainer it can write none.");
+#endif
     const QString md = QStringLiteral("$$\ncached_formula_key\n$$\n");
     {
         DocView first(md);
