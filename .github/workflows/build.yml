@@ -465,7 +465,10 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    # No release while a crate of the core has a known vulnerability: update
+    # the crate, or accept the advisory by name in the advisories job
+    # (cargo audit --ignore RUSTSEC-...), with the reason beside it.
+    needs: [advisories, linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
