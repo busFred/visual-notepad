@@ -267,6 +267,9 @@ jobs:
           # Without a console QtTest writes its log with OutputDebugString,
           # not to stdout: ctest would show nothing of a failure.
           QT_FORCE_STDERR_LOGGING: 1
+          # What the math worker's AppContainer is let read, in the log of
+          # a test that fails.
+          QT_LOGGING_RULES: vn.math.sandbox.debug=true
         run: ctest --test-dir build --output-on-failure
 
       - name: Deploy

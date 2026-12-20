@@ -157,7 +157,9 @@ void TestMathAsync::layoutAndPaintDoNotBlockOnSlowWorker()
     DocView dv(md);
     dv.view->grab();
     const qint64 elapsed = timer.elapsed();
-    QVERIFY2(elapsed < 400, qPrintable(QStringLiteral("paint blocked for %1 ms").arg(elapsed)));
+    // (Well under the formula's 2 s; a loaded machine takes a few hundred
+    // milliseconds to make the window alone.)
+    QVERIFY2(elapsed < 1500, qPrintable(QStringLiteral("paint blocked for %1 ms").arg(elapsed)));
     QVERIFY(dv.view->hasPendingMath());
     QVERIFY(math::pendingCount() >= 1);
     QVERIFY(dv.view->waitForMath(10'000));

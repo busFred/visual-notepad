@@ -16,6 +16,7 @@
 #include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QLibraryInfo>
+#include <QLoggingCategory>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPaintDevice>
@@ -1576,6 +1577,13 @@ private:
         m_awaitingHello = true;
         m_state = State::Starting;
         m_readBuf.clear();
+        if (m_process->state() == QProcess::NotRunning) {
+            // Windows says that a program cannot be started inside start(),
+            // before anything here listens: without this the formulas would
+            // wait the whole start time for a worker that is not coming.
+            handleGreetingFailed(false, 0, false);
+            return m_process != nullptr; // (Started again without the AppContainer, where allowed.)
+        }
         if (m_deadlineTimer)
             m_deadlineTimer->start(workerStartMs);
         return true;
@@ -2787,11 +2795,40 @@ void takeContainerFolder()
     LocalFree(sid);
 }
 
+Q_LOGGING_CATEGORY(sandboxLog, "vn.math.sandbox", QtWarningMsg)
+
+// The libraries this process has loaded that are not Windows' own.
+QSet<QString> loadedLibraries()
+{
+    wchar_t windows[MAX_PATH] = {};
+    const UINT length = GetSystemWindowsDirectoryW(windows, MAX_PATH);
+    const QString system = QDir::fromNativeSeparators(QString::fromWCharArray(windows, int(length))) + u'/';
+    QSet<QString> files;
+    HMODULE modules[1024];
+    DWORD bytes = 0;
+    if (EnumProcessModules(GetCurrentProcess(), modules, sizeof modules, &bytes)) {
+        std::wstring name(32768, L'\0');
+        for (DWORD i = 0; i < qMin<DWORD>(bytes / sizeof(HMODULE), DWORD(std::size(modules))); ++i) {
+            const DWORD n = GetModuleFileNameW(modules[i], name.data(), DWORD(name.size()));
+            const QString path = QDir::fromNativeSeparators(QString::fromWCharArray(name.data(), int(n)));
+            if (n > 0 && n < name.size() && !path.startsWith(system, Qt::CaseInsensitive))
+                files.insert(path);
+        }
+    }
+    return files;
+}
+
+// The libraries the program started with, before main(): the ones Windows
+// loads for it wherever they are (a build finds some on PATH), and without
+// which the worker, the same program, does not start. Shell extensions and
+// the like come later, with the first file dialog.
+const QSet<QString> startLibraries = loadedLibraries();
+
 // Lets the worker's AppContainer read what it needs to start and draw: the
-// program, the libraries this process has loaded from the app's own install,
-// plugin and resource folders (never other vendors' shell extensions), the
-// folders those files are in, and MicroTeX's resources. Windows' own files
-// and the fonts every AppContainer may read already.
+// program, the libraries it started with, the ones loaded since from the
+// app's own install, plugin and resource folders (never other vendors' shell
+// extensions), the folders those files are in, and MicroTeX's resources.
+// Windows' own files and the fonts every AppContainer may read already.
 void letWorkerRead(const QString &program)
 {
     takeContainerFolder();
@@ -2830,20 +2867,18 @@ void letWorkerRead(const QString &program)
         }
         return false;
     };
-    wchar_t windows[MAX_PATH] = {};
-    const UINT length = GetSystemWindowsDirectoryW(windows, MAX_PATH);
-    const QString system = QDir::fromNativeSeparators(QString::fromWCharArray(windows, int(length))) + u'/';
-    QSet<QString> files = {QFileInfo(program).absoluteFilePath()};
-    HMODULE modules[1024];
-    DWORD bytes = 0;
-    if (EnumProcessModules(GetCurrentProcess(), modules, sizeof modules, &bytes)) {
-        std::wstring name(32768, L'\0');
-        for (DWORD i = 0; i < qMin<DWORD>(bytes / sizeof(HMODULE), DWORD(std::size(modules))); ++i) {
-            const DWORD n = GetModuleFileNameW(modules[i], name.data(), DWORD(name.size()));
-            const QString path = QDir::fromNativeSeparators(QString::fromWCharArray(name.data(), int(n)));
-            if (n > 0 && n < name.size() && !path.startsWith(system, Qt::CaseInsensitive) && isAllowed(path))
-                files.insert(path);
-        }
+    QSet<QString> files = startLibraries;
+    files.insert(QFileInfo(program).absoluteFilePath());
+    const QSet<QString> loaded = loadedLibraries();
+    for (const QString &path : loaded) {
+        if (isAllowed(path))
+            files.insert(path);
+        else if (!startLibraries.contains(path))
+            qCDebug(sandboxLog, "not let read by the math worker: %ls", qUtf16Printable(path));
+    }
+    for (const QString &path : startLibraries) {
+        if (!isAllowed(path))
+            qCDebug(sandboxLog, "let read by the math worker (a library the app started with): %ls", qUtf16Printable(path));
     }
     QSet<QString> folders;
     for (const QString &file : std::as_const(files)) {

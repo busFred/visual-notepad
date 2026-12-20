@@ -3,6 +3,7 @@
 // reaches QDesktopServices.
 #include "DocumentTab.h"
 #include "MainWindow.h"
+#include "PlainText.h"
 #include "Settings.h"
 #include "Theme.h"
 #include "markdown/MarkdownEditing.h"
@@ -294,7 +295,7 @@ void TestLinks::launchableByExecuteBit()
     // Other bundle folders run or install too; plain folders (even with
     // dots) and plain files with those endings do not.
     for (const char *name : {"X.prefPane", "X.saver", "X.mpkg", "X.qlgenerator", "X.bundle", "X.plugin", "X.appex",
-                             "X.kext", "X.framework", "X.service", "X.PrefPane", "x.{645FF040-5081-101B-9F08-00AA002F954E}"}) {
+                             "X.kext", "X.framework", "X.service", "Y.PrefPane", "x.{645FF040-5081-101B-9F08-00AA002F954E}"}) {
         QVERIFY(QDir(dir.path()).mkdir(QString::fromLatin1(name)));
         QVERIFY2(vn::md::isLaunchable(dir.filePath(QString::fromLatin1(name))), name);
     }
@@ -591,7 +592,8 @@ void TestLinks::promptsShowAddressesAsText()
         for (QLabel *label : box->findChildren<QLabel *>()) {
             plain = plain && label->textFormat() == Qt::PlainText && !label->openExternalLinks()
                     && !(label->textInteractionFlags() & (Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard));
-            texts.append(label->text());
+            // Without the places a long run may wrap at (PlainText.h).
+            texts.append(label->text().remove(QChar(0x200b)));
         }
         const QImage image = box->grab().toImage();
         for (int y = 0; y < image.height(); ++y)
@@ -601,7 +603,8 @@ void TestLinks::promptsShowAddressesAsText()
     Q_EMIT tab->linkActivated(link);
     QVERIFY(inspected);
     QVERIFY(plain);
-    QVERIFY2(texts.contains(shown), qPrintable(texts.join(u'|')));
+    // (Cut in the middle where the temporary folder's name makes it long.)
+    QVERIFY2(texts.contains(shown) || texts.contains(vn::elideMiddle(shown, 160)), qPrintable(texts.join(u'|')));
     QCOMPARE(redPixels, 0);
     QVERIFY(m_opened.isEmpty());
 }

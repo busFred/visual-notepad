@@ -398,7 +398,12 @@ mod tests {
 
     #[test]
     fn render_budget_and_missing_cache() {
-        let db = mermaid::fonts();
+        // The bundled fonts alone: macOS has a font of last resort with a
+        // glyph for every character, so no character is missing there.
+        let mut db = fontdb::Database::new();
+        for data in mermaid::BUNDLED_FONTS {
+            db.load_font_data(data.to_vec());
+        }
         let base = base_face(&db, FAMILY, 400).unwrap();
         let c = '\u{10fffd}';
         with_scan_budget(|| {

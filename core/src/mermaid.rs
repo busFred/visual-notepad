@@ -19,7 +19,7 @@ use crate::ffi;
 /// same everywhere. It covers Latin scripts only: other text falls back to
 /// the system's fonts, by the rest of the theme's family list.
 pub(crate) const BUNDLED_FAMILY: &str = "Selawik";
-const BUNDLED_FONTS: [&[u8]; 3] = [
+pub(crate) const BUNDLED_FONTS: [&[u8]; 3] = [
     include_bytes!("../../resources/fonts/Selawik-Regular.ttf"),
     include_bytes!("../../resources/fonts/Selawik-Semibold.ttf"),
     include_bytes!("../../resources/fonts/Selawik-Bold.ttf"),

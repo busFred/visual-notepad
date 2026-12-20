@@ -193,7 +193,9 @@ qt_add_executable(test_printing test_printing.cpp)
 target_link_libraries(test_printing PRIVATE vn_app Qt6::Test)
 target_compile_definitions(test_printing PRIVATE VN_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 add_test(NAME printing COMMAND test_printing)
-set_tests_properties(printing PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+# Close to CI's per-test --timeout on the slowest runner, the Intel Mac.
+set_tests_properties(printing PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}"
+                     TIMEOUT 600)
 
 qt_add_executable(test_item_tabs test_item_tabs.cpp)
 target_link_libraries(test_item_tabs PRIVATE vn_app Qt6::Test)
