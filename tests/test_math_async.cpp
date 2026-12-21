@@ -309,17 +309,21 @@ void TestMathAsync::cacheHitPaintsImmediatelyWithoutPlaceholder()
 {
     // (g) A previously drawn formula renders immediately at another zoom with
     // no placeholder and no new worker request.
-#ifdef Q_OS_WIN
-    QSKIP("The stand-in worker's log tells; in the AppContainer it can write none.");
-#endif
     const QString md = QStringLiteral("$$\ncached_formula_key\n$$\n");
     {
         DocView first(md);
         first.view->grab();
         QVERIFY(first.view->waitForMath(10'000));
     }
+    // (The log not on Windows: the stand-in worker runs in the AppContainer
+    // there, which lets it write no file.)
+#ifdef Q_OS_WIN
+    const bool logged = false;
+#else
+    const bool logged = true;
+#endif
     const int loggedBefore = logLineCount(m_logPath);
-    QVERIFY(loggedBefore >= 1);
+    QVERIFY(!logged || loggedBefore >= 1);
 
     DocView second(md);
     QFont zoomed = second.view->font();
@@ -328,7 +332,8 @@ void TestMathAsync::cacheHitPaintsImmediatelyWithoutPlaceholder()
     const QImage shot = second.view->grab().toImage();
     QVERIFY(!second.view->hasPendingMath());
     QCOMPARE(math::pendingCount(), 0);
-    QCOMPARE(logLineCount(m_logPath), loggedBefore);
+    if (logged)
+        QCOMPARE(logLineCount(m_logPath), loggedBefore);
     QVERIFY(darkPixelCount(shot, QRect(0, 0, shot.width(), 120)) > 0);
 }
 

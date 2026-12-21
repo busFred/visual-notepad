@@ -630,6 +630,8 @@ void TestLinks::longAddressesAreElided()
     // Pointed at, the address is there beyond the cut, as plain text.
     QVERIFY(toolTip.count(u'a') > 1500);
     QVERIFY(toolTip.startsWith(QLatin1String("<p style='white-space:pre'>https://example.com/")));
+    // What a tooltip has no room for is marked as left out.
+    QVERIFY(toolTip.endsWith(QChar(0x2026) + QLatin1String("</p>")));
     QVERIFY(informative.startsWith(QLatin1String("https://example.com/aaa")));
     QVERIFY(informative.endsWith(QLatin1String("aaa/end")));
     QVERIFY(informative.contains(QChar(0x2026)));

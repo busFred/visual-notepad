@@ -3646,6 +3646,10 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
                 QString lines;
                 for (qsizetype at = 0; at < shown.size() && at < 2000; at += 80)
                     lines += (at ? QStringLiteral("\n") : QString()) + shown.mid(at, 80);
+                // (A tooltip has no scroll bar: what is past 25 lines is
+                // marked as left out. Copy takes all of it.)
+                if (shown.size() > 2000)
+                    lines += QStringLiteral("\n") + QChar(0x2026);
                 label->setToolTip(plainToolTip(lines, 2100));
             }
         }
