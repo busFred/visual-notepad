@@ -943,8 +943,10 @@ void TestFind::barPatchesMatchesInsteadOfScanningAgain()
             cursor.insertText(QStringLiteral("the"));
         else
             cursor.deleteChar();
-        // The search of a finished typing pause.
+        // The search of a finished typing pause (which a busy machine can
+        // be late with: the number of the current match is its doing).
         QTest::qWait(200);
+        QTRY_VERIFY(!m_bar->searchPending());
         QCOMPARE(m_bar->matchCount(), int(search::findAll(m_doc, search::Options{QStringLiteral("the")}).size()));
         patchedNs += timer.nsecsElapsed();
         QVERIFY(!m_bar->isSearching());

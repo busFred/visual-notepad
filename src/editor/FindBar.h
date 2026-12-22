@@ -52,6 +52,8 @@ public:
     // True while a search of a big document runs on a worker thread; the
     // matches and the counter still show the previous search.
     bool isSearching() const { return m_job != nullptr; }
+    // A search is running, or waits for the typing to pause.
+    bool searchPending() const { return m_job != nullptr || m_researchTimer.isActive(); }
 
 Q_SIGNALS:
     void closed();
