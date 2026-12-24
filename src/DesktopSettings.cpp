@@ -172,6 +172,17 @@ QString interfaceSetting(const char *key)
 #endif
 }
 
+bool needsXWaylandTitleBar()
+{
+#ifdef Q_OS_LINUX
+    // XWayland has to be there, as DISPLAY tells.
+    return qgetenv("XDG_CURRENT_DESKTOP").contains("Cinnamon") && !qEnvironmentVariableIsEmpty("DISPLAY")
+           && (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") || qgetenv("XDG_SESSION_TYPE") == "wayland");
+#else
+    return false;
+#endif
+}
+
 int cursorSize()
 {
     const int size = interfaceSetting("cursor-size").section(QLatin1Char(' '), -1).toInt();

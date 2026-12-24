@@ -61,8 +61,16 @@ int main(int argc, char *argv[])
         if (const int size = vn::desktop::cursorSize())
             qputenv("XCURSOR_SIZE", QByteArray::number(size));
     }
+    // Wayland stays the fallback, should XWayland not answer.
+    const bool xwayland = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && vn::desktop::needsXWaylandTitleBar();
+    if (xwayland)
+        qputenv("QT_QPA_PLATFORM", "xcb;wayland");
 #endif
     QApplication app(argc, argv);
+#ifdef Q_OS_LINUX
+    if (xwayland)
+        qunsetenv("QT_QPA_PLATFORM"); // Not for the programs we start (a browser for a link).
+#endif
 #ifdef Q_OS_WIN
     // QCommandLineParser reports --version in a message box in a GUI program,
     // which blocks scripts and smoke tests. Answer (after the

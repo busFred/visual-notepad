@@ -31,6 +31,16 @@ FontDescription parseFontDescription(const QString &text);
 // gsettings is unavailable. Usable before QApplication exists.
 QString interfaceSetting(const char *key);
 
+// Whether to show the app's windows through XWayland rather than as Wayland
+// windows, going by the environment: on Cinnamon's Wayland session. Its window
+// manager (Muffin 6.8) doesn't offer Wayland windows its title bar
+// (xdg-decoration), and the one Qt draws instead doesn't look like the
+// desktop's and can't be double-clicked to maximize. X11 windows get the real
+// one. Drop this once Muffin has the protocol, planned for the release after 6.8
+// (https://github.com/linuxmint/mint27-beta/issues/47). Usable before
+// QApplication exists.
+bool needsXWaylandTitleBar();
+
 // The desktop's cursor size in pixels, or 0.
 int cursorSize();
 

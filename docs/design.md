@@ -123,7 +123,10 @@ fonts they are drawn in are bundled with the app, not taken from the system:
 ## Layout
 
 - VS Code layout under the native OS title bar. Dialogs are separate OS
-  windows with OS title bars.
+  windows with OS title bars. On Cinnamon's Wayland session that takes
+  XWayland, which the app picks by itself there (`needsXWaylandTitleBar`):
+  Cinnamon's window manager gives Wayland windows no title bar.
+  `QT_QPA_PLATFORM=wayland` overrides it.
 - Menu bar (File, Edit, Selection, View, Help) inside the window on every
   desktop; no command palette.
 - Outline: left panel, Markdown only, toggled by View > Outline or Ctrl+Shift+B;

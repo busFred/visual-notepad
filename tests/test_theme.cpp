@@ -49,6 +49,8 @@ private Q_SLOTS:
     void editorColorReachesFieldsAndLists();
     void uiFontIsSegoeOrBundledSelawik();
     void parsesPangoFontDescriptions();
+    void cinnamonOnWaylandNeedsXWaylandForItsTitleBar_data();
+    void cinnamonOnWaylandNeedsXWaylandForItsTitleBar();
     void editorFontIsBundledInconsolata();
     void editorFontIsBundledWithAnotherInconsolataInstalled();
     void documentFontsKeepTheirDesignWidths();
@@ -351,6 +353,49 @@ void TestTheme::parsesPangoFontDescriptions()
     d = parseFontDescription(QStringLiteral("Cantarell"));
     QCOMPARE(d.families, QStringList{QStringLiteral("Cantarell")});
     QCOMPARE(d.size, 0.0);
+}
+
+void TestTheme::cinnamonOnWaylandNeedsXWaylandForItsTitleBar_data()
+{
+    QTest::addColumn<QByteArray>("desktop");
+    QTest::addColumn<QByteArray>("sessionType");
+    QTest::addColumn<QByteArray>("waylandDisplay");
+    QTest::addColumn<QByteArray>("x11Display");
+    QTest::addColumn<bool>("needed");
+
+    const QByteArray none;
+    QTest::newRow("Cinnamon, Wayland") << QByteArray("X-Cinnamon") << QByteArray("wayland") << QByteArray("wayland-0") << QByteArray(":0") << true;
+    QTest::newRow("session type only") << QByteArray("X-Cinnamon") << QByteArray("wayland") << none << QByteArray(":0") << true;
+    QTest::newRow("display only") << QByteArray("X-Cinnamon") << none << QByteArray("wayland-0") << QByteArray(":0") << true;
+    QTest::newRow("no XWayland") << QByteArray("X-Cinnamon") << QByteArray("wayland") << QByteArray("wayland-0") << none << false;
+    QTest::newRow("Cinnamon, X11") << QByteArray("X-Cinnamon") << QByteArray("x11") << none << QByteArray(":0") << false;
+    QTest::newRow("KDE, Wayland") << QByteArray("KDE") << QByteArray("wayland") << QByteArray("wayland-0") << QByteArray(":0") << false;
+    QTest::newRow("GNOME, Wayland") << QByteArray("ubuntu:GNOME") << QByteArray("wayland") << QByteArray("wayland-0") << QByteArray(":0") << false;
+    QTest::newRow("no desktop") << none << none << none << none << false;
+}
+
+void TestTheme::cinnamonOnWaylandNeedsXWaylandForItsTitleBar()
+{
+#ifndef Q_OS_LINUX
+    QSKIP("Linux only");
+#endif
+    const char *names[] = {"XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"};
+    const char *columns[] = {"desktop", "sessionType", "waylandDisplay", "x11Display"};
+    const auto put = [](const char *name, const QByteArray &value) {
+        if (value.isNull())
+            qunsetenv(name);
+        else
+            qputenv(name, value);
+    };
+    QByteArray before[4];
+    for (int i = 0; i < 4; ++i) {
+        before[i] = qgetenv(names[i]);
+        put(names[i], *static_cast<const QByteArray *>(QTest::qData(columns[i], QMetaType::QByteArray)));
+    }
+    const bool needed = desktop::needsXWaylandTitleBar();
+    for (int i = 0; i < 4; ++i)
+        put(names[i], before[i]);
+    QTEST(needed, "needed");
 }
 
 // The bundled Inconsolata SemiExpanded must be used on every system (even
