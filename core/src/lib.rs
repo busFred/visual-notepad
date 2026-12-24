@@ -77,6 +77,10 @@ mod ffi {
         math: bool,
         /// 0 = hide, 1 = code block, 2 = table.
         front_matter: u8,
+        /// The text is a diagram file, not Markdown: 1 = Mermaid,
+        /// 2 = Graphviz. All of it (but the blank lines around it) is one
+        /// Code block with `mermaid` or `dot` as its lang.
+        diagram: u8,
     }
 
     /// A Mermaid diagram as shapes, to be drawn at any size without losing
@@ -654,6 +658,7 @@ mod tests {
             typographer: false,
             math: true,
             front_matter: 0,
+            diagram: 0,
         };
         let doc = guarded(
             || -> Box<Document> { panic!("deliberate") },

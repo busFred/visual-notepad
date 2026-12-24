@@ -297,9 +297,9 @@ bool DocumentTab::isReadOnly() const
 {
     // Only Visual mode can be locked (View Only); the source view is editable
     // (in columns too), also beside the preview of Source / Visual.
-    if (isMarkdown() && m_viewMode == ViewMode::Visual)
+    if (hasVisualView() && m_viewMode == ViewMode::Visual)
         return m_visualLocked;
-    if (isMarkdown() && m_viewMode == ViewMode::SourceVisual)
+    if (hasVisualView() && m_viewMode == ViewMode::SourceVisual)
         return false;
     return m_editor->isReadOnly();
 }
@@ -407,10 +407,10 @@ void DocumentTab::setActiveView(TextView *view)
 
 void DocumentTab::updateViews()
 {
-    const bool markdown = isMarkdown();
-    const ViewMode mode = markdown ? m_viewMode : ViewMode::Source;
-    if (!markdown && m_visual) {
-        // Not Markdown any more: drop the visual view and its parser so
+    const bool visual = hasVisualView();
+    const ViewMode mode = visual ? m_viewMode : ViewMode::Source;
+    if (!visual && m_visual) {
+        // Not Markdown (or a diagram) any more: drop the visual view and its parser so
         // edits don't pay for Markdown parsing.
         if (m_active == m_visual) {
             m_editor->setTextCursor(m_visual->textCursor());
@@ -457,12 +457,12 @@ bool DocumentTab::canShowColumns() const
 {
     // Not beside the other half. In the Visual Editor, editing, choosing
     // them locks it (see setColumns).
-    return !isMarkdown() || m_viewMode != ViewMode::SourceVisual;
+    return !hasVisualView() || m_viewMode != ViewMode::SourceVisual;
 }
 
 bool DocumentTab::columnsShowNow() const
 {
-    if (!isMarkdown() || m_viewMode == ViewMode::Source)
+    if (!hasVisualView() || m_viewMode == ViewMode::Source)
         return true;
     // Not while editing in the Visual Editor (pictures and tables would have
     // to move with every keystroke), and not beside the other half.
@@ -471,7 +471,7 @@ bool DocumentTab::columnsShowNow() const
 
 void DocumentTab::setColumns(bool on)
 {
-    if (on && isMarkdown() && m_viewMode == ViewMode::Visual && !m_visualLocked) {
+    if (on && hasVisualView() && m_viewMode == ViewMode::Visual && !m_visualLocked) {
         // Columns from the Visual Editor, editing: read mode, locked.
         m_wantsColumns = true;
         // (Locked to show them: the line at the top stays there, as when
@@ -560,7 +560,7 @@ void DocumentTab::applyScrollChars()
 
 void DocumentTab::updateColumns(bool switched)
 {
-    const bool visual = isMarkdown() && m_viewMode == ViewMode::Visual;
+    const bool visual = hasVisualView() && m_viewMode == ViewMode::Visual;
     TextView *target = nullptr;
     if (m_wantsColumns && columnsShowNow() && (!visual || m_visual))
         target = visual ? static_cast<TextView *>(m_visual) : m_editor;
@@ -676,7 +676,7 @@ void DocumentTab::updatePlainTextColor()
 
 bool DocumentTab::showsSource() const
 {
-    return !isMarkdown() || m_viewMode != ViewMode::Visual;
+    return !hasVisualView() || m_viewMode != ViewMode::Visual;
 }
 
 std::pair<int, int> DocumentTab::visibleSourceLines() const
@@ -956,7 +956,7 @@ bool DocumentTab::zoomsVisual() const
 
 bool DocumentTab::showsBothHalves() const
 {
-    return isMarkdown() && m_viewMode == ViewMode::SourceVisual && m_visual;
+    return hasVisualView() && m_viewMode == ViewMode::SourceVisual && m_visual;
 }
 
 QWidget *DocumentTab::createGoToLine()

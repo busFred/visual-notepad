@@ -3793,7 +3793,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     if (m_inPaint && memo.block->hasPendingMath())
         math::prioritize(memo.block->pendingMathKeys());
     Render &kept = m_renders[r.firstLine] = std::move(memo);
-    if (!m_figuresRendered && RenderedBlock::mayHaveFigure(kept.source))
+    if (!m_figuresRendered && mayHaveFigure(kept.source))
         m_figuresRendered = true;
     if (m_figuresRendered && !std::exchange(m_showsPictures, true))
         ++picturedViews;
@@ -3840,12 +3840,18 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
                       .arg(ctx.overflow);
     // Only blocks with figures depend on the box they fit (the height of the
     // view) and on what the user made of them.
-    if (RenderedBlock::mayHaveFigure(source)) {
+    if (mayHaveFigure(source)) {
         key += QStringLiteral("|fig:%1:%2:%3").arg(int(ctx.figureWidth)).arg(int(ctx.figureHeight)).arg(ctx.diagramTextFloor);
         for (const qreal scale : ctx.figureScales.value(RenderedBlock::figureId(source)))
             key += u':' + QString::number(scale);
     }
     return key;
+}
+
+bool VisualView::mayHaveFigure(const QString &source) const
+{
+    // (A diagram file's source does not say what it is.)
+    return m_model->diagram() != folding::DiagramLanguage::None || RenderedBlock::mayHaveFigure(source);
 }
 
 bool VisualView::liveLines(int *first, int *last) const
@@ -3864,7 +3870,7 @@ const rust::Vec<core::Block> &VisualView::liveBlocks(const QString &source)
             return parse.blocks;
     }
     const QByteArray utf8 = source.toUtf8();
-    m_liveParses.push_front({source, core::blocks(rust::Str(utf8.constData(), utf8.size()), m_model->options())});
+    m_liveParses.push_front({source, core::blocks(rust::Str(utf8.constData(), utf8.size()), m_model->parseOptions())});
     // A few: the block typed in, before and after the edit, and its rows.
     while (m_liveParses.size() > 4)
         m_liveParses.pop_back();
@@ -4675,7 +4681,7 @@ bool VisualView::dropFigureRenders()
     bool dropped = false;
     std::erase_if(m_renderOrder, [&](int line) {
         const auto it = m_renders.find(line);
-        if (it == m_renders.end() || !RenderedBlock::mayHaveFigure(it->second.source))
+        if (it == m_renders.end() || !mayHaveFigure(it->second.source))
             return false;
         m_renderKiB -= it->second.cost;
         m_renders.erase(it);
@@ -5749,7 +5755,7 @@ bool VisualView::typeRendered(const QString &typed)
         if (canonical != candidates.first())
             candidates.append(canonical);
     }
-    const bool math = m_model->options().math;
+    const bool math = m_model->parseOptions().math;
     for (const int p : std::as_const(candidates)) {
         int lineStart = 0;
         int lineEnd = 0;
@@ -5780,7 +5786,7 @@ bool VisualView::typeOnBlankLine(const QString &typed)
     const QTextBlock next = line.next();
     const bool blankBefore = !prev.isValid() || isBlank(prev.text());
     const bool blankAfter = !next.isValid() || isBlank(next.text());
-    const QString escaped = escapeTyped(typed, QString(), 0, m_model->options().math);
+    const QString escaped = escapeTyped(typed, QString(), 0, m_model->parseOptions().math);
     if (!rendersAs(escaped, line.blockNumber() + (blankBefore ? 0 : 1), typed))
         return false;
     const QString lead = blankBefore ? QString() : QStringLiteral("\n");

@@ -1,4 +1,5 @@
-// A tab showing an open file: the source view and, for Markdown, the visual view.
+// A tab showing an open file: the source view and, for Markdown and diagram
+// files, the visual view.
 #pragma once
 
 #include "Encodings.h"
@@ -88,6 +89,8 @@ public:
     QString errorString() const { return m_file->errorString(); }
     bool isModified() const { return m_file->isModified(); }
     bool isMarkdown() const { return m_file->isMarkdown(); }
+    // Markdown or a diagram file: it has the view modes.
+    bool hasVisualView() const { return m_file->hasVisualView(); }
     QString languageName() const { return m_file->languageName(); }
     LineEnding lineEnding() const { return m_file->lineEnding(); }
     // Changing the line ending or encoding marks the document modified so the
@@ -126,7 +129,7 @@ public:
     // visual view is always a read-only preview, whatever this says.
     bool isVisualLocked() const { return m_visualLocked; }
     void setVisualLocked(bool locked);
-    // Whether the source view is shown (always for a file that is not Markdown).
+    // Whether the source view is shown (always for a file that has no visual view).
     bool showsSource() const;
     // The lines (first, last) the source view has on screen, or (-1, -1).
     std::pair<int, int> visibleSourceLines() const;

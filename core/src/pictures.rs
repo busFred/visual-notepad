@@ -506,6 +506,7 @@ mod tests {
             typographer: false,
             math: true,
             front_matter: 2,
+            diagram: 0,
         }
     }
 

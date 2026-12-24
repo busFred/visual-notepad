@@ -611,6 +611,7 @@ private:
     const rust::Vec<core::Block> &liveBlocks(const QString &source);
     // The render of a block of a live parse (lines firstLine.. of the
     // document); made once per source, kept in m_cache.
+    bool mayHaveFigure(const QString &source) const;
     Render liveRender(const core::Block &block, const QString &source, int firstLine, const RenderContext &ctx);
     QString renderKey(const RenderContext &ctx, core::BlockKind kind, const QString &source) const;
     // The rendered row holding a document position, with its render.

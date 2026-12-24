@@ -537,6 +537,7 @@ private Q_SLOTS:
     void algorithm2eRendersAsAlgorithms();
     void latexAlgorithmNeedsNoFence();
     void algorithmsLookAsInLatex();
+    void diagramFileIsOneDiagram();
     void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
@@ -4478,6 +4479,33 @@ void TestVisualView::algorithmsLookAsInLatex()
     const QFont font = theme::algorithmFont(theme::textFont());
     QCOMPARE(QFontInfo(font).family(), QStringLiteral("Latin Modern Roman"));
     QCOMPARE(QFontInfo(font).pixelSize(), QFontInfo(theme::textFont()).pixelSize());
+}
+
+// A diagram file: all of its text is one diagram, with no fence.
+void TestVisualView::diagramFileIsOneDiagram()
+{
+    const auto back = qScopeGuard([&] { m_model->setDiagram(folding::DiagramLanguage::None); });
+    const QString text = QStringLiteral("---\ntitle: Plan\n---\nflowchart LR\n\n  A[# One] --> B\n");
+    setDocument(text, 0);
+    m_model->setDiagram(folding::DiagramLanguage::Mermaid);
+    m_view->setReadOnly(true);
+    const auto restore = qScopeGuard([&] { m_view->setReadOnly(false); });
+    const auto isDrawn = [&](int line) {
+        const RenderedBlock *block = m_view->renderedBlockOfLine(line);
+        return block && block->kind() == RenderedBlock::Kind::Image;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(isDrawn(0), 30000);
+    QCOMPARE(int(m_model->blocks().size()), 1);
+    QCOMPARE(int(m_view->figuresAtLine(0).size()), 1); // It can be sized and opened on its own.
+    m_model->setDiagram(folding::DiagramLanguage::Graphviz);
+    setDocument(QStringLiteral("\ndigraph {\n  a -> b\n}\n"), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(isDrawn(1), 30000);
+    // One that cannot be drawn shows its source and why.
+    setDocument(QStringLiteral("digraph {\n  a ->\n}\n"), 0);
+    QTRY_VERIFY_WITH_TIMEOUT(m_view->renderedTextAt(0).contains(QStringLiteral("Diagram error")), 30000);
+    // Empty: nothing to draw.
+    setDocument(QString(), 0);
+    QVERIFY(m_model->blocks().empty());
 }
 
 void TestVisualView::unnumberedAlgorithmLinesKeepTheirNesting()

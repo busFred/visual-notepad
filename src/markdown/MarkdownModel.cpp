@@ -139,7 +139,30 @@ core::RenderOptions MarkdownModel::options()
         s.flag(key::typographer),
         s.flag(key::renderMath),
         static_cast<uint8_t>(frontMatter == QLatin1String("hide") ? 0 : frontMatter == QLatin1String("code") ? 1 : 2),
+        0,
     };
+}
+
+core::RenderOptions MarkdownModel::parseOptions() const
+{
+    core::RenderOptions result = options();
+    result.diagram = m_diagram == folding::DiagramLanguage::Mermaid    ? 1
+                     : m_diagram == folding::DiagramLanguage::Graphviz ? 2
+                                                                       : 0;
+    return result;
+}
+
+void MarkdownModel::setDiagram(folding::DiagramLanguage language)
+{
+    if (m_diagram == language)
+        return;
+    m_diagram = language;
+    m_dirty = true;
+    m_spanEdit = {};
+    ++m_revision;
+    ++m_inputSerial;
+    ++m_optionsRevision;
+    Q_EMIT optionsChanged();
 }
 
 const rust::Vec<core::Block> &MarkdownModel::blocks()
@@ -225,7 +248,7 @@ void MarkdownModel::startJob()
     promise->start();
     m_job.watcher->setFuture(promise->future());
     QThreadPool::globalInstance()->start([promise, serial = m_inputSerial, text = m_doc->toRawText(),
-                                          options = options(), previous = previousParse()]() mutable {
+                                          options = parseOptions(), previous = previousParse()]() mutable {
         // (Moved: a copy would be detached by parseText, one more of it.)
         auto result = std::make_shared<ParseResult>(ParseResult{serial, parseText(std::move(text), options, previous)});
         previous.reset();
@@ -322,7 +345,7 @@ void MarkdownModel::reparse()
 {
     // Small documents parse whole, as they always did.
     const bool large = m_doc->characterCount() > backgroundParseChars;
-    apply(parseText(m_doc->toRawText(), options(), large ? previousParse() : nullptr));
+    apply(parseText(m_doc->toRawText(), parseOptions(), large ? previousParse() : nullptr));
 }
 
 void MarkdownModel::apply(std::shared_ptr<const core::Document> parsed)

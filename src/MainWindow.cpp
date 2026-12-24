@@ -14,6 +14,7 @@
 #include "editor/TableSizePicker.h"
 #include "editor/TextView.h"
 #include "markdown/BlockRenderer.h"
+#include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
 #include "print/PrintDialog.h"
@@ -35,6 +36,7 @@
 #include <QDockWidget>
 #include <QFormLayout>
 #include <QFrame>
+#include <QRegularExpression>
 #include <QPointer>
 #include <QSlider>
 #include <QSpinBox>
@@ -3289,11 +3291,11 @@ void MainWindow::updateStatus()
     // Scroll | Columns shows for every file (other files always have the
     // choice). Where a Markdown tab has none it is greyed, not hidden, so
     // the mode buttons before it stay in place.
-    const bool markdown = tab && tab->isMarkdown();
-    m_modeSwitch->setVisible(markdown);
+    const bool modes = tab && tab->hasVisualView();
+    m_modeSwitch->setVisible(modes);
     m_viewSwitch->setVisible(tab != nullptr);
     m_viewSwitch->setEnabled(tab && tab->canShowColumns());
-    static_cast<StatusGroup *>(m_viewSwitch)->setDivider(markdown);
+    static_cast<StatusGroup *>(m_viewSwitch)->setDivider(modes);
     m_columnsAction->setEnabled(tab && tab->canShowColumns());
     m_columnsAction->setChecked(tab && tab->showsColumns());
     if (!tab)
@@ -3780,6 +3782,32 @@ void MainWindow::print(DocumentTab *tab)
         document.figureScales = tab->visualView()->figureScales();
     document.textDocument = tab->document();
     document.readOnly = tab->isReadOnly(); // View Only: a caption is for printing only
+    if (const folding::DiagramLanguage diagram = tab->file()->diagram(); diagram != folding::DiagramLanguage::None) {
+        // A diagram file prints as a Markdown document of that diagram.
+        static const QRegularExpression runs(QStringLiteral("~{3,}"));
+        qsizetype longest = 2;
+        for (const QRegularExpressionMatch &run : runs.globalMatch(document.text))
+            longest = qMax(longest, run.capturedLength());
+        const QString fence(longest + 1, u'~');
+        const QString opening = fence + (diagram == folding::DiagramLanguage::Mermaid ? QStringLiteral("mermaid\n")
+                                                                                      : QStringLiteral("dot\n"));
+        document.markdown = true;
+        document.onlyDiagram = true;
+        document.textDocument = nullptr; // (Not the text it prints.)
+        document.selectionStart = document.selectionEnd = 0; // (Part of a diagram is none.)
+        document.text.remove(QRegularExpression(QStringLiteral("(?:\n[ \t]*)+$")));
+        // As sized in the Visual view (whose source has no blank lines at its ends).
+        document.figureScales.clear();
+        if (tab->visualView()) {
+            QString shown = document.text;
+            shown.remove(QRegularExpression(QStringLiteral("^(?:[ \t]*\n)+")));
+            const QList<qreal> scales = tab->visualView()->figureScales().value(RenderedBlock::figureId(shown));
+            if (!scales.isEmpty())
+                document.figureScales.insert(RenderedBlock::figureId(opening + document.text + u'\n' + fence), scales);
+        }
+        document.text = opening + document.text + u'\n' + fence + u'\n';
+        document.caretPosition = 0; // (On the diagram.)
+    }
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->open();
@@ -3816,12 +3844,13 @@ void MainWindow::updateModeControls()
         if (it.key().startsWith(QLatin1String("table.")))
             it.value()->setEnabled(markdown);
     }
+    const bool modes = tab && tab->hasVisualView();
     for (QAction *action : m_modeGroup->actions())
-        action->setEnabled(markdown);
+        action->setEnabled(modes);
     const bool rendered = markdown && tab->viewMode() != DocumentTab::ViewMode::Source;
     action(QStringLiteral("view.collapseAll"))->setEnabled(rendered);
     action(QStringLiteral("view.expandAll"))->setEnabled(rendered);
-    if (!markdown) {
+    if (!modes) {
         // An exclusive group cannot be fully unchecked; drop exclusivity briefly.
         m_modeGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::None);
         for (QAction *action : m_modeGroup->actions())

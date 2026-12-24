@@ -18,6 +18,7 @@
 #include "Encodings.h"
 #include "editor/Indentation.h"
 #include "editor/TextView.h"
+#include "markdown/Folding.h"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -151,6 +152,11 @@ public:
     QString rawText() const;
     bool isModified() const;
     bool isMarkdown() const;
+    // A file that is one diagram (Mermaid's .mmd and .mermaid, Graphviz's
+    // .dot and .gv, or as its language is set).
+    folding::DiagramLanguage diagram() const;
+    // It can be shown rendered: Markdown, or a diagram.
+    bool hasVisualView() const { return isMarkdown() || diagram() != folding::DiagramLanguage::None; }
     QString languageName() const;
     QString definitionName() const;
     void setLanguage(const QString &definitionName);
@@ -171,6 +177,7 @@ public:
 
     const QList<TextView::Diagnostic> &diagnostics() const { return m_diagnostics; }
     // Created on first use, dropped when the file stops being Markdown
+    // or a diagram
     // (after definitionChanged, so views can let go of it first).
     MarkdownModel *markdownModel();
     const MarkdownModel *existingMarkdownModel() const { return m_model; }

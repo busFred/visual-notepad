@@ -64,7 +64,7 @@ const PARSE_WINDOW: usize = 512 * 1024;
 pub struct Document {
     text: String,
     starts: Vec<usize>,
-    options: [u8; 5],
+    options: [u8; 6],
     blocks: Vec<Block>,
     /// Shared with the documents made from this one.
     meta: Vec<Arc<Meta>>,
@@ -168,7 +168,7 @@ impl Document {
         Document {
             text: text.to_owned(),
             starts: Vec::new(),
-            options: [u8::MAX; 5],
+            options: [u8::MAX; 6],
             blocks,
             meta: Vec::new(),
             front_matter_end: None,
@@ -183,7 +183,7 @@ impl Document {
     /// The same as `parse`, but a large text is parsed in windows (see
     /// `parse_windowed`), which needs far less memory on the way.
     pub fn parse_large(text: &str, options: &RenderOptions) -> Document {
-        if text.len() > 2 * PARSE_WINDOW {
+        if text.len() > 2 * PARSE_WINDOW && options.diagram == 0 {
             if let Some(document) = parse_windowed(text, options, PARSE_WINDOW) {
                 return document;
             }
@@ -222,13 +222,14 @@ fn shared_meta(meta: Meta) -> Arc<Meta> {
     }
 }
 
-fn options_key(o: &RenderOptions) -> [u8; 5] {
+fn options_key(o: &RenderOptions) -> [u8; 6] {
     [
         o.breaks as u8,
         o.linkify as u8,
         o.typographer as u8,
         o.math as u8,
         o.front_matter,
+        o.diagram,
     ]
 }
 
@@ -604,7 +605,11 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
 }
 
 fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Document> {
-    if options_key(options) != prev.options || !prev.local || text.contains('\r') {
+    if options_key(options) != prev.options
+        || options.diagram != 0
+        || !prev.local
+        || text.contains('\r')
+    {
         return None;
     }
     let old = prev.text.as_bytes();

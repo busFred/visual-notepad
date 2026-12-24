@@ -2,6 +2,7 @@
 // QTextDocument. Shared by every visual view of the document.
 #pragma once
 
+#include "markdown/Folding.h"
 #include "vn_core_bridge/lib.h"
 
 #include <QObject>
@@ -126,8 +127,15 @@ public:
 
     // Bumped whenever rendering options change, so views drop cached renders.
     int optionsRevision() const { return m_optionsRevision; }
-    // The parse settings of Preferences (every model has the same).
+    // The parse settings of Preferences (every model has the same, but for
+    // a diagram file's: see parseOptions).
     static core::RenderOptions options();
+    // The document is a diagram file: all of it is one diagram block, in this
+    // language (None: it is Markdown).
+    folding::DiagramLanguage diagram() const { return m_diagram; }
+    void setDiagram(folding::DiagramLanguage language);
+    // options(), for this document.
+    core::RenderOptions parseOptions() const;
 
     // Whether the user agreed to download the document's remote pictures,
     // for this session. Nothing is fetched while Undecided; Deny is final
@@ -186,6 +194,7 @@ private:
         bool running = false;
         bool again = false; // Asked for while a parse of older text ran.
     } m_job;
+    folding::DiagramLanguage m_diagram = folding::DiagramLanguage::None;
     bool m_allowRare = false;
     RemoteConsent m_remoteConsent = RemoteConsent::Undecided;
 };

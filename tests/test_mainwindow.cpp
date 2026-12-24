@@ -14,8 +14,11 @@
 #include "editor/FindBar.h"
 #include "editor/TextView.h"
 
+#include "markdown/BlockRenderer.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
+#include "print/MarkdownPrint.h"
+#include "print/PrintDialog.h"
 
 #include <QFontMetricsF>
 #include <QLabel>
@@ -174,6 +177,7 @@ private Q_SLOTS:
     void languageChangeInReadModeKeepsTheTab();
     void modeButtonsFollowTheActiveGroup();
     void nonMarkdownTabsShowNoModeButtons();
+    void diagramFilesHaveTheViewModes();
     void modeScreenshots();
     void mermaidScreenshots();
     void columnsMenuItemMirrorsTheSwitch();
@@ -2227,6 +2231,77 @@ void TestMainWindow::nonMarkdownTabsShowNoModeButtons()
 }
 
 // The window in each mode, for a look; only with VN_SCREENSHOT_DIR set.
+void TestMainWindow::diagramFilesHaveTheViewModes()
+{
+    using namespace vn;
+    MainWindow window;
+    window.resize(1000, 700);
+    window.show();
+    auto *modes = window.statusBar()->findChild<QWidget *>(QStringLiteral("ModeSwitch"));
+    const auto isDrawn = [&](DocumentTab *tab) {
+        const RenderedBlock *block = tab->visualView() ? tab->visualView()->renderedBlockOfLine(0) : nullptr;
+        return block && block->kind() == RenderedBlock::Kind::Image;
+    };
+    const std::pair<QString, QByteArray> files[] = {{QStringLiteral("a.mmd"), "flowchart LR\n  A --> B\n"},
+                                                    {QStringLiteral("b.mermaid"), "flowchart LR\n  A --> B\n"},
+                                                    {QStringLiteral("c.dot"), "digraph { a -> b }\n"},
+                                                    {QStringLiteral("d.GV"), "digraph { a -> b }\n"}};
+    for (const auto &[name, text] : files) {
+        QVERIFY(window.openFile(write(name, text)));
+        DocumentTab *tab = window.currentTab();
+        QVERIFY2(tab->hasVisualView() && !tab->isMarkdown(), qPrintable(name));
+        QVERIFY(modes->isVisible());
+        // The mode Preferences name for Markdown, and each of the four.
+        QVERIFY(actionFor(window, QStringLiteral("view.modeSplit"))->isEnabled());
+        actionFor(window, QStringLiteral("view.modeSplit"))->trigger();
+        QVERIFY(tab->sourceView()->isVisible() && tab->visualView()->isVisible());
+        QTRY_VERIFY2_WITH_TIMEOUT(isDrawn(tab), qPrintable(name), 30000);
+        actionFor(window, QStringLiteral("view.modeViewOnly"))->trigger();
+        QVERIFY(!tab->sourceView()->isVisible() && tab->visualView()->isVisible() && tab->isReadOnly());
+        QTRY_VERIFY2_WITH_TIMEOUT(isDrawn(tab), qPrintable(name), 30000);
+        actionFor(window, QStringLiteral("view.modeSource"))->trigger();
+        QVERIFY(tab->sourceView()->isVisible() && !tab->visualView()->isVisible());
+        // What edits Markdown does not apply.
+        QVERIFY(!actionFor(window, QStringLiteral("edit.format"))->isEnabled());
+        QVERIFY(!actionFor(window, QStringLiteral("format.bold"))->isEnabled());
+    }
+    // Edited in the source, the preview follows.
+    DocumentTab *tab = window.currentTab();
+    actionFor(window, QStringLiteral("view.modeSplit"))->trigger();
+    const QString before = tab->file()->markdownModel()->sourceText(0, 0);
+    QTextCursor(tab->document()).insertText(QStringLiteral("strict "));
+    QTRY_VERIFY(!tab->file()->markdownModel()->hasPendingEdits());
+    QVERIFY(QString::fromUtf8(tab->file()->markdownModel()->blocks()[0].text.data(),
+                              qsizetype(tab->file()->markdownModel()->blocks()[0].text.size()))
+            == QStringLiteral("strict ") + before);
+    // It prints as the diagram.
+    actionFor(window, QStringLiteral("file.print"))->trigger();
+    {
+        const std::unique_ptr<print::PrintDialog> dialog(window.findChild<print::PrintDialog *>());
+        QVERIFY(dialog);
+        const auto *source = dynamic_cast<const print::MarkdownSource *>(&dialog->source());
+        QVERIFY(source);
+        const QString pdf = m_dir.filePath(QStringLiteral("diagram.pdf"));
+        QString error;
+        QVERIFY2(dialog->writePdf(pdf, &error), qPrintable(error)); // (Waits for the drawing.)
+        const auto placed = source->pageContents(0);
+        QCOMPARE(int(placed.size()), 1);
+        QCOMPARE(placed.constFirst().kind, md::RowKind::Picture);
+        QVERIFY(!source->options().wrapNarrow); // Centred, not beside text there is none of.
+        if (const QString keep = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !keep.isEmpty())
+            QFile::copy(pdf, keep + QStringLiteral("/diagram.pdf"));
+    }
+    // Another language, and back: the view goes and comes.
+    tab->setLanguage(QString());
+    QVERIFY(!tab->hasVisualView() && !tab->visualView() && !modes->isVisible());
+    tab->setLanguage(QStringLiteral("Markdown"));
+    QVERIFY(tab->isMarkdown() && tab->visualView());
+    QCOMPARE(tab->file()->markdownModel()->diagram(), folding::DiagramLanguage::None);
+    tab->setLanguage(QStringLiteral("Mermaid"));
+    QCOMPARE(tab->file()->markdownModel()->diagram(), folding::DiagramLanguage::Mermaid);
+    tab->document()->setModified(false);
+}
+
 void TestMainWindow::modeScreenshots()
 {
     const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");

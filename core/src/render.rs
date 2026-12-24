@@ -69,6 +69,9 @@ pub(crate) struct Parse {
 
 /// Parses and renders a whole document.
 pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
+    if options.diagram != 0 {
+        return diagram_file(markdown, options.diagram);
+    }
     let arena = Arena::new();
     let mut references = ReferenceTrace::default();
     let root = parse_document_with_references(
@@ -130,6 +133,36 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
         blocks,
         meta,
         front_matter_end,
+    }
+}
+
+/// The text of a diagram file as one block (see `RenderOptions::diagram`).
+fn diagram_file(text: &str, language: u8) -> Parse {
+    let starts = md::line_starts(text);
+    let line = |i: usize| &text[starts[i]..starts.get(i + 1).copied().unwrap_or(text.len())];
+    let blank = |i: &usize| line(*i).trim_matches(['\u{feff}', ' ', '\t', '\r', '\n']).is_empty();
+    let first = (0..starts.len()).find(|i| !blank(i));
+    let last = (0..starts.len()).rev().find(|i| !blank(i));
+    let (mut blocks, mut meta) = (Vec::new(), Vec::new());
+    if let (Some(first), Some(last)) = (first, last) {
+        let end = starts.get(last + 1).copied().unwrap_or(text.len());
+        blocks.push(Block {
+            kind: BlockKind::Code,
+            lang: if language == 1 { "mermaid" } else { "dot" }.to_string(),
+            text: strip_newline(&text[starts[first]..end]).trim_start_matches('\u{feff}').to_string(),
+            ..hidden_block(first, last)
+        });
+        meta.push(Meta {
+            slugs: Vec::new(),
+            tasks: Some(Vec::new()),
+        });
+    }
+    Parse {
+        references: ReferenceTrace::default(),
+        headings: Vec::new(),
+        blocks,
+        meta,
+        front_matter_end: None,
     }
 }
 
@@ -827,6 +860,7 @@ mod tests {
             typographer: false,
             math: true,
             front_matter: 2,
+            diagram: 0,
         }
     }
 
@@ -855,6 +889,26 @@ mod tests {
         assert_eq!(b[2].lang, "python");
         assert_eq!(b[2].text, "x = 1");
         assert_eq!(b[3].text, "a^2");
+    }
+
+    #[test]
+    fn a_diagram_file_is_one_block() {
+        let o = RenderOptions { diagram: 1, ..opts() };
+        // Its own front matter, blank lines and what would be Markdown.
+        let text = "\n---\ntitle: T\n---\nflowchart TD\n\n  A[\"# x\"] --> B\n\n";
+        let b = blocks(text, &o);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].kind, b[0].lang.as_str()), (BlockKind::Code, "mermaid"));
+        assert_eq!((b[0].first_line, b[0].last_line), (1, 6));
+        assert_eq!(b[0].text, text.trim());
+        let b = blocks("\u{feff}digraph { a -> b }\r\n", &RenderOptions { diagram: 2, ..opts() });
+        assert_eq!((b[0].lang.as_str(), b[0].text.as_str()), ("dot", "digraph { a -> b }"));
+        assert!(blocks("", &o).is_empty() && blocks(" \n\n", &o).is_empty());
+        // An edit parses it whole.
+        let before = incremental::Document::parse("graph TD\n\nA\n", &o);
+        let after = incremental::reparse(&before, "graph TD\n\nAB\n", &o);
+        assert_eq!(after.blocks().len(), 1);
+        assert_eq!(after.blocks()[0].text, "graph TD\n\nAB");
     }
 
     #[test]

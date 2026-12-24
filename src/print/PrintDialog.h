@@ -58,6 +58,8 @@ struct PrintDocument
     // A Markdown file prints as the Visual view shows it (MarkdownSource),
     // or as its source text, as the Markdown section of the window says.
     bool markdown = false;
+    // It is a diagram file, as a Markdown document of just that diagram.
+    bool onlyDiagram = false;
     // The user agreed to the file's remote pictures (see MarkdownSource::Options).
     bool rareImages = false;
     bool remoteImages = false;

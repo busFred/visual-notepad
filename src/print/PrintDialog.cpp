@@ -725,7 +725,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.numberFigures = s.numberFigures;
     options.captions = s.captions == Captions::Description;
     options.mentionMoved = s.mentionMoved && s.numberFigures;
-    options.wrapNarrow = s.wrapNarrow;
+    options.wrapNarrow = s.wrapNarrow && !m_document.onlyDiagram; // (No text to go around it: centred.)
     options.items = s.itemChoices();
     options.figureScales = m_document.figureScales;
     const PageSetup page = m_printing ? *m_printing : m_setup;

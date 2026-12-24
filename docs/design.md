@@ -16,7 +16,8 @@ In:
 - Markdown: source mode, side-by-side source/visual, and a hybrid visual
   editor; outline; GFM, math, front matter, Mermaid, Graphviz, pseudocode;
   links; formatting.
-- Any text file, xed-style: syntax highlighting only.
+- Diagram files (Mermaid, Graphviz): the same modes, showing the diagram.
+- Any other text file, xed-style: syntax highlighting only.
 - Multiple cursors, VS Code-style find/replace, customizable shortcuts.
 
 Out: extensions/VSIX, theme installation, command palette, language
@@ -327,6 +328,18 @@ LaTeX's own `\begin{algorithm}` (`algorithm*`, `algorithm2e`, `algorithmic`)
 needs no fence, as for pandoc: from that line to the one with its `\end{...}`,
 blank lines included, is one such block (`latex_algorithms` in the comrak
 copy), and Format Document leaves it as it is. No LaTeX package is loaded.
+
+## Diagram files
+
+A file that is one diagram (`.mmd`, `.mermaid`, `.dot`, `.gv`, or one whose
+language is set to Mermaid or dot) has the view modes of Markdown: Source,
+Source / Visual, Visual Editor and View Only, starting in the default mode of
+Preferences. `RenderOptions::diagram` makes the core give the whole text as
+one diagram block, so all that works on a diagram in a document works here
+(size, zoom, its own tab). What edits Markdown (formatting, tables, outline,
+Format Document) is off. It prints as a document holding just that diagram.
+Only top-level blocks are typeset (as for Mermaid); it collapses like code
+and takes no typing until opened.
 
 ## Table editing
 

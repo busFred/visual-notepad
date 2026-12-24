@@ -1726,6 +1726,15 @@ bool TextFile::isMarkdown() const
     return m_highlighter->definition().name() == QLatin1String("Markdown");
 }
 
+folding::DiagramLanguage TextFile::diagram() const
+{
+    // (KSyntaxHighlighting's names.)
+    const QString name = m_highlighter->definition().name();
+    return name == QLatin1String("Mermaid") ? folding::DiagramLanguage::Mermaid
+           : name == QLatin1String("dot")   ? folding::DiagramLanguage::Graphviz
+                                            : folding::DiagramLanguage::None;
+}
+
 QString TextFile::languageName() const
 {
     const auto def = m_highlighter->definition();
@@ -1750,8 +1759,10 @@ QString TextFile::rawText() const
 
 MarkdownModel *TextFile::markdownModel()
 {
-    if (!m_model)
+    if (!m_model) {
         m_model = new MarkdownModel(m_doc);
+        m_model->setDiagram(diagram());
+    }
     return m_model;
 }
 
@@ -1765,11 +1776,16 @@ void TextFile::updateDefinition()
                                                                           : repository.definitionForName(m_languageOverride))
                      : m_path.isEmpty() ? (markdownByDefault ? repository.definitionForName(QStringLiteral("Markdown"))
                                                            : KSyntaxHighlighting::Definition())
-                                      : repository.definitionForFileName(m_path);
+                     // (Graphviz's other extension, which its definition does not name.)
+                     : m_path.endsWith(QLatin1String(".gv"), Qt::CaseInsensitive)
+                         ? repository.definitionForName(QStringLiteral("dot"))
+                         : repository.definitionForFileName(m_path);
     m_highlighter->setDefinition(def);
+    if (m_model && hasVisualView())
+        m_model->setDiagram(diagram());
     // Views drop their visual halves first; then nothing uses the parser.
     Q_EMIT definitionChanged();
-    if (!isMarkdown() && m_model) {
+    if (!hasVisualView() && m_model) {
         delete m_model;
         m_model = nullptr;
     }
