@@ -3138,8 +3138,11 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     for (int i = 0; i < 300; ++i)
         code += QStringLiteral("N%1[Step %1] -->|go %1| N%2\n").arg(i).arg(i + 1);
     setDocument(QStringLiteral("```mermaid\n") + code + QStringLiteral("```\n"), 0);
-    const core::Block &block = m_model->blocks()[0];
+    const core::Block block = m_model->blocks()[0];
     const QString source = m_model->sourceText(0, 301);
+    // (Not in the view too: it would draw it for itself, and call that off
+    // whenever a busy machine gets to it, which counts here.)
+    setDocument(QStringLiteral("No diagram here.\n"), 0);
     RenderContext ctx;
     ctx.font = theme::textFont();
     ctx.codeFont = theme::editorFont();
@@ -3153,6 +3156,10 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     diagramWidth(ctx, block, source);
     const double whole = processCpuMs() - start;
     ctx.diagramFontSize = 15;
+    // Renders of earlier tests end first, and their results are counted.
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
+    QThreadPool::globalInstance()->waitForDone();
+    QCoreApplication::processEvents();
     const int cancels = DiagramNotifier::cancelledCount();
     const int renders = DiagramNotifier::renderCount();
     start = processCpuMs();
