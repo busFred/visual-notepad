@@ -352,6 +352,7 @@ const NASTY: &[&str] = &[
     "\tTab\n\n\t- tab list\n\nText\n\n<table><tr><td>\n\n| x |\n|---|\n\n</td></tr></table>\n",
     "é中文\n\n# Ünïcödé\n\n中文段落\n\n- 項目\n",
     "```pseudocode\n\\IF{a}\n\n\\STATE b\n```\n\nText\n\n```algorithm\n\\STATE $x$\n```\n\n- ```pseudocode\n  \\STATE c\n  ```\n\n```pseudocode\n\\FOR{i}\\ENDFOR\n```\n",
+    "Text\n\\begin{algorithm}\n\\If{a}{\n\n  b\\;\n}\n\\end{algorithm}\n\nText\n\n```algorithm\n\\STATE $x$\n```\n\n\\begin{algorithmic}\n\n\\STATE c\n\\end{algorithmic}\nText\n\n# H\n\nEnd\n",
     "text\n| a | b |\n|---|---|\n| 1 | 2 |\n\nPara\n# Heading right after\ntext\n- list right after\n\n> q\n| x |\n|---|\n",
     "---\ntext\n\n# H\n\nmore\n\n# Again\n\n---\n\nlast\n",
 ];
@@ -662,9 +663,9 @@ fn algorithms_number_through_the_document() {
     assert_eq!(
         titles(&doc),
         [
-            "<b>Algorithm 1</b> A",
-            "<b>Algorithm 2</b> B",
-            "<b>Algorithm 3</b> C"
+            "<b>Algorithm 1:</b> A",
+            "<b>Algorithm 2:</b> B",
+            "<b>Algorithm 3:</b> C"
         ]
     );
     let mut stats = Stats::default();
@@ -675,10 +676,10 @@ fn algorithms_number_through_the_document() {
     assert_eq!(
         titles(&more),
         [
-            "<b>Algorithm 1</b> A",
-            "<b>Algorithm 2</b> New",
-            "<b>Algorithm 3</b> B",
-            "<b>Algorithm 4</b> C"
+            "<b>Algorithm 1:</b> A",
+            "<b>Algorithm 2:</b> New",
+            "<b>Algorithm 3:</b> B",
+            "<b>Algorithm 4:</b> C"
         ]
     );
     // Taking it out numbers them back.
@@ -692,7 +693,7 @@ fn algorithms_number_through_the_document() {
     let plain = base.replacen("```pseudocode\n\\caption{B}", "```text\n\\caption{B}", 1);
     assert_eq!(
         titles(&check(&doc, &plain, &opts(), &mut stats, "plain")),
-        ["<b>Algorithm 1</b> A", "<b>Algorithm 2</b> C"]
+        ["<b>Algorithm 1:</b> A", "<b>Algorithm 2:</b> C"]
     );
     // In windows, numbered on from window to window.
     assert!(check_windowed(&added, &opts(), 1, "windows"));

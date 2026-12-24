@@ -112,6 +112,9 @@ void apply(QApplication &app);
 QFont editorFont();
 // Proportional font for rendered Markdown text, before editor zoom.
 QFont textFont();
+// The font of algorithms (pseudocode) in text of this one: LaTeX's, at the
+// same size, as formulas are; this one behind it for scripts it lacks.
+QFont algorithmFont(const QFont &text);
 // What each is with no font or size chosen in Preferences.
 QFont defaultEditorFont();
 QFont defaultTextFont();

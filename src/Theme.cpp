@@ -571,6 +571,9 @@ static void addBundledFonts()
         for (const char *style : {"Selawik-Regular", "Selawik-Semibold", "Selawik-Bold",
                                   "Inconsolata-SemiExpanded", "Inconsolata-SemiExpandedBold"})
             QFontDatabase::addApplicationFont(QStringLiteral(":/vn/fonts/%1.ttf").arg(QLatin1StringView(style)));
+        for (const char *style : {"lmroman10-regular", "lmroman10-bold", "lmroman10-italic", "lmroman10-bolditalic",
+                                  "lmmono10-regular"})
+            QFontDatabase::addApplicationFont(QStringLiteral(":/vn/fonts/%1.otf").arg(QLatin1StringView(style)));
         return true;
     }();
     Q_UNUSED(added);
@@ -750,6 +753,16 @@ QFont textFont()
         font.setFamily(family);
     if (const qreal size = settings.value(key::textFontSize).toDouble(); size > 0)
         font.setPointSizeF(size);
+    return font;
+}
+
+QFont algorithmFont(const QFont &text)
+{
+    addBundledFonts();
+    QFont font = text;
+    QStringList families = text.families();
+    families.prepend(QStringLiteral("Latin Modern Roman"));
+    font.setFamilies(families);
     return font;
 }
 

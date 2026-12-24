@@ -60,6 +60,8 @@
 #include <QFontInfo>
 #include <QStyleHints>
 #include <QTest>
+
+#include <tuple>
 #ifdef Q_OS_UNIX
 #include <sys/stat.h>
 #endif
@@ -533,6 +535,8 @@ private Q_SLOTS:
     void pseudocodeRendersAsAlgorithms();
     void longAlgorithmWithFormulasIsFast();
     void algorithm2eRendersAsAlgorithms();
+    void latexAlgorithmNeedsNoFence();
+    void algorithmsLookAsInLatex();
     void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
@@ -4313,9 +4317,9 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     setDocument(text, int(text.size()));
     const QString object(QChar::ObjectReplacementCharacter); // The formula.
     const QString typeset = QStringLiteral("if %1 then\nTwice(x)\nend if").arg(object);
-    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("Algorithm 1 Twice\n") + typeset);
+    QCOMPARE(m_view->renderedTextAt(0), QStringLiteral("Algorithm 1: Twice\n") + typeset);
     // Numbered in order, though the sources are the same.
-    QCOMPARE(m_view->renderedTextAt(9), QStringLiteral("Algorithm 2 Twice\n") + typeset);
+    QCOMPARE(m_view->renderedTextAt(9), QStringLiteral("Algorithm 2: Twice\n") + typeset);
     const RenderedBlock *first = m_view->renderedBlockOfLine(0);
     QVERIFY(first);
     QCOMPARE(first->kind(), RenderedBlock::Kind::Rich);
@@ -4338,8 +4342,8 @@ void TestVisualView::pseudocodeRendersAsAlgorithms()
     // A new algorithm at the top numbers the others on.
     QTextCursor(m_doc).insertText(algorithm + u'\n');
     m_model->flush();
-    QTRY_COMPARE(m_view->renderedTextAt(7), QStringLiteral("Algorithm 2 Twice\n") + typeset);
-    QCOMPARE(m_view->renderedTextAt(16), QStringLiteral("Algorithm 3 Twice\n") + typeset);
+    QTRY_COMPARE(m_view->renderedTextAt(7), QStringLiteral("Algorithm 2: Twice\n") + typeset);
+    QCOMPARE(m_view->renderedTextAt(16), QStringLiteral("Algorithm 3: Twice\n") + typeset);
     QVERIFY(!m_view->grab().isNull());
 }
 
@@ -4379,7 +4383,7 @@ void TestVisualView::algorithm2eRendersAsAlgorithms()
                                         "\\end{algorithm}\n```\n\nEnd\n");
     setDocument(text, int(text.size()));
     const QString o(QChar::ObjectReplacementCharacter); // A formula.
-    const QStringList shown = {QStringLiteral("Algorithm 1 Sum"), QStringLiteral("Input: ") + o, o,
+    const QStringList shown = {QStringLiteral("Algorithm 1: Sum"), QStringLiteral("Input: ") + o, o,
                                QStringLiteral("for %1 to %1 do").arg(o), o, QStringLiteral("end for"),
                                QStringLiteral("return ") + o};
     QCOMPARE(m_view->renderedTextAt(0), shown.join(u'\n'));
@@ -4395,15 +4399,90 @@ void TestVisualView::algorithm2eRendersAsAlgorithms()
     };
     QVERIFY(xOfLine(4) > xOfLine(3) + 10);
     QCOMPARE(xOfLine(5), xOfLine(3));
-    // Input: at the left edge, unnumbered; the statements after the numbers.
-    QCOMPARE(xOfLine(1), 0.0);
-    QVERIFY(xOfLine(2) > 10);
+    // Input: where the statements are, after the numbers.
+    QVERIFY(xOfLine(1) > 10);
+    QCOMPARE(xOfLine(1), xOfLine(2));
+}
+
+// As in a document for pandoc (https://tex.stackexchange.com/a/452565).
+void TestVisualView::latexAlgorithmNeedsNoFence()
+{
+    const QString text = QStringLiteral("---\nheader-includes:\n  - \\usepackage[ruled]{algorithm2e}\n---\nText\n"
+                                        "\\begin{algorithm}[H]\n\\SetKwInOut{Input}{Input}\n\\Input{n}\n\n"
+                                        "\\While{a}{\n    b\\;\n}\n\\caption{Loop}\n\\end{algorithm} \n\nEnd\n");
+    setDocument(text, int(text.size()));
+    const QString shown = QStringLiteral("Algorithm 1: Loop\nInput: n\nwhile a do\nb\nend");
+    QCOMPARE(m_view->renderedTextAt(5), shown);
+    QCOMPARE(m_view->renderedTextAt(4), QStringLiteral("Text"));
+    const RenderedBlock *block = m_view->renderedBlockOfLine(5);
+    QVERIFY(block);
+    QCOMPARE(block->kind(), RenderedBlock::Kind::Rich);
+    // Opened, it shows its source; left again, the algorithm.
+    setDocument(text, int(text.indexOf(QStringLiteral("While"))));
+    m_view->openBlockAtCaret();
+    QVERIFY(m_view->renderedTextAt(5) != shown);
+    setDocument(text, int(text.size()));
+    QCOMPARE(m_view->renderedTextAt(5), shown);
+}
+
+// The look of LaTeX's algorithm2e: its font, a vertical line down each block,
+// with a foot instead of the end lines when the document asks for vlined.
+void TestVisualView::algorithmsLookAsInLatex()
+{
+    const auto shownWith = [&](const QString &options) {
+        const QString text = QStringLiteral("---\nheader-includes: \\usepackage[%1]{algorithm2e}\n---\n\n"
+                                            "\\begin{algorithm}\n\\While{a}{\nb\\;\nc\\;\n}\n\\end{algorithm}\n\nEnd\n")
+                                 .arg(options);
+        setDocument(text, int(text.size()));
+        return m_view->renderedBlockOfLine(4);
+    };
+    // The longest run of ink down a column, and along a row, between the
+    // line numbers and the text of the block's lines.
+    const auto runs = [&](const RenderedBlock *block) {
+        const QString shown = block->renderedText();
+        const QRectF b = *block->caretRect(int(shown.indexOf(QLatin1String("\nb"))) + 1);
+        const QRectF c = *block->caretRect(int(shown.indexOf(QLatin1String("\nc"))) + 1);
+        const QRectF head = *block->caretRect(int(shown.indexOf(QLatin1String("while"))));
+        QImage image(400, qCeil(block->height()), QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        block->paint(painter, QPointF(), 400, {});
+        painter.end();
+        const QRect area = QRectF(QPointF(head.left() + 1, b.top()), QPointF(b.left() - 1, c.bottom())).toAlignedRect();
+        const auto ink = [&](int x, int y) { return image.rect().contains(x, y) && qGray(image.pixel(x, y)) < 128; };
+        int down = 0, along = 0;
+        for (int x = area.left(); x < area.right(); ++x) {
+            for (int y = area.top(), run = 0; y <= area.bottom(); ++y)
+                down = qMax(down, run = ink(x, y) ? run + 1 : 0);
+        }
+        for (int y = area.top(); y <= area.bottom(); ++y) {
+            for (int x = area.left(), run = 0; x < area.right(); ++x)
+                along = qMax(along, run = ink(x, y) ? run + 1 : 0);
+        }
+        return std::tuple(down, along, qRound(c.bottom() - b.top()));
+    };
+    const RenderedBlock *lined = shownWith(QStringLiteral("ruled,lined"));
+    QVERIFY(lined);
+    QVERIFY(lined->renderedText().endsWith(QLatin1String("\nend")));
+    auto [down, along, height] = runs(lined);
+    QVERIFY2(down >= height - 3, qPrintable(QStringLiteral("%1 of %2").arg(down).arg(height)));
+    QVERIFY(along <= 2);
+    const RenderedBlock *footed = shownWith(QStringLiteral("ruled,vlined"));
+    QVERIFY(footed->renderedText().endsWith(QLatin1String("\nc")));
+    std::tie(down, along, height) = runs(footed);
+    QVERIFY(down >= height - 3);
+    QVERIFY(along >= 4);
+    std::tie(down, along, height) = runs(shownWith(QStringLiteral("noline")));
+    QCOMPARE(down, 0);
+    // The font: the bundled one, whatever the text's.
+    const QFont font = theme::algorithmFont(theme::textFont());
+    QCOMPARE(QFontInfo(font).family(), QStringLiteral("Latin Modern Roman"));
+    QCOMPARE(QFontInfo(font).pixelSize(), QFontInfo(theme::textFont()).pixelSize());
 }
 
 void TestVisualView::unnumberedAlgorithmLinesKeepTheirNesting()
 {
-    // \LinesNotNumbered drops the numbers, not the nesting; Input: still
-    // starts at the left edge.
+    // \LinesNotNumbered drops the numbers and their gutter, not the nesting.
     const QString text = QStringLiteral("```pseudocode\n\\LinesNotNumbered\n\\KwIn{n}\n\\If{a}{b\\;}\n```\n\nEnd\n");
     setDocument(text, int(text.size()));
     const QStringList shown = {QStringLiteral("Algorithm 1"), QStringLiteral("Input: n"), QStringLiteral("if a then"),

@@ -429,7 +429,7 @@ Chip chipText(const core::Block &block)
         if (isPseudocode(block)) {
             // "Algorithm 2" and the caption, from the title the core wrote.
             static const QRegularExpression title(
-                QStringLiteral("^<p[^>]*>(?:<a [^>]*></a>)?<b>Algorithm (\\d+)</b>(.*?)</p>"));
+                QStringLiteral("^<p[^>]*>(?:<a [^>]*></a>)?<b>Algorithm (\\d+):?</b>(.*?)</p>"));
             const QRegularExpressionMatch m = title.match(fromRust(block.html));
             if (!m.hasMatch())
                 return {translate("Algorithm"), elide(firstNonBlankLine(fromRust(block.text)), maxDetail)};

@@ -1,4 +1,10 @@
+use super::render as render_from;
 use super::*;
+
+/// As below a fence.
+fn render(code: &str, number: usize, math: bool) -> Result<Algorithm, String> {
+    render_from(code, number, math, 1, Style::default())
+}
 
 /// One paragraph of the HTML: its number (`-qt-user-state`), nesting
 /// (`-qt-block-indent`) and text with the tags taken out.
@@ -24,6 +30,7 @@ fn style_value(style: &str, key: &str) -> Option<usize> {
 }
 
 fn paras(html: &str) -> Vec<Para> {
+    let html = html.split("<!--feet").next().unwrap();
     html.split("</p>")
         .filter(|p| !p.is_empty())
         .map(|p| {
@@ -77,8 +84,8 @@ fn title_with_caption_and_number() {
     let a = render(code, 3, true).unwrap();
     let p = paras(&a.html);
     assert_eq!(p[0].number, Some(0));
-    assert_eq!(p[0].text, "Algorithm 3 Quicksort");
-    assert!(a.html.contains("<b>Algorithm 3</b>"));
+    assert_eq!(p[0].text, "Algorithm 3: Quicksort");
+    assert!(a.html.contains("<b>Algorithm 3:</b>"));
     assert_eq!(p.len(), 2);
     assert_eq!(
         p[1],
@@ -291,7 +298,7 @@ fn text_commands_and_escapes() {
         true,
     )
     .unwrap();
-    assert!(a.html.contains("<b>b</b> <i>i</i> <i>e</i> <code>t</code> <span style=\"font-variant:small-caps\">s</span> g {}&amp;#_ a&nbsp;b &lt;x&gt; <br /> c"), "{}", a.html);
+    assert!(a.html.contains("<b>b</b> <i>i</i> <i>e</i> <tt>t</tt> <span style=\"font-variant:small-caps\">s</span> g {}&amp;#_ a&nbsp;b &lt;x&gt; <br /> c"), "{}", a.html);
 }
 
 #[test]
@@ -353,7 +360,7 @@ fn numbers_and_line_markers() {
     let a = render("\\caption{C}\n\\STATE a\n\n\\STATE b", 1, true).unwrap();
     // The title marks the caption's line, each line its own (after the fence).
     assert!(a.html.starts_with(
-        "<p style=\"-qt-user-state:0\"><a name=\"vn-line:1\"></a><b>Algorithm 1</b> C</p>"
+        "<p style=\"-qt-user-state:0; -qt-block-indent:0\"><a name=\"vn-line:1\"></a><b>Algorithm 1:</b> C</p>"
     ));
     assert!(a.html.contains(
         "<p style=\"-qt-user-state:1; -qt-block-indent:0\"><a name=\"vn-line:2\"></a>a</p>"
@@ -530,12 +537,12 @@ fn a2e_loops_and_blocks() {
             line(0, "for  to  do"),
             line(1, "a"),
             line(0, "end for"),
-            line(0, "for each x do"),
+            line(0, "foreach x do"),
             line(1, "b"),
-            line(0, "end for"),
-            line(0, "for all y do"),
+            line(0, "end foreach"),
+            line(0, "forall y do"),
             line(1, "c"),
-            line(0, "end for"),
+            line(0, "end forall"),
             line(0, "while z do"),
             line(1, "d"),
             line(0, "end while"),
@@ -561,7 +568,7 @@ fn a2e_loops_and_blocks() {
             line(1, "end case"),
             line(1, "case 2 do"),
             line(2, "b"),
-            line(1, "otherwise"),
+            line(1, "otherwise do"),
             line(2, "c"),
             line(1, "end"),
             line(0, "end switch"),
@@ -573,7 +580,7 @@ fn a2e_loops_and_blocks() {
         vec![
             line(0, "if a then b"),
             line(0, "else c"),
-            line(0, "for each x do d"),
+            line(0, "foreach x do d"),
             line(0, "while y do e")
         ]
     );
@@ -667,7 +674,7 @@ fn a2e_defined_commands() {
         ]
     );
     let a = render(code, 1, true).unwrap();
-    assert!(a.html.contains("<b>Function</b> <span style=\"font-variant:small-caps\">FnRecursive</span>(<img src=\"vn-math:1\" />)<b>:</b>"), "{}", a.html);
+    assert!(a.html.contains("<b>Function</b> <tt>FnRecursive</tt>(<img src=\"vn-math:1\" />)<b>:</b>"), "{}", a.html);
     // \FuncSty and the like.
     assert_eq!(
         texts("\\FuncSty{F}(x) \\KwSty{k} \\DataSty{d}\\;"),
@@ -690,10 +697,46 @@ fn a2e_settings() {
         texts("\\SetAlgoNoEnd\\If{a}{b\\;}"),
         vec![line(0, "if a then"), line(1, "b")]
     );
-    assert_eq!(
-        texts("\\Indp a\\;\\Indm b\\;"),
-        vec![line(1, "a"), line(0, "b")]
-    );
+    // Moved in, but in no block: no vertical line beside it.
+    let a = render("\\Indp a\\;\\Indm b\\;", 1, true).unwrap();
+    assert!(a.html.contains("-qt-user-state:1; -qt-block-indent:0; text-indent:1px\">"), "{}", a.html);
+    assert!(a.html.contains("-qt-user-state:2; -qt-block-indent:0\">"), "{}", a.html);
+    // The end lines, and the kind of vertical lines (the title's indent).
+    let shown = |settings: &str| {
+        let code = format!("{settings}\\If{{a}}{{b\\;}}");
+        let a = render(&code, 1, true).unwrap();
+        let lines = a.html.chars().nth("<p style=\"-qt-user-state:0; -qt-block-indent:".len());
+        (lines.unwrap(), texts(&code).get(2).map(|l| l.1.clone()))
+    };
+    let end = |text: &str| Some(text.to_string());
+    assert_eq!(shown(""), ('0', end("end if")));
+    assert_eq!(shown("\\SetAlgoShortEnd"), ('0', end("end")));
+    assert_eq!(shown("\\SetAlgoVlined"), ('1', None));
+    assert_eq!(shown("\\SetAlgoVlined\\SetAlgoLined"), ('0', end("end if")));
+    assert_eq!(shown("\\SetAlgoNoLine\\SetAlgoNoEnd"), ('2', None));
+    // A foot where an end line would be: not after \uIf, nor for no lines.
+    let feet = |code: &str| {
+        let html = render(&format!("\\SetAlgoVlined{code}"), 1, true).unwrap().html;
+        html.split_once("<!--feet").map(|(_, f)| f.trim_end_matches("-->").trim().to_string())
+    };
+    assert_eq!(feet("\\While{a}{\\uIf{b}{c\\;}\\Else{d\\;}}").as_deref(), Some("5:1 5:0"));
+    assert_eq!(feet("\\While{a}{\\uIf{b}{c\\;}}").as_deref(), Some("3:0"));
+    assert_eq!(feet("\\While{a}{}\\uIf{b}{c\\;}"), None);
+}
+
+#[test]
+fn conditions_are_italic_and_comments_typewriter() {
+    let html = |code: &str| render(code, 1, true).unwrap().html;
+    assert!(html("\\While{a}{b\\;}").contains("<b>while</b> <i>a</i> <b>do</b>"));
+    assert!(html("\\IF{a}\\ENDIF").contains("<b>if</b> <i>a</i> <b>then</b>"));
+    assert!(html("\\lIf{a}{b}").contains("<b>if</b> <i>a</i> <b>then</b> b"));
+    assert!(html("\\Repeat{a}{b\\;}").contains("<b>until</b> <i>a</i>"));
+    assert!(html("\\tcp{x}").contains("<tt>// x</tt>"));
+    // A comment's own line has no number.
+    let numbers: Vec<_> = lines("a\\;\\tcp{x}\nb\\;").iter().map(|p| p.number).collect();
+    assert_eq!(numbers, vec![Some(1), None, Some(2)]);
+    assert!(html("\\tcc{x}").contains("<tt>/* x */</tt>"));
+    assert!(html("\\STATE a \\COMMENT{x}").contains("a <tt>// x</tt>"));
 }
 
 #[test]
@@ -757,7 +800,7 @@ fn a2e_paper_examples() {
     let a = render(code, 4, true).unwrap();
     assert!(
         a.html
-            .contains("<b>Algorithm 4</b> While loop with If/Else condition")
+            .contains("<b>Algorithm 4:</b> While loop with If/Else condition")
     );
     let p = lines(code);
     let shown: Vec<_> = p
@@ -818,7 +861,7 @@ fn unclosed_math_is_searched_once() {
         while code.len() + 3 <= MAX_BYTES {
             code.push_str("\\( ");
         }
-        let mut parser = Parser::new(&code, true);
+        let mut parser = Parser::new(&code, true, Style::default());
         parser.run().unwrap();
         assert!(parser.math.is_empty(), "{start}");
         assert!(

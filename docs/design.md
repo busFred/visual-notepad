@@ -74,6 +74,7 @@ fonts they are drawn in are bundled with the app, not taken from the system:
 | Markdown text (Visual view, Read mode, print and PDF), printed headers and footers | Selawik | 10.35 pt (headers: their own size) | `theme::defaultTextFont()` |
 | Code (source editor, code blocks, print) | Inconsolata SemiExpanded | 9 pt | `theme::defaultEditorFont()` |
 | Diagram text (Mermaid and Graphviz), drawn and measured | Selawik | the diagram's | `core/src/mermaid.rs` (`fonts()`, `with_bundled_font`) |
+| Algorithms (pseudocode) | Latin Modern Roman and Mono | the text's | `theme::algorithmFont()` |
 | Menus, dialogs and other interface text | the system's UI font | the system's | `setUiFont` in `src/Theme.cpp` |
 
 - Why bundled: a system font differs from system to system (Segoe UI on
@@ -295,9 +296,17 @@ processor (`VisualView`, "Rendered editing").
 ## Pseudocode
 
 A fenced block whose info string is `pseudocode` or `algorithm` shows as a
-typeset algorithm in the style of pseudocode.js (MIT): a rule, "Algorithm N"
-in bold with the caption, a rule, the numbered lines indented by nesting
-with bold keywords, a rule. N counts these blocks in document order. The
+typeset algorithm that looks as LaTeX's algorithm2e sets one (options
+`ruled,linesnumbered,longend`), on screen, in print and in PDFs: thin rules
+around "Algorithm N:" and the caption and under the last line, small bold line
+numbers, bold keywords, conditions in italics, comments and `\SetKwFunction`
+names in typewriter type, a vertical line down each block. The font is Latin
+Modern whatever the text font is (`theme::algorithmFont`), at the text's size,
+which is also the formulas' look. All dialects below get this one look. A
+document's `header-includes` with `\usepackage[...]{algorithm2e}` sets the
+vertical lines and `end` lines as in LaTeX (`lined`, `vlined`, `noline`;
+`shortend`, the default there, `longend`, `noend`), and so do `\SetAlgoLined`
+and the like in the block, which win. N counts these blocks in document order. The
 core (`core/src/render/pseudocode.rs`) reads pseudocode.js's subset of
 LaTeX's `algorithmic` (`\STATE`, `\IF`, `\FOR`, `\PROCEDURE`, `\CALL`,
 ...) and algpseudocode's spellings (`\State`, `\If`, ...), with or without
@@ -309,13 +318,15 @@ the like as unnumbered lines, `\tcp`/`\tcc` comments, and the commands
 `\SetKwFunction`, `\SetKwProg`, `\SetKwInOut`, `\SetKw`, `\SetKwData` and
 `\SetKwBlock` define. There is no switch between the dialects: the names they
 share take algorithm2e's meaning when a body in braces follows, so a block
-may mix them. algorithm2e's layout settings are read and dropped, except
-`\LinesNotNumbered`, `\SetAlgoNoEnd` and `\Indp`/`\Indm`; semicolons are not
+may mix them. algorithm2e's other layout settings are read and dropped, except
+`\LinesNotNumbered` and `\Indp`/`\Indm`; semicolons are not
 printed. Unknown commands show as written and unbalanced blocks are laid
 out as well as can be. Over 128 KiB, 5000 lines or 32 nested blocks, or with
 no lines at all, the source shows with the error, as a Mermaid error does.
-Only top-level blocks are typeset (as for Mermaid); it collapses like code
-and takes no typing until opened.
+LaTeX's own `\begin{algorithm}` (`algorithm*`, `algorithm2e`, `algorithmic`)
+needs no fence, as for pandoc: from that line to the one with its `\end{...}`,
+blank lines included, is one such block (`latex_algorithms` in the comrak
+copy), and Format Document leaves it as it is. No LaTeX package is loaded.
 
 ## Table editing
 

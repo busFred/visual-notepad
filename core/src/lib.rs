@@ -477,7 +477,7 @@ fn heading_slug(text: &str) -> String {
 
 fn pseudocode_error(code: &str) -> String {
     guarded(
-        || render::pseudocode::render(code, 1, true).err().unwrap_or_default(),
+        || render::pseudocode::render(code, 1, true, 1, Default::default()).err().unwrap_or_default(),
         || "cannot be read".to_owned(),
     )
 }

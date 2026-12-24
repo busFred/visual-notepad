@@ -314,6 +314,14 @@ pub struct Extension<'c> {
     #[cfg_attr(feature = "bon", builder(default))]
     pub math_dollars: bool,
 
+    /// Visual Notepad: recognizes a LaTeX algorithm written without a code
+    /// fence, as pandoc does: a line starting with `\\begin{algorithm}` (also
+    /// `algorithm*`, `algorithm2e` and `algorithmic`) up to the line with the
+    /// matching `\\end{...}`, blank lines included. It is an `HtmlBlock` whose
+    /// `is_latex()` is true: raw text, printed back as it is.
+    #[cfg_attr(feature = "bon", builder(default))]
+    pub latex_algorithms: bool,
+
     /// Enables math using LaTeX-style delimiters.
     ///
     /// ```markdown

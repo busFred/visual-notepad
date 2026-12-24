@@ -3879,8 +3879,11 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         r.m_kind = Kind::Rich;
         auto doc = std::make_unique<ResourceDocument>(block, context);
         doc->setDocumentMargin(0);
-        doc->setDefaultFont(context.font);
-        doc->setDefaultStyleSheet(styleSheet(context));
+        doc->setDefaultFont(algorithm ? theme::algorithmFont(context.font) : context.font);
+        QString sheet = styleSheet(context);
+        if (algorithm) // LaTeX's typewriter type, and lines as close as it sets them.
+            sheet += QStringLiteral("p { line-height: 92%; } tt { font-family: \"Latin Modern Mono\"; }\n");
+        doc->setDefaultStyleSheet(sheet);
         const QString html = QString::fromUtf8(block.html.data(), block.html.size());
         doc->setHtml(html);
         if (item && !doc->begin().textList() && doc->blockCount() == 1 && doc->begin().text().isEmpty()) {
@@ -3902,7 +3905,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->sizeFigures(context.figureScales.value(figureId(source)));
         doc->fitImages(context.width);
         if (algorithm)
-            r.layOutAlgorithm(doc.get(), context);
+            r.layOutAlgorithm(doc.get(), html, context);
         if (item) {
             // The item's list is the one at the first level (its own lists
             // are deeper). Its marker is drawn by paintItemMarker instead,
@@ -4128,36 +4131,62 @@ QPointF RenderedBlock::contentOffset() const
     return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_part.first ? codePadY : 0) : QPointF();
 }
 
-// An algorithm as pseudocode.js lays one out, in proportion to the body
-// text: a rule over the title ("Algorithm N" and the caption), one under it
-// and one under the last line; each line indented 1.2 em a level, after a
-// gutter for the line numbers (paintAlgorithm draws the rules and numbers).
-// Lines that are not statements (Require: and the like) start at the left
-// edge and hang their next lines. The core marks the title with user state 0,
-// each numbered line with its number, a statement without one (after
-// \LinesNotNumbered) with 0 as well, and a statement's nesting with the
-// block's indent (see core/src/render/pseudocode.rs).
-void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &context)
+// The nesting of an algorithm's line (its block's indent is made a margin).
+constexpr int algorithmLevel = QTextFormat::UserProperty + 1;
+
+// The numbers of an algorithm's lines: small and bold.
+static QFont algorithmNumberFont(QFont font)
+{
+    font.setBold(true);
+    if (font.pointSizeF() > 0)
+        font.setPointSizeF(font.pointSizeF() * 0.7);
+    else
+        font.setPixelSize(qMax(1, qRound(font.pixelSize() * 0.7)));
+    return font;
+}
+
+// An algorithm as LaTeX's algorithm2e lays one out (its options ruled and
+// linesnumbered), in proportion to the text: a rule over the title
+// ("Algorithm N:" and the caption), one under it and one under the last
+// line; each line indented 1.5 em a level, after a gutter for the line
+// numbers; a vertical line down each block (paintAlgorithm draws them all).
+// Lines that are not statements (Input: and the like) start where the
+// statements do and hang their next lines. The core marks the title with
+// user state 0 (and the kind of vertical lines as its indent; their feet are
+// listed in a comment at the end of the HTML), each numbered
+// line with its number, a statement without one (after \LinesNotNumbered)
+// with 0 as well, and a statement's nesting with the block's indent (see
+// core/src/render/pseudocode.rs).
+void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const QString &html, const RenderContext &context)
 {
     const qreal em = QFontInfo(context.font).pixelSize();
     Algorithm &a = m_algorithm;
     a.made = true;
-    // pseudocode.js's 3 px and 2 px rules, at its 16 px text.
-    a.heavy = qMax<qreal>(1, std::round(em * 3 / 16));
-    a.light = qMax<qreal>(1, std::round(em * 2 / 16));
-    a.pad = std::round(em / 4);
-    const qreal step = 1.2 * em;
+    // LaTeX's 0.8 pt and 0.4 pt rules, at its 11 pt text.
+    a.heavy = qMax<qreal>(1, std::round(em * 0.8 / 11));
+    a.light = qMax<qreal>(1, std::round(em * 0.4 / 11));
+    a.pad = std::round(em / 6);
+    a.step = 1.5 * em;
+    a.bar = 0.5 * em;
+    a.bars = doc->begin().blockFormat().indent() != 2; // (pseudocode::Lines::None)
+    if (const qsizetype at = html.lastIndexOf(QLatin1String("<!--feet ")); at >= 0 && html.endsWith(QLatin1String("-->"))) {
+        for (const QStringView foot : QStringView(html).sliced(at + 9).chopped(3).split(u' ')) {
+            const qsizetype colon = foot.indexOf(u':');
+            a.feet.insert({foot.first(qMax<qsizetype>(0, colon)).toInt(), foot.sliced(colon + 1).toInt()});
+        }
+    }
     int numbers = 0;
     for (QTextBlock b = doc->begin(); b.isValid(); b = b.next())
         numbers = qMax(numbers, b.userState());
     // As wide as the widest number, then a gap of half an em.
-    const QFontMetricsF metrics(doc->defaultFont());
-    a.numberRight = numbers > 0 ? metrics.horizontalAdvance(QString::number(numbers) + u':') : 0;
-    const qreal gutter = numbers > 0 ? a.numberRight + em / 2 : 0;
-    // Room for the top rule: the document's, as Qt leaves out the top
-    // margin of its first paragraph.
+    const QFontMetricsF metrics(algorithmNumberFont(doc->defaultFont()));
+    a.numberRight = numbers > 0 ? metrics.horizontalAdvance(QString::number(numbers)) : 0;
+    a.gutter = numbers > 0 ? a.numberRight + em / 2 : 0;
+    // Room for the top and bottom rules: the document's, as Qt leaves out
+    // the outer margins of its first and last paragraphs.
     QTextFrameFormat frame = doc->rootFrame()->frameFormat();
     frame.setTopMargin(a.heavy + a.pad);
+    frame.setBottomMargin(2 * a.pad + a.light);
     doc->rootFrame()->setFrameFormat(frame);
     // One change, and none to undo (as placeMath's): a change a line, each
     // recorded to be undone, took 11 s for 4900 lines of formulas.
@@ -4169,17 +4198,16 @@ void RenderedBlock::layOutAlgorithm(QTextDocument *doc, const RenderContext &con
         QTextBlockFormat format = b.blockFormat();
         if (b == doc->begin()) {
             format.setBottomMargin(a.pad + a.light + a.pad);
+        } else if (b.userState() >= 0) {
+            // (The text indent: levels it is moved in by, in no block.)
+            format.setProperty(algorithmLevel, format.indent());
+            format.setLeftMargin(a.gutter + (format.indent() + format.textIndent()) * a.step);
+            format.setTextIndent(0);
         } else {
-            if (b.userState() >= 0) {
-                format.setLeftMargin(gutter + format.indent() * step);
-            } else {
-                format.setLeftMargin(step);
-                format.setTextIndent(-step);
-            }
-            format.setIndent(0);
+            format.setLeftMargin(a.gutter + a.step);
+            format.setTextIndent(-a.step);
         }
-        if (b == doc->lastBlock())
-            format.setBottomMargin(format.bottomMargin() + a.pad + a.light);
+        format.setIndent(0);
         cursor.setPosition(b.position());
         cursor.setBlockFormat(format);
     }
@@ -4199,22 +4227,45 @@ void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
         painter.fillRect(QRectF(0, under, width, a.light), ink);
     }
     painter.fillRect(QRectF(0, m_doc->size().height() - a.light, width, a.light), ink);
-    // The numbers as a code box's (see paint), right-aligned, with
-    // pseudocode.js's colon.
+    // The numbers, right-aligned, and the vertical lines: beside each line of
+    // a block, down to the next one.
     painter.save();
-    painter.setFont(m_doc->defaultFont());
-    painter.setPen(theme::color(theme::Role::mutedText));
+    const QFont numberFont = algorithmNumberFont(m_doc->defaultFont());
+    painter.setFont(numberFont);
+    painter.setPen(ink);
     const QFontMetricsF metrics(m_doc->defaultFont());
+    const QFontMetricsF numberMetrics(numberFont);
+    const auto top = [](const QTextBlock &b) { return b.layout()->position().y() + b.layout()->lineAt(0).y(); };
+    const auto isLaidOut = [](const QTextBlock &b) { return b.isValid() && b.layout() && b.layout()->lineCount() > 0; };
+    int paragraph = 0;
     for (QTextBlock b = title.next(); b.isValid(); b = b.next()) {
+        ++paragraph;
+        if (!isLaidOut(b))
+            continue;
         const QTextLayout *layout = b.layout();
-        if (b.userState() <= 0 || !layout || layout->lineCount() == 0)
+        const int level = !a.bars ? 0 : b.blockFormat().intProperty(algorithmLevel);
+        if (level > 0) {
+            const QTextLine last = layout->lineAt(layout->lineCount() - 1);
+            const qreal from = std::round(top(b));
+            const qreal bottom = std::round(layout->position().y() + last.y() + last.height());
+            const QTextBlock next = b.next();
+            const int goesOn = isLaidOut(next) ? next.blockFormat().intProperty(algorithmLevel) : 0;
+            for (int k = 0; k < level; ++k) {
+                const qreal x = std::round(a.gutter + k * a.step + a.bar);
+                const qreal to = k < goesOn ? std::round(top(next)) : bottom;
+                painter.fillRect(QRectF(x, from, a.light, to - from), ink);
+                if (k >= goesOn && a.feet.contains({paragraph, k}))
+                    painter.fillRect(QRectF(x, to - a.light, a.bar, a.light), ink);
+            }
+        }
+        if (b.userState() <= 0)
             continue;
         const QTextLine line = layout->lineAt(0);
-        const QString number = QString::number(b.userState()) + u':';
+        const QString number = QString::number(b.userState());
         // On the text's baseline: a line of formulas only may have less
         // ascent than its font, which they are drawn with (MathObject).
         const qreal baseline = layout->position().y() + line.y() + qMax(line.ascent(), metrics.ascent());
-        painter.drawText(QPointF(a.numberRight - metrics.horizontalAdvance(number), baseline), number);
+        painter.drawText(QPointF(a.numberRight - numberMetrics.horizontalAdvance(number), baseline), number);
     }
     painter.restore();
 }

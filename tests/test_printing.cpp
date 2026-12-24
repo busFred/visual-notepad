@@ -539,6 +539,7 @@ private Q_SLOTS:
     void markdownWindow();
     void markdownSourceText();
     void markdownPdf();
+    void latexAlgorithmPdf();
     void markdownCurrentPage();
     void markdownLargeIsFast();
     void longDocumentKeepsOrderOnce();
@@ -1863,6 +1864,41 @@ void TestPrinting::markdownPdf()
     const QList<MarkdownSource::Placed> placed = markdown->pageContents(0);
     QCOMPARE(placed.constLast().kind, md::RowKind::Picture);
     dialog.reset();
+}
+
+// LaTeX's \begin{algorithm} without a fence is saved as the typeset algorithm:
+// the same page as with a fence.
+void TestPrinting::latexAlgorithmPdf()
+{
+    const QString algorithm = QStringLiteral(
+        "\\begin{algorithm}[H]\n\\SetKwInOut{Input}{Input}\n\\Input{A list $a_1, \\dots, a_n$}\n\n"
+        "\\While{While condition}{\n    instructions\\;\n    \\eIf{$x > 0$}{\n        instructions1\\;\n    }{\n"
+        "        instructions2\\;\n    }\n}\n\\caption{While loop with If/Else condition}\n\\end{algorithm}\n");
+    const QString before = QStringLiteral("---\nheader-includes:\n  - \\usepackage{algorithm2e}\n---\n# Sample\n\nText\n\n");
+    QList<QImage> pages;
+    for (const bool fence : {false, true}) {
+        PrintDocument document;
+        document.text = before + (fence ? QStringLiteral("```algorithm\n") + algorithm + QStringLiteral("```\n") : algorithm)
+                        + QStringLiteral("\nAfter\n");
+        document.info.name = QStringLiteral("algorithm.md");
+        document.markdown = true;
+        TestDialog dialog(openDialog(document));
+        const QString file = m_dir.filePath(fence ? QStringLiteral("fenced.pdf") : QStringLiteral("latex.pdf"));
+        QString error;
+        QVERIFY2(dialog->writePdf(file, &error), qPrintable(error)); // (Waits for the formulas.)
+        QCOMPARE(pdfPageCount(file), 1);
+        if (const QString keep = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !keep.isEmpty())
+            QFile::copy(file, keep + u'/' + QFileInfo(file).fileName());
+        const auto &source = dynamic_cast<const MarkdownSource &>(dialog->source());
+        QVERIFY(!source.isPending());
+        QImage page(700, 900, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        QPainter painter(&page);
+        source.paintPage(painter, 0);
+        painter.end();
+        pages.append(page);
+    }
+    QCOMPARE(pages.at(0), pages.at(1));
 }
 
 void TestPrinting::markdownCurrentPage()

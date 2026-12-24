@@ -15,6 +15,7 @@ pub fn options(math: bool, linkify: bool) -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.math_dollars = math;
+    options.extension.latex_algorithms = true;
     options.extension.front_matter_delimiter = Some("---".to_string());
     options
 }

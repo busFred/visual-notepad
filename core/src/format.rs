@@ -11,6 +11,7 @@ fn options() -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.math_dollars = true;
+    options.extension.latex_algorithms = true;
     options.extension.front_matter_delimiter = Some("---".to_string());
     options.render.width = 0;
     // Indented code becomes fenced so every code block looks the same.
@@ -266,6 +267,15 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("# Heading"));
+    }
+
+    #[test]
+    fn latex_algorithms_are_preserved() {
+        let algorithm = "\\begin{algorithm}[H]\n\\If{$a_b * c_d$}{\n    x\\;\n\n    \\tcp{*y*}\n}\n\\end{algorithm}\n";
+        let doc = format!("Text\n{algorithm}\nMore\n");
+        let out = format(&doc);
+        assert!(out.contains(algorithm), "{out}");
+        assert_eq!(format(&out), out);
     }
 
     #[test]

@@ -501,6 +501,35 @@ pub struct NodeHtmlBlock {
     pub literal: String,
 }
 
+impl NodeHtmlBlock {
+    /// The LaTeX environments of `extension.latex_algorithms`; the block type
+    /// is the index here, after CommonMark's seven types of HTML block.
+    const LATEX: [&'static str; 4] = ["algorithm", "algorithm*", "algorithm2e", "algorithmic"];
+    const FIRST_LATEX_TYPE: u8 = 8;
+
+    /// Whether this is LaTeX (see `extension.latex_algorithms`), not HTML.
+    pub fn is_latex(&self) -> bool {
+        self.block_type >= Self::FIRST_LATEX_TYPE
+    }
+
+    /// The type of the LaTeX block that `line` (without its indentation) opens.
+    pub(crate) fn latex_start(line: &str) -> Option<u8> {
+        let (name, _) = line.strip_prefix("\\begin{")?.split_once('}')?;
+        let index = Self::LATEX.iter().position(|&l| l == name)?;
+        Some(Self::FIRST_LATEX_TYPE + index as u8)
+    }
+
+    /// Whether `line` closes a LaTeX block of this type.
+    pub(crate) fn latex_end(block_type: u8, line: &str) -> bool {
+        let name = Self::LATEX[usize::from(block_type - Self::FIRST_LATEX_TYPE)];
+        line.match_indices("\\end{").any(|(at, begin)| {
+            line[at + begin.len()..]
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with('}'))
+        })
+    }
+}
+
 /// The metadata of a footnote definition.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct NodeFootnoteDefinition {

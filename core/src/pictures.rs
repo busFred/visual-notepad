@@ -434,7 +434,7 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
                         dest: link.url.clone(),
                     });
                 }
-                NodeValue::HtmlBlock(_) => {
+                NodeValue::HtmlBlock(h) if !h.is_latex() => {
                     let (first, last) = md::line_range(node);
                     let Some(&from) = starts.get(first) else {
                         continue;

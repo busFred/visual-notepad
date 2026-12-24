@@ -12,6 +12,10 @@ parse_document_with_references. It records those events and optionally
 supplies the full document's definitions and remaining expansion budget
 when parsing a slice. The regular parser still resolves references normally.
 
+The option extension.latex_algorithms (src/parser/options.rs, src/parser/mod.rs
+and src/nodes.rs) reads a LaTeX algorithm written without a code fence as one
+raw block.
+
 When updating, check the expansion limit in finalize_document and RefMap
 against the replay in core/src/render/incremental/references.rs. Run the
 reference differential tests, including the ignored long run.

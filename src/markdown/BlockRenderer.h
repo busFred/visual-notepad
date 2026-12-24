@@ -25,6 +25,7 @@
 
 #include <memory>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -553,7 +554,7 @@ private:
     QPointF contentOffset() const;
     // An algorithm (folding::isPseudocode) typeset by the core: its margins,
     // and its rules and line numbers, which paint() draws.
-    void layOutAlgorithm(QTextDocument *doc, const RenderContext &context);
+    void layOutAlgorithm(QTextDocument *doc, const QString &html, const RenderContext &context);
     void paintAlgorithm(QPainter &painter, qreal width) const;
     // Of a picture block (Kind::Image), in logical pixels.
     QSizeF pictureSize() const;
@@ -612,7 +613,9 @@ private:
     bool m_shaded = true;
     qreal m_strip = 0; // See stripHeight().
     // Of an algorithm (see layOutAlgorithm): its rules' thickness, the space
-    // between them and the text, and the right edge of its line numbers.
+    // between them and the text, the right edge of its line numbers, where
+    // the text starts after them, how far a level is moved in, and how far
+    // into a level its vertical line is.
     struct Algorithm
     {
         bool made = false;
@@ -620,6 +623,11 @@ private:
         qreal light = 0;
         qreal pad = 0;
         qreal numberRight = 0;
+        qreal gutter = 0;
+        qreal step = 0;
+        qreal bar = 0;
+        bool bars = true; // Vertical lines down the blocks.
+        std::set<std::pair<int, int>> feet; // Of those lines: under which line, for which level.
     } m_algorithm;
     QRectF m_chipRect;
     QFont m_chipFont;

@@ -172,6 +172,9 @@ qt_add_resources(vn_app vn_resources
     FILES resources/themes/light-grey-warm.theme resources/app/visnotepad.svg ${vn_icons}
         resources/fonts/Selawik-Regular.ttf resources/fonts/Selawik-Semibold.ttf resources/fonts/Selawik-Bold.ttf
         resources/fonts/Inconsolata-SemiExpanded.ttf resources/fonts/Inconsolata-SemiExpandedBold.ttf
+        resources/fonts/lmroman10-regular.otf resources/fonts/lmroman10-bold.otf
+        resources/fonts/lmroman10-italic.otf resources/fonts/lmroman10-bolditalic.otf
+        resources/fonts/lmmono10-regular.otf
         resources/fonts/VisualNotepadDepth.ttf
 )
 target_compile_definitions(vn_app PUBLIC VN_VERSION="${PROJECT_VERSION}")

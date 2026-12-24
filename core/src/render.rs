@@ -134,16 +134,26 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
 }
 
 /// Whether a block is an algorithm: a top-level fenced `pseudocode` block
-/// (see `pseudocode`). It stays a code block (`lang` and `text`), with the
-/// typeset algorithm in `html` and `inline_math`; `html` is empty when it
-/// cannot be typeset (see `pseudocode_error`).
+/// (see `pseudocode`), or LaTeX's `\begin{algorithm}` without a fence. It
+/// stays a code block (`lang` and `text`), with the typeset algorithm in
+/// `html` and `inline_math`; `html` is empty when it cannot be typeset (see
+/// `pseudocode_error`).
 pub(crate) fn is_algorithm(block: &Block) -> bool {
     block.kind == BlockKind::Code && pseudocode::is_pseudocode(&block.lang)
 }
 
 /// Typesets an algorithm block from its text as "Algorithm `number`".
-pub(crate) fn typeset_algorithm(block: &mut Block, number: usize, math: bool) {
-    match pseudocode::render(&block.text, number, math) {
+pub(crate) fn typeset_algorithm(
+    block: &mut Block,
+    number: usize,
+    math: bool,
+    style: pseudocode::Style,
+) {
+    // The text starts below the fence. Without one the block is its text; a
+    // fence makes it longer by a line at least.
+    let newlines = block.text.bytes().filter(|&c| c == b'\n').count();
+    let fenced = newlines < block.last_line - block.first_line;
+    match pseudocode::render(&block.text, number, math, fenced as usize, style) {
         Ok(algorithm) => {
             block.html = algorithm.html;
             block.inline_math = algorithm.math;
@@ -334,6 +344,8 @@ struct Html<'a> {
     /// Algorithms (pseudocode blocks) rendered so far, counting those before
     /// the part of the document being parsed: the next is one more.
     algorithms: usize,
+    /// As the front matter has them look.
+    algorithm_style: pseudocode::Style,
     /// Whether a Markdown image in the block being rendered uses http/https.
     has_remote_image: bool,
 }
@@ -358,6 +370,7 @@ impl<'r> Html<'r> {
             heading_slugs: Vec::new(),
             tasks: Vec::new(),
             algorithms: 0,
+            algorithm_style: pseudocode::Style::default(),
             has_remote_image: false,
         }
     }
@@ -396,10 +409,28 @@ impl<'r> Html<'r> {
                 block.text = strip_newline(&code.literal).to_string();
                 if pseudocode::is_pseudocode(&block.lang) {
                     self.algorithms += 1;
-                    typeset_algorithm(&mut block, self.algorithms, self.options.math);
+                    typeset_algorithm(
+                    &mut block,
+                    self.algorithms,
+                    self.options.math,
+                    self.algorithm_style,
+                );
                 }
             }
+            NodeValue::HtmlBlock(h) if h.is_latex() => {
+                block.kind = BlockKind::Code;
+                block.lang = "algorithm".to_string();
+                block.text = strip_newline(&h.literal).to_string();
+                self.algorithms += 1;
+                typeset_algorithm(
+                    &mut block,
+                    self.algorithms,
+                    self.options.math,
+                    self.algorithm_style,
+                );
+            }
             NodeValue::FrontMatter(raw) => {
+                self.algorithm_style = pseudocode::Style::of_front_matter(raw);
                 front_matter(&mut block, &front_matter_body(raw), self.options)
             }
             _ => {
@@ -707,6 +738,12 @@ impl<'r> Html<'r> {
                 escape_into(&mut self.out, c.literal.trim_end_matches('\n'));
                 self.out.push_str("</pre>");
             }
+            NodeValue::HtmlBlock(h) if h.is_latex() => {
+                self.out.push_str("<pre>");
+                self.marker(node);
+                escape_into(&mut self.out, h.literal.trim_end_matches(['\n', '\r']));
+                self.out.push_str("</pre>");
+            }
             NodeValue::HtmlBlock(h) => {
                 let start = self.out.len();
                 self.out.push_str(h.literal.trim_end_matches(['\n', '\r']));
@@ -821,6 +858,93 @@ mod tests {
     }
 
     #[test]
+    fn front_matter_sets_the_look_of_algorithms() {
+        let body = "\\begin{algorithm}\n\\If{a}{b\\;}\n\\end{algorithm}\n";
+        let html = |package: &str| {
+            let doc = format!("---\nheader-includes:\n  - {package}\n---\n\n{body}");
+            blocks(&doc, &opts())[1].html.clone()
+        };
+        let title = |lines: u8| format!("<p style=\"-qt-user-state:0; -qt-block-indent:{lines}\">");
+        let long = html("\\usepackage{amsmath}");
+        assert!(long.contains(&title(0)) && long.contains("<b>end if</b>"), "{long}");
+        let short = html("\\usepackage[ruled]{algorithm2e}");
+        assert!(short.contains(&title(0)) && short.contains("<b>end</b>"), "{short}");
+        let feet = html("\\usepackage[ruled, vlined]{algorithm2e}");
+        assert!(feet.contains(&title(1)) && !feet.contains("end"), "{feet}");
+        let none = html("\\usepackage[noline,longend]{algorithm2e}");
+        assert!(none.contains(&title(2)) && none.contains("<b>end if</b>"), "{none}");
+        // One commented out.
+        assert_eq!(html("% \\usepackage[vlined]{algorithm2e}"), long);
+        // It holds after an edit below it, and through a large document.
+        let doc = format!("---\na: \\usepackage[vlined]{{algorithm2e}}\n---\n\nText\n\nMore\n\n{body}");
+        let edited = doc.replace("More\n", "More\n\n```algorithm\n\\If{c}{d\\;}\n```\n");
+        let after = incremental::reparse(&incremental::Document::parse(&doc, &opts()), &edited, &opts());
+        assert!(after.spliced() && *after.blocks() == blocks(&edited, &opts()));
+        let large = doc.replace("Text\n", &"Text\n\n".repeat(300_000));
+        assert!(*incremental::Document::parse_large(&large, &opts()).blocks() == blocks(&large, &opts()));
+    }
+
+    /// The document of https://tex.stackexchange.com/a/452565, for pandoc.
+    #[test]
+    fn latex_algorithms_need_no_fence() {
+        let doc = "---\nheader-includes:\n  - \\usepackage[ruled,vlined,linesnumbered]{algorithm2e}\n---\n# Algorithm 1\nJust a sample algorithmn\n\\begin{algorithm}[H]\n\\DontPrintSemicolon\n\\SetAlgoLined\n\\KwResult{Write here the result}\n\\SetKwInOut{Input}{Input}\\SetKwInOut{Output}{Output}\n\\Input{Write here the input}\n\\Output{Write here the output}\n\\BlankLine\n\\While{While condition}{\n    instructions\\;\n    \\eIf{condition}{\n        instructions1\\;\n        instructions2\\;\n    }{\n        instructions3\\;\n    }\n}\n\\caption{While loop with If/Else condition}\n\\end{algorithm} \n\nAfter\n";
+        let b = blocks(doc, &opts());
+        assert_eq!(b.len(), 5);
+        assert!(b[2].html.contains("Just a sample") && !b[2].html.contains("begin"));
+        assert!(is_algorithm(&b[3]));
+        assert_eq!((b[3].first_line, b[3].last_line), (6, 24));
+        assert!(b[3].text.starts_with("\\begin{algorithm}[H]\n") && b[3].text.trim_end().ends_with("\\end{algorithm}"));
+        let html = &b[3].html;
+        assert!(html.contains("<b>Algorithm 1:</b> While loop with If/Else condition"), "{html}");
+        for shown in ["Result:", "Write here the input", "<i>While condition</i>", "instructions3", "<b>end</b>"] {
+            assert!(html.contains(shown), "{shown}: {html}");
+        }
+        for hidden in ["usepackage", "BlankLine", "SetAlgoLined", "\\", "[H]"] {
+            assert!(!html.contains(hidden), "{hidden}: {html}");
+        }
+        assert!(b[4].html.contains("After"));
+    }
+
+    #[test]
+    fn latex_algorithms_keep_blank_lines_and_markdown_signs() {
+        let doc = "\\begin{algorithm}\n\\begin{algorithmic}\n\\STATE a\n\n# b\n\n- c *d*\n\\end{algorithmic}\n\n\\STATE e\n\\end{algorithm}\n\n```algorithm\n\\STATE f\n```\n\n\\begin{algorithm*}\n\\STATE g\n\\end{algorithm*}\nText\n";
+        let b = blocks(doc, &opts());
+        assert_eq!(b.len(), 4);
+        assert_eq!((b[0].first_line, b[0].last_line), (0, 10));
+        assert!(b[0].html.contains("<b>Algorithm 1</b>") && b[0].html.contains("*d*"));
+        // Numbered with the fenced ones.
+        assert!(b[1].html.contains("<b>Algorithm 2</b>"));
+        assert!(b[2].html.contains("<b>Algorithm 3</b>"));
+        assert!(b[3].html.contains("Text"));
+        // Line markers count from the block's first line, fenced or not.
+        let marker = |line: usize| {
+            let mut s = String::new();
+            write_line_marker(&mut s, line);
+            s
+        };
+        assert!(b[0].html.contains(&marker(2)) && b[0].html.contains(&marker(9)));
+        assert!(b[1].html.contains(&marker(1)));
+        assert!(b[2].html.contains(&marker(1)) && !b[2].html.contains(&marker(2)));
+    }
+
+    #[test]
+    fn latex_algorithms_start_a_line_of_their_own() {
+        for doc in [
+            "Write \\begin{algorithm} first.\n",
+            "`\\begin{algorithm}`\n",
+            "\\begin{algorithms}\n\\STATE a\n\\end{algorithms}\n",
+            "\\begin{equation}\nx\n\\end{equation}\n",
+        ] {
+            let b = blocks(doc, &opts());
+            assert_eq!(b.len(), 1, "{doc}");
+            assert_eq!(b[0].kind, BlockKind::Html, "{doc}");
+        }
+        // Inside a list it is shown as code, like a fenced one; never as HTML.
+        let b = blocks("- \\begin{algorithm}\n  <b>x</b>\n  \\end{algorithm}\n", &opts());
+        assert!(b[0].html.contains("<pre>") && b[0].html.contains("&lt;b&gt;x"), "{}", b[0].html);
+    }
+
+    #[test]
     fn algorithms_are_numbered_code_blocks() {
         let doc = "```pseudocode\n\\caption{One}\n\\STATE $x$\n```\n\n```python\nx\n```\n\n```Algorithm extra\n\\STATE y\n```\n\n- ```pseudocode\n  \\STATE z\n  ```\n\n```pseudocode\n```\n\n```algorithm\n\\STATE w\n```\n";
         let b = blocks(doc, &opts());
@@ -829,7 +953,7 @@ mod tests {
         assert_eq!(b[0].kind, BlockKind::Code);
         assert_eq!(b[0].lang, "pseudocode");
         assert_eq!(b[0].text, "\\caption{One}\n\\STATE $x$");
-        assert!(b[0].html.contains("<b>Algorithm 1</b> One"));
+        assert!(b[0].html.contains("<b>Algorithm 1:</b> One"));
         assert_eq!(b[0].inline_math, vec!["x".to_string()]);
         assert!(is_algorithm(&b[0]));
         // Other code is left alone.

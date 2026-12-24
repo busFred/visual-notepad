@@ -728,7 +728,7 @@ where
 
     fn parse_html_block_prefix(&self, t: u8) -> bool {
         match t {
-            1..=5 => true,
+            1..=5 | 8.. => true, // (8..: LaTeX, see NodeHtmlBlock.)
             6 | 7 => !self.blank,
             _ => unreachable!(),
         }
@@ -1372,6 +1372,11 @@ where
     }
 
     fn detect_html_block(&self, container: Node<'a>, line: &str) -> Option<usize> {
+        if self.options.extension.latex_algorithms
+            && let Some(block_type) = NodeHtmlBlock::latex_start(&line[self.first_nonspace..])
+        {
+            return Some(block_type.into());
+        }
         scanners::html_block_start(&line[self.first_nonspace..]).or_else(|| {
             if !node_matches!(container, NodeValue::Paragraph) {
                 scanners::html_block_start_7(&line[self.first_nonspace..])
@@ -2229,6 +2234,7 @@ where
                         3 => scanners::html_block_end_3(&line[self.first_nonspace..]),
                         4 => scanners::html_block_end_4(&line[self.first_nonspace..]),
                         5 => scanners::html_block_end_5(&line[self.first_nonspace..]),
+                        8.. => NodeHtmlBlock::latex_end(block_type, line),
                         _ => false,
                     };
 

@@ -44,6 +44,7 @@ use std::sync::{Arc, LazyLock};
 use comrak::nodes::NodeValue;
 use comrak::{Arena, ReferenceContext, ReferenceTrace, parse_document_with_references};
 
+use super::pseudocode::Style;
 use super::{Html, Meta, is_algorithm, parse, typeset_algorithm};
 use crate::ffi::{Block, Heading, RenderOptions};
 use crate::md;
@@ -514,6 +515,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
     let no_footnotes = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut algorithms = 0;
+    let mut algorithm_style = Style::default();
     let mut blocks = Vec::new();
     let mut meta: Vec<Arc<Meta>> = Vec::new();
     let mut front_matter_end = None;
@@ -566,6 +568,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
         }
         let mut renderer = Html::new(options, &no_footnotes, offset, std::mem::take(&mut counts));
         renderer.algorithms = algorithms;
+        renderer.algorithm_style = algorithm_style;
         for &(node, f, l) in &nodes {
             extend_headings(&mut headings, node, offset);
             let (block, block_meta) = renderer.block(node, f, l);
@@ -574,6 +577,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
         }
         counts = std::mem::take(&mut renderer.slugs);
         algorithms = renderer.algorithms;
+        algorithm_style = renderer.algorithm_style;
         match b {
             Some(next) => a = next,
             None => break,
@@ -712,6 +716,10 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         spliced: true,
     };
     let mut algorithms = 0;
+    // (The front matter is the same as before.)
+    let algorithm_style = prev.front_matter_end.map_or(Style::default(), |end| {
+        Style::of_front_matter(&prev.text[..end])
+    });
     let mut old_algorithms = 0;
     let mut counts = HashMap::new();
     let mut changed = HashMap::<String, isize>::new();
@@ -759,7 +767,7 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
                 algorithms += 1;
                 old_algorithms += 1;
                 if algorithms != old_algorithms {
-                    typeset_algorithm(&mut block, algorithms, options.math);
+                    typeset_algorithm(&mut block, algorithms, options.math, algorithm_style);
                 }
             }
             result.blocks.push(block);
@@ -825,6 +833,7 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         let no_footnotes = HashMap::new();
         let mut renderer = Html::new(options, &no_footnotes, offset, counts);
         renderer.algorithms = algorithms;
+        renderer.algorithm_style = algorithm_style;
         let mut window: Vec<_> = nodes
             .into_iter()
             .map(|(node, f, l)| renderer.block(node, f, l))

@@ -1,6 +1,5 @@
-//! Fenced `pseudocode` (or `algorithm`) blocks typeset as an algorithm, in
-//! the style of pseudocode.js (MIT, https://github.com/SaswatPadhi/pseudocode.js):
-//! a title line ("Algorithm N" and the caption) between rules, then numbered
+//! Fenced `pseudocode` (or `algorithm`) blocks, and LaTeX's
+//! `\begin{algorithm}` without a fence, typeset as an algorithm: a title line ("Algorithm N:" and the caption) between rules, then numbered
 //! lines with bold keywords, indented by their nesting.
 //!
 //! The input is the LaTeX `algorithmic` subset pseudocode.js reads (`\STATE`,
@@ -28,13 +27,24 @@
 //! are laid out as well as can be. Only a block over the limits, or with
 //! nothing to show, is an error (the app then shows the source with it).
 //!
+//! The look is LaTeX's (algorithm2e with `ruled,linesnumbered,longend`):
+//! conditions in italics, comments in typewriter type, vertical lines down
+//! the blocks. A document's `\usepackage[...]{algorithm2e}` (see
+//! `Style::of_front_matter`) and settings like `\SetAlgoVlined` change the
+//! vertical lines and the `end` lines as they do there.
+//!
 //! The HTML is for Qt's rich text, and the app finishes the layout (see
 //! `layOutAlgorithm` in BlockRenderer.cpp): the first paragraph is the title,
-//! marked `-qt-user-state:0`; each other paragraph is one line, its nesting
+//! marked `-qt-user-state:0`, with the kind of vertical lines (`Lines`) in
+//! its `-qt-block-indent`; each other paragraph is one line, its nesting
 //! in `-qt-block-indent` and its number, if it has one, in `-qt-user-state`
 //! (0 for a statement after `\LinesNotNumbered`; none for `Require:` and the
-//! like, which pseudocode.js leaves unnumbered and does not nest). The app draws the rules and the numbers and turns the
-//! nesting into margins, all from the body font's size.
+//! like, which are not numbered and do not nest). What `\Indp` moves a line
+//! in by, which has no vertical line, is levels in `text-indent`. A comment
+//! at the end, `<!--feet 3:1 3:0-->`, lists the feet of vertical lines: the
+//! paragraph (the title is 0) and the level of the block. The app
+//! draws the rules, the vertical lines and the numbers and turns the nesting
+//! into margins, all from the font's size.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -62,6 +72,88 @@ pub fn is_pseudocode(lang: &str) -> bool {
     lang.eq_ignore_ascii_case("pseudocode") || lang.eq_ignore_ascii_case("algorithm")
 }
 
+/// The vertical lines down the blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lines {
+    /// `lined`: beside a block's lines.
+    Lined = 0,
+    /// `vlined`: with a foot, which stands for the `end` line.
+    Vlined = 1,
+    /// `noline`.
+    None = 2,
+}
+
+/// The `end` lines of blocks in braces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// `longend`: `end if`.
+    Long,
+    /// `shortend`: `end`.
+    Short,
+    /// `noend`.
+    None,
+}
+
+/// How algorithm2e's options have blocks look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    lines: Lines,
+    end: End,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            lines: Lines::Lined,
+            end: End::Long,
+        }
+    }
+}
+
+impl Style {
+    /// Changed by an option of the package, or by the setting `\SetAlgo...`
+    /// of the same meaning.
+    fn set(&mut self, option: &str) {
+        match option {
+            "lined" | "SetAlgoLined" => self.lines = Lines::Lined,
+            "vlined" | "SetAlgoVlined" => self.lines = Lines::Vlined,
+            "noline" | "SetAlgoNoLine" => self.lines = Lines::None,
+            "longend" | "SetAlgoLongEnd" => self.end = End::Long,
+            "shortend" | "SetAlgoShortEnd" => self.end = End::Short,
+            "noend" | "SetAlgoNoEnd" => self.end = End::None,
+            _ => {}
+        }
+    }
+
+    /// As pandoc's `header-includes` ask for with
+    /// `\usepackage[vlined]{algorithm2e}` (from LaTeX's defaults then: a
+    /// plain `end`); the usual style without it.
+    pub fn of_front_matter(yaml: &str) -> Style {
+        for line in yaml.lines() {
+            let line = line.split(['%', '#']).next().unwrap_or_default();
+            let Some((before, _)) = line.split_once("{algorithm2e}") else {
+                continue;
+            };
+            let (command, options) = match before.trim_end().strip_suffix(']') {
+                Some(b) => b.rsplit_once('[').unwrap_or((b, "")),
+                None => (before, ""),
+            };
+            if !command.trim_end().ends_with("\\usepackage") {
+                continue;
+            }
+            let mut style = Style {
+                lines: Lines::Lined,
+                end: End::Short,
+            };
+            for option in options.split(',') {
+                style.set(option.trim());
+            }
+            return style;
+        }
+        Style::default()
+    }
+}
+
 /// A typeset algorithm: its HTML and the TeX of each `vn-math:N` in it.
 #[derive(Debug)]
 pub struct Algorithm {
@@ -71,12 +163,18 @@ pub struct Algorithm {
 
 /// The algorithm `code` (the block's text, without fences) typeset as
 /// "Algorithm `number`"; `math` as the Markdown math setting. Its source lines
-/// start on line 1 of the block (the fence is line 0).
-pub fn render(code: &str, number: usize, math: bool) -> Result<Algorithm, String> {
+/// start on line `first_line` of the block (1 below a fence, which is line 0).
+pub fn render(
+    code: &str,
+    number: usize,
+    math: bool,
+    first_line: usize,
+    style: Style,
+) -> Result<Algorithm, String> {
     if code.len() > MAX_BYTES {
         return Err(format!("longer than {} KiB", MAX_BYTES / 1024));
     }
-    let mut parser = Parser::new(code, math);
+    let mut parser = Parser::new(code, math, style);
     parser.run()?;
     if parser.lines.is_empty() && parser.caption.is_none() {
         return Err("no algorithm lines (\\STATE, \\IF, ...)".to_string());
@@ -87,7 +185,7 @@ pub fn render(code: &str, number: usize, math: bool) -> Result<Algorithm, String
             MAX_HTML / 1024 / 1024
         ));
     }
-    let algorithm = parser.finish(number);
+    let algorithm = parser.finish(number, first_line);
     if algorithm.html.len() > MAX_HTML {
         return Err(format!(
             "longer than {} MiB typeset",
@@ -122,11 +220,6 @@ enum Macro {
 /// algorithm2e's settings: read with their arguments and dropped. The number
 /// is how many arguments in braces each takes.
 const SETTINGS: &[(&str, usize)] = &[
-    ("SetAlgoLined", 0),
-    ("SetAlgoVlined", 0),
-    ("SetAlgoNoLine", 0),
-    ("SetAlgoLongEnd", 0),
-    ("SetAlgoShortEnd", 0),
     ("DontPrintSemicolon", 0),
     ("PrintSemicolon", 0),
     ("LinesNumberedHidden", 0),
@@ -236,7 +329,7 @@ enum Cmd {
     SetKwBlock,
     LinesNumbered,
     LinesNotNumbered,
-    NoEnd,
+    Style,
     Indp,
     Indm,
 }
@@ -294,8 +387,8 @@ fn line_command(name: &str) -> Option<Cmd> {
         "lElseIf" => Cmd::OneLine("else if"),
         "lElse" => Cmd::OneLine("else"),
         "lFor" => Cmd::OneLine("for"),
-        "lForEach" => Cmd::OneLine("for each"),
-        "lForAll" => Cmd::OneLine("for all"),
+        "lForEach" => Cmd::OneLine("foreach"),
+        "lForAll" => Cmd::OneLine("forall"),
         "lWhile" => Cmd::OneLine("while"),
         "lCase" => Cmd::OneLine("case"),
         "lOther" => Cmd::OneLine("otherwise"),
@@ -309,7 +402,8 @@ fn line_command(name: &str) -> Option<Cmd> {
         "SetKwBlock" => Cmd::SetKwBlock,
         "LinesNumbered" => Cmd::LinesNumbered,
         "LinesNotNumbered" => Cmd::LinesNotNumbered,
-        "SetAlgoNoEnd" => Cmd::NoEnd,
+        "SetAlgoLined" | "SetAlgoVlined" | "SetAlgoNoLine" | "SetAlgoLongEnd"
+        | "SetAlgoShortEnd" | "SetAlgoNoEnd" => Cmd::Style,
         "Indp" => Cmd::Indp,
         "Indm" => Cmd::Indm,
         _ => return None,
@@ -347,6 +441,7 @@ const SMALL_CAPS: &str = "<span style=\"font-variant:small-caps\">";
 
 struct Line {
     level: usize,
+    shift: usize,
     /// A statement, nested at `level` (not `Require:` and the like).
     statement: bool,
     /// A statement with a number (not after `\LinesNotNumbered`).
@@ -380,8 +475,12 @@ struct Parser<'a> {
     bodies: usize,
     /// Lines made now get numbers (`\LinesNotNumbered` turns them off).
     numbering: bool,
-    /// `\SetAlgoNoEnd`: blocks in braces have no `end` line.
-    no_end: bool,
+    style: Style,
+    /// The feet of vertical lines (`vlined`): the line (from 1) each is
+    /// under, and the level of its block.
+    feet: Vec<(usize, usize)>,
+    /// Levels lines are moved in by with `\Indp`.
+    shift: usize,
     macros: HashMap<String, Macro>,
     /// Bytes of defined commands' text put in so far: past `MAX_HTML` no
     /// more is, and the block is an error.
@@ -397,7 +496,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str, math: bool) -> Self {
+    fn new(src: &'a str, math: bool, style: Style) -> Self {
         Parser {
             src,
             pos: 0,
@@ -412,7 +511,9 @@ impl<'a> Parser<'a> {
             open: false,
             bodies: 0,
             numbering: true,
-            no_end: false,
+            style,
+            feet: Vec::new(),
+            shift: 0,
             macros: HashMap::new(),
             expanded: 0,
             no_close: HashMap::new(),
@@ -644,7 +745,7 @@ impl<'a> Parser<'a> {
             }
             match m {
                 Macro::Function(text) => {
-                    let _ = write!(out, "{SMALL_CAPS}{text}</span>");
+                    let _ = write!(out, "<tt>{text}</tt>");
                     if let Some((a, b)) = self.group() {
                         let args = self.inline(a, b, depth + 1);
                         let _ = write!(out, "({args})");
@@ -695,8 +796,7 @@ impl<'a> Parser<'a> {
             "COMMENT" | "Comment" => {
                 let text = self.argument(depth + 1);
                 space(out);
-                out.push_str("// ");
-                out.push_str(&text);
+                let _ = write!(out, "<tt>// {text}</tt>");
             }
             "CALL" | "Call" => {
                 let function = self.argument(depth + 1);
@@ -705,12 +805,13 @@ impl<'a> Parser<'a> {
             }
             "textbf" => self.wrap(out, "<b>", "</b>", depth),
             "textit" | "emph" | "textsl" => self.wrap(out, "<i>", "</i>", depth),
-            "texttt" => self.wrap(out, "<code>", "</code>", depth),
-            "textsc" | "FuncSty" | "FuncSf" | "FuncSF" | "ProcNameSty" => {
-                self.wrap(out, SMALL_CAPS, "</span>", depth)
-            }
+            "texttt" => self.wrap(out, "<tt>", "</tt>", depth),
+            "textsc" => self.wrap(out, SMALL_CAPS, "</span>", depth),
+            "FuncSty" | "CommentSty" => self.wrap(out, "<tt>", "</tt>", depth),
+            "ArgSty" => self.wrap(out, "<i>", "</i>", depth),
             "KwSty" => self.wrap(out, "<b>", "</b>", depth),
-            "DataSty" | "ArgSty" | "FuncArgSty" | "ProcArgSty" | "CommentSty" | "TitleSty" => {
+            "DataSty" | "FuncArgSty" | "ProcArgSty" | "TitleSty" | "FuncSf" | "FuncSF"
+            | "ProcNameSty" => {
                 self.wrap(out, "", "", depth)
             }
             "textrm" | "textsf" | "textnormal" | "textup" | "textmd" | "textlf" | "uppercase"
@@ -758,9 +859,9 @@ impl<'a> Parser<'a> {
         self.star_and_options();
         let text = self.argument(depth);
         if c_style {
-            format!("/* {text} */")
+            format!("<tt>/* {text} */</tt>")
         } else {
-            format!("// {text}")
+            format!("<tt>// {text}</tt>")
         }
     }
 
@@ -855,6 +956,7 @@ impl<'a> Parser<'a> {
             return Err(format!("blocks nested more than {MAX_DEPTH} deep"));
         }
         let (pos, end, level, frames) = (self.pos, self.end, self.level, self.stack.len());
+        let shift = self.shift;
         self.bodies += 1;
         self.pos = a;
         self.end = b;
@@ -865,6 +967,7 @@ impl<'a> Parser<'a> {
         self.pos = pos;
         self.end = end;
         self.level = level;
+        self.shift = shift;
         self.stack.truncate(frames);
         self.open = false;
         result
@@ -882,8 +985,18 @@ impl<'a> Parser<'a> {
             }
             None => self.pos,
         };
-        if let Some(end) = end.filter(|_| !self.no_end) {
-            self.new_line(close, level, true, end)?;
+        if let Some(end) = end {
+            match self.style.end {
+                // A foot of the vertical line stands for it.
+                _ if self.style.lines == Lines::Vlined => {
+                    if self.lines.last().is_some_and(|l| l.level > level) {
+                        self.feet.push((self.lines.len(), level));
+                    }
+                }
+                End::Long => self.new_line(close, level, true, end)?,
+                End::Short => self.new_line(close, level, true, "<b>end</b>".to_string())?,
+                End::None => {}
+            }
         }
         self.open = false;
         Ok(())
@@ -921,6 +1034,16 @@ impl<'a> Parser<'a> {
             Macro::Function(_) | Macro::Keyword(_) | Macro::Data(_) => unreachable!(),
         }
         Ok(())
+    }
+
+    /// The argument that follows as a block's condition: in italics.
+    fn condition(&mut self) -> String {
+        let text = self.argument(0);
+        if text.is_empty() {
+            text
+        } else {
+            format!("<i>{text}</i>")
+        }
     }
 
     fn wrap(&mut self, out: &mut String, open: &str, close: &str, depth: usize) {
@@ -994,6 +1117,7 @@ impl<'a> Parser<'a> {
         let source_line = self.source_line(at);
         self.lines.push(Line {
             level,
+            shift: self.shift,
             statement: numbered,
             numbered: numbered && self.numbering,
             source_line,
@@ -1106,7 +1230,7 @@ impl<'a> Parser<'a> {
                 } else {
                     String::new()
                 };
-                let cond = self.argument(0);
+                let cond = self.condition();
                 let word = if matches!(cmd, Cmd::If | Cmd::UIf) {
                     "if"
                 } else {
@@ -1124,7 +1248,7 @@ impl<'a> Parser<'a> {
                 }
             }
             Cmd::ElsIf => {
-                let cond = self.argument(0);
+                let cond = self.condition();
                 self.middle(at, format!("{} {cond} {}", k("else if"), k("then")))?;
             }
             Cmd::Else | Cmd::UElse => {
@@ -1144,7 +1268,7 @@ impl<'a> Parser<'a> {
             }
             Cmd::EIf => {
                 let comment = self.side_comment();
-                let cond = self.argument(0);
+                let cond = self.condition();
                 let level = self.level;
                 self.braced(
                     at,
@@ -1157,17 +1281,17 @@ impl<'a> Parser<'a> {
             }
             Cmd::ForEach => {
                 let comment = self.side_comment();
-                let cond = self.argument(0);
-                let head = format!("{} {cond} {}{comment}", k("for each"), k("do"));
+                let cond = self.condition();
+                let head = format!("{} {cond} {}{comment}", k("foreach"), k("do"));
                 if self.brace_follows() {
-                    self.braced(at, head, Some(k("end for")))?;
+                    self.braced(at, head, Some(k("end foreach")))?;
                 } else {
                     self.open(at, Frame::For, head)?;
                 }
             }
             Cmd::Switch | Cmd::Case | Cmd::UCase => {
                 let comment = self.side_comment();
-                let value = self.argument(0);
+                let value = self.condition();
                 let (word, end) = match cmd {
                     Cmd::Switch => ("switch", Some(k("end switch"))),
                     Cmd::Case => ("case", Some(k("end case"))),
@@ -1177,7 +1301,7 @@ impl<'a> Parser<'a> {
             }
             Cmd::Other => {
                 let comment = self.side_comment();
-                self.braced(at, format!("{}{comment}", k("otherwise")), Some(k("end")))?;
+                self.braced(at, format!("{} {}{comment}", k("otherwise"), k("do")), Some(k("end")))?;
             }
             Cmd::BlockBegin => {
                 let comment = self.side_comment();
@@ -1188,17 +1312,17 @@ impl<'a> Parser<'a> {
                 let cond = if matches!(word, "else" | "otherwise") {
                     None
                 } else {
-                    Some(self.argument(0))
+                    Some(self.condition())
                 };
                 let statement = self.argument(0);
                 let after = match word {
                     "if" | "else if" => " <b>then</b>",
-                    "else" | "otherwise" => "",
+                    "else" => "",
                     _ => " <b>do</b>",
                 };
                 let head = match cond {
                     Some(cond) => format!("{} {cond}{after} {statement}", k(word)),
-                    None => format!("{} {statement}", k(word)),
+                    None => format!("{}{after} {statement}", k(word)),
                 };
                 self.new_line(at, self.level, true, head)?;
                 self.open = false;
@@ -1214,7 +1338,11 @@ impl<'a> Parser<'a> {
                         space(&mut line.html);
                         line.html.push_str(&text);
                     }
-                    _ => self.new_line(at, self.level, true, text)?,
+                    _ => {
+                        // (LaTeX does not number a comment's own line.)
+                        self.new_line(at, self.level, true, text)?;
+                        self.lines.last_mut().unwrap().numbered = false;
+                    }
                 }
                 self.open = false;
             }
@@ -1244,9 +1372,9 @@ impl<'a> Parser<'a> {
             }
             Cmd::LinesNumbered => self.numbering = true,
             Cmd::LinesNotNumbered => self.numbering = false,
-            Cmd::NoEnd => self.no_end = true,
-            Cmd::Indp => self.level = (self.level + 1).min(2 * MAX_DEPTH),
-            Cmd::Indm => self.level = self.level.saturating_sub(1),
+            Cmd::Style => self.style.set(name),
+            Cmd::Indp => self.shift = (self.shift + 1).min(MAX_DEPTH),
+            Cmd::Indm => self.shift = self.shift.saturating_sub(1),
             Cmd::EndIf => self.close(at, Frame::If, k("end if"))?,
             Cmd::For | Cmd::ForAll => {
                 let comment = if mixed {
@@ -1254,11 +1382,17 @@ impl<'a> Parser<'a> {
                 } else {
                     String::new()
                 };
-                let cond = self.argument(0);
-                let word = if cmd == Cmd::For { "for" } else { "for all" };
+                let cond = self.condition();
+                // (`for all` is algpseudocode's, `forall` algorithm2e's.)
+                let braced = mixed && self.brace_follows();
+                let (word, end) = match (cmd, braced) {
+                    (Cmd::For, _) => ("for", "end for"),
+                    (_, false) => ("for all", "end for"),
+                    (_, true) => ("forall", "end forall"),
+                };
                 let head = format!("{} {cond} {}{comment}", k(word), k("do"));
-                if mixed && self.brace_follows() {
-                    self.braced(at, head, Some(k("end for")))?;
+                if braced {
+                    self.braced(at, head, Some(k(end)))?;
                 } else {
                     self.open(at, Frame::For, head)?;
                 }
@@ -1270,7 +1404,7 @@ impl<'a> Parser<'a> {
                 } else {
                     String::new()
                 };
-                let cond = self.argument(0);
+                let cond = self.condition();
                 let head = format!("{} {cond} {}{comment}", k("while"), k("do"));
                 if mixed && self.brace_follows() {
                     self.braced(at, head, Some(k("end while")))?;
@@ -1282,7 +1416,7 @@ impl<'a> Parser<'a> {
             // algorithm2e's \Repeat{until}{lines}, right after the name.
             Cmd::Repeat if mixed && matches!(self.peek(), Some('{' | '(')) => {
                 let comment = self.side_comment();
-                let until = self.argument(0);
+                let until = self.condition();
                 let level = self.level;
                 self.new_line(at, level, true, format!("{}{comment}", k("repeat")))?;
                 let close = match self.group() {
@@ -1297,7 +1431,7 @@ impl<'a> Parser<'a> {
             }
             Cmd::Repeat => self.open(at, Frame::Repeat, k("repeat"))?,
             Cmd::Until => {
-                let cond = self.argument(0);
+                let cond = self.condition();
                 self.close(at, Frame::Repeat, format!("{} {cond}", k("until")))?;
             }
             Cmd::Procedure | Cmd::Function => {
@@ -1322,45 +1456,48 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn finish(self, number: usize) -> Algorithm {
+    fn finish(self, number: usize, first_line: usize) -> Algorithm {
         let mut html =
             String::with_capacity(64 + self.lines.iter().map(|l| l.html.len() + 64).sum::<usize>());
         // Line markers (see write_line_marker) must go down the block: one
         // that would go back up is left out.
         let mut last_marker = 0;
         let mut marker = |html: &mut String, source_line: usize| {
-            let offset = source_line + 1;
+            let offset = source_line + first_line;
             if offset > last_marker {
                 write_line_marker(html, offset);
                 last_marker = offset;
             }
         };
-        html.push_str("<p style=\"-qt-user-state:0\">");
+        let _ = write!(
+            html,
+            "<p style=\"-qt-user-state:0; -qt-block-indent:{}\">",
+            self.style.lines as u8
+        );
         if let Some((_, line)) = &self.caption {
             marker(&mut html, *line);
         }
-        let _ = write!(html, "<b>Algorithm {number}</b>");
-        if let Some((caption, _)) = &self.caption {
-            let caption = caption.trim();
-            if !caption.is_empty() {
-                html.push(' ');
-                html.push_str(caption);
-            }
-        }
-        html.push_str("</p>");
+        let caption = self.caption.as_ref().map_or("", |(c, _)| c.trim());
+        let _ = if caption.is_empty() {
+            write!(html, "<b>Algorithm {number}</b></p>")
+        } else {
+            write!(html, "<b>Algorithm {number}:</b> {caption}</p>")
+        };
         let mut n = 0;
         for line in &self.lines {
-            if line.numbered {
-                n += 1;
+            if line.statement {
+                // Without a number: user state 0, which only the title also has.
+                n += line.numbered as usize;
+                let state = if line.numbered { n } else { 0 };
                 let _ = write!(
                     html,
-                    "<p style=\"-qt-user-state:{n}; -qt-block-indent:{}\">",
+                    "<p style=\"-qt-user-state:{state}; -qt-block-indent:{}",
                     line.level
                 );
-            } else if line.statement {
-                // Nested as the others, without a number (user state 0,
-                // which only the title also has).
-                let _ = write!(html, "<p style=\"-qt-user-state:0; -qt-block-indent:{}\">", line.level);
+                if line.shift > 0 {
+                    let _ = write!(html, "; text-indent:{}px", line.shift);
+                }
+                html.push_str("\">");
             } else {
                 html.push_str("<p>");
             }
@@ -1369,6 +1506,13 @@ impl<'a> Parser<'a> {
             // (Qt drops an empty paragraph.)
             html.push_str(if text.is_empty() { "&nbsp;" } else { text });
             html.push_str("</p>");
+        }
+        if !self.feet.is_empty() {
+            html.push_str("<!--feet");
+            for (line, level) in &self.feet {
+                let _ = write!(html, " {line}:{level}");
+            }
+            html.push_str("-->");
         }
         Algorithm {
             html,
