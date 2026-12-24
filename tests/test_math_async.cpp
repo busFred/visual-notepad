@@ -3,6 +3,7 @@
 // anchor holds, abandoned requests drop, Print/PDF waits, \tag completes both
 // parts, and cache hits paint immediately without placeholders.
 #include "Theme.h"
+#include "editor/DocumentLayout.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/MathRenderer.h"
@@ -70,6 +71,7 @@ struct DocView
 
     explicit DocView(const QString &markdown, int width = 760, int height = 520)
     {
+        doc.setDocumentLayout(new DocumentLayout(&doc));
         doc.setPlainText(markdown);
         model = std::make_unique<MarkdownModel>(&doc);
         model->flush();
