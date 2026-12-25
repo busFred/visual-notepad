@@ -49,10 +49,13 @@ the same character width. Inconsolata is under the SIL Open Font License
 <https://github.com/google/fonts/tree/main/ofl/inconsolata>.
 
 Algorithms (pseudocode) are in **Latin Modern** 2.004 (Roman 10 Regular,
-Bold, Italic and Bold Italic, and Mono 10 Regular), which the app embeds
-unchanged: the font LaTeX sets papers in, Computer Modern, with more
-characters. It is under the GUST Font License, a form of the LaTeX Project
-Public License (`resources/fonts/LatinModern-GUST-FONT-LICENSE.txt`); source:
+Bold, Italic and Bold Italic, and Mono 10 Regular): the font LaTeX sets
+papers in, Computer Modern, with more characters. Copyright 2003, 2009
+B. Jackowski and J. M. Nowacki (on behalf of TeX users groups). It is under
+the GUST Font License (`resources/fonts/LatinModern-GUST-FONT-LICENSE.txt`),
+a form of the LaTeX Project Public License 1.3c
+(`resources/fonts/LatinModern-LPPL-1.3c.txt`). The app embeds five of the
+font family's files, unchanged; the complete, unmodified family is at
 <https://ctan.org/pkg/lm>.
 
 ## MicroTeX resources

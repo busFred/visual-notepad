@@ -61,7 +61,8 @@ def main():
         if not copy_if_exists(os.path.join(root, name), os.path.join(out, name)):
             sys.exit("missing " + name)
     # Fonts embedded in the executable.
-    for name in ("Selawik-OFL.txt", "Inconsolata-OFL.txt", "LatinModern-GUST-FONT-LICENSE.txt"):
+    for name in ("Selawik-OFL.txt", "Inconsolata-OFL.txt", "LatinModern-GUST-FONT-LICENSE.txt",
+                 "LatinModern-LPPL-1.3c.txt"):
         if not copy_if_exists(os.path.join(root, "resources", "fonts", name), os.path.join(out, "fonts", name)):
             sys.exit("missing resources/fonts/" + name)
 
