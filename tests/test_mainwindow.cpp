@@ -2320,6 +2320,29 @@ void TestMainWindow::diagramFilesHaveTheViewModes()
     tab->setLanguage(QStringLiteral("Mermaid"));
     QCOMPARE(tab->file()->markdownModel()->diagram(), folding::DiagramLanguage::Mermaid);
     tab->document()->setModified(false);
+    // One too large to be drawn is text, and prints as text.
+    QByteArray large = "digraph {\n";
+    while (large.size() <= RenderedBlock::diagramMaxBytes)
+        large += "  a -> b;\n";
+    large += "}\n";
+    QVERIFY(window.openFile(write(QStringLiteral("large.dot"), large)));
+    tab = window.currentTab();
+    QCOMPARE(tab->file()->definitionName(), QStringLiteral("dot"));
+    QVERIFY(!tab->hasVisualView() && !tab->visualView() && !modes->isVisible());
+    QVERIFY(tab->sourceView()->isVisible());
+    actionFor(window, QStringLiteral("file.print"))->trigger();
+    {
+        const std::unique_ptr<print::PrintDialog> dialog(window.findChild<print::PrintDialog *>());
+        QVERIFY(dialog && dynamic_cast<const print::PlainTextSource *>(&dialog->source()));
+    }
+    // Shortened, it is a diagram again once its language is set (or it is
+    // opened again).
+    QTextCursor all(tab->document());
+    all.select(QTextCursor::Document);
+    all.insertText(QStringLiteral("digraph { a -> b }\n"));
+    tab->setLanguage(QStringLiteral("dot"));
+    QVERIFY(tab->hasVisualView() && modes->isVisible());
+    tab->document()->setModified(false);
 }
 
 void TestMainWindow::modeScreenshots()

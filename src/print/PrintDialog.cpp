@@ -673,6 +673,7 @@ void PrintDialog::makeSources()
 {
     m_source = makeSource(m_document.text, 1);
     m_documentItems.reset();
+    m_algorithmStyle.reset();
     m_selectionSource.reset();
     if (m_document.selectionEnd > m_document.selectionStart) {
         const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
@@ -754,8 +755,11 @@ MarkdownSource::Options PrintDialog::selectionOptions() const
     options.documentLine = m_selectionFirstLine - 1;
     options.documentItems = m_documentItems;
     if (m_document.diagram == folding::DiagramLanguage::None) {
-        const QByteArray utf8 = m_document.text.toUtf8();
-        options.algorithmStyle = core::algorithm_style(rust::Str(utf8.constData(), utf8.size()));
+        if (!m_algorithmStyle) {
+            const QByteArray utf8 = m_document.text.toUtf8();
+            m_algorithmStyle = core::algorithm_style(rust::Str(utf8.constData(), utf8.size()));
+        }
+        options.algorithmStyle = *m_algorithmStyle;
     }
     return options;
 }

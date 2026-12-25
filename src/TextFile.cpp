@@ -7,6 +7,7 @@
 #include "Theme.h"
 #include "editor/DocumentLayout.h"
 #include "editor/Highlighter.h"
+#include "markdown/BlockRenderer.h"
 #include "markdown/MarkdownEditing.h"
 #include "markdown/MarkdownModel.h"
 
@@ -976,7 +977,7 @@ void TextFile::applyDecoded(const QString &path, load::Decoded &decoded, bool do
     setOrphaned(false);
     setChangedOnDisk(false);
     m_languageOverridden = false;
-    updateDefinition();
+    updateDefinition(documentBuilt ? -1 : decoded.content.size());
     if (documentBuilt) {
         // The highlighter stays off: the first view that shows the source
         // colours the whole text at once (syncHighlighting()).
@@ -1105,7 +1106,7 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
         }
     }
     m_languageOverridden = false;
-    updateDefinition();
+    updateDefinition(content.size());
     updateHighlighting(canHighlight(content));
     m_doc->setPlainText(content);
     Q_EMIT contentReset();
@@ -1728,6 +1729,8 @@ bool TextFile::isMarkdown() const
 
 folding::DiagramLanguage TextFile::diagram() const
 {
+    if (!m_diagramFits)
+        return folding::DiagramLanguage::None;
     // (KSyntaxHighlighting's names.)
     const QString name = m_highlighter->definition().name();
     return name == QLatin1String("Mermaid") ? folding::DiagramLanguage::Mermaid
@@ -1766,8 +1769,11 @@ MarkdownModel *TextFile::markdownModel()
     return m_model;
 }
 
-void TextFile::updateDefinition()
+void TextFile::updateDefinition(qsizetype chars)
 {
+    // Its picture would be only an error, for the price of laying the whole
+    // text out again at each edit. (Characters, not bytes: near enough here.)
+    m_diagramFits = (chars < 0 ? m_doc->characterCount() - 1 : chars) <= RenderedBlock::diagramMaxBytes;
     // New documents are plain text unless "Open new files as" says Markdown
     // (the old app's behaviour).
     auto &repository = theme::syntaxRepository();

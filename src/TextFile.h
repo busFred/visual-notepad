@@ -153,7 +153,8 @@ public:
     bool isModified() const;
     bool isMarkdown() const;
     // A file that is one diagram (Mermaid's .mmd and .mermaid, Graphviz's
-    // .dot and .gv, or as its language is set).
+    // .dot and .gv, or as its language is set). One too large to be drawn
+    // when it was opened (or given its language) is only text.
     folding::DiagramLanguage diagram() const;
     // It can be shown rendered: Markdown, or a diagram.
     bool hasVisualView() const { return isMarkdown() || diagram() != folding::DiagramLanguage::None; }
@@ -283,7 +284,8 @@ private:
     // Replaces the text by the changed middle only, as one undo step.
     void replaceText(const QString &content);
     void setPath(const QString &path);
-    void updateDefinition();
+    // `chars`: the length of the text about to be set, or -1: of the text there is.
+    void updateDefinition(qsizetype chars = -1);
     indentation::Settings defaultIndentation() const;
     void setEffectiveIndentation(const indentation::Settings &indentation);
     void refreshIndentation();
@@ -318,6 +320,7 @@ private:
     LineEnding m_lineEnding = LineEnding::LF;
     Encoding m_encoding = encoding::utf8;
     bool m_languageOverridden = false;
+    bool m_diagramFits = true; // Not longer than what is drawn: see diagram().
     QString m_languageOverride;
     indentation::Settings m_indentation;
     bool m_indentationOverridden = false;

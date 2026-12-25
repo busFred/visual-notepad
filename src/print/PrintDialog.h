@@ -352,6 +352,7 @@ private:
     // choice they were read with (made when first needed).
     mutable std::optional<QList<MarkdownSource::DocumentItem>> m_documentItems;
     mutable FrontMatter m_documentItemsFrontMatter = FrontMatter::Visual;
+    mutable std::optional<std::uint8_t> m_algorithmStyle; // Of the document's front matter.
 #ifdef Q_OS_MACOS
     bool m_systemGivesSelection = false;
 #else

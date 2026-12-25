@@ -418,7 +418,10 @@ Chip chipText(const core::Block &block)
     }
     case FoldKind::Figure: {
         if (isDiagram(block))
-            return {translate("Diagram"), elide(firstNonBlankLine(fromRust(block.text)), maxDetail)};
+            // (The start of a text that can be megabytes.)
+            return {translate("Diagram"),
+                    elide(firstNonBlankLine(QString::fromUtf8(block.text.data(), qMin<qsizetype>(block.text.size(), 4096))),
+                          maxDetail)};
         Picture picture;
         isPictureOnly(fromRust(block.html), &picture);
         return {translate("Figure"), elide(picture.name, maxDetail)};

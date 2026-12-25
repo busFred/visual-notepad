@@ -3192,8 +3192,11 @@ std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBl
     }
     const qreal textWidth = context.width - 2 * codePadX - r.m_gutter;
     const bool wraps = context.codeLines == RenderContext::CodeLines::Wrap;
+    // (A diagram file's text has no fence: Markdown's colours say nothing of it.)
+    const QString start = source.left(200).trimmed();
+    const bool markdown = r.m_error.isEmpty() || (!start.isEmpty() && QStringLiteral("`~\\").contains(start.front()));
     r.m_doc = codeDocument(source, QStringLiteral("Markdown"), context, textWidth, wrapsCodeAnywhere(source),
-                           context.codeColors && highlightsCode(source.size()));
+                           markdown && context.codeColors && highlightsCode(source.size()));
     if (!wraps) {
         QTextOption option = r.m_doc->defaultTextOption();
         option.setWrapMode(QTextOption::NoWrap);
@@ -3533,12 +3536,11 @@ void RenderedBlock::setPartsEnabled(bool on)
     partsEnabled = on;
 }
 
-// A diagram the core refuses for its size alone (MAX_SOURCE_BYTES of
-// core/src/mermaid.rs and graphviz.rs): shown as its source.
+// A diagram the core refuses for its size alone: shown as its source.
 static bool isRefusedDiagram(const core::Block &block)
 {
-    constexpr size_t mostBytes = 100 * 1024;
-    return folding::diagramLanguage(block) != folding::DiagramLanguage::None && block.text.size() > mostBytes;
+    return folding::diagramLanguage(block) != folding::DiagramLanguage::None
+           && block.text.size() > size_t(RenderedBlock::diagramMaxBytes);
 }
 
 QString RenderedBlock::partsError(const core::Block &block)
@@ -4264,12 +4266,24 @@ void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
     const QFontMetricsF numberMetrics(numberFont);
     const auto top = [](const QTextBlock &b) { return b.layout()->position().y() + b.layout()->lineAt(0).y(); };
     const auto isLaidOut = [](const QTextBlock &b) { return b.isValid() && b.layout() && b.layout()->lineCount() > 0; };
+    // Only what shows (an algorithm can be thousands of lines): to the top
+    // of the line below, which the vertical lines run down to.
+    const QRectF clip = painter.hasClipping() ? painter.clipBoundingRect() : QRectF();
     int paragraph = 0;
     for (QTextBlock b = title.next(); b.isValid(); b = b.next()) {
         ++paragraph;
         if (!isLaidOut(b))
             continue;
         const QTextLayout *layout = b.layout();
+        if (!clip.isNull()) {
+            const qreal lineHeight = layout->lineAt(0).height();
+            if (layout->position().y() - lineHeight > clip.bottom())
+                break;
+            const QTextBlock below = b.next();
+            const qreal end = isLaidOut(below) ? top(below) : layout->position().y() + layout->boundingRect().bottom();
+            if (end + lineHeight < clip.top())
+                continue;
+        }
         const int level = !a.bars ? 0 : b.blockFormat().intProperty(algorithmLevel);
         if (level > 0) {
             const QTextLine last = layout->lineAt(layout->lineCount() - 1);

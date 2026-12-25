@@ -143,8 +143,15 @@ pub(crate) fn algorithm_style(markdown: &str) -> u8 {
     if lines.next() != Some("---") {
         return 0;
     }
-    let yaml: Vec<&str> = lines.by_ref().take_while(|&l| l != "---").collect();
-    pseudocode::Style::of_front_matter(&yaml.join("\n")).code()
+    let start = text.find('\n').map_or(text.len(), |i| i + 1);
+    let mut end = start;
+    for line in text[start..].split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return pseudocode::Style::of_front_matter(&text[start..end]).code();
+        }
+        end += line.len();
+    }
+    0 // Not closed: no front matter.
 }
 
 /// The text of a diagram file as one block (see `RenderOptions::diagram`).
@@ -944,6 +951,10 @@ mod tests {
         let part = RenderOptions { algorithm_style: algorithm_style(&doc), ..opts() };
         assert_eq!(blocks(body, &part)[0].html, blocks(&doc, &opts())[1].html);
         assert_eq!(algorithm_style(body), 0);
+        assert_eq!(algorithm_style(&doc), algorithm_style(&doc.replace('\n', "\r\n")));
+        assert_ne!(algorithm_style(&doc), 0);
+        // Not front matter: never closed.
+        assert_eq!(algorithm_style(&doc.replace("\n---\n", "\n")), 0);
         // One commented out.
         assert_eq!(html("% \\usepackage[vlined]{algorithm2e}"), long);
         // It holds after an edit below it, and through a large document.

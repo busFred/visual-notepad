@@ -234,6 +234,9 @@ public:
     // lines instead, painted one under the other, so that a view lays out
     // and keeps only the parts it shows. Together they look like the box.
     static constexpr int partLines = 200;
+    // Longer diagrams the core refuses (MAX_SOURCE_BYTES of core/src/mermaid.rs
+    // and graphviz.rs).
+    static constexpr int diagramMaxBytes = 100 * 1024;
     // Whether create() makes such a box of the block with this much source.
     static bool isLongCodeBox(const core::Block &block, qsizetype sourceChars);
     // Part::error of such a box: of a diagram, too large to be drawn.

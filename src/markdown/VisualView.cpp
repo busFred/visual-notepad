@@ -3727,7 +3727,9 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         part.first = r.firstLine == span.first;
         part.last = r.lastLine >= qMin(span.last, document()->blockCount() - 1);
         int wrap = -1;
-        LongBox *box = span.block >= 0 ? &longBox(blockIndex) : nullptr;
+        // (A stand-in's, edited since, as of the last parse: the whole text is
+        // too much to read for each part at each key.)
+        LongBox *box = blockIndex >= 0 ? &longBox(blockIndex) : nullptr;
         if (box)
             wrap = box->wrap;
         if (wrap == -1) {
@@ -3764,7 +3766,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         memo = *hit;
     } else {
         folding::Chip text;
-        if (chip || isCollapsible(blockClass(blockIndex).kind))
+        if (chip || (isCollapsible(blockClass(blockIndex).kind) && (!inParts || part.strip)))
             text = folding::chipText(block);
         const std::shared_ptr<RenderedBlock> created(
             chip ? RenderedBlock::createChip({text.label, text.detail}, ctx)

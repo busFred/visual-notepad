@@ -538,6 +538,7 @@ private Q_SLOTS:
     void latexAlgorithmNeedsNoFence();
     void algorithmsLookAsInLatex();
     void diagramFileIsOneDiagram();
+    void algorithmPaintsTheSameInStrips();
     void unnumberedAlgorithmLinesKeepTheirNesting();
     void graphvizDiagrams();
     void wideDiagramsKeepTheirTextSize();
@@ -4516,9 +4517,42 @@ void TestVisualView::diagramFileIsOneDiagram()
     QVERIFY(!m_view->renderedTextAt(0).contains(QStringLiteral("Diagram error")));
     QVERIFY(m_view->renderedTextAt(0).size() < large.size() / 4);
     QVERIFY(m_view->renderedTextAt(last).endsWith(QStringLiteral("Diagram error: diagram too large")));
+    m_view->collapseAllBlocks();
+    QCOMPARE(m_view->chipTextAt(0), QStringLiteral("Diagram\ndigraph {"));
+    m_view->expandAll();
     // Empty: nothing to draw.
     setDocument(QString(), 0);
     QVERIFY(m_model->blocks().empty());
+}
+
+// Only the lines that show are painted: a strip at a time gives the whole.
+void TestVisualView::algorithmPaintsTheSameInStrips()
+{
+    QString text = QStringLiteral("```pseudocode\n\\SetAlgoVlined\n");
+    for (int i = 0; i < 12; ++i)
+        text += QStringLiteral("\\If{a%1}{\n\\If{b}{\nc \\Indp d $x^{2^{2}}$ %2\\;\n\\Indm}\n}\n").arg(i).arg(QString(QStringLiteral("word ")).repeated(i * 5));
+    text += QStringLiteral("```\n");
+    setDocument(text, 0);
+    QTRY_VERIFY_WITH_TIMEOUT(!m_view->hasPendingMath(), 30000);
+    const RenderedBlock *block = m_view->renderedBlockOfLine(0);
+    QVERIFY(block && block->kind() == RenderedBlock::Kind::Rich);
+    const auto blank = [&] {
+        QImage image(500, int(block->height()) + 1, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        return image;
+    };
+    QImage whole = blank(), strips = blank();
+    {
+        QPainter painter(&whole);
+        block->paint(painter, QPointF(), 500, {});
+    }
+    for (int y = 0; y < strips.height(); y += 7) {
+        QPainter painter(&strips);
+        painter.setClipRect(0, y, 500, 7);
+        block->paint(painter, QPointF(), 500, {});
+    }
+    QVERIFY(whole != blank());
+    QCOMPARE(strips, whole);
 }
 
 void TestVisualView::unnumberedAlgorithmLinesKeepTheirNesting()
