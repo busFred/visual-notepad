@@ -6,10 +6,10 @@
 //! UTF-16 offsets within a line, the units of the Qt document.
 
 use crate::ffi::{TableCell, TableEdit, TableInfo, TableOp};
-use crate::format::{aligned_rows, delimiter_alignment, split_row, table_end};
+use crate::format::{aligned_rows, delimiter_alignment, latex_end, split_row, table_end};
 
 /// Lines `[first, end)` of the table that holds `line`, if one does. Skips
-/// fenced code, like the formatter.
+/// fenced code and LaTeX algorithms, like the formatter.
 #[cfg(test)]
 pub fn find(text: &str, line: usize) -> Option<(usize, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -31,6 +31,12 @@ fn find_in(lines: &[&str], line: usize) -> Option<(usize, usize)> {
             if run >= 3 {
                 fence = Some((ch, run));
             }
+        }
+        if fence.is_none()
+            && let Some(end) = latex_end(lines, i)
+        {
+            i = end;
+            continue;
         }
         if fence.is_none()
             && let Some(end) = table_end(lines, i)
@@ -807,6 +813,13 @@ mod tests {
         assert_eq!(find(&doc, 5), Some((2, 6)));
         assert_eq!(find(&doc, 0), None);
         assert_eq!(find(&doc, 7), None);
+    }
+
+    #[test]
+    fn latex_algorithms_hold_no_tables() {
+        let doc = "\\begin{algorithm}\n|a|\n|-|\n\\end{algorithm}\n|b|\n|-|\n";
+        assert_eq!(find(doc, 1), None);
+        assert_eq!(find(doc, 4), Some((4, 6)));
     }
 
     #[test]

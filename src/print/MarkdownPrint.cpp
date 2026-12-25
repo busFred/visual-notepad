@@ -1967,6 +1967,8 @@ void MarkdownSource::parse()
         parsing.front_matter = 0;
     else if (m_options.frontMatter == FrontMatter::Table)
         parsing.front_matter = 2;
+    parsing.diagram = MarkdownModel::diagramOption(m_options.diagram);
+    parsing.algorithm_style = m_options.algorithmStyle;
     const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), parsing);
     const int lines = int(m_lineStarts.size());
     int equations = 0;
@@ -2024,7 +2026,7 @@ void MarkdownSource::parse()
         row.lastLine = last;
         row.block = block;
         if (block.kind != core::BlockKind::Hidden) {
-            row.figures = RenderedBlock::mayHaveFigure(sourceOf(row));
+            row.figures = m_options.diagram != folding::DiagramLanguage::None || RenderedBlock::mayHaveFigure(sourceOf(row));
             const std::string_view html(block.html.data(), block.html.size());
             // (Only a block that may have a picture or is a table can be an item.)
             const folding::FoldKind fold = row.figures || html.starts_with("<table") ? folding::classify(block).kind

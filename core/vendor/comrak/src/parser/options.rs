@@ -315,7 +315,8 @@ pub struct Extension<'c> {
     pub math_dollars: bool,
 
     /// Visual Notepad: recognizes a LaTeX algorithm written without a code
-    /// fence, as pandoc does: a line starting with `\\begin{algorithm}` (also
+    /// fence, as pandoc does: a line with only `\\begin{algorithm}` (and `[options]`,
+    /// a comment or commands after it; also
     /// `algorithm*`, `algorithm2e` and `algorithmic`) up to the line with the
     /// matching `\\end{...}`, blank lines included. It is an `HtmlBlock` whose
     /// `is_latex()` is true: raw text, printed back as it is.

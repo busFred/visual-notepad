@@ -337,7 +337,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     setWindowTitle(tr("Save as PDF / Print"));
 
     // A Markdown file's title (its first heading), for the header.
-    if (m_document.markdown && m_document.info.title.isEmpty())
+    if (m_document.markdown && m_document.diagram == folding::DiagramLanguage::None && m_document.info.title.isEmpty())
         m_document.info.title = MarkdownSource::titleOf(m_document.text);
     if (m_document.markdown && !m_document.info.path.isEmpty())
         m_baseDirectory = QFileInfo(m_document.info.path).absolutePath();
@@ -678,7 +678,11 @@ void PrintDialog::makeSources()
         const int start = qBound(0, m_document.selectionStart, int(m_document.text.size()));
         const int end = qBound(start, m_document.selectionEnd, int(m_document.text.size()));
         m_selectionFirstLine = int(QStringView(m_document.text).left(start).count(u'\n')) + 1;
-        if (printsRendered()) {
+        if (printsRendered() && m_document.diagram != folding::DiagramLanguage::None) {
+            // (Part of a diagram is none: all of it.)
+            m_selectionFirstLine = 1;
+            m_selectionSource = makeSource(m_document.text, 1);
+        } else if (printsRendered()) {
             // With the link and footnote definitions it needs.
             if (!m_selectionMade) {
                 m_selectionText = MarkdownSource::selectionText(m_document.text, start, end, &m_selectionAdded);
@@ -706,6 +710,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.baseDirectory = m_baseDirectory;
     options.rareImages = m_document.rareImages;
     options.remoteImages = m_document.remoteImages;
+    options.diagram = m_document.diagram;
     if (!m_columns)
         return options;
     const PrintSettings s = settings();
@@ -725,7 +730,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.numberFigures = s.numberFigures;
     options.captions = s.captions == Captions::Description;
     options.mentionMoved = s.mentionMoved && s.numberFigures;
-    options.wrapNarrow = s.wrapNarrow && !m_document.onlyDiagram; // (No text to go around it: centred.)
+    options.wrapNarrow = s.wrapNarrow && m_document.diagram == folding::DiagramLanguage::None; // (No text to go around it: centred.)
     options.items = s.itemChoices();
     options.figureScales = m_document.figureScales;
     const PageSetup page = m_printing ? *m_printing : m_setup;
@@ -748,6 +753,10 @@ MarkdownSource::Options PrintDialog::selectionOptions() const
     }
     options.documentLine = m_selectionFirstLine - 1;
     options.documentItems = m_documentItems;
+    if (m_document.diagram == folding::DiagramLanguage::None) {
+        const QByteArray utf8 = m_document.text.toUtf8();
+        options.algorithmStyle = core::algorithm_style(rust::Str(utf8.constData(), utf8.size()));
+    }
     return options;
 }
 

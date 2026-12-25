@@ -36,7 +36,6 @@
 #include <QDockWidget>
 #include <QFormLayout>
 #include <QFrame>
-#include <QRegularExpression>
 #include <QPointer>
 #include <QSlider>
 #include <QSpinBox>
@@ -3782,31 +3781,12 @@ void MainWindow::print(DocumentTab *tab)
         document.figureScales = tab->visualView()->figureScales();
     document.textDocument = tab->document();
     document.readOnly = tab->isReadOnly(); // View Only: a caption is for printing only
-    if (const folding::DiagramLanguage diagram = tab->file()->diagram(); diagram != folding::DiagramLanguage::None) {
-        // A diagram file prints as a Markdown document of that diagram.
-        static const QRegularExpression runs(QStringLiteral("~{3,}"));
-        qsizetype longest = 2;
-        for (const QRegularExpressionMatch &run : runs.globalMatch(document.text))
-            longest = qMax(longest, run.capturedLength());
-        const QString fence(longest + 1, u'~');
-        const QString opening = fence + (diagram == folding::DiagramLanguage::Mermaid ? QStringLiteral("mermaid\n")
-                                                                                      : QStringLiteral("dot\n"));
+    // A diagram file prints as its diagram, as the Visual view shows it.
+    document.diagram = tab->file()->diagram();
+    if (document.diagram != folding::DiagramLanguage::None) {
         document.markdown = true;
-        document.onlyDiagram = true;
-        document.textDocument = nullptr; // (Not the text it prints.)
-        document.selectionStart = document.selectionEnd = 0; // (Part of a diagram is none.)
-        document.text.remove(QRegularExpression(QStringLiteral("(?:\n[ \t]*)+$")));
-        // As sized in the Visual view (whose source has no blank lines at its ends).
-        document.figureScales.clear();
-        if (tab->visualView()) {
-            QString shown = document.text;
-            shown.remove(QRegularExpression(QStringLiteral("^(?:[ \t]*\n)+")));
-            const QList<qreal> scales = tab->visualView()->figureScales().value(RenderedBlock::figureId(shown));
-            if (!scales.isEmpty())
-                document.figureScales.insert(RenderedBlock::figureId(opening + document.text + u'\n' + fence), scales);
-        }
-        document.text = opening + document.text + u'\n' + fence + u'\n';
-        document.caretPosition = 0; // (On the diagram.)
+        if (tab->visualView())
+            document.figureScales = tab->visualView()->figureScales();
     }
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -3847,7 +3827,7 @@ void MainWindow::updateModeControls()
     const bool modes = tab && tab->hasVisualView();
     for (QAction *action : m_modeGroup->actions())
         action->setEnabled(modes);
-    const bool rendered = markdown && tab->viewMode() != DocumentTab::ViewMode::Source;
+    const bool rendered = modes && tab->viewMode() != DocumentTab::ViewMode::Source;
     action(QStringLiteral("view.collapseAll"))->setEnabled(rendered);
     action(QStringLiteral("view.expandAll"))->setEnabled(rendered);
     if (!modes) {

@@ -5,6 +5,7 @@
 #include "MainWindow.h"
 #include "Theme.h"
 
+#include <QComboBox>
 #include <QDockWidget>
 #include <QMenu>
 #include <QMenuBar>
@@ -2290,6 +2291,25 @@ void TestMainWindow::diagramFilesHaveTheViewModes()
         QVERIFY(!source->options().wrapNarrow); // Centred, not beside text there is none of.
         if (const QString keep = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !keep.isEmpty())
             QFile::copy(pdf, keep + QStringLiteral("/diagram.pdf"));
+    }
+    // Its source prints as it is, and so does a selection of it.
+    {
+        QTextCursor caret(tab->document());
+        caret.setPosition(0);
+        caret.setPosition(6, QTextCursor::KeepAnchor);
+        tab->sourceView()->setTextCursor(caret);
+        actionFor(window, QStringLiteral("file.print"))->trigger();
+        const std::unique_ptr<print::PrintDialog> dialog(window.findChild<print::PrintDialog *>());
+        QVERIFY(dialog);
+        auto *mode = dialog->findChild<QComboBox *>(QStringLiteral("markdownMode"));
+        mode->setCurrentIndex(mode->findData(QStringLiteral("source")));
+        const auto *source = dynamic_cast<const print::PlainTextSource *>(&dialog->source());
+        QVERIFY(source);
+        QTRY_VERIFY_WITH_TIMEOUT(source->isComplete() && source->pageCount() > 0, 30000);
+        QCOMPARE(source->pageText(0).join(u'\n').trimmed(), tab->text().trimmed());
+        QVERIFY(dialog->findChild<QComboBox *>(QStringLiteral("pages"))->model()->index(2, 0).flags()
+                & Qt::ItemIsEnabled); // Selection
+        mode->setCurrentIndex(mode->findData(QStringLiteral("visual")));
     }
     // Another language, and back: the view goes and comes.
     tab->setLanguage(QString());

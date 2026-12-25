@@ -81,6 +81,9 @@ mod ffi {
         /// 2 = Graphviz. All of it (but the blank lines around it) is one
         /// Code block with `mermaid` or `dot` as its lang.
         diagram: u8,
+        /// How algorithms look where the text has no front matter to say so:
+        /// 0, or what `algorithm_style` gave for the text it is a part of.
+        algorithm_style: u8,
     }
 
     /// A Mermaid diagram as shapes, to be drawn at any size without losing
@@ -376,6 +379,9 @@ mod ffi {
         /// `algorithm` block) cannot be typeset, for a block whose `html`
         /// the parser left empty; empty if it can.
         fn pseudocode_error(code: &str) -> String;
+        /// How the front matter of `markdown` has its algorithms look (see
+        /// `RenderOptions::algorithm_style`).
+        fn algorithm_style(markdown: &str) -> u8;
         /// Canonical CommonMark form of a document (GFM, front matter, math).
         fn format_markdown(markdown: &str) -> String;
         /// Rewrites relative destinations so that a text copied from a
@@ -477,6 +483,10 @@ fn graphviz_drawing(code: &str, font_size: f32, cancel: &RenderCancel) -> Result
 
 fn heading_slug(text: &str) -> String {
     guarded(|| render::slug(text), String::new)
+}
+
+fn algorithm_style(markdown: &str) -> u8 {
+    guarded(|| render::algorithm_style(markdown), || 0)
 }
 
 fn pseudocode_error(code: &str) -> String {
@@ -659,6 +669,7 @@ mod tests {
             math: true,
             front_matter: 0,
             diagram: 0,
+            algorithm_style: 0,
         };
         let doc = guarded(
             || -> Box<Document> { panic!("deliberate") },

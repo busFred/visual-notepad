@@ -507,6 +507,7 @@ mod tests {
             math: true,
             front_matter: 2,
             diagram: 0,
+            algorithm_style: 0,
         }
     }
 

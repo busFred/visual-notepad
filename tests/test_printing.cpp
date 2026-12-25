@@ -540,6 +540,7 @@ private Q_SLOTS:
     void markdownSourceText();
     void markdownPdf();
     void latexAlgorithmPdf();
+    void selectedAlgorithmKeepsItsStyle();
     void markdownCurrentPage();
     void markdownLargeIsFast();
     void longDocumentKeepsOrderOnce();
@@ -1899,6 +1900,43 @@ void TestPrinting::latexAlgorithmPdf()
         pages.append(page);
     }
     QCOMPARE(pages.at(0), pages.at(1));
+}
+
+// An algorithm printed as a selection looks as the document's front matter,
+// not in the selection, has it: with vlined, no end line.
+void TestPrinting::selectedAlgorithmKeepsItsStyle()
+{
+    const QString algorithm = QStringLiteral("\\begin{algorithm}\n\\If{a}{b\\;}\n\\end{algorithm}\n");
+    PrintDocument document;
+    document.text = QStringLiteral("---\na: \\usepackage[vlined]{algorithm2e}\n---\n\nText\n\n") + algorithm;
+    document.info.name = QStringLiteral("algorithm.md");
+    document.markdown = true;
+    document.selectionStart = int(document.text.indexOf(algorithm));
+    document.selectionEnd = int(document.text.size());
+    TestDialog dialog(openDialog(document));
+    auto *range = dialog->findChild<QComboBox *>(QStringLiteral("pages"));
+    range->setCurrentIndex(range->findData(int(PrintDialog::Range::Selection)));
+    const auto *source = dynamic_cast<const MarkdownSource *>(&dialog->source());
+    QVERIFY(source);
+    QTRY_VERIFY_WITH_TIMEOUT(source->isComplete() && source->pageCount() == 1, 30000);
+    const auto ink = [](const MarkdownSource &s) {
+        QImage page(700, 900, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        QPainter painter(&page);
+        s.paintPage(painter, 0);
+        return page;
+    };
+    // As the same algorithm with the setting in it.
+    MarkdownSource::Options options = source->options();
+    options.algorithmStyle = 0;
+    MarkdownSource own(QString(algorithm).replace(QLatin1String("\\If"), QLatin1String("\\SetAlgoVlined\\If")), options);
+    own.paginate(QSizeF(500, 700));
+    MarkdownSource selected(algorithm, source->options());
+    selected.paginate(QSizeF(500, 700));
+    QCOMPARE(ink(selected), ink(own));
+    MarkdownSource plain(algorithm, options);
+    plain.paginate(QSizeF(500, 700));
+    QVERIFY(ink(selected) != ink(plain));
 }
 
 void TestPrinting::markdownCurrentPage()

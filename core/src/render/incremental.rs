@@ -64,7 +64,7 @@ const PARSE_WINDOW: usize = 512 * 1024;
 pub struct Document {
     text: String,
     starts: Vec<usize>,
-    options: [u8; 6],
+    options: [u8; 7],
     blocks: Vec<Block>,
     /// Shared with the documents made from this one.
     meta: Vec<Arc<Meta>>,
@@ -168,7 +168,7 @@ impl Document {
         Document {
             text: text.to_owned(),
             starts: Vec::new(),
-            options: [u8::MAX; 6],
+            options: [u8::MAX; 7],
             blocks,
             meta: Vec::new(),
             front_matter_end: None,
@@ -222,7 +222,7 @@ fn shared_meta(meta: Meta) -> Arc<Meta> {
     }
 }
 
-fn options_key(o: &RenderOptions) -> [u8; 6] {
+fn options_key(o: &RenderOptions) -> [u8; 7] {
     [
         o.breaks as u8,
         o.linkify as u8,
@@ -230,6 +230,7 @@ fn options_key(o: &RenderOptions) -> [u8; 6] {
         o.math as u8,
         o.front_matter,
         o.diagram,
+        o.algorithm_style,
     ]
 }
 
@@ -516,7 +517,7 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
     let no_footnotes = HashMap::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut algorithms = 0;
-    let mut algorithm_style = Style::default();
+    let mut algorithm_style = Style::of_code(options.algorithm_style);
     let mut blocks = Vec::new();
     let mut meta: Vec<Arc<Meta>> = Vec::new();
     let mut front_matter_end = None;
@@ -722,7 +723,7 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
     };
     let mut algorithms = 0;
     // (The front matter is the same as before.)
-    let algorithm_style = prev.front_matter_end.map_or(Style::default(), |end| {
+    let algorithm_style = prev.front_matter_end.map_or(Style::of_code(options.algorithm_style), |end| {
         Style::of_front_matter(&prev.text[..end])
     });
     let mut old_algorithms = 0;

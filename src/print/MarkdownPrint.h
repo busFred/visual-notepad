@@ -20,6 +20,7 @@
 // blocks may stretch or shrink a little to fill columns (Options::fitPages).
 #pragma once
 
+#include "markdown/Folding.h"
 #include "markdown/ReadFlow.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
@@ -68,6 +69,11 @@ public:
 
     struct Options
     {
+        // The text is a diagram file: all of it is one diagram.
+        folding::DiagramLanguage diagram = folding::DiagramLanguage::None;
+        // The text is a part of a document (a selection): how that has its
+        // algorithms look (core::algorithm_style).
+        quint8 algorithmStyle = 0;
         int columns = 1;            // 1 or 2
         bool linkAddresses = false; // A link's address after its text
         // The body text's size and the others' (TextSizes::resolved); the

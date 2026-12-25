@@ -89,6 +89,17 @@ ItemTab::ItemTab(DocumentTab *document, const ItemRequest &request, QDialog *vie
                 if (isVisible())
                     model->flushInBackground();
             });
+            // The document's language changed: its rendered view went, or
+            // shows another kind of document. Nothing tells this tab of its
+            // item any more. (Shown there again, the item opens anew.)
+            const auto lost = [this] {
+                m_request.refresh = nullptr;
+                m_waiting = false;
+                m_wanted.reset();
+                setOrphaned(true);
+            };
+            connect(model, &QObject::destroyed, this, lost);
+            connect(model, &MarkdownModel::diagramChanged, this, lost);
         }
     }
     // What it waits for (ItemRefresh::Pending) is in.

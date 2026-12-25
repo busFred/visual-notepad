@@ -1002,6 +1002,7 @@ void VisualView::clearRenderCache()
 {
     m_contextValid = false;
     m_itemMemo.clear();
+    m_liveParses.clear(); // (Of the options before.)
     m_cache.clear();
     m_pendingKeys.clear();
     m_pendingMathToRenderKeys.clear();
@@ -3737,6 +3738,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         part.wrapAnywhere = wrap == 1;
         // Only the box's first part has the strip over it.
         part.strip = part.first && isCollapsible(blockClass(blockIndex).kind);
+        if (part.last)
+            part.error = RenderedBlock::partsError(block);
     } else {
         source = m_model->sourceText(span.first, span.last);
     }
@@ -3747,7 +3750,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     if (chip)
         key += QStringLiteral("|chip");
     else if (inParts)
-        key += QStringLiteral("|part:%1%2%3").arg(int(part.first)).arg(int(part.last)).arg(int(part.wrapAnywhere));
+        key += QStringLiteral("|part:%1%2%3").arg(int(part.first)).arg(int(part.last)).arg(int(part.wrapAnywhere))
+               + part.error;
     if (!inParts && span.block < 0)
         key += QStringLiteral("|stale:%1:%2").arg(m_model->parseGeneration()).arg(blockIndex);
     // A reference link is made from a definition elsewhere in the document:

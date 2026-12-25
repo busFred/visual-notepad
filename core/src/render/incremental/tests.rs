@@ -35,6 +35,7 @@ fn opts() -> RenderOptions {
         math: true,
         front_matter: 2,
         diagram: 0,
+        algorithm_style: 0,
     }
 }
 
@@ -481,6 +482,7 @@ fn random_edits_match_full_parse_with_other_options() {
             math: false,
             front_matter: 0,
             diagram: 0,
+            algorithm_style: 0,
         },
         RenderOptions {
             breaks: false,
@@ -489,6 +491,7 @@ fn random_edits_match_full_parse_with_other_options() {
             math: true,
             front_matter: 1,
             diagram: 0,
+            algorithm_style: 0,
         },
     ];
     for (v, options) in variants.iter().enumerate() {
@@ -847,6 +850,7 @@ fn windowed_parse_matches_whole_parse_with_other_options() {
             math: false,
             front_matter: 0,
             diagram: 0,
+            algorithm_style: 0,
         },
         RenderOptions {
             breaks: false,
@@ -855,6 +859,7 @@ fn windowed_parse_matches_whole_parse_with_other_options() {
             math: true,
             front_matter: 1,
             diagram: 0,
+            algorithm_style: 0,
         },
     ];
     for (v, options) in variants.iter().enumerate() {

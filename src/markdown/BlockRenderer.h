@@ -236,6 +236,8 @@ public:
     static constexpr int partLines = 200;
     // Whether create() makes such a box of the block with this much source.
     static bool isLongCodeBox(const core::Block &block, qsizetype sourceChars);
+    // Part::error of such a box: of a diagram, too large to be drawn.
+    static QString partsError(const core::Block &block);
     // For tests: off, isLongCodeBox() says no (views make every box whole).
     static void setPartsEnabled(bool on);
     // For tests: off, a table's grid is drawn by Qt's rich text as it is
@@ -249,6 +251,7 @@ public:
         bool last = true;  // Has the bottom.
         bool wrapAnywhere = false;
         bool strip = false; // The box is a collapsible block (see stripHeight()).
+        QString error;      // Under the last part: why it is not drawn as what it is.
     };
     // A part, from the lines of the source it covers.
     static std::unique_ptr<RenderedBlock> createPart(const QString &source, const Part &part,
@@ -554,6 +557,7 @@ private:
     QPointF contentOffset() const;
     // An algorithm (folding::isPseudocode) typeset by the core: its margins,
     // and its rules and line numbers, which paint() draws.
+    void appendError(); // m_error, under a code box's text
     void layOutAlgorithm(QTextDocument *doc, const QString &html, const RenderContext &context);
     void paintAlgorithm(QPainter &painter, qreal width) const;
     // Of a picture block (Kind::Image), in logical pixels.

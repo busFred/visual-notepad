@@ -513,20 +513,45 @@ impl NodeHtmlBlock {
     }
 
     /// The type of the LaTeX block that `line` (without its indentation) opens.
-    pub(crate) fn latex_start(line: &str) -> Option<u8> {
-        let (name, _) = line.strip_prefix("\\begin{")?.split_once('}')?;
+    /// After `\\begin{...}` and its `[options]` only a comment or a command may
+    /// follow: a line of text about the environment opens none.
+    pub fn latex_start(line: &str) -> Option<u8> {
+        let (name, rest) = line.strip_prefix("\\begin{")?.split_once('}')?;
+        let rest = rest.trim();
+        let rest = match rest.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            Some((_, after)) => after.trim_start(),
+            None => rest,
+        };
+        if !rest.is_empty() && !rest.starts_with(['%', '\\']) {
+            return None;
+        }
         let index = Self::LATEX.iter().position(|&l| l == name)?;
         Some(Self::FIRST_LATEX_TYPE + index as u8)
     }
 
-    /// Whether `line` closes a LaTeX block of this type.
-    pub(crate) fn latex_end(block_type: u8, line: &str) -> bool {
+    /// Whether `line` closes a LaTeX block of this type: with its `\\end{...}`,
+    /// not in a comment (`%`) nor after an escaping backslash.
+    pub fn latex_end(block_type: u8, line: &str) -> bool {
         let name = Self::LATEX[usize::from(block_type - Self::FIRST_LATEX_TYPE)];
-        line.match_indices("\\end{").any(|(at, begin)| {
-            line[at + begin.len()..]
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with('}'))
-        })
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'%' => return false,
+                b'\\' => {
+                    let ends = line[i..]
+                        .strip_prefix("\\end{")
+                        .and_then(|rest| rest.strip_prefix(name))
+                        .is_some_and(|rest| rest.starts_with('}'));
+                    if ends {
+                        return true;
+                    }
+                    i += 2; // (An escaped % or backslash; or a command's first letter.)
+                }
+                _ => i += 1,
+            }
+        }
+        false
     }
 }
 

@@ -140,15 +140,19 @@ core::RenderOptions MarkdownModel::options()
         s.flag(key::renderMath),
         static_cast<uint8_t>(frontMatter == QLatin1String("hide") ? 0 : frontMatter == QLatin1String("code") ? 1 : 2),
         0,
+        0,
     };
+}
+
+quint8 MarkdownModel::diagramOption(folding::DiagramLanguage language)
+{
+    return language == folding::DiagramLanguage::Mermaid ? 1 : language == folding::DiagramLanguage::Graphviz ? 2 : 0;
 }
 
 core::RenderOptions MarkdownModel::parseOptions() const
 {
     core::RenderOptions result = options();
-    result.diagram = m_diagram == folding::DiagramLanguage::Mermaid    ? 1
-                     : m_diagram == folding::DiagramLanguage::Graphviz ? 2
-                                                                       : 0;
+    result.diagram = diagramOption(m_diagram);
     return result;
 }
 
@@ -163,6 +167,7 @@ void MarkdownModel::setDiagram(folding::DiagramLanguage language)
     ++m_inputSerial;
     ++m_optionsRevision;
     Q_EMIT optionsChanged();
+    Q_EMIT diagramChanged();
 }
 
 const rust::Vec<core::Block> &MarkdownModel::blocks()

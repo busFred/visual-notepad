@@ -136,6 +136,17 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
     }
 }
 
+/// See `RenderOptions::algorithm_style`.
+pub(crate) fn algorithm_style(markdown: &str) -> u8 {
+    let text = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return 0;
+    }
+    let yaml: Vec<&str> = lines.by_ref().take_while(|&l| l != "---").collect();
+    pseudocode::Style::of_front_matter(&yaml.join("\n")).code()
+}
+
 /// The text of a diagram file as one block (see `RenderOptions::diagram`).
 fn diagram_file(text: &str, language: u8) -> Parse {
     let starts = md::line_starts(text);
@@ -403,7 +414,7 @@ impl<'r> Html<'r> {
             heading_slugs: Vec::new(),
             tasks: Vec::new(),
             algorithms: 0,
-            algorithm_style: pseudocode::Style::default(),
+            algorithm_style: pseudocode::Style::of_code(options.algorithm_style),
             has_remote_image: false,
         }
     }
@@ -861,6 +872,7 @@ mod tests {
             math: true,
             front_matter: 2,
             diagram: 0,
+            algorithm_style: 0,
         }
     }
 
@@ -927,6 +939,11 @@ mod tests {
         assert!(feet.contains(&title(1)) && !feet.contains("end"), "{feet}");
         let none = html("\\usepackage[noline,longend]{algorithm2e}");
         assert!(none.contains(&title(2)) && none.contains("<b>end if</b>"), "{none}");
+        // Handed to a part of the document, which has no front matter.
+        let doc = format!("---\na: \\usepackage[vlined]{{algorithm2e}}\n---\n\n{body}");
+        let part = RenderOptions { algorithm_style: algorithm_style(&doc), ..opts() };
+        assert_eq!(blocks(body, &part)[0].html, blocks(&doc, &opts())[1].html);
+        assert_eq!(algorithm_style(body), 0);
         // One commented out.
         assert_eq!(html("% \\usepackage[vlined]{algorithm2e}"), long);
         // It holds after an edit below it, and through a large document.
@@ -982,16 +999,30 @@ mod tests {
     }
 
     #[test]
+    fn latex_algorithms_end_outside_comments() {
+        for line in ["% \\end{algorithm}", "a % \\end{algorithm}", "\\\\end{algorithm}", "\\end{algorithmic}"] {
+            let doc = format!("\\begin{{algorithm}}\n\\STATE a\n{line}\n\n# b\n\\end{{algorithm}}\n\nText\n");
+            assert_eq!(blocks(&doc, &opts()).len(), 2, "{line}");
+        }
+        let doc = "\\begin{algorithm}\n\\STATE 5\\% \\end{algorithm}\nText\n";
+        assert_eq!(blocks(doc, &opts()).len(), 2);
+    }
+
+    #[test]
     fn latex_algorithms_start_a_line_of_their_own() {
         for doc in [
             "Write \\begin{algorithm} first.\n",
             "`\\begin{algorithm}`\n",
+            "To write one, use the\n\\begin{algorithm} environment of LaTeX.\n",
             "\\begin{algorithms}\n\\STATE a\n\\end{algorithms}\n",
             "\\begin{equation}\nx\n\\end{equation}\n",
         ] {
             let b = blocks(doc, &opts());
             assert_eq!(b.len(), 1, "{doc}");
             assert_eq!(b[0].kind, BlockKind::Html, "{doc}");
+        }
+        for begin in ["\\begin{algorithm} [H]", "\\begin{algorithm} % one", "\\begin{algorithmic}[1] \\STATE x"] {
+            assert!(is_algorithm(&blocks(&format!("Text\n{begin}\n\\STATE a\n"), &opts())[1]), "{begin}");
         }
         // Inside a list it is shown as code, like a fenced one; never as HTML.
         let b = blocks("- \\begin{algorithm}\n  <b>x</b>\n  \\end{algorithm}\n", &opts());

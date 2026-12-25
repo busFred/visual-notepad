@@ -327,7 +327,10 @@ no lines at all, the source shows with the error, as a Mermaid error does.
 LaTeX's own `\begin{algorithm}` (`algorithm*`, `algorithm2e`, `algorithmic`)
 needs no fence, as for pandoc: from that line to the one with its `\end{...}`,
 blank lines included, is one such block (`latex_algorithms` in the comrak
-copy), and Format Document leaves it as it is. No LaTeX package is loaded.
+copy), and Format Document leaves it as it is. One not closed yet runs to
+the end, as a code fence does. No LaTeX package is loaded.
+Only top-level blocks are typeset (as for Mermaid); it collapses like code
+and takes no typing until opened.
 
 ## Diagram files
 
@@ -336,10 +339,9 @@ language is set to Mermaid or dot) has the view modes of Markdown: Source,
 Source / Visual, Visual Editor and View Only, starting in the default mode of
 Preferences. `RenderOptions::diagram` makes the core give the whole text as
 one diagram block, so all that works on a diagram in a document works here
-(size, zoom, its own tab). What edits Markdown (formatting, tables, outline,
+(size, zoom, its own tab). Over 100 KiB, which the renderers refuse, the source
+shows in parts, as long code does, with the error under it. What edits Markdown (formatting, tables, outline,
 Format Document) is off. It prints as a document holding just that diagram.
-Only top-level blocks are typeset (as for Mermaid); it collapses like code
-and takes no typing until opened.
 
 ## Table editing
 

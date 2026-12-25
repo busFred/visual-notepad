@@ -134,6 +134,7 @@ public:
     // language (None: it is Markdown).
     folding::DiagramLanguage diagram() const { return m_diagram; }
     void setDiagram(folding::DiagramLanguage language);
+    static quint8 diagramOption(folding::DiagramLanguage language); // As RenderOptions::diagram
     // options(), for this document.
     core::RenderOptions parseOptions() const;
 
@@ -148,6 +149,8 @@ public:
 
 Q_SIGNALS:
     void optionsChanged();
+    // The text is another kind of document now (see setDiagram).
+    void diagramChanged();
     void remoteConsentChanged();
     void rareConsentChanged();
     void rareImageBlocked();

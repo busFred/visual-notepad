@@ -4504,6 +4504,18 @@ void TestVisualView::diagramFileIsOneDiagram()
     // One that cannot be drawn shows its source and why.
     setDocument(QStringLiteral("digraph {\n  a ->\n}\n"), 0);
     QTRY_VERIFY_WITH_TIMEOUT(m_view->renderedTextAt(0).contains(QStringLiteral("Diagram error")), 30000);
+    // One too large for the renderers is long code, in parts, with the error
+    // under the last (laid out whole at every edit, it held up the window).
+    QString large = QStringLiteral("digraph {\n");
+    while (large.size() <= 100 * 1024)
+        large += QStringLiteral("  node%1 -> node%2;\n").arg(large.size()).arg(large.size() + 1);
+    large += u'}';
+    setDocument(large, 0);
+    QVERIFY(RenderedBlock::isLongCodeBox(m_model->blocks()[0], large.size()));
+    const int last = m_doc->blockCount() - 1;
+    QVERIFY(!m_view->renderedTextAt(0).contains(QStringLiteral("Diagram error")));
+    QVERIFY(m_view->renderedTextAt(0).size() < large.size() / 4);
+    QVERIFY(m_view->renderedTextAt(last).endsWith(QStringLiteral("Diagram error: diagram too large")));
     // Empty: nothing to draw.
     setDocument(QString(), 0);
     QVERIFY(m_model->blocks().empty());

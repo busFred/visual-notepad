@@ -125,6 +125,18 @@ impl Style {
         }
     }
 
+    /// As `RenderOptions::algorithm_style`: 0 for the usual style.
+    pub fn code(self) -> u8 {
+        self.lines as u8 + 3 * self.end as u8
+    }
+
+    pub fn of_code(code: u8) -> Style {
+        Style {
+            lines: [Lines::Lined, Lines::Vlined, Lines::None][usize::from(code % 3)],
+            end: [End::Long, End::Short, End::None][usize::from(code / 3 % 3)],
+        }
+    }
+
     /// As pandoc's `header-includes` ask for with
     /// `\usepackage[vlined]{algorithm2e}` (from LaTeX's defaults then: a
     /// plain `end`); the usual style without it.
@@ -473,6 +485,9 @@ struct Parser<'a> {
     open: bool,
     /// Blocks in braces being read, one inside the other.
     bodies: usize,
+    /// The open blocks that are not the innermost braces' own: these are not
+    /// closed in them.
+    outer: usize,
     /// Lines made now get numbers (`\LinesNotNumbered` turns them off).
     numbering: bool,
     style: Style,
@@ -510,6 +525,7 @@ impl<'a> Parser<'a> {
             counted: (0, 0),
             open: false,
             bodies: 0,
+            outer: 0,
             numbering: true,
             style,
             feet: Vec::new(),
@@ -956,7 +972,8 @@ impl<'a> Parser<'a> {
             return Err(format!("blocks nested more than {MAX_DEPTH} deep"));
         }
         let (pos, end, level, frames) = (self.pos, self.end, self.level, self.stack.len());
-        let shift = self.shift;
+        let (shift, outer) = (self.shift, self.outer);
+        self.outer = frames;
         self.bodies += 1;
         self.pos = a;
         self.end = b;
@@ -968,6 +985,7 @@ impl<'a> Parser<'a> {
         self.end = end;
         self.level = level;
         self.shift = shift;
+        self.outer = outer;
         self.stack.truncate(frames);
         self.open = false;
         result
@@ -987,6 +1005,7 @@ impl<'a> Parser<'a> {
         };
         if let Some(end) = end {
             match self.style.end {
+                End::None => {}
                 // A foot of the vertical line stands for it.
                 _ if self.style.lines == Lines::Vlined => {
                     if self.lines.last().is_some_and(|l| l.level > level) {
@@ -994,8 +1013,15 @@ impl<'a> Parser<'a> {
                     }
                 }
                 End::Long => self.new_line(close, level, true, end)?,
-                End::Short => self.new_line(close, level, true, "<b>end</b>".to_string())?,
-                End::None => {}
+                // Its first word (of plain text).
+                End::Short => {
+                    let text = end.trim_start_matches("<b>").trim_end_matches("</b>");
+                    let word = match text.trim().split_once(' ') {
+                        Some((word, _)) if !text.contains('<') => word,
+                        _ => text.trim(),
+                    };
+                    self.new_line(close, level, true, format!("<b>{word}</b>"))?;
+                }
             }
         }
         self.open = false;
@@ -1139,10 +1165,17 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// The innermost open `frame` that may be closed here.
+    fn innermost(&self, frame: Frame) -> Option<usize> {
+        let own = &self.stack[self.outer.min(self.stack.len())..];
+        let k = own.iter().rposition(|&(f, _)| f == frame)?;
+        Some(self.outer + k)
+    }
+
     /// A line that closes the innermost open `frame` (and the blocks still
     /// open in it), at its level; one closing nothing stays where it is.
     fn close(&mut self, at: usize, frame: Frame, html: String) -> Result<(), String> {
-        if let Some(k) = self.stack.iter().rposition(|&(f, _)| f == frame) {
+        if let Some(k) = self.innermost(frame) {
             self.level = self.stack[k].1;
             self.stack.truncate(k);
         }
@@ -1151,7 +1184,7 @@ impl<'a> Parser<'a> {
 
     /// A line between the parts of an `\IF` (`\ELSE`), at the `\IF`'s level.
     fn middle(&mut self, at: usize, html: String) -> Result<(), String> {
-        if let Some(k) = self.stack.iter().rposition(|&(f, _)| f == Frame::If) {
+        if let Some(k) = self.innermost(Frame::If) {
             self.stack.truncate(k + 1);
             let level = self.stack[k].1;
             self.level = level + 1;

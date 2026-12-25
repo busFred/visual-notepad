@@ -1,5 +1,6 @@
 //! Document formatter: parse with GFM extensions and print back as CommonMark.
 
+use comrak::nodes::NodeHtmlBlock;
 use comrak::options::ListStyleType;
 use comrak::{Arena, Options, format_commonmark, parse_document};
 
@@ -95,7 +96,7 @@ pub(crate) fn delimiter_alignment(cell: &str) -> Option<(bool, bool)> {
 }
 
 /// comrak prints tables with minimal padding; pad every column to its widest
-/// cell. Works on the printed text, skipping fenced code.
+/// cell. Works on the printed text, skipping fenced code and LaTeX algorithms.
 fn align_tables(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::with_capacity(text.len() + text.len() / 16);
@@ -104,6 +105,15 @@ fn align_tables(text: &str) -> String {
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim_start_matches([' ', '>']);
+        if fence.is_none()
+            && let Some(end) = latex_end(&lines, i)
+        {
+            for line in &lines[i..end] {
+                push_line(&mut out, i > 0, line);
+                i += 1;
+            }
+            continue;
+        }
         if let Some((ch, len)) = fence {
             let run = trimmed.chars().take_while(|&c| c == ch).count();
             if run >= len && trimmed[run..].trim().is_empty() {
@@ -129,6 +139,15 @@ fn align_tables(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// End (exclusive) of the LaTeX algorithm starting at `start`, if one does,
+/// as the parser reads them (see `latex_algorithms` in comrak).
+pub(crate) fn latex_end(lines: &[&str], start: usize) -> Option<usize> {
+    let latex = NodeHtmlBlock::latex_start(lines[start].trim_start_matches([' ', '>']))?;
+    let ends = |l: &&str| NodeHtmlBlock::latex_end(latex, l);
+    let after = lines[start..].iter().position(ends);
+    Some(after.map_or(lines.len(), |n| start + n + 1))
 }
 
 /// Appends a line, preceded by a newline unless it is the first.
@@ -272,6 +291,10 @@ mod tests {
     #[test]
     fn latex_algorithms_are_preserved() {
         let algorithm = "\\begin{algorithm}[H]\n\\If{$a_b * c_d$}{\n    x\\;\n\n    \\tcp{*y*}\n}\n\\end{algorithm}\n";
+        let table = "\\begin{algorithm}\n|a|\n|-|\n|x|lost|\n```\n% \\end{algorithm}\n|b|\n|-|\n\\end{algorithm}\n";
+        let doc = format!("{table}\n|a|b|\n|-|-|\n|cc|d|\n");
+        let out = format(&doc);
+        assert!(out.starts_with(table) && out.ends_with("| a   | b   |\n| --- | --- |\n| cc  | d   |\n"), "{out}");
         let doc = format!("Text\n{algorithm}\nMore\n");
         let out = format(&doc);
         assert!(out.contains(algorithm), "{out}");

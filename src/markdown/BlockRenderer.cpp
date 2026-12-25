@@ -3163,6 +3163,15 @@ DiagramNotifier &DiagramNotifier::instance()
 // The block as its source in a code box: the fences stay visible (muted) and
 // the Markdown definition highlights the fenced language, as in the source
 // view. Also what blocks too heavy for rich text become.
+void RenderedBlock::appendError()
+{
+    QTextCursor end(m_doc.get());
+    end.movePosition(QTextCursor::End);
+    QTextCharFormat errorFormat;
+    errorFormat.setForeground(QColor(0xA3, 0x3A, 0x1C));
+    end.insertText(QStringLiteral("\n") + m_error, errorFormat);
+}
+
 std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBlock> result, const QString &source,
                                                       const RenderContext &context, bool code)
 {
@@ -3197,13 +3206,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::codeBox(std::unique_ptr<RenderedBl
             r.m_contentWidth = ideal + 2 * codePadX + r.m_gutter;
         }
     }
-    if (!r.m_error.isEmpty()) {
-        QTextCursor end(r.m_doc.get());
-        end.movePosition(QTextCursor::End);
-        QTextCharFormat errorFormat;
-        errorFormat.setForeground(QColor(0xA3, 0x3A, 0x1C));
-        end.insertText(QStringLiteral("\n") + r.m_error, errorFormat);
-    }
+    if (!r.m_error.isEmpty())
+        r.appendError();
     r.m_height = r.m_doc->size().height() + 2 * codePadY + blockGap;
     r.m_sourceLines = int(source.count(u'\n')) + 1;
     r.collectLineAnchors(r.m_sourceLines);
@@ -3529,9 +3533,26 @@ void RenderedBlock::setPartsEnabled(bool on)
     partsEnabled = on;
 }
 
+// A diagram the core refuses for its size alone (MAX_SOURCE_BYTES of
+// core/src/mermaid.rs and graphviz.rs): shown as its source.
+static bool isRefusedDiagram(const core::Block &block)
+{
+    constexpr size_t mostBytes = 100 * 1024;
+    return folding::diagramLanguage(block) != folding::DiagramLanguage::None && block.text.size() > mostBytes;
+}
+
+QString RenderedBlock::partsError(const core::Block &block)
+{
+    return isRefusedDiagram(block) ? QObject::tr("Diagram error: %1").arg(QStringLiteral("diagram too large")) : QString();
+}
+
 bool RenderedBlock::isLongCodeBox(const core::Block &block, qsizetype sourceChars)
 {
-    if (!partsEnabled || highlightsCode(sourceChars))
+    if (!partsEnabled)
+        return false;
+    if (isRefusedDiagram(block))
+        return true;
+    if (highlightsCode(sourceChars))
         return false;
     switch (block.kind) {
     case core::BlockKind::Code:
@@ -3572,6 +3593,10 @@ std::unique_ptr<RenderedBlock> RenderedBlock::createPart(const QString &source, 
     // below the part.
     r.m_doc = codeDocument(part.last ? source : source + u'\n', QString(), context, context.width - 2 * codePadX,
                            part.wrapAnywhere, false);
+    if (part.last && !part.error.isEmpty()) {
+        r.m_error = part.error;
+        r.appendError();
+    }
     const qreal textHeight = part.last ? r.m_doc->size().height()
                                        : r.m_doc->documentLayout()->blockBoundingRect(r.m_doc->lastBlock()).top();
     r.m_height = textHeight + (part.first ? codePadY : 0) + (part.last ? codePadY + blockGap : 0);
@@ -3882,7 +3907,9 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->setDefaultFont(algorithm ? theme::algorithmFont(context.font) : context.font);
         QString sheet = styleSheet(context);
         if (algorithm) // LaTeX's typewriter type, and lines as close as it sets them.
-            sheet += QStringLiteral("p { line-height: 92%; } tt { font-family: \"Latin Modern Mono\"; }\n");
+            sheet += QStringLiteral("p { line-height: 92%; }\n"
+                                    "tt { font-family: \"Latin Modern Mono\", \"LM Mono 10\", \"%1\"; }\n")
+                         .arg(context.codeFont.family());
         doc->setDefaultStyleSheet(sheet);
         const QString html = QString::fromUtf8(block.html.data(), block.html.size());
         doc->setHtml(html);

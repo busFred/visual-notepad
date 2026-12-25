@@ -76,6 +76,7 @@ private Q_SLOTS:
     void hiddenPictureTabWithANewAddressKeepsItsTab();
     void aDiagramBeingDrawnNextToAPictureDoesNotHoldItsTab();
     void hiddenWaitingTabDoesNotLookWhenSomethingArrives();
+    void aLanguageChangeOrphansADiagramFilesTab();
     void sessionLeavesItemTabsOut();
     void escapeInATabDoesNotCloseIt();
     void closingTheViewerKeepsIt();
@@ -806,6 +807,32 @@ void TestItemTabs::diagramTabWaitsForItsDrawingInSource()
     notes->file()->markdownModel()->flush();
     QTRY_VERIFY_WITH_TIMEOUT(item->image().size() != first, 30000);
     QCOMPARE(DiagramNotifier::cancelledCount(), cancels);
+}
+
+// A diagram file made plain text, and a diagram again: the tab opened from
+// its first view follows nothing any more, and says so; the diagram opens anew.
+void TestItemTabs::aLanguageChangeOrphansADiagramFilesTab()
+{
+    MainWindow *window = makeWindow(write(QStringLiteral("flow.mmd"), "graph TD\n  Hut-->Ridge\n"));
+    DocumentTab *notes = window->currentTab();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    const QPointer<ItemTab> item = onlyItem();
+    QVERIFY(item && !item->isOrphaned());
+    window->activateGroup(window->mainGroup());
+    notes->setLanguage(QString());
+    settle();
+    QVERIFY(item && item->isOrphaned());
+    notes->setLanguage(QStringLiteral("Mermaid"));
+    settle();
+    QTRY_VERIFY_WITH_TIMEOUT(!notes->visualView()->hasPendingDiagrams(), 60000);
+    settle();
+    QVERIFY(clickPicture(notes));
+    settle();
+    QCOMPARE(int(ItemTab::all().size()), 2);
+    QVERIFY(item && item->isOrphaned());
 }
 
 // The same, but the diagram's whole text is then deleted while it is drawn:

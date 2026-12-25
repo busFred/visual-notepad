@@ -714,6 +714,10 @@ fn a2e_settings() {
     assert_eq!(shown("\\SetAlgoVlined"), ('1', None));
     assert_eq!(shown("\\SetAlgoVlined\\SetAlgoLined"), ('0', end("end if")));
     assert_eq!(shown("\\SetAlgoNoLine\\SetAlgoNoEnd"), ('2', None));
+    // The short end is the first word of the block's own.
+    let block = "\\SetAlgoShortEnd\\SetKwBlock{B}{start}{stop here}\\B{x\\;}\\If{a}{b\\;}";
+    assert_eq!(texts(block)[2].1, "stop");
+    assert_eq!(texts(block)[5].1, "end");
     // A foot where an end line would be: not after \uIf, nor for no lines.
     let feet = |code: &str| {
         let html = render(&format!("\\SetAlgoVlined{code}"), 1, true).unwrap().html;
@@ -722,6 +726,15 @@ fn a2e_settings() {
     assert_eq!(feet("\\While{a}{\\uIf{b}{c\\;}\\Else{d\\;}}").as_deref(), Some("5:1 5:0"));
     assert_eq!(feet("\\While{a}{\\uIf{b}{c\\;}}").as_deref(), Some("3:0"));
     assert_eq!(feet("\\While{a}{}\\uIf{b}{c\\;}"), None);
+    assert_eq!(feet("\\SetAlgoNoEnd\\While{a}{b\\;}"), None);
+}
+
+#[test]
+fn braces_close_only_their_own_blocks() {
+    // (Closing the \\IF outside, it was indented one deeper at every repeat.)
+    let p = lines(&"\\IF{a}\\If{b}{\\ENDIF}\\ENDIF\n".repeat(200));
+    assert_eq!(p.iter().map(|p| p.level).max(), Some(2));
+    assert!(render(&"\\IF{a}\\If{b}{\\ENDIF}\n".repeat(200), 1, true).is_err());
 }
 
 #[test]

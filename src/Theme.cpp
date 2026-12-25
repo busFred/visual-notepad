@@ -761,7 +761,8 @@ QFont algorithmFont(const QFont &text)
     addBundledFonts();
     QFont font = text;
     QStringList families = text.families();
-    families.prepend(QStringLiteral("Latin Modern Roman"));
+    // (By its family, and by its style's own name, as Windows's GDI has it.)
+    families = QStringList{QStringLiteral("Latin Modern Roman"), QStringLiteral("LM Roman 10")} + families;
     font.setFamilies(families);
     return font;
 }
