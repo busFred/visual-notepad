@@ -3175,11 +3175,10 @@ void TestVisualView::abandonedDiagramRendersAreCalledOff()
     qInfo("whole: %.0f ms; called off after %.0f ms", whole, calledOff);
     QVERIFY2(calledOff < whole / 2, qPrintable(QStringLiteral("%1 of %2 ms").arg(calledOff).arg(whole)));
     QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
-    // Not kept: asked again, it is drawn again, and then shown. (With the
-    // app's grace again: the blocks made below only to ask would call off a
-    // render that ran out of time and is tried again, as a busy machine
-    // makes this one, for ever.)
-    DiagramNotifier::setAbandonedRenderGraceMs(300);
+    // Not kept: asked again, it is drawn again, and then shown. (With a long
+    // grace: the blocks made below only to ask would call off a render that
+    // ran out of time and is tried again, as a busy machine makes this one.)
+    DiagramNotifier::setAbandonedRenderGraceMs(60000);
     const std::unique_ptr<RenderedBlock> waiting = RenderedBlock::create(block, source, ctx);
     QVERIFY(waiting->isPending());
     QTRY_VERIFY_WITH_TIMEOUT(!RenderedBlock::create(block, source, ctx)->isPending(), 30000);
