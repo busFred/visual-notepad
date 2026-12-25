@@ -142,12 +142,17 @@ fn align_tables(text: &str) -> String {
 }
 
 /// End (exclusive) of the LaTeX algorithm starting at `start`, if one does,
-/// as the parser reads them (see `latex_algorithms` in comrak).
+/// as the parser reads them (see `latex_algorithms` in comrak). One never
+/// closed runs to the end, unless it is indented as code is.
 pub(crate) fn latex_end(lines: &[&str], start: usize) -> Option<usize> {
-    let latex = NodeHtmlBlock::latex_start(lines[start].trim_start_matches([' ', '>']))?;
+    let line = lines[start].trim_start_matches([' ', '>']);
+    let latex = NodeHtmlBlock::latex_start(line)?;
     let ends = |l: &&str| NodeHtmlBlock::latex_end(latex, l);
-    let after = lines[start..].iter().position(ends);
-    Some(after.map_or(lines.len(), |n| start + n + 1))
+    match lines[start..].iter().position(ends) {
+        Some(n) => Some(start + n + 1),
+        None if lines[start][..lines[start].len() - line.len()].ends_with("    ") => None,
+        None => Some(lines.len()),
+    }
 }
 
 /// Appends a line, preceded by a newline unless it is the first.

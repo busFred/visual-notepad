@@ -817,6 +817,9 @@ mod tests {
 
     #[test]
     fn latex_algorithms_hold_no_tables() {
+        // Code that shows how one starts is not one.
+        let doc = "    \\begin{algorithm}\n\n|b|\n|-|\n";
+        assert_eq!(find(doc, 2), Some((2, 4)));
         let doc = "\\begin{algorithm}\n|a|\n|-|\n\\end{algorithm}\n|b|\n|-|\n";
         assert_eq!(find(doc, 1), None);
         assert_eq!(find(doc, 4), Some((4, 6)));
