@@ -141,8 +141,10 @@ void TestMathAsync::noWorkerAnswersWithTheSourceAtOnce()
         math::stopWorker();
         math::forgetWorkerFailures();
     });
-    // The first formula finds out that nothing can draw it.
-    math::requestAsync(QStringLiteral("first"), false);
+    // The first formula finds out that nothing can draw it. (Held: one
+    // nobody wants is called off, on a busy machine before that is known.)
+    const math::RequestResult first = math::requestAsync(QStringLiteral("first"), false);
+    QVERIFY(first.formula);
     QVERIFY(math::waitForSettled(10'000));
     // The next ones must not come back as stand-ins nobody will replace.
     const math::RequestResult second = math::requestAsync(QStringLiteral("second"), false);

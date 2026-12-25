@@ -3451,7 +3451,8 @@ void TestVisualView::deletedDiagramsAreCalledOffInTheView()
     m_model->flush();
     m_view->viewport()->repaint();
     QVERIFY(m_view->hasPendingDiagrams());
-    QCOMPARE(DiagramNotifier::renderCount(), renders + 1);
+    // (Counted when a worker starts on it.)
+    QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::renderCount(), renders + 1, 30000);
     // (Edited, as typed over: not a new document, which resets the view.)
     QTextCursor all(m_doc);
     all.select(QTextCursor::Document);
