@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs the deployed application folder as an MSIX package for the Microsoft Store.
 
-  make_msix.py --source dist/visnotepad --version 0.0.24 --out dist/store [--sdk-bin DIR]
+  make_msix.py --source dist/visnotepad --version 1.0.0 --out dist/store [--sdk-bin DIR]
 
 --source is the folder scripts/deploy_windows.py makes, also the content of
 the portable zip. --sdk-bin holds makeappx.exe and makepri.exe: by default the
@@ -40,13 +40,13 @@ REFUSED = {"bat", "cmd"}
 
 
 def package_version(version):
-    """The app's version as the Store takes it: the first number may not be 0
-    and the fourth must be, so 0.0.24 is 1.0.24.0 (and 1.2.3 is 2.2.3.0: always
-    one more, or 1.0.0 would come before 0.0.24)."""
+    """The app's version as the Store takes it: with a fourth number, which must
+    be 0. The first may not be."""
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        sys.exit("not a version like 0.0.24: " + version)
-    major, minor, patch = (int(n) for n in version.split("."))
-    numbers = (major + 1, minor, patch)
+        sys.exit("not a version like 1.0.0: " + version)
+    numbers = tuple(int(n) for n in version.split("."))
+    if numbers[0] == 0:
+        sys.exit("the Store takes no version that starts with 0: " + version)
     if max(numbers) > 65535:
         sys.exit("a number over 65535 in version " + version)
     return "%d.%d.%d.0" % numbers
