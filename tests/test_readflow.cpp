@@ -297,6 +297,7 @@ private slots:
     void startAndEnd();
     void touchesAboutAScreen();
     void cachedRowsFollowReflow();
+    void shorterTextShowsItsEnd();
     void evenRowsKeepTheirListsAcrossSettling();
 };
 
@@ -316,6 +317,54 @@ void TestReadFlow::cachedRowsFollowReflow()
     QCOMPARE(describe(flow.screen(), source), describe(fresh.goTo(start), source));
     QCOMPARE(describe(flow.nudge(1), source), describe(fresh.nudge(1), source));
     QCOMPARE(describe(flow.pageForward(), source), describe(fresh.pageForward(), source));
+}
+
+// The text gets shorter than the place shown (its file changed on disk): the
+// last screen of what is left shows, never an empty one.
+void TestReadFlow::shorterTextShowsItsEnd()
+{
+    FakeSource source;
+    source.singles(50);
+    ReadFlow flow(&source);
+    Geometry geometry = geo(2, 100);
+    flow.setGeometry(geometry);
+    flow.goToLine(30);
+    QCOMPARE(flow.screen().start.row, 30);
+    const auto change = [&](int lines) {
+        source.rows.clear();
+        source.singles(lines);
+        ++geometry.revision;
+        flow.setGeometry(geometry);
+    };
+    // Still more than a screen: the last one (20 lines).
+    change(28);
+    QCOMPARE(flow.screen().start.row, 8);
+    QVERIFY(flow.screen().atEnd);
+    // Less than a screen: all of it, and its changes go on showing.
+    for (const int lines : {3, 5, 1}) {
+        change(lines);
+        QCOMPARE(flow.screen().start.row, 0);
+        QVERIFY(flow.screen().atStart);
+        QVERIFY(flow.screen().atEnd);
+    }
+    // Emptied and written again (a program that saves in two steps): the
+    // place is still there.
+    change(50);
+    flow.goToLine(30);
+    change(0);
+    QVERIFY(flow.screen().empty());
+    change(50);
+    QCOMPARE(flow.screen().start.row, 30);
+    // Blank lines after the text are nothing to show either.
+    source.rows.clear();
+    source.singles(4);
+    for (int i = 0; i < 40; ++i)
+        source.gap();
+    ++geometry.revision;
+    flow.setGeometry(geometry);
+    QCOMPARE(flow.screen().start.row, 0);
+    // Asked for a place past the end.
+    QCOMPARE(flow.goTo({200, 0}).start.row, 0);
 }
 
 void TestReadFlow::wholeRowsFill()

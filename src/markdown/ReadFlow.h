@@ -337,6 +337,8 @@ private:
 
     Position endOfDocument() const;
     Position skipGaps(Position position) const;
+    bool pastTheText(Position position) const;
+    bool hasText() const;
     QList<int> tops(int row) const;
     QList<int> legalCuts(int row, RowKind kind, int height) const;
     struct RowCache {

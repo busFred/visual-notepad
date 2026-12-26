@@ -56,6 +56,7 @@ private Q_SLOTS:
     void growingLogAppendsCleanly();
     void largeFileReloadsInBackground();
     void atomicExternalWriteReloads();
+    void readerFollowsAFileThatGetsShorter();
     void windowActivationChecksDisk();
     void dirtyIsNotReloaded();
     void conflictOnSave();
@@ -673,6 +674,34 @@ void TestSharedDocs::atomicExternalWriteReloads()
         QTRY_COMPARE(tab->text().toUtf8(), content);
     }
     QVERIFY(!tab->file()->isOrphaned());
+}
+
+// Read mode, a page or more on, when the file becomes shorter than that: the
+// new text shows (it stayed blank, for good, whatever the file became).
+void TestSharedDocs::readerFollowsAFileThatGetsShorter()
+{
+    QByteArray longText = "# Long\n\n";
+    for (int i = 0; i < 60; ++i)
+        longText += "Paragraph " + QByteArray::number(i) + " of a text that fills several pages of the reader.\n\n";
+    const QString path = write(QStringLiteral("a.md"), longText);
+    MainWindow *window = makeWindow();
+    window->resize(700, 600);
+    QVERIFY(window->openFile(path));
+    DocumentTab *tab = window->currentTab();
+    tab->setViewMode(DocumentTab::ViewMode::Visual);
+    tab->setColumns(true);
+    VisualView *view = tab->visualView();
+    QVERIFY(view);
+    view->grab();
+    view->readPageForward();
+    view->readPageForward();
+    QVERIFY(view->readLineRange().first > 10);
+    for (const QByteArray &content : {QByteArray("# Short\n\nOne line.\n"), QByteArray("# Other\n\nAnother line.\n")}) {
+        QVERIFY(overwrite(path, content));
+        QTRY_COMPARE(tab->text().toUtf8(), content);
+        QTRY_COMPARE(view->readLineRange().first, 0);
+        QVERIFY(!view->readScreen().empty());
+    }
 }
 
 void TestSharedDocs::windowActivationChecksDisk()

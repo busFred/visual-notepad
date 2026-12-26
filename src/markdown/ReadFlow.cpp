@@ -1194,6 +1194,18 @@ void ReadFlow::adjustPositions(const std::function<void(Position &)> &adjust)
     for (Step &step : m_history) { adjust(step.from); adjust(step.to); }
 }
 
+// Whether nothing shows from position on, though the document has something
+// to show: the text got shorter than the place in it.
+bool ReadFlow::pastTheText(Position position) const
+{
+    return position.floatRow < 0 && hasText() && skipGaps(position) == endOfDocument();
+}
+
+bool ReadFlow::hasText() const
+{
+    return skipGaps({0, 0}) != endOfDocument();
+}
+
 const Screen &ReadFlow::reflow(bool settled)
 {
     m_rowCache.clear();
@@ -1202,6 +1214,13 @@ const Screen &ReadFlow::reflow(bool settled)
         m_history.clear();
     // The same rows: the same place. Others: the place of the same source line.
     const Position from = same ? m_screen.start : positionOfLine(m_startLine);
+    // The place is gone, its line or all from there on: the last screen, not
+    // an empty one or the last line alone. (Of an empty text there is none;
+    // the place is kept for when the text comes back.)
+    const int rows = m_source->count();
+    const bool lineGone = !same && rows > 0 && m_startLine > m_source->lastLine(rows - 1);
+    if (pastTheText(from) || (lineGone && hasText()))
+        return toEnd();
     // A screen made from its end (to the end, a page back) whose estimated
     // heights settled keeps its end; any other reflow keeps its start.
     const bool backward = same && m_screen.backward;
@@ -1223,6 +1242,8 @@ const Screen &ReadFlow::goTo(Position position)
 {
     m_rowCache.clear(); // (The rows may have changed since: a new start.)
     m_history.clear();
+    if (pastTheText(position))
+        return toEnd();
     return show(fill(position));
 }
 
