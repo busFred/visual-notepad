@@ -4,6 +4,34 @@ A native, lightweight Notepad replacement with Markdown editing and preview,
 for Windows, Linux and macOS. Built with Qt 6 and a small Rust core. See
 [docs/design.md](docs/design.md).
 
+![A document in two columns, with a figure, formulas, a table and a flowchart](docs/screenshots/two-columns.png)
+
+## What it does
+
+- **Markdown, three ways:** plain source, source and page side by side, or
+  editing directly in the rendered page.
+- **Reading view:** a long document as one text or in two or more columns.
+- **Technical notes:** common LaTeX formulas, Mermaid and Graphviz diagrams,
+  algorithms in pseudocode, tables and pictures, drawn in the document.
+- **Code files:** syntax highlighting, tabs, split view, several cursors, find
+  and replace. It is an editor, not a development environment: it does not
+  run, build or debug code.
+- **Printing** and saving as PDF.
+- **Private:** no account, ads, usage tracking or analytics. Pictures from the
+  web are loaded only after you choose "Load images".
+
+Formulas, source on the left and the finished page on the right:
+
+![LaTeX formulas in a document](docs/screenshots/formulas.png)
+
+A figure and a flowchart:
+
+![A figure and a flowchart](docs/screenshots/diagram.png)
+
+Source code:
+
+![A Python file with syntax highlighting](docs/screenshots/code.png)
+
 ## Building on Linux
 
 The toolchain lives in the ignored `.toolchain/` directory, so nothing is
