@@ -1173,6 +1173,7 @@ void MainWindow::createStatusBar()
     m_moreStatus->setObjectName(QStringLiteral("MoreStatus"));
     m_moreStatus->setText(QStringLiteral("…"));
     m_moreStatus->setToolTip(tr("More"));
+    m_moreStatus->setAccessibleName(tr("More"));
     m_moreStatus->hide();
     clickable(m_moreStatus, [this] { showMoreStatusMenu(); });
     statusBar()->addPermanentWidget(m_moreStatus);
@@ -3368,19 +3369,24 @@ void MainWindow::fitStatusBar()
             spacing = qMax(spacing, row->spacing());
     }
     const auto widthOf = [&](const QWidget *widget) { return widget->sizeHint().width() + spacing; };
-    room -= 2 + statusBar()->findChild<QSizeGrip *>()->sizeHint().width(); // (2: the row's own left edge.)
-    for (const QWidget *group : {m_modeSwitch, m_viewSwitch}) {
-        if (group->isVisibleTo(statusBar()))
-            room -= widthOf(group);
+    int fixed = 2; // The row's own left edge.
+    // (Qt hides the grip of a maximized window.)
+    const QWidget *grip = statusBar()->findChild<QSizeGrip *>();
+    for (const QWidget *widget : {static_cast<const QWidget *>(m_modeSwitch), static_cast<const QWidget *>(m_viewSwitch), grip}) {
+        if (widget && widget->isVisibleTo(statusBar()))
+            fixed += widthOf(widget);
     }
-    int needed = 0;
-    for (const QLabel *cell : std::as_const(m_statusCells)) {
-        int width = widthOf(cell);
+    room -= fixed;
+    const auto cellWidth = [&](const QLabel *cell) {
+        const int width = widthOf(cell);
         // (With room to grow, or the others would come and go as the caret moves.)
-        if (cell == m_position)
-            width = qMax(width, cell->fontMetrics().horizontalAdvance(tr("Ln %1, Col %2").arg(9999).arg(999)) + 20 + spacing);
-        needed += width;
-    }
+        return cell != m_position ? width
+                                  : qMax(width, cell->fontMetrics().horizontalAdvance(tr("Ln %1, Col %2").arg(9999).arg(999))
+                                                    + 20 + spacing);
+    };
+    int needed = 0;
+    for (const QLabel *cell : std::as_const(m_statusCells))
+        needed += cellWidth(cell);
     QList<QLabel *> shown = m_statusCells;
     bool more = false;
     for (QLabel *cell : {m_indentation, m_lineEnding, m_encoding, m_language, m_position, m_range}) {
@@ -3391,7 +3397,7 @@ void MainWindow::fitStatusBar()
         if (!more)
             needed += widthOf(m_moreStatus);
         more = true;
-        needed -= widthOf(cell);
+        needed -= cellWidth(cell);
     }
     // The first cell shown has no line on its left. Scroll | Columns, before
     // the cells, has one only after the mode buttons (StatusGroup).
@@ -3414,6 +3420,7 @@ void MainWindow::fitStatusBar()
 void MainWindow::showMoreStatusMenu()
 {
     QMenu menu(this);
+    const QPointer<DocumentTab> tab = currentTab();
     std::function<void()> chosen;
     const auto add = [&](QLabel *cell, std::function<void()> handler) {
         if (!m_statusCells.contains(cell) || cell->isVisibleTo(statusBar()))
@@ -3430,7 +3437,8 @@ void MainWindow::showMoreStatusMenu()
     add(m_encoding, [this] { showEncodingMenu(); });
     add(m_language, [this] { showLanguageMenu(); });
     popupAboveCell(&menu, m_moreStatus);
-    if (chosen)
+    // (Another file may have opened meanwhile: the entries were not its own.)
+    if (chosen && tab && tab == currentTab())
         chosen();
 }
 

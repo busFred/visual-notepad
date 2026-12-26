@@ -353,6 +353,7 @@ void TestReadFlow::shorterTextShowsItsEnd()
     flow.goToLine(30);
     change(0);
     QVERIFY(flow.screen().empty());
+    flow.reflow(); // (Laid out again while empty: a change of colours.)
     change(50);
     QCOMPARE(flow.screen().start.row, 30);
     // Blank lines after the text are nothing to show either.
@@ -365,6 +366,19 @@ void TestReadFlow::shorterTextShowsItsEnd()
     QCOMPARE(flow.screen().start.row, 0);
     // Asked for a place past the end.
     QCOMPARE(flow.goTo({200, 0}).start.row, 0);
+    // The last row got lower than the place in it, by itself.
+    source.rows.clear();
+    source.singles(30);
+    source.para(20);
+    ++geometry.revision;
+    flow.setGeometry(geometry);
+    flow.goTo({30, 150});
+    QVERIFY(!flow.screen().empty());
+    source.rows[30].height = 40;
+    source.rows[30].tops = topsOf(4);
+    source.rows[30].cuts = paragraphCuts(source.rows[30].tops);
+    QVERIFY(!flow.reflow().empty());
+    QVERIFY(!flow.goTo({30, 80}).empty());
 }
 
 void TestReadFlow::wholeRowsFill()

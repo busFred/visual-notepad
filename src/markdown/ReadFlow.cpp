@@ -1198,7 +1198,13 @@ void ReadFlow::adjustPositions(const std::function<void(Position &)> &adjust)
 // to show: the text got shorter than the place in it.
 bool ReadFlow::pastTheText(Position position) const
 {
-    return position.floatRow < 0 && hasText() && skipGaps(position) == endOfDocument();
+    if (position.floatRow >= 0)
+        return false;
+    position = skipGaps(position);
+    // (A row may have got lower than the place in it.)
+    if (position.row < m_source->count() && position.y > 0 && position.y >= m_source->height(position.row))
+        position = skipGaps({position.row + 1, 0});
+    return position == endOfDocument() && hasText();
 }
 
 bool ReadFlow::hasText() const
@@ -1233,7 +1239,7 @@ const Screen &ReadFlow::reflow(bool settled)
         markKept(m_screen, *m_keptUntil);
     else
         m_keptUntil.reset();
-    if (same)
+    if (same && !m_screen.empty())
         m_startLine = lineOf(m_screen.start);
     return m_screen;
 }

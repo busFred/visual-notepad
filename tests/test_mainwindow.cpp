@@ -1865,6 +1865,25 @@ void TestMainWindow::narrowStatusBarHidesWholeCells()
 
     window.resize(1200, 600);
     QTRY_COMPARE(shownCells(window), all);
+
+    // Reading, too: the window gets as narrow as asked, its cells whole.
+    actionFor(window, QStringLiteral("view.modeViewOnly"))->trigger();
+    for (const bool columns : {false, true}) {
+        viewButton(window, columns)->click();
+        if (auto *popup = window.findChild<QFrame *>(QStringLiteral("ReadPopup")))
+            popup->close();
+        window.resize(1200, 600);
+        QCoreApplication::processEvents();
+        for (int width = 700; width >= 300; width -= 10) {
+            window.resize(width, 600);
+            QCoreApplication::processEvents();
+            QCOMPARE(window.width(), width);
+        }
+        for (const QString &name : shownCells(window)) {
+            const auto *cell = window.findChild<QWidget *>(name);
+            QVERIFY2(cell->width() >= cell->sizeHint().width(), qPrintable(name));
+        }
+    }
 }
 
 // Scroll | Columns is the first cell of the status bar's right-aligned row
