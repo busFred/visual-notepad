@@ -212,6 +212,13 @@ int lockDownWorker();
 // resources. Nothing elsewhere. For tests and the worker.
 void confineWorkerProcess(QProcess &process);
 
+#ifdef Q_OS_WIN
+// Whether `capability` is the one Windows gives the AppContainer `container`
+// by itself, because a packaged app (the Microsoft Store's) made it. Both are
+// SIDs. For tests and the worker.
+bool isOwnPackageCapability(void *capability, void *container);
+#endif
+
 // Whether the last layout() had to show source text, how many times a
 // worker was started, and whether the last one started in its
 // AppContainer (Windows); for tests.

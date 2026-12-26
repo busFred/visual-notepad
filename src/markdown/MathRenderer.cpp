@@ -2655,6 +2655,34 @@ bool noSockets()
 #endif
 
 #ifdef Q_OS_WIN
+// In a package (the Microsoft Store's) an AppContainer the app makes is a
+// child of the package's: S-1-15-2, the package's seven numbers, and four of
+// its own. Windows gives it one capability unasked, S-1-15-3 and the same
+// seven numbers. That lets it read the app's program folder, which nobody
+// can change the access of there, and use the package's LocalState folder,
+// where the app keeps nothing: not the network, the user's files, or the
+// app's settings and session.
+bool isOwnPackageCapability(void *capability, void *container)
+{
+    constexpr BYTE packageNumbers = 7;
+    constexpr BYTE childNumbers = 4;
+    SID_IDENTIFIER_AUTHORITY app = SECURITY_APP_PACKAGE_AUTHORITY;
+    for (const PSID sid : {capability, container}) {
+        if (!IsValidSid(sid) || std::memcmp(GetSidIdentifierAuthority(sid), &app, sizeof app) != 0)
+            return false;
+    }
+    if (*GetSidSubAuthorityCount(capability) != 1 + packageNumbers
+        || *GetSidSubAuthorityCount(container) != 1 + packageNumbers + childNumbers
+        || *GetSidSubAuthority(capability, 0) != SECURITY_CAPABILITY_BASE_RID
+        || *GetSidSubAuthority(container, 0) != SECURITY_APP_PACKAGE_BASE_RID)
+        return false;
+    for (BYTE i = 1; i <= packageNumbers; ++i) {
+        if (*GetSidSubAuthority(capability, i) != *GetSidSubAuthority(container, i))
+            return false;
+    }
+    return true;
+}
+
 namespace {
 
 // Windows has no way for a running process to give up reading the user's
@@ -2662,7 +2690,8 @@ namespace {
 // (see "AppContainer isolation" in Microsoft's documentation): it can
 // read only what all AppContainers may (Windows' folders, the fonts,
 // Program Files) and what it was let read, write nowhere, reach no
-// network (it has no capabilities) and start no process. The worker then
+// network (it has no capabilities; in the Store package one, see
+// isOwnPackageCapability) and start no process. The worker then
 // locks what it can itself (lockDownWorker): low integrity, which writes
 // nowhere but in the few places made for it, and a job of one process.
 // Started some other way (scripts/check_math_worker.py, or where the
@@ -2893,9 +2922,29 @@ void letWorkerRead(const QString &program)
         letContainerRead(plugins, true);
 }
 
+// Whether the worker's AppContainer has no capabilities (the network is one
+// of them), or only the one Windows adds in the Store package.
+bool noCapabilities(HANDLE token)
+{
+    alignas(TOKEN_GROUPS) BYTE capabilities[1024];
+    alignas(TOKEN_APPCONTAINER_INFORMATION)
+        BYTE container[sizeof(TOKEN_APPCONTAINER_INFORMATION) + SECURITY_MAX_SID_SIZE];
+    DWORD got = 0;
+    // (More than fit are too many.)
+    if (!GetTokenInformation(token, TokenCapabilities, capabilities, sizeof capabilities, &got)
+        || !GetTokenInformation(token, TokenAppContainerSid, container, sizeof container, &got))
+        return false;
+    const auto *groups = reinterpret_cast<const TOKEN_GROUPS *>(capabilities);
+    const PSID sid = reinterpret_cast<const TOKEN_APPCONTAINER_INFORMATION *>(container)->TokenAppContainer;
+    for (DWORD i = 0; i < groups->GroupCount; ++i) {
+        if (!sid || !isOwnPackageCapability(groups->Groups[i].Sid, sid))
+            return false;
+    }
+    return true;
+}
+
 // 1 and 2 of lockDownWorker() for a process in an AppContainer: it reads
-// only what it was let read, and it has no capabilities (the network is
-// one of them).
+// only what it was let read, and it has no capabilities.
 int containerLocks()
 {
     HANDLE token = nullptr;
@@ -2906,10 +2955,7 @@ int containerLocks()
     DWORD got = 0;
     if (GetTokenInformation(token, TokenIsAppContainer, &isContainer, sizeof isContainer, &got) && isContainer) {
         locks |= 1;
-        // Too small for even one capability.
-        TOKEN_GROUPS capabilities = {};
-        if (GetTokenInformation(token, TokenCapabilities, &capabilities, sizeof capabilities, &got)
-            && capabilities.GroupCount == 0)
+        if (noCapabilities(token))
             locks |= 2;
     }
     CloseHandle(token);

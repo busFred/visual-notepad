@@ -74,6 +74,7 @@ private Q_SLOTS:
     void lockedDownWorkerReadsNoUserFiles();
     void workerHoldsNoSocketDescriptors();
     void missingSandboxFailsClosedUnlessAllowed();
+    void onlyItsOwnPackagesCapabilityIsAccepted();
     void floodingWorkerIsStopped();
     void lockedDownWorkerStillDrawsEveryFont();
     void fractionIsTallerThanText();
@@ -840,6 +841,38 @@ void TestMath::workerHoldsNoSocketDescriptors()
     QCOMPARE(WEXITSTATUS(status), 5);
 #else
     QSKIP("Linux /proc fd check");
+#endif
+}
+
+void TestMath::onlyItsOwnPackagesCapabilityIsAccepted()
+{
+#ifdef Q_OS_WIN
+    const auto accepted = [](const char *capability, const char *container) {
+        PSID sids[2] = {};
+        const bool made = ConvertStringSidToSidA(capability, &sids[0]) && ConvertStringSidToSidA(container, &sids[1]);
+        const bool own = made && math::isOwnPackageCapability(sids[0], sids[1]);
+        LocalFree(sids[0]);
+        LocalFree(sids[1]);
+        return own;
+    };
+    // As Windows made them for the packaged app.
+    const char *const child = "S-1-15-2-3952934876-918024972-3503488912-1766474133-39845904-3346569754-1240886419"
+                              "-730964788-463710802-2160878289-2657039288";
+    const char *const own = "S-1-15-3-3952934876-918024972-3503488912-1766474133-39845904-3346569754-1240886419";
+    QVERIFY(accepted(own, child));
+    // The network (internetClient, internetClientServer,
+    // privateNetworkClientServer) and the user's documents.
+    for (const char *other : {"S-1-15-3-1", "S-1-15-3-2", "S-1-15-3-3", "S-1-15-3-7"})
+        QVERIFY2(!accepted(other, child), other);
+    // Another package's, a longer one, and none that is a capability.
+    QVERIFY(!accepted("S-1-15-3-3952934876-918024972-3503488912-1766474133-39845904-3346569754-1240886418", child));
+    QVERIFY(!accepted("S-1-15-3-1024-3635283841-2530182609-996808640-1887759898-3848208603-3313616867-983405619-2501854204",
+                      child));
+    QVERIFY(!accepted("S-1-15-2-3952934876-918024972-3503488912-1766474133-39845904-3346569754-1240886419", child));
+    // Outside a package the AppContainer has none of its own.
+    QVERIFY(!accepted(own, "S-1-15-2-3952934876-918024972-3503488912-1766474133-39845904-3346569754-1240886419"));
+#else
+    QSKIP("AppContainers are Windows'");
 #endif
 }
 
