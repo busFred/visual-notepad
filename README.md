@@ -62,6 +62,14 @@ cmake --build build
 python3 scripts/package_macos.py --build-dir build --env "$CONDA_PREFIX" --kf6 <kf6 prefix>
 ```
 
+## Microsoft Store
+
+`packaging/windows/msix/make_msix.py` packs the Windows application folder
+(also the content of the portable zip) as an MSIX package for the Microsoft
+Store. CI builds it as the artifact `windows-x64-store`. It is unsigned, as the
+Store signs it, so it is not among the releases' downloads. The Store takes no
+version that starts with 0: 0.0.24 is 1.0.24.0 there.
+
 ## License
 
 MIT; see [LICENSE](LICENSE). Third-party components and their licenses are

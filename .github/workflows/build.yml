@@ -338,6 +338,20 @@ jobs:
           path: dist/out/*.exe
           if-no-files-found: error
 
+      - name: Microsoft Store package
+        shell: pwsh
+        # Unsigned: only for the upload to Partner Center, where the Store
+        # signs it. Not part of a release (see "Leave out the Store package").
+        run: |
+          python packaging\windows\msix\make_msix.py --source dist\visnotepad --version $env:VN_VERSION --out dist\store
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-x64-store
+          path: dist/store/*.msix
+          if-no-files-found: error
+
   macos:
     name: macos (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
@@ -482,6 +496,9 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+      - name: Leave out the Store package
+        # Windows installs no unsigned package: of no use as a download.
+        run: rm -f artifacts/*.msix
       - name: Checksums
         # One line per download, to check with: sha256sum -c SHA256SUMS
         run: |
