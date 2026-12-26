@@ -23,6 +23,7 @@
 
 #include <QFontMetricsF>
 #include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QSlider>
@@ -168,6 +169,7 @@ private Q_SLOTS:
     void columnsResolvePreferenceOnce_data();
     void columnsResolvePreferenceOnce();
     void viewSwitchComesFirstAndGreys();
+    void narrowStatusBarHidesWholeCells();
     void modeButtonsSetTheModeAndStayInPlace();
     void modeButtonsAndMenuStayInSync();
     void viewOnlyDefaultLocksOpenedFiles();
@@ -1785,6 +1787,84 @@ vn::DocumentTab *TestMainWindow::codeTab(vn::MainWindow &window, const QString &
     if (!window.openFile(write(name, text)))
         return nullptr;
     return window.currentTab();
+}
+
+// In a window too narrow for all of the status bar, the least needed cells
+// hide, one by one, and "…" lists them; those that stay are whole and apart.
+void TestMainWindow::narrowStatusBarHidesWholeCells()
+{
+    vn::MainWindow window;
+    window.resize(1200, 600);
+    QVERIFY(window.openFile(write(QStringLiteral("narrow.md"), "# Title\n\nText.\n")));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    actionFor(window, QStringLiteral("view.modeSource"))->trigger();
+    const QStringList all{QStringLiteral("ModeSwitch"),       QStringLiteral("ViewSwitch"),
+                          QStringLiteral("ZoomStatus"),       QStringLiteral("PositionStatus"),
+                          QStringLiteral("IndentationStatus"), QStringLiteral("LineEndingStatus"),
+                          QStringLiteral("EncodingStatus"),   QStringLiteral("LanguageStatus")};
+    QTRY_COMPARE(shownCells(window), all);
+    const QStringList hideOrder{QStringLiteral("IndentationStatus"), QStringLiteral("LineEndingStatus"),
+                                QStringLiteral("EncodingStatus"), QStringLiteral("LanguageStatus"),
+                                QStringLiteral("PositionStatus")};
+    int most = 0;
+    for (int width = 900; width >= 300; width -= 20) {
+        window.resize(width, 600);
+        QCoreApplication::processEvents();
+        window.statusBar()->layout()->activate();
+        QStringList shown = shownCells(window);
+        const bool more = shown.removeOne(QStringLiteral("MoreStatus"));
+        QStringList expected = all;
+        const int hidden = int(all.size() - shown.size());
+        QVERIFY2(hidden >= most && hidden <= hideOrder.size(), qPrintable(QString::number(width)));
+        most = hidden;
+        for (int i = 0; i < hidden; ++i)
+            expected.removeOne(hideOrder[i]);
+        QCOMPARE(shown, expected);
+        QCOMPARE(more, hidden > 0);
+        int right = 0;
+        for (const QString &name : shown + (more ? QStringList{QStringLiteral("MoreStatus")} : QStringList())) {
+            const auto *cell = window.findChild<QWidget *>(name);
+            const QByteArray where = (name + u' ' + QString::number(width)).toUtf8();
+            QVERIFY2(cell->width() >= cell->sizeHint().width(), where);
+            QVERIFY2(cell->x() >= right, where);
+            right = cell->x() + cell->width();
+        }
+        QVERIFY(right <= window.statusBar()->width());
+        if (const QString file = qEnvironmentVariable("VN_SCREENSHOT"); !file.isEmpty() && width % 100 == 0)
+            window.grab().save(QString(file).replace(QStringLiteral(".png"), QStringLiteral("-narrow-%1.png").arg(width)));
+    }
+    QVERIFY(most >= 4);
+
+    // "…" lists the hidden ones by their text; a choice opens the cell's own menu.
+    QStringList listed;
+    bool own = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu)
+            return;
+        QAction *lineEnding = nullptr;
+        for (QAction *a : menu->actions()) {
+            listed << a->text();
+            if (a->text().contains(QLatin1String("LF)")))
+                lineEnding = a;
+        }
+        QTimer::singleShot(100, &window, [&] {
+            auto *second = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            own = second && second->actions().size() == 2 && second->actions().front()->text() == QLatin1String("Unix (LF)");
+            if (second)
+                second->close();
+        });
+        menu->setActiveAction(lineEnding);
+        QTest::keyClick(menu, Qt::Key_Return);
+    });
+    QTest::mouseClick(window.findChild<QLabel *>(QStringLiteral("MoreStatus")), Qt::LeftButton);
+    QCOMPARE(listed.size(), most);
+    QVERIFY(listed.contains(QStringLiteral("UTF-8")));
+    QVERIFY(own);
+
+    window.resize(1200, 600);
+    QTRY_COMPARE(shownCells(window), all);
 }
 
 // Scroll | Columns is the first cell of the status bar's right-aligned row

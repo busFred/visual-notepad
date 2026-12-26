@@ -330,6 +330,8 @@ private:
     void onCurrentTabChanged();
     void updateTabTitle(DocumentTab *tab);
     void updateStatus();
+    void fitStatusBar();
+    void showMoreStatusMenu();
     void updateOutline();
     void updateOutlineVisibility();
     // This window only; also remembered for windows opened later.
@@ -443,6 +445,9 @@ private:
     QLabel *m_lineEnding;
     QLabel *m_encoding;
     QLabel *m_language;
+    QLabel *m_moreStatus = nullptr; // "…": the cells hidden for want of room.
+    // The cells the file has, in their order; those that fit show.
+    QList<QLabel *> m_statusCells;
 };
 
 } // namespace vn

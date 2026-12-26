@@ -581,6 +581,9 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event)
                 return true;
         }
     }
+    if (watched == statusBar()
+        && (event->type() == QEvent::Resize || event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange))
+        fitStatusBar();
     return QMainWindow::eventFilter(watched, event);
 }
 
@@ -1166,7 +1169,15 @@ void MainWindow::createStatusBar()
     clickable(m_lineEnding, [this] { showLineEndingMenu(); });
     clickable(m_encoding, [this] { showEncodingMenu(); });
     clickable(m_language, [this] { showLanguageMenu(); });
+    m_moreStatus = new StatusCell(true, this);
+    m_moreStatus->setObjectName(QStringLiteral("MoreStatus"));
+    m_moreStatus->setText(QStringLiteral("…"));
+    m_moreStatus->setToolTip(tr("More"));
+    m_moreStatus->hide();
+    clickable(m_moreStatus, [this] { showMoreStatusMenu(); });
+    statusBar()->addPermanentWidget(m_moreStatus);
     statusBar()->addPermanentWidget(new DotGrip(this));
+    statusBar()->installEventFilter(this); // (Its width: see fitStatusBar.)
 }
 
 DocumentTab *MainWindow::currentTab() const
@@ -2732,6 +2743,8 @@ void MainWindow::popupAboveCell(QMenu *menu, QWidget *cell)
 {
     QPoint pos;
     if (statusBar()->isVisible()) {
+        if (!cell->isVisible()) // Hidden for want of room: its entry is under "…".
+            cell = m_moreStatus;
         pos = cell->mapToGlobal(QPoint(0, 0)) - QPoint(0, menu->sizeHint().height());
     } else {
         // No status bar: centre the menu under the tab strip.
@@ -3283,10 +3296,6 @@ void MainWindow::updateTabTitle(DocumentTab *tab)
 void MainWindow::updateStatus()
 {
     DocumentTab *tab = currentTab();
-    const QList<QLabel *> cells = {m_zoom, m_range, m_position, m_indentation, m_lineEnding, m_encoding, m_language};
-    // With no file open the columns (and their dividers) are hidden.
-    for (QLabel *label : cells)
-        label->setVisible(tab != nullptr);
     // Scroll | Columns shows for every file (other files always have the
     // choice). Where a Markdown tab has none it is greyed, not hidden, so
     // the mode buttons before it stay in place.
@@ -3297,8 +3306,12 @@ void MainWindow::updateStatus()
     static_cast<StatusGroup *>(m_viewSwitch)->setDivider(modes);
     m_columnsAction->setEnabled(tab && tab->canShowColumns());
     m_columnsAction->setChecked(tab && tab->showsColumns());
-    if (!tab)
+    if (!tab) {
+        // With no file open the columns (and their dividers) are hidden.
+        m_statusCells.clear();
+        fitStatusBar();
         return;
+    }
     m_scrollButton->setChecked(!tab->showsColumns());
     m_columnsButton->setChecked(tab->showsColumns());
     const TextView *editor = tab->editor();
@@ -3318,11 +3331,15 @@ void MainWindow::updateStatus()
     const bool ranged = tab->showsColumns() && first >= 0;
     if (ranged)
         m_range->setText(tr("Lines %1–%2 of %3").arg(first + 1).arg(last + 1).arg(tab->document()->blockCount()));
-    m_range->setVisible(ranged);
     const bool reading = tab->isReadMode();
-    m_position->setVisible(!(reading && ranged));
-    for (QLabel *label : {m_indentation, m_lineEnding, m_encoding})
-        label->setVisible(!reading);
+    m_statusCells = {m_zoom};
+    if (ranged)
+        m_statusCells << m_range;
+    if (!(reading && ranged))
+        m_statusCells << m_position;
+    if (!reading)
+        m_statusCells << m_indentation << m_lineEnding << m_encoding;
+    m_statusCells << m_language;
     m_position->setText(position);
     m_indentation->setText(tab->indentation().insertSpaces ? tr("Spaces: %1").arg(tab->indentation().tabSize)
                                                            : tr("Tab Size: %1").arg(tab->indentation().tabSize));
@@ -3333,15 +3350,88 @@ void MainWindow::updateStatus()
                                                                              : tr("Unix (LF)"));
     m_encoding->setText(tab->encodingName());
     m_language->setText(tab->languageName());
+    fitStatusBar();
+}
+
+// Shows the status bar's cells that fit its width, each whole. In a narrow
+// window the least needed go first, and "…" lists them (showMoreStatusMenu):
+// squeezed together, as the layout would have it, none could be read. The
+// view buttons and the zoom always stay.
+void MainWindow::fitStatusBar()
+{
+    if (!m_moreStatus)
+        return;
+    int spacing = 0;
+    int room = statusBar()->contentsRect().width();
+    if (const QLayout *layout = statusBar()->layout()) {
+        for (const QHBoxLayout *row : layout->findChildren<QHBoxLayout *>())
+            spacing = qMax(spacing, row->spacing());
+    }
+    const auto widthOf = [&](const QWidget *widget) { return widget->sizeHint().width() + spacing; };
+    room -= 2 + statusBar()->findChild<QSizeGrip *>()->sizeHint().width(); // (2: the row's own left edge.)
+    for (const QWidget *group : {m_modeSwitch, m_viewSwitch}) {
+        if (group->isVisibleTo(statusBar()))
+            room -= widthOf(group);
+    }
+    int needed = 0;
+    for (const QLabel *cell : std::as_const(m_statusCells)) {
+        int width = widthOf(cell);
+        // (With room to grow, or the others would come and go as the caret moves.)
+        if (cell == m_position)
+            width = qMax(width, cell->fontMetrics().horizontalAdvance(tr("Ln %1, Col %2").arg(9999).arg(999)) + 20 + spacing);
+        needed += width;
+    }
+    QList<QLabel *> shown = m_statusCells;
+    bool more = false;
+    for (QLabel *cell : {m_indentation, m_lineEnding, m_encoding, m_language, m_position, m_range}) {
+        if (needed <= room)
+            break;
+        if (!shown.removeOne(cell))
+            continue;
+        if (!more)
+            needed += widthOf(m_moreStatus);
+        more = true;
+        needed -= widthOf(cell);
+    }
     // The first cell shown has no line on its left. Scroll | Columns, before
     // the cells, has one only after the mode buttons (StatusGroup).
     bool leading = !m_viewSwitch->isVisibleTo(statusBar());
-    for (QLabel *label : cells) {
-        if (!label->isVisibleTo(statusBar()))
-            continue;
-        static_cast<StatusCell *>(label)->setDivider(!leading);
-        leading = false;
+    for (QLabel *cell : {m_zoom, m_range, m_position, m_indentation, m_lineEnding, m_encoding, m_language}) {
+        const bool show = shown.contains(cell);
+        if (show) {
+            static_cast<StatusCell *>(cell)->setDivider(!leading);
+            leading = false;
+        }
+        if (cell->isVisibleTo(statusBar()) != show)
+            cell->setVisible(show);
     }
+    if (m_moreStatus->isVisibleTo(statusBar()) != more)
+        m_moreStatus->setVisible(more);
+}
+
+// The cells hidden for want of room, by their text: one that opens a menu in
+// the bar opens it from here too.
+void MainWindow::showMoreStatusMenu()
+{
+    QMenu menu(this);
+    std::function<void()> chosen;
+    const auto add = [&](QLabel *cell, std::function<void()> handler) {
+        if (!m_statusCells.contains(cell) || cell->isVisibleTo(statusBar()))
+            return;
+        // (An & in a name is no shortcut.)
+        QAction *a = menu.addAction(QString(cell->text()).replace(u'&', QLatin1String("&&")));
+        a->setEnabled(bool(handler));
+        connect(a, &QAction::triggered, this, [&chosen, handler] { chosen = handler; });
+    };
+    add(m_range, {});
+    add(m_position, {});
+    add(m_indentation, [this] { showIndentationMenu(); });
+    add(m_lineEnding, [this] { showLineEndingMenu(); });
+    add(m_encoding, [this] { showEncodingMenu(); });
+    add(m_language, [this] { showLanguageMenu(); });
+    popupAboveCell(&menu, m_moreStatus);
+    if (chosen)
+        chosen();
 }
 
 void MainWindow::updateOutline()

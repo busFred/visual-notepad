@@ -158,7 +158,9 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   a note. Item tabs are not part of the session. While one is current, the
   document commands (Save, Find, Go to Line, modes, formatting) are off.
 - Status bar, Notepad-style right-aligned columns: position, selections,
-  zoom, line ending, encoding, language (clickable), sizing grip. Zoom is
+  zoom, line ending, encoding, language (clickable), sizing grip. In a window
+  too narrow for all, whole columns hide (indentation, line ending, encoding,
+  language, then the position) and a "…" column lists them. Zoom is
   per tab and, in Source / Visual, per half: the half last clicked has a 2 px
   accent line, and the keys, Ctrl+wheel and the cell's popup act on it.
   The Columns button opens a popup with the shown count above the width
