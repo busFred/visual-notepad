@@ -89,9 +89,13 @@ def manifest(identity, version):
     return re.sub(r"@([A-Z_]+)@", lambda m: values[m.group(1)], text)
 
 
+def has_tools(folder):
+    return all(os.path.isfile(os.path.join(folder, tool)) for tool in ("makepri.exe", "makeappx.exe"))
+
+
 def installed_sdk():
     kits = os.path.join(os.environ.get("ProgramFiles(x86)", ""), "Windows Kits", "10", "bin")
-    found = [d for d in glob.glob(os.path.join(kits, "10.*", "x64")) if os.path.isfile(os.path.join(d, "makeappx.exe"))]
+    found = [d for d in glob.glob(os.path.join(kits, "10.*", "x64")) if has_tools(d)]
     if not found:
         sys.exit("no Windows SDK found in %s: give --sdk-bin" % kits)
     return max(found, key=lambda d: [int(n) for n in os.path.basename(os.path.dirname(d)).split(".")])
@@ -138,7 +142,8 @@ def run(*command):
     done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if done.returncode:
         # (makepri writes UTF-16.)
-        sys.exit("%s failed:\n%s" % (command[0], done.stdout.replace(b"\0", b"").decode("utf-8", "replace")))
+        encoding = "utf-16-le" if b"\0" in done.stdout else "utf-8"
+        sys.exit("%s failed:\n%s" % (command[0], done.stdout.decode(encoding, "replace")))
 
 
 def main():
@@ -150,6 +155,8 @@ def main():
     a = ap.parse_args()
 
     sdk = os.path.abspath(a.sdk_bin or installed_sdk())
+    if not has_tools(sdk):
+        sys.exit("no makepri.exe and makeappx.exe in " + sdk)
     if not os.path.isfile(os.path.join(a.source, "visnotepad.exe")):
         sys.exit("no visnotepad.exe in " + a.source)
     with open(os.path.join(here, "identity.json"), encoding="utf-8") as f:

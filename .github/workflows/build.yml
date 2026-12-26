@@ -338,12 +338,27 @@ jobs:
           path: dist/out/*.exe
           if-no-files-found: error
 
+  store:
+    # The Microsoft Store package, from the portable zip's folder. Unsigned:
+    # only for the upload to Partner Center, where the Store signs it. A job of
+    # its own that no release waits for: if it fails, the release still comes.
+    name: windows-x64-store
+    needs: windows
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-x64-portable
+          path: portable
+
       - name: Microsoft Store package
         shell: pwsh
-        # Unsigned: only for the upload to Partner Center, where the Store
-        # signs it. Not part of a release (see "Leave out the Store package").
         run: |
-          python packaging\windows\msix\make_msix.py --source dist\visnotepad --version $env:VN_VERSION --out dist\store
+          $v = (Select-String -Path CMakeLists.txt -Pattern '^project\(visnotepad VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          Expand-Archive "portable\visnotepad-$v-windows-x64-portable.zip" -DestinationPath app
+          python packaging\windows\msix\make_msix.py --source app\visnotepad --version $v --out dist\store
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -497,7 +512,8 @@ jobs:
           path: artifacts
           merge-multiple: true
       - name: Leave out the Store package
-        # Windows installs no unsigned package: of no use as a download.
+        # Windows installs no unsigned package: of no use as a download. (It
+        # may be there or not yet: this job does not wait for the store job.)
         run: rm -f artifacts/*.msix
       - name: Checksums
         # One line per download, to check with: sha256sum -c SHA256SUMS
