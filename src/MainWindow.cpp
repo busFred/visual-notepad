@@ -533,6 +533,7 @@ private:
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_root(new EvenSplitter(Qt::Horizontal, this))
+    , m_statusTimer(new QTimer(this))
     , m_outlineTimer(new QTimer(this))
     , m_outlineWatcher(new QFutureWatcher<OutlineSnapshot>(this))
 {
@@ -557,6 +558,9 @@ MainWindow::MainWindow(QWidget *parent)
     });
 
     m_autoSaveMode = Settings::instance().text(key::autoSave);
+    m_statusTimer->setSingleShot(true);
+    m_statusTimer->setInterval(0);
+    connect(m_statusTimer, &QTimer::timeout, this, &MainWindow::updateStatus);
     m_outlineTimer->setSingleShot(true);
     m_outlineTimer->setInterval(250);
     connect(m_outlineTimer, &QTimer::timeout, this, &MainWindow::updateOutline);
@@ -1936,6 +1940,12 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
         updateModeControls();
         if (tab == currentTab()) // (View Only has cells of its own, in columns too.)
             updateStatus();
+    });
+    // A change made elsewhere (the file on disk, another view of it) takes
+    // the caret along without a word from the view.
+    connect(tab, &DocumentTab::textChanged, this, [this, tab] {
+        if (tab == currentTab())
+            m_statusTimer->start();
     });
     connect(tab, &DocumentTab::indentationChanged, this, [this, tab] {
         if (tab == currentTab())

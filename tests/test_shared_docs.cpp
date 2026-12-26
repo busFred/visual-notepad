@@ -15,6 +15,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QLabel>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
@@ -57,6 +58,7 @@ private Q_SLOTS:
     void largeFileReloadsInBackground();
     void atomicExternalWriteReloads();
     void readerFollowsAFileThatGetsShorter();
+    void statusFollowsTheCaretOfAReload();
     void windowActivationChecksDisk();
     void dirtyIsNotReloaded();
     void conflictOnSave();
@@ -702,6 +704,38 @@ void TestSharedDocs::readerFollowsAFileThatGetsShorter()
         QTRY_COMPARE(view->readLineRange().first, 0);
         QVERIFY(!view->readScreen().empty());
     }
+}
+
+// The caret's line in the status bar, when the file gets shorter on disk or
+// another view of it takes lines away.
+void TestSharedDocs::statusFollowsTheCaretOfAReload()
+{
+    const QString path = write(QStringLiteral("a.txt"), QByteArray("line\n").repeated(40));
+    MainWindow *window = makeWindow();
+    window->resize(1200, 600);
+    QVERIFY(window->openFile(path));
+    DocumentTab *tab = window->currentTab();
+    const auto *status = window->findChild<QLabel *>(QStringLiteral("PositionStatus"));
+    QVERIFY(status);
+    tab->sourceView()->setTextCursor(QTextCursor(tab->document()->findBlockByNumber(38)));
+    QTRY_COMPARE(status->text(), QStringLiteral("Ln 39, Col 1"));
+    QVERIFY(overwrite(path, "line\nline\nline\n"));
+    QTRY_COMPARE(tab->document()->blockCount(), 4);
+    const auto shown = [tab] {
+        const QTextCursor caret = tab->sourceView()->textCursor();
+        return QStringLiteral("Ln %1, Col %2").arg(caret.blockNumber() + 1).arg(caret.positionInBlock() + 1);
+    };
+    QTRY_COMPARE(status->text(), shown());
+
+    MainWindow *other = makeWindow();
+    QVERIFY(other->openFile(path));
+    QVERIFY(other->currentTab() != tab);
+    const QString before = shown();
+    QTextCursor edit(other->currentTab()->document());
+    edit.movePosition(QTextCursor::Down, QTextCursor::KeepAnchor, 1);
+    edit.removeSelectedText();
+    QVERIFY(shown() != before);
+    QTRY_COMPARE(status->text(), shown());
 }
 
 void TestSharedDocs::windowActivationChecksDisk()

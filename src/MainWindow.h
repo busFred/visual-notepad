@@ -369,6 +369,7 @@ private:
 
     QDockWidget *m_outlineDock;
     QTreeWidget *m_outline;
+    QTimer *m_statusTimer; // The status bar after a change of the text.
     QTimer *m_outlineTimer;
     // What the outline shows: the file and its TextFile::changeSerial().
     QPointer<TextFile> m_outlineFile;
