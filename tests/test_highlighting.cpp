@@ -360,6 +360,9 @@ void TestHighlighting::bigEditsColourInSlices()
     DocumentTab tab;
     QVERIFY(tab.load(path));
     QTextDocument *doc = tab.document();
+    // (The process's first Markdown: reading its rules may take the first
+    // slice's time.)
+    finish(tab.file());
     QVERIFY(!tab.file()->isHighlightPending());
 
     QTextCursor end(doc);
