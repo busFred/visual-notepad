@@ -950,6 +950,19 @@ void TestNoteBoxes::openSectionsAreMovedIn()
         m_view->grab();
     }
     QCOMPARE(text(), source);
+    // A diagram: in the middle of what is left, where its size bar takes it to be.
+    show(QStringLiteral("<details open>\n<summary>S</summary>\n\n```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```\n\n</details>\n"));
+    const auto drawn = [&] {
+        m_view->grab();
+        return m_view->figuresAtLine(3).size() == 1;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(drawn(), 20000);
+    const QRectF figure = m_view->figuresAtLine(3)[0].rect;
+    const RenderedBlock *diagram = m_view->blockOfLine(3);
+    QCOMPARE(diagram->indent(), step);
+    QVERIFY(qAbs(figure.center().x() - (step + diagram->contentWidth()) / 2) < 1);
+    QVERIFY(diagram->pictureAt(figure.center()));
+    QVERIFY(diagram->pictureAt(figure.topLeft() + QPointF(1, 1)) && !diagram->pictureAt(figure.topLeft() - QPointF(1, -1)));
     // Text in the summary's own block, and sections deep in others.
     m_view->setReadMode(false);
     show(QStringLiteral("<details open><summary>S</summary>bodytext</details>\n\nEnd\n"), 54);
