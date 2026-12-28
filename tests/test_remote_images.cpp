@@ -708,6 +708,19 @@ void TestRemoteImages::viewAsksBeforeLoading()
     QVERIFY(text.contains(QLatin1String("2 remote image")));
     QVERIFY(button(banner, QStringLiteral("Load images")));
     QVERIFY(button(banner, QStringLiteral("Don't load")));
+    // In the interface's font, as the bar about algorithms is, not the
+    // editor's, whatever that is (another size as the view is zoomed).
+    const QFont editorFont = view->font();
+    QFont zoomed = editorFont;
+    zoomed.setPointSizeF(editorFont.pointSizeF() * 2);
+    zoomed.setItalic(true);
+    zoomed.setStyleHint(QFont::TypeWriter);
+    view->setFont(zoomed);
+    const auto parts = banner->findChildren<QWidget *>(Qt::FindDirectChildrenOnly);
+    QCOMPARE(parts.size(), 3);
+    for (const QWidget *part : parts)
+        QCOMPARE(part->font(), QApplication::font());
+    view->setFont(editorFont);
     // Painting, scrolling and waiting send nothing.
     view->grab();
     QTest::qWait(400);

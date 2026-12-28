@@ -395,6 +395,8 @@ void TestAlgorithmBar::stacksWithTheRemoteImagesBar()
         auto *own = tab->findChild<QFrame *>(QStringLiteral("AlgorithmBanner"));
         // One under the other, with nothing between.
         QCOMPARE(remote->mapTo(tab, QPoint()).y(), own->geometry().bottom() + 1);
+        // In the same font.
+        QCOMPARE(remote->findChild<QLabel *>()->font(), own->findChild<QLabel *>()->font());
         QTest::qWait(500);
         screenshot(&window, mode == DocumentTab::ViewMode::Visual ? QStringLiteral("with-remote-images-visual.png")
                                                                   : QStringLiteral("with-remote-images-split.png"));

@@ -1416,6 +1416,11 @@ QHBoxLayout *VisualView::makeBanner(QFrame *&banner, QLabel *&label, const QStri
     banner = new QFrame(this);
     banner->setObjectName(name);
     banner->setAttribute(Qt::WA_StyledBackground);
+    // The interface's font, not the editor's, which this view has: all of it,
+    // as what a font leaves open a widget takes from its parent.
+    QFont font = QApplication::font();
+    font.setResolveMask(QFont::AllPropertiesResolved);
+    banner->setFont(font);
     auto *layout = new QHBoxLayout(banner);
     // The right edge is left to the lock/pencil pill floating over it.
     layout->setContentsMargins(int(sideMargin), 6, 84, 6);
