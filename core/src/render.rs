@@ -10,7 +10,7 @@ use comrak::nodes::{AstNode, NodeValue, TableAlignment};
 use comrak::{Arena, ReferenceTrace, parse_document_with_references};
 
 use crate::ffi::{Block, BlockKind, RenderOptions};
-use crate::{links, md};
+use crate::{details, links, md};
 
 /// The vn- namespace belongs to the renderer, never the document.
 pub(crate) fn document_url(url: &str) -> &str {
@@ -113,7 +113,7 @@ pub(crate) fn parse(markdown: &str, options: &RenderOptions) -> Parse {
             let bom = markdown.len() - markdown.strip_prefix('\u{feff}').unwrap_or(markdown).len();
             front_matter_end = Some(bom + raw.len());
         }
-        result.push(renderer.block(node, first_line, last_line));
+        renderer.blocks(node, first_line, last_line, |block, meta| result.push((block, meta)));
     }
 
     // Definitions are not in the tree; they are the leftover lines.
@@ -225,7 +225,55 @@ fn hidden_block(first_line: usize, last_line: usize) -> Block {
         text: String::new(),
         inline_math: Vec::new(),
         has_remote_image: false,
+        note: 0,
+        details: 0,
+        closes: 0,
+        starts_open: false,
+        rest: String::new(),
     }
+}
+
+/// The start of the HTML of a note box, see `Block::note`.
+const NOTE_START: &str = "<blockquote class=\"note\">";
+
+/// Whether a quote is one of GitHub's alerts, as GitHub's own renderer takes
+/// them: the first line of its first paragraph is `[!NOTE]` (any case) and
+/// nothing else, and something is shown after it. The kind (see
+/// `Block::note`), and how many of the paragraph's children that line is.
+fn note_of<'a>(quote: &'a AstNode<'a>) -> Option<(u8, usize)> {
+    if !matches!(quote.data().value, NodeValue::BlockQuote) {
+        return None;
+    }
+    let paragraph = quote.first_child()?;
+    if !matches!(paragraph.data().value, NodeValue::Paragraph) {
+        return None;
+    }
+    let mut line = String::new();
+    let mut taken = 0;
+    for child in paragraph.children() {
+        taken += 1;
+        match &child.data().value {
+            NodeValue::Text(t) => line.push_str(t),
+            NodeValue::SoftBreak | NodeValue::LineBreak => break,
+            _ => return None,
+        }
+    }
+    let kind = match line.trim().to_ascii_lowercase().as_str() {
+        "[!note]" => 1,
+        "[!tip]" => 2,
+        "[!important]" => 3,
+        "[!warning]" => 4,
+        "[!caution]" => 5,
+        _ => return None,
+    };
+    let comment = |html: &str| html.trim_start().starts_with("<!--") && html.trim_end().ends_with("-->");
+    let shows = |node: &'a AstNode<'a>| match &node.data().value {
+        NodeValue::HtmlInline(h) => !comment(h),
+        NodeValue::HtmlBlock(h) => !comment(&h.literal),
+        NodeValue::SoftBreak | NodeValue::LineBreak => false,
+        _ => true,
+    };
+    (paragraph.children().skip(taken).any(shows) || quote.children().skip(1).any(shows)).then_some((kind, taken))
 }
 
 /// Stable sort by first line. Only footnote definitions (moved to the end by
@@ -425,6 +473,84 @@ impl<'r> Html<'r> {
         }
     }
 
+    /// The blocks for a top-level node with its (parsed) line range: one, or
+    /// the pieces of an HTML block with foldable sections (see `details`).
+    fn blocks<'a>(
+        &mut self,
+        node: &'a AstNode<'a>,
+        first_line: usize,
+        last_line: usize,
+        mut add: impl FnMut(Block, Meta),
+    ) {
+        if let NodeValue::HtmlBlock(h) = &node.data().value
+            && !h.is_latex()
+            && let Some(pieces) = details::split(&h.literal)
+        {
+            for piece in pieces {
+                add(
+                    self.details(&h.literal, &piece, first_line, last_line),
+                    Meta {
+                        slugs: Vec::new(),
+                        tasks: Some(Vec::new()),
+                    },
+                );
+            }
+            return;
+        }
+        let (block, meta) = self.block(node, first_line, last_line);
+        add(block, meta);
+    }
+
+    /// A piece of raw HTML around a foldable section.
+    fn details(&self, literal: &str, piece: &details::Piece, first_line: usize, last_line: usize) -> Block {
+        let first = self.line_offset + first_line;
+        let last = self.line_offset + last_line;
+        let mut block = Block {
+            kind: BlockKind::Html,
+            ..hidden_block((first + piece.first_line).min(last), (first + piece.last_line).min(last))
+        };
+        let clean = |range: &std::ops::Range<usize>| {
+            let html = &literal[range.clone()];
+            let (limited, remote) = qt_html::sanitize_with_remote(html, &[0..html.len()]);
+            (limited.unwrap_or_else(|| html.to_string()), remote)
+        };
+        (block.html, block.has_remote_image) = clean(&piece.range);
+        match &piece.part {
+            details::Part::Html => {}
+            details::Part::Opens { open, summary, rest } | details::Part::Whole { open, summary, rest } => {
+                block.details = if matches!(piece.part, details::Part::Whole { .. }) { 3 } else { 1 };
+                block.starts_open = *open;
+                block.text = clean(summary).0;
+                block.rest = clean(rest).0;
+            }
+            details::Part::Closes { count, before } => {
+                block.details = 2;
+                block.closes = (*count).min(255) as u8;
+                block.rest = clean(before).0;
+            }
+        }
+        block
+    }
+
+    /// A note box: the quote without its `[!NOTE]` line (the first `taken`
+    /// children of its first paragraph), which the app draws as a label.
+    fn note<'a>(&mut self, quote: &'a AstNode<'a>, taken: usize) {
+        self.out.push_str(NOTE_START);
+        self.depth += 1;
+        for (i, child) in quote.children().enumerate() {
+            if i > 0 {
+                self.node(child);
+            } else if child.children().nth(taken).is_some() {
+                self.out.push_str("<p>");
+                self.marker_at(child.data().sourcepos.start.line);
+                self.children_from(child, taken);
+                self.out.push_str("</p>");
+            }
+        }
+        self.depth -= 1;
+        self.out.push_str("</blockquote>");
+    }
+
     /// The block for a top-level node with its (parsed) line range.
     fn block<'a>(
         &mut self,
@@ -434,13 +560,7 @@ impl<'r> Html<'r> {
     ) -> (Block, Meta) {
         let mut block = Block {
             kind: BlockKind::Html,
-            first_line: first_line + self.line_offset,
-            last_line: last_line + self.line_offset,
-            html: String::new(),
-            lang: String::new(),
-            text: String::new(),
-            inline_math: Vec::new(),
-            has_remote_image: false,
+            ..hidden_block(first_line + self.line_offset, last_line + self.line_offset)
         };
         let mut meta = Meta {
             slugs: Vec::new(),
@@ -483,7 +603,12 @@ impl<'r> Html<'r> {
                     self.base_line = first_line;
                     self.raw_html.clear();
                     self.has_remote_image = false;
-                    self.node(node);
+                    if let Some((kind, taken)) = note_of(node) {
+                        block.note = kind;
+                        self.note(node, taken);
+                    } else {
+                        self.node(node);
+                    }
                     // Copy rather than move: the scratch buffer keeps its
                     // capacity for the next block, and the copy is exact.
                     // Without raw HTML, nesting is bounded by MAX_DEPTH.
@@ -517,8 +642,12 @@ impl<'r> Html<'r> {
     /// Children, with runs of text merged so that the typographer sees whole
     /// sentences.
     fn children<'a>(&mut self, node: &'a AstNode<'a>) {
+        self.children_from(node, 0);
+    }
+
+    fn children_from<'a>(&mut self, node: &'a AstNode<'a>, skipped: usize) {
         let mut text = String::new();
-        for child in node.children() {
+        for child in node.children().skip(skipped) {
             match &child.data().value {
                 NodeValue::Text(t) => text.push_str(t),
                 NodeValue::SoftBreak => text.push('\n'),
@@ -889,6 +1018,80 @@ mod tests {
         assert_eq!(b[2].lang, "python");
         assert_eq!(b[2].text, "x = 1");
         assert_eq!(b[3].text, "a^2");
+    }
+
+    /// As https://api.github.com/markdown rendered each of these (2026-12-28).
+    #[test]
+    fn note_boxes_are_those_of_github() {
+        let note = |doc: &str| {
+            let b = blocks(doc, &opts());
+            assert_eq!(b.len(), 1, "{doc}");
+            (b[0].note, b[0].html.clone())
+        };
+        let text = "<blockquote class=\"note\"><p><a name=\"vn-line:1\"></a>text</p></blockquote>";
+        for (doc, kind) in [
+            ("> [!NOTE]\n> text", 1),
+            ("> [!note]\n> text", 1),
+            ("> [!Tip]  \n> text", 2),
+            ("> [!IMPORTANT]\ntext", 3),
+            ("> [!WARNING]\\\n> text", 4),
+            (">    [!CAUTION]\n> text", 5),
+            ("> \\[!NOTE]\n> text", 1),
+        ] {
+            assert_eq!(note(doc), (kind, text.to_string()), "{doc}");
+        }
+        assert_eq!(note("> [!NOTE]\n>\n> text").1, text.replace("vn-line:1", "vn-line:2"));
+        assert_eq!(note(">\n> [!NOTE]\n> text").1, text.replace("vn-line:1", "vn-line:2"));
+        let list = note("> [!TIP]\n> - a\n> - b");
+        assert!(list.0 == 2 && list.1.starts_with("<blockquote class=\"note\"><ul><li>"), "{}", list.1);
+        assert!(note("> [!CAUTION]\n> ```\n> code\n> ```").1.contains("<pre>"));
+        for doc in [
+            "> [!NOTE] text\n> more",
+            "> [!NOTE]",
+            "> [!NOTE]\n>\n",
+            "> [!NOTE]\n> <!-- x -->",
+            "> [!FOO]\n> text",
+            "> [! NOTE]\n> text",
+            "> **[!NOTE]**\n> text",
+            "> > [!NOTE]\n> > text",
+            "- a\n\n  > [!NOTE]\n  > text",
+            "[!NOTE]\ntext",
+        ] {
+            let (kind, html) = note(doc);
+            assert!(kind == 0 && html.contains("NOTE]") | html.contains("[!FOO]"), "{doc}: {html}");
+        }
+    }
+
+    #[test]
+    fn foldable_sections_say_what_they_open_and_close() {
+        let doc = "<details open>\n<summary>A <b>b</b></summary>\n\n- x\n\n</details>\n<details><summary>B</summary>\ntext\n</details>\n\n<details><summary>C</summary><i>c</i></details>\n";
+        let b = blocks(doc, &opts());
+        let seen: Vec<_> = b
+            .iter()
+            .map(|b| (b.first_line, b.last_line, b.details, b.starts_open, b.text.as_str(), b.rest.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (0, 1, 1, true, "A <b>b</b>", ""),
+                (3, 3, 0, false, "", ""),
+                (5, 5, 2, false, "", ""),
+                (6, 6, 1, false, "B", ""),
+                (7, 7, 0, false, "", ""),
+                (8, 8, 2, false, "", ""),
+                (10, 10, 3, false, "C", "<i>c</i>"),
+            ]
+        );
+        // To show as it is, when it has no partner.
+        assert_eq!(b[0].html, "<details open>\n<summary>A <b>b</b></summary>");
+        // The document's own links and pictures are checked in every piece.
+        let b = blocks("<details><summary><a href=\"vn-task:3\">A</a></summary><img src=\"https://x.org/a.png\"></details>\n", &opts());
+        assert_eq!(b[0].text, "<a href=\"#\">A</a>");
+        assert!(b[0].has_remote_image && b[0].rest.contains("x.org"));
+        // Not in a list, a quote or code.
+        for doc in ["- <details><summary>A</summary>x</details>\n", "> <details><summary>A</summary>\n", "    <details>\n"] {
+            assert!(blocks(doc, &opts()).iter().all(|b| b.details == 0), "{doc}");
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@
 mod algorithms;
 #[cfg(test)]
 mod cpu_time;
+mod details;
 mod format;
 mod graphviz;
 mod gzip;
@@ -70,6 +71,22 @@ mod ffi {
         /// (Markdown image, raw HTML img src/source, background attribute,
         /// or CSS url() in a style attribute or element).
         has_remote_image: bool,
+        /// A quote GitHub shows as a note box: 1 note, 2 tip, 3 important,
+        /// 4 warning, 5 caution. Its `html` starts with
+        /// `<blockquote class="note">` and is without the `[!NOTE]` line.
+        note: u8,
+        /// Raw HTML of a foldable section (`<details>` with a `<summary>`):
+        /// 1 opens one, 2 closes `closes` of them, 3 is all of one; else 0.
+        /// Whether the tags have partners is not known here (see
+        /// folding::detailsSections): `html` is all of the block, to show
+        /// when they have none. Of 1 and 3, `text` is what is in the summary,
+        /// `starts_open` whether the section has the `open` attribute, and
+        /// `rest` the HTML after the summary; of 2, `rest` is what is before
+        /// the closing tag.
+        details: u8,
+        closes: u8,
+        starts_open: bool,
+        rest: String,
     }
 
     /// Markdown rendering settings from Preferences.
@@ -453,6 +470,11 @@ fn unparsed_blocks(markdown: &str) -> Vec<ffi::Block> {
         text: markdown.to_owned(),
         inline_math: Vec::new(),
         has_remote_image: false,
+        note: 0,
+        details: 0,
+        closes: 0,
+        starts_open: false,
+        rest: String::new(),
     }]
 }
 

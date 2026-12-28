@@ -6,22 +6,22 @@ use crate::table::{bit, refused, unchanged_ends, unfound_info};
 use std::ops::Range;
 
 #[derive(Clone, Debug)]
-struct Tag {
-    range: Range<usize>,
-    name: String,
-    end: bool,
-    attrs: Vec<Attribute>,
+pub(crate) struct Tag {
+    pub(crate) range: Range<usize>,
+    pub(crate) name: String,
+    pub(crate) end: bool,
+    pub(crate) attrs: Vec<Attribute>,
 }
 
 #[derive(Clone, Debug)]
-struct Attribute {
-    name: String,
+pub(crate) struct Attribute {
+    pub(crate) name: String,
     range: Range<usize>,
     value: Range<usize>,
 }
 
 /// Scan tags, respecting quoted attributes and skipping comments entirely.
-fn tags(src: &str) -> Vec<Tag> {
+pub(crate) fn tags(src: &str) -> Vec<Tag> {
     let b = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

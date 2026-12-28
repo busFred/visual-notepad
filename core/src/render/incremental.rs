@@ -573,9 +573,10 @@ fn parse_windowed(text: &str, options: &RenderOptions, window: usize) -> Option<
         renderer.algorithm_style = algorithm_style;
         for &(node, f, l) in &nodes {
             extend_headings(&mut headings, node, offset);
-            let (block, block_meta) = renderer.block(node, f, l);
-            blocks.push(block);
-            meta.push(shared_meta(block_meta));
+            renderer.blocks(node, f, l, |block, block_meta| {
+                blocks.push(block);
+                meta.push(shared_meta(block_meta));
+            });
         }
         counts = std::mem::take(&mut renderer.slugs);
         algorithms = renderer.algorithms;
@@ -840,10 +841,10 @@ fn splice(prev: &Document, text: &str, options: &RenderOptions) -> Option<Docume
         let mut renderer = Html::new(options, &no_footnotes, offset, counts);
         renderer.algorithms = algorithms;
         renderer.algorithm_style = algorithm_style;
-        let mut window: Vec<_> = nodes
-            .into_iter()
-            .map(|(node, f, l)| renderer.block(node, f, l))
-            .collect();
+        let mut window = Vec::with_capacity(nodes.len());
+        for (node, f, l) in nodes {
+            renderer.blocks(node, f, l, |block, meta| window.push((block, meta)));
+        }
         // Match the whole renderer, including uncovered definition lines
         // that are represented as editable hidden blocks.
         let source = &text[result.starts[left]..limit];
