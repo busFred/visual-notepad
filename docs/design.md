@@ -461,8 +461,8 @@ group and share the space. `figures::pictureGroups` says which, from the
 parsed blocks alone, so that printing can ask it too. Not in a group: a
 picture with words beside it, diagrams, formulas, tables, pictures in lists,
 quotes, note boxes and tables, and a line of badges (all lower than two lines of text).
-More than 200 are more than one group. On screen only; printing shows each
-picture on its own.
+More than 200 are more than one group. This is about the screen; for paper see
+"Pictures that stand together, on paper".
 
 - Four ways (`together::layOut`, `PictureLayout.cpp`): *Side by Side*, rows of
   one height, about a third of the column's width, no picture cut or larger
@@ -501,6 +501,68 @@ key, a scroll, a click and the window losing the focus close it. It takes no
 focus and no mouse events, reads the picture through the same cache as the
 page and downloads nothing. Not for diagrams, nor for pictures carried in the
 text (`data:`).
+
+### Pictures that stand together, on paper
+
+The same groups (`figures::pictureGroups`), with choices of their own for
+printing: nothing on paper can be enlarged by pointing at it. By default each
+picture prints full size, one below the other, as if there were no groups.
+
+- **Choices.** For all groups `PrintSettings::picturesTogether`: Full size,
+  Side by side while large enough, or Side by side. "Large enough" is an area
+  of at least 156 points square (`MarkdownSource::largeEnough`): a 4:3
+  picture 6.3 cm wide, in which the usual 10 point labels of a chart made 6.4
+  inches wide print at about 4 points. A picture that is smaller than that
+  alone may stand beside others as it is. One group's own choices, and a
+  picture's place, width and "on its own", are `ItemChoices`, in the same list
+  as those of figures and tables; only what differs is written.
+- **Ready-made sets** (`PrintSet`) set three choices, no more: that one, the
+  text columns and the margins. No set is stored; the window marks the one the
+  choices match. Their cards show the first pages of the document printed so
+  and how many there are, made from a `MarkdownSource` of their own in short
+  steps, once the window's pages are done and nothing changed for a moment;
+  "about 12 pages" while a picture is still to come. A document without groups
+  shows neither cards nor the choice: two of the three would be the same.
+- **Layout** (`together::layOutOnPaper`): the rows that take the least height
+  with every picture large enough, at most six in a row, whole pictures. A row
+  has one height, unless widths were chosen in it: a picture's width is then
+  its share of the row, and a row in which each has one is full. A last row
+  with fewer pictures is no higher than the one before. No picture is larger
+  than it is, unless the group has a width by choice.
+- **Rows of the source.** The pictures side by side are one row
+  (`Row::group`), drawn by one `RenderedBlock` that is given their places, so
+  they are read only when their page is painted; the rows of the others are
+  empty (`Row::joinedTo`). Which pictures are in it changes the rows, so the
+  document is parsed again then. The text under each picture and under the
+  group are blocks of their own, made and let go as captions are.
+- **Pages** end between two rows of a group, never in one; the text under a
+  picture stays with it. A numbered group, or one placed at the top or bottom,
+  moves whole if it fits a page (or a column), as a figure does.
+- **Numbers.** Side by side a group is one figure: "Figure 2." and the group's
+  own caption are under it, "(a)", "(b)" under its pictures. A letter belongs
+  to the place, so it stays when the pictures change places. The mention of a
+  figure that moved names the group.
+- **Ids.** Pictures after the first in a paragraph are items as well
+  ("figure-3.2-…"); they count nowhere else, so all other ids are as in
+  earlier versions. A group's id ("group-1-…") is made of its pictures; its
+  choices also keep their ids (`pictures`), so that the group is found when
+  one was added or removed: it takes the choices of the group that had most of
+  its pictures. Choices of a group or picture that is gone are kept, unused.
+- A picture beside others has in a PDF the pixels it would have alone.
+- A line of badges, and a group none of whose sizes is known, print as before.
+
+**Dragging on the page** (`PrintDialogGroups.cpp`), in the Figures and Tables
+tab: the gap between two pictures (their two widths change, the row stays
+full), a picture onto another of its group (it takes that place), out of the
+group and back, the side of a picture alone (its width), and that picture to
+the top or bottom of the page. All of it writes the choices the lists write;
+the Markdown file is never changed. Nothing is chosen until the button is let
+go, so Escape has nothing to take back, and a drag is one step for Undo.
+Meanwhile the page shows what dropping would print, laid out by a second
+`MarkdownSource`; where that takes longer than 50 ms, or the document has more
+than 40 pages, a sketch of the group made from the page drawn already
+(`MarkdownSource::groupSketch`). With the focus on the page, Left and Right
+change the chosen picture's width by one per cent, with Alt its place.
 
 ## Pseudocode
 
@@ -797,9 +859,9 @@ version's records only go when the user deletes them.
 `PrintSettings` before and after, with what they came from ("Printed
 before"), so a new choice is in it by itself. `endStep()` compares the choices
 with those after the last step and makes one if they differ; every control
-calls it. What changes the choices as it goes (a drag) uses
-`setItemChoices(choices, false)` meanwhile and calls `endStep()` once at its
-end. Typing in the page numbers is one step until the field is left. In a
+calls it. What changes the choices as it goes (an arrow key held down on the
+page) uses `setItemsChoices(choices, false)` meanwhile and calls `endStep()`
+once at its end. Typing in the page numbers is one step until the field is left. In a
 text field Ctrl+Z undoes the typing there first. The steps go with the window.
 A caption written to the document is the document's own edit, not a step.
 
