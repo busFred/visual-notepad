@@ -25,6 +25,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileDialog>
@@ -34,6 +35,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QStatusBar>
@@ -261,6 +263,9 @@ private Q_SLOTS:
     void readOnlyFiles();
     void linksInAPack();
     void printingAPack();
+    void printsAreKeptInThePack();
+    void aPrintWindowLeftOpenLosesNothing();
+    void aPrintOfAReadOnlyPack();
 
     void damagedPacksAreRefused_data();
     void damagedPacksAreRefused();
@@ -1303,6 +1308,112 @@ void TestPacks::printingAPack()
             return red > 100;
         },
         20000));
+    dialog->close();
+}
+
+// File > Print, and the window it opens.
+print::PrintDialog *printWindow(MainWindow *window)
+{
+    actionOf(window, QStringLiteral("file.print"))->trigger();
+    return window->findChild<print::PrintDialog *>();
+}
+
+// What a tab or a window that was closed leaves to be done.
+void finishClosing()
+{
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QThreadPool::globalInstance()->waitForDone();
+}
+
+void TestPacks::printsAreKeptInThePack()
+{
+    const QByteArray text = "# Notes\n\nText.\n";
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", text}})));
+    const QString pdf = m_data.filePath(QStringLiteral("kept.pdf"));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("b.textpack"));
+    QVERIFY(tab);
+    print::PrintDialog *dialog = printWindow(window);
+    QVERIFY(dialog);
+    QVERIFY(dialog->keepsPrints());
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    QVERIFY(columns);
+    columns->setCurrentIndex(columns->findData(2));
+    QString error;
+    QVERIFY2(dialog->writePdf(pdf, &error), qPrintable(error));
+    const QString file = dialog->startedFrom();
+    QVERIFY(!file.isEmpty());
+    // In the list at once, and Rename and Delete are for it.
+    auto *list = dialog->findChild<QComboBox *>(QStringLiteral("printedBefore"));
+    QCOMPARE(list->currentIndex(), 0);
+    QCOMPARE(list->currentData().toString(), file);
+    dialog->close();
+    window->newFile();
+    QVERIFY(window->closeTabs(0, MainWindow::CloseScope::This));
+    finishClosing();
+    {
+        const auto pack = packed(QStringLiteral("b.textpack"));
+        QVERIFY(pack);
+        QCOMPARE(*pack->savedText(), text);
+        QCOMPARE(layouts::entries(pack->bundle(), Part::Printing).size(), 1);
+    }
+    // Opened again: the window starts from it.
+    tab = open(window, path("b.textpack"));
+    QVERIFY(tab);
+    dialog = printWindow(window);
+    QVERIFY(dialog);
+    QCOMPARE(dialog->startedFrom(), file);
+    QCOMPARE(dialog->settings().columns, 2);
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    // Never beside the pack.
+    QCOMPARE(QDir(m_dir->path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{QStringLiteral("b.textpack")});
+}
+
+// Its tab is closed while the Print window is open (a program can; the window
+// keeps the user from it): what was printed before that and after it is kept.
+void TestPacks::aPrintWindowLeftOpenLosesNothing()
+{
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "# Notes\n\nText.\n"}})));
+    const QString pdf = m_data.filePath(QStringLiteral("left.pdf"));
+    MainWindow *window = makeWindow();
+    QVERIFY(open(window, path("b.textpack")));
+    window->newFile();
+    window->setCurrentTabIndex(0);
+    QPointer<print::PrintDialog> dialog = printWindow(window);
+    QVERIFY(dialog);
+    QVERIFY(dialog->writePdf(pdf));
+    QVERIFY(window->closeTabs(0, MainWindow::CloseScope::This));
+    finishClosing();
+    QVERIFY(dialog);
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    columns->setCurrentIndex(columns->findData(2));
+    QVERIFY(dialog->writePdf(pdf));
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("printedBefore"))->currentIndex(), 0);
+    dialog->close();
+    finishClosing();
+    QVERIFY(!dialog);
+    QVERIFY(TextFile::find(path("b.textpack")) == nullptr);
+    const auto pack = packed(QStringLiteral("b.textpack"));
+    QVERIFY(pack);
+    QCOMPARE(layouts::entries(pack->bundle(), Part::Printing).size(), 2);
+    QCOMPARE(QDir(m_dir->path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{QStringLiteral("b.textpack")});
+}
+
+// It is printed; that the print will not be in the pack is said.
+void TestPacks::aPrintOfAReadOnlyPack()
+{
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "# Notes\n"}})));
+    QVERIFY(QFile::setPermissions(path("b.textpack"), QFileDevice::ReadOwner));
+    if (QFileInfo(path("b.textpack")).isWritable())
+        QSKIP("This user may write everything.");
+    MainWindow *window = makeWindow();
+    QVERIFY(open(window, path("b.textpack")));
+    print::PrintDialog *dialog = printWindow(window);
+    QVERIFY(dialog);
+    QVERIFY(dialog->writePdf(m_data.filePath(QStringLiteral("only.pdf"))));
+    QVERIFY2(window->statusBar()->currentMessage().contains(QStringLiteral("can only be read")),
+             qPrintable(window->statusBar()->currentMessage()));
     dialog->close();
 }
 

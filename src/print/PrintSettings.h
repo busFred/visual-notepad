@@ -215,10 +215,11 @@ struct SettingsFile
 QString settingsFilePath(const QString &documentPath, int version);
 // The document's settings files, newest (highest version) first.
 QList<SettingsFile> settingsFiles(const QString &documentPath);
-// For tests: the app writes no such files any more. Written whole or not at all (ReplacingFile): an existing file is kept as
-// it was if writing fails. Never through a link (false). Nor settings
-// readSettingsFile would refuse (over mostSettingsFileBytes, or over
-// PrintSettings::mostItems items): false, and why in *error.
+// For tests: the app writes no such files any more. Written whole or not at
+// all (ReplacingFile): an existing file is kept as it was if writing fails.
+// Never through a link (false). Nor settings readSettingsFile would refuse
+// (over mostSettingsFileBytes, or over PrintSettings::mostItems items):
+// false, and why in *error.
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
 // Only a file (never a FIFO or a device, which could block) of at most
 // mostSettingsFileBytes. `schemaVersion`: the file's "version".

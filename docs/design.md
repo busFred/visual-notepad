@@ -693,11 +693,13 @@ printed or saved as PDF, and only then; it asks nothing. The paper, the
 orientation and the pages are those of the system's print window, if they
 were changed there. A record that cannot be written holds nothing up: the
 status bar says so, once for a document. The window starts from the last
-print, else from the last choices used, and "Printed before" lists the
-records (by name, or by date and time as the system writes them), the old
-files, "Defaults" (the last choices used) and "Open Settings File…". Rename…
-and Delete… are for the record chosen. The list is read again when the window
-is activated, and a record is read again when it is chosen.
+print, else from the last choices used, but always with all pages: the last
+print's range comes back when that print is chosen, also if the list shows it
+already (one step for Undo). "Printed before" lists the records (by name, or
+by date and time as the system writes them), the old files, "Defaults" (the
+last choices used) and "Open Settings File…". Rename… and Delete… are for the
+record chosen. The list is read again when the window is activated, and a
+record is read again when it is chosen.
 
 At most 50 records without a name are kept (`PrintRecords::mostUnnamed`): a
 new one takes the place of the oldest. Named ones, old files and a newer
@@ -768,7 +770,10 @@ and `bundle/` in there is the document's folder (`TextFile::contentFolder`,
 - A change of a layout is written into the pack with the next save, or when
   the last tab closes, with the text as last saved. (Not a second later, as
   beside a document: it is the whole pack each time.) Not if the pack was
-  changed by another program meanwhile.
+  changed by another program meanwhile. Prints are kept in it the same way; a
+  Print window holds the document's file, so that a print made after its tab
+  closed gets into the pack when the window closes. If the pack can only be
+  read, the status bar says so.
 - A picture pasted or dropped goes into assets/, whatever folder Preferences
   names.
 - Save As a .md or .markdown unpacks it: assets/ beside the text, layouts in

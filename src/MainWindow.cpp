@@ -4081,6 +4081,8 @@ void MainWindow::print(DocumentTab *tab)
     document.textDocument = tab->document();
     document.baseDirectory = tab->file()->contentFolder();
     document.baseHolder = tab->file()->pack();
+    if (tab->file()->pack())
+        document.layoutFolder = [file = tab->sharedFile()] { return file->layoutFolder(); };
     document.readOnly = tab->isReadOnly(); // View Only: a caption is for printing only
     // A diagram file prints as its diagram, as the Visual view shows it.
     document.diagram = tab->file()->diagram();

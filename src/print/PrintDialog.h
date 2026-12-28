@@ -76,6 +76,11 @@ struct PrintDocument
     // and what keeps them there while the window is open (an unpacked pack).
     QString baseDirectory;
     std::shared_ptr<void> baseHolder;
+    // An open pack: the folder its records of prints are in now (another once
+    // it is saved elsewhere or read again). It holds the document's file,
+    // which writes them into the pack once the last tab and this window are
+    // closed. Not set: the folder beside the document.
+    std::function<QString()> layoutFolder;
     bool readOnly = false;
 };
 
@@ -148,8 +153,8 @@ public:
     // others is no step by itself: see endStep.
     PrintSettings settings() const;
     void applySettings(const PrintSettings &settings);
-    // Whether the document's prints are kept beside it: a Markdown file
-    // saved somewhere.
+    // Whether the document's prints are kept beside it, or in its pack: a
+    // Markdown file saved somewhere.
     bool keepsPrints() const;
     // What the window's choices came from ("Printed before"): the file name
     // of a record of a print (PrintRecord::file), the path of a print
@@ -281,7 +286,10 @@ private:
     void restoreDefaults();
     MarkdownSource::Item selectedItemInfo() const;
     QWidget *buildPreviewPane();
-    PrintRecords records() const { return PrintRecords(m_document.info.path); }
+    PrintRecords records() const
+    {
+        return PrintRecords(m_document.info.path, m_document.layoutFolder ? m_document.layoutFolder() : QString());
+    }
     // An old print settings file of the document is known by its path.
     QString idOf(const PrintRecord &record) const;
     const PrintRecord *chosenRecord() const;

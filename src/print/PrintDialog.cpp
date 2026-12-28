@@ -495,6 +495,14 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
         startFrom(m_records.constFirst().settings, idOf(m_records.constFirst()));
     else
         startFrom(PrintSettings::lastUsed(m_document.markdown), {});
+    // All pages at first: a range left from the last print would be missed
+    // easily. It comes back when that print is chosen (m_started has it).
+    if (m_started.range != QLatin1String("all")) {
+        PrintSettings whole = m_started;
+        whole.range = QStringLiteral("all");
+        whole.customPages.clear();
+        applySettings(whole);
+    }
     m_state = state();
 
     // (An item's own choices change only it: see buildFiguresOptions.)
@@ -521,7 +529,8 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     }
     if (m_printedBefore) {
         connect(m_printedBefore, &QComboBox::currentIndexChanged, this, &PrintDialog::printedBeforeChosen);
-        // The one it started from again, after changes: they are taken back.
+        // The one it started from again: changes are taken back, and its pages
+        // are chosen, which the window left out when it opened.
         connect(m_printedBefore, &QComboBox::activated, this, [this](int index) {
             if (m_printedBefore->itemData(index, kindRole).toInt() != StartOpen && settings() != m_started)
                 printedBeforeChosen(index);
@@ -2801,7 +2810,9 @@ void PrintDialog::applySettings(const PrintSettings &s)
 
 bool PrintDialog::keepsPrints() const
 {
-    return m_document.markdown && !m_document.info.path.isEmpty();
+    // (Never beside a pack that has no folder.)
+    return m_document.markdown && !m_document.info.path.isEmpty()
+           && (!m_document.layoutFolder || !m_document.layoutFolder().isEmpty());
 }
 
 void PrintDialog::startFrom(const PrintSettings &settings, const QString &id)
@@ -3035,6 +3046,9 @@ void PrintDialog::keepPrint(const PrintSettings &used, int pages)
         Q_EMIT printNotKept(error);
         return;
     }
+    // (In the pack's folder, but it will not get into the pack.)
+    if (const QFileInfo file(m_document.info.path); m_document.layoutFolder && file.exists() && !file.isWritable())
+        Q_EMIT printNotKept(tr("%1 can only be read.").arg(m_document.info.name));
     // The window goes on from it, if it stays open.
     m_startedFrom = file;
     m_started = settings();

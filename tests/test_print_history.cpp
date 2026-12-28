@@ -251,6 +251,7 @@ void TestPrintHistory::whatTheSystemWindowChangedIsKept()
     dialog = open();
     pick(child<QComboBox>(dialog, "paper"), int(QPageSize::Letter));
     pick(child<QComboBox>(dialog, "orientation"), QStringLiteral("portrait"));
+    pick(child<QComboBox>(dialog, "pages"), int(PrintDialog::Range::Custom)); // (It opens with all.)
     child<QLineEdit>(dialog, "customPages")->setText(QStringLiteral("2 - 3"));
     QVERIFY(settle(dialog));
     printer.setPageSize(QPageSize(QPageSize::Letter));
@@ -329,11 +330,42 @@ void TestPrintHistory::startsFromTheLastPrint()
     QCOMPARE(dialog->settings().paper, QStringLiteral("A5"));
     QVERIFY(!dialog->canUndo());
     delete dialog;
-    // Printed last with the other: with its pages.
-    QVERIFY(!records.add(s, day.addDays(1)).isEmpty());
+    // Printed last with the other: its choices, but all pages.
+    const QString last = records.add(s, day.addDays(1));
     dialog = open();
+    auto *list = child<QComboBox>(dialog, "printedBefore");
+    QCOMPARE(dialog->startedFrom(), last);
+    QCOMPARE(list->currentIndex(), 0);
     QCOMPARE(dialog->settings().columns, 1);
-    QCOMPARE(dialog->settings().customPages, QStringLiteral("2"));
+    QCOMPARE(dialog->range(), PrintDialog::Range::All);
+    QCOMPARE(dialog->settings().customPages, QString());
+    QVERIFY(!dialog->canUndo());
+    // Its pages when it is chosen, though the list shows it already: a step.
+    Q_EMIT list->activated(0);
+    QCOMPARE(dialog->settings(), s);
+    QVERIFY(dialog->canUndo());
+    // Once more: there is nothing to do.
+    Q_EMIT list->activated(0);
+    dialog->undo();
+    QVERIFY(!dialog->canUndo());
+    QCOMPARE(dialog->range(), PrintDialog::Range::All);
+    QCOMPARE(dialog->startedFrom(), last);
+    // And again after that.
+    Q_EMIT list->activated(0);
+    QCOMPARE(dialog->settings(), s);
+    // From another print back to it, too.
+    list->setCurrentIndex(1);
+    QCOMPARE(dialog->range(), PrintDialog::Range::All);
+    list->setCurrentIndex(0);
+    QCOMPARE(dialog->settings(), s);
+    delete dialog;
+    // An old settings file as well.
+    QVERIFY(writeSettingsFile(settingsFilePath(path(), 1), s));
+    dialog = open();
+    QVERIFY(QFileInfo(dialog->startedFrom()).isAbsolute());
+    QCOMPARE(dialog->range(), PrintDialog::Range::All);
+    Q_EMIT child<QComboBox>(dialog, "printedBefore")->activated(0);
+    QCOMPARE(dialog->settings(), s);
 }
 
 void TestPrintHistory::listOfPrints()
