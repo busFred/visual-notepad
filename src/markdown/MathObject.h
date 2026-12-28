@@ -41,6 +41,9 @@ public:
         // baseline is below the line's top (a line of formulas alone, which
         // Qt makes as high as their boxes and puts the baseline half way).
         qreal above = 0;
+        // Its TeX as written, and whether it is display math ($$).
+        QString tex;
+        bool display = false;
     };
 
     using QObject::QObject;
@@ -52,6 +55,7 @@ public:
     int add(Placed placed);
     // The formula of a format with objectType type, or null.
     const Placed *placed(const QTextFormat &format) const;
+    const QList<Placed> &all() const { return m_placed; }
     // Path elements of every formula: what drawing them costs.
     qsizetype elements() const;
 

@@ -10,6 +10,7 @@
 #include "../layouts/ReadingLayouts.h"
 #include "BlockRenderer.h"
 #include "Folding.h"
+#include "ImageViewer.h"
 #include "ReadFlow.h"
 #include "TableCellEditor.h"
 
@@ -93,6 +94,7 @@ struct ItemRequest
 
 class MarkdownModel;
 class TableCellEditor;
+class CodeBar;
 class FigureBar;
 class TableToolbar;
 
@@ -305,6 +307,8 @@ public:
 Q_SIGNALS:
     // A link was clicked in rendered text (not a task checkbox).
     void linkActivated(const QString &url);
+    // Something to say in the status bar for a moment.
+    void notice(const QString &text);
     // Read mode: the screen, or the number of columns that fit, changed.
     void readChanged();
 
@@ -330,6 +334,7 @@ protected:
     bool event(QEvent *event) override;
     void editStarting() override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    void addToContextMenu(QMenu *menu, const QContextMenuEvent *event) override;
     bool viewportEvent(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
     // The commands on the selected cells, rows or columns (the context menu
@@ -628,6 +633,28 @@ private:
     const RenderContext &contextWith(const RenderContext &ctx, const QList<figures::Found> &found,
                                      FigureIndex::Place place);
 
+    // Copying (VisualViewCopy.cpp): the menu's entries for the table,
+    // formula or code of row `index` at `point`, relative to the row's
+    // top-left; `atCaret`: the caret's place, for the menu's key.
+    void addCopyMenu(QMenu *menu, int index, const QPointF &point, bool atCaret);
+    // The part `rect` of the block (a table) as a picture.
+    void copyPicture(const RenderedBlock &block, const QRectF &rect);
+    // Shows a formula of the row on `line` in the picture viewer.
+    void openFormula(int line, const RenderedBlock::Formula &formula);
+    static ImageViewer::Entry formulaEntry(const RenderedBlock::Formula &formula);
+    // How ItemRequest::picture names a formula in text (one that is a block
+    // of its own: empty), and that formula in a block made again.
+    static QString formulaKey(const RenderedBlock::Formula &formula);
+    static std::optional<RenderedBlock::Formula> formulaOfKey(const RenderedBlock &block, const QString &key);
+    // Code shown as code; its text without the fences.
+    bool isCodeRow(int index);
+    QString codeOfSpan(int span);
+    // Shows the Copy button on the code under the point (viewport
+    // coordinates), in the corner that is on screen, or hides it.
+    void updateCodeBar(const QPoint &point);
+    void placeCodeBar(int index, const QPoint &point);
+    void hideCodeBar();
+
     // Cell editing in rendered tables: a click on a cell of a rendered
     // table (editable view) opens a text box over it instead of the table's
     // source; see TableCellEditor. The table commands act on that cell then.
@@ -834,6 +861,8 @@ private:
 
     TableToolbar *m_tableToolbar = nullptr;
     FigureBar *m_figureBar = nullptr;
+    CodeBar *m_codeBar = nullptr;
+    int m_codeBarLine = -1; // The first line of the code it is on.
     // The figure the bar is over: the first line of its block's row, and its
     // number in the block.
     struct FigureHover

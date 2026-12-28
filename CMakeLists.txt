@@ -129,6 +129,8 @@ add_library(vn_app STATIC
     src/markdown/BlockSpacing.h
     src/markdown/BlockViewer.cpp
     src/markdown/BlockViewer.h
+    src/markdown/CodeBar.cpp
+    src/markdown/CodeBar.h
     src/markdown/DiagramDrawing.cpp
     src/markdown/DiagramDrawing.h
     src/markdown/FigureBar.cpp
@@ -145,10 +147,14 @@ add_library(vn_app STATIC
     src/markdown/Justify.h
     src/markdown/JustifiedText.cpp
     src/markdown/JustifiedText.h
+    src/markdown/TableText.cpp
+    src/markdown/TableText.h
     src/markdown/MarkdownEditing.cpp
     src/markdown/MarkdownEditing.h
     src/markdown/MarkdownModel.cpp
     src/markdown/MarkdownModel.h
+    src/markdown/MathMl.cpp
+    src/markdown/MathMl.h
     src/markdown/MathObject.cpp
     src/markdown/MathObject.h
     src/markdown/MathRenderer.cpp
@@ -166,6 +172,7 @@ add_library(vn_app STATIC
     src/markdown/ZoomBar.cpp
     src/markdown/ZoomBar.h
     src/markdown/VisualView.cpp
+    src/markdown/VisualViewCopy.cpp
     src/markdown/VisualViewRead.cpp
     src/markdown/VisualView.h
     src/print/MarkdownPrint.cpp

@@ -235,6 +235,8 @@ public:
 
 Q_SIGNALS:
     void linkActivated(const QString &url);
+    // Something to say in the status bar for a moment (VisualView::notice).
+    void notice(const QString &text);
     void filesDropped(const QStringList &files);
     void viewModeChanged();
     // The zoom of the half in use changed, or another half came into use.

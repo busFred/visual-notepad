@@ -507,6 +507,8 @@ protected:
     void changeEvent(QEvent *event) override;
     void timerEvent(QTimerEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    // Adds what a view has besides to the end of the context menu.
+    virtual void addToContextMenu(QMenu *, const QContextMenuEvent *) {}
     void scrollContentsBy(int dx, int dy) override;
     bool focusNextPrevChild(bool next) override;
     void dragEnterEvent(QDragEnterEvent *event) override;

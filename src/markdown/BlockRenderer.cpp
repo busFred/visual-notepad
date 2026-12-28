@@ -1642,6 +1642,8 @@ public:
             m_mathObject = MathObject::install(this);
     }
 
+    const MathObject *mathObject() const { return m_mathObject; }
+
     // The figures (pictures read from files or downloaded; not formulas)
     // take the size the box and the user give them (fitFigure), and the
     // picture shown is made for that size, so that it is sharp. An HTML
@@ -1848,8 +1850,8 @@ public:
                 if (!display && !name.startsWith(QLatin1String("vn-math:")))
                     continue;
                 bool formulaPending = false;
-                const auto formula = taggedFormula(m_math.value(name.section(u':', 1).toInt()), display, false,
-                                                   &m_mathWanted, &m_pendingMathKeys).body;
+                const QString tex = m_math.value(name.section(u':', 1).toInt());
+                const auto formula = taggedFormula(tex, display, false, &m_mathWanted, &m_pendingMathKeys).body;
                 formulaPending = formula && formula->pending;
                 if (formulaPending)
                     m_pending = true;
@@ -1875,6 +1877,8 @@ public:
                 const qreal up = formula->ascent * scale;
                 const qreal down = formula->depth * scale;
                 MathObject::Placed placed{formula, scale};
+                placed.tex = tex;
+                placed.display = display;
                 if (up <= ascent + slack && down <= descent + leading + slack) {
                     format.setVerticalAlignment(QTextCharFormat::AlignTop);
                     placed.box = ascent + descent;
@@ -3814,6 +3818,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         const TaggedFormula tagged = taggedFormula(text, true, true, &r.m_mathWanted, &r.m_pendingMathKeys);
         r.m_pending = tagged.bodyPending || tagged.tagPending;
         r.m_formula = tagged.body;
+        r.m_tex = text;
         r.m_formulaScale = QFontInfo(context.font).pixelSize() * displayMathScale / math::layoutPixelSize;
         const qreal fontScale = r.m_formulaScale; // The tag keeps it when the formula shrinks.
         const bool wide = r.m_formula->width * r.m_formulaScale > context.width && context.width > 0;
@@ -4985,6 +4990,143 @@ QList<QImage> RenderedBlock::picturePreviews() const
     if (m_kind == Kind::Rich)
         return static_cast<const ResourceDocument *>(m_doc.get())->figureImages();
     return {};
+}
+
+QSizeF RenderedBlock::Formula::viewerSize() const
+{
+    return shapes ? QSizeF(shapes->width, shapes->height()) * scale * diagramViewerScale : QSizeF();
+}
+
+std::function<void(QPainter &, const QRectF &)> RenderedBlock::Formula::draw() const
+{
+    if (!shapes || shapes->pending || shapes->width <= 0)
+        return {};
+    return [shapes = shapes](QPainter &painter, const QRectF &rect) {
+        const qreal by = rect.width() / shapes->width;
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        shapes->drawDirect(painter, rect.topLeft() + QPointF(0, shapes->ascent * by), by,
+                           theme::color(theme::Role::text));
+        painter.restore();
+    };
+}
+
+QImage RenderedBlock::Formula::preview() const
+{
+    if (!shapes || shapes->pending)
+        return {};
+    math::Style style;
+    const qreal longer = qMax<qreal>(1, qMax(viewerSize().width(), viewerSize().height()));
+    style.pixelSize = scale * diagramViewerScale * qMin<qreal>(1, diagramPreviewSide / longer) * math::layoutPixelSize;
+    style.color = theme::color(theme::Role::text);
+    return math::toImage(*shapes, style);
+}
+
+int RenderedBlock::formulaCount() const
+{
+    const auto *doc = m_kind == Kind::Rich ? dynamic_cast<const ResourceDocument *>(m_doc.get()) : nullptr;
+    return doc && doc->mathObject() ? int(doc->mathObject()->all().size()) : 0;
+}
+
+std::optional<RenderedBlock::Formula> RenderedBlock::formula(int index) const
+{
+    if (index < 0) {
+        if (!m_formula)
+            return std::nullopt;
+        Formula own;
+        own.tex = m_tex;
+        own.display = true;
+        own.shapes = m_formula;
+        own.scale = m_formulaScale;
+        return own;
+    }
+    if (index >= formulaCount())
+        return std::nullopt;
+    const MathObject::Placed &placed = static_cast<const ResourceDocument *>(m_doc.get())->mathObject()->all().at(index);
+    Formula found;
+    found.index = index;
+    found.tex = placed.tex;
+    found.display = placed.display;
+    found.shapes = placed.formula;
+    found.scale = placed.scale;
+    return found;
+}
+
+std::optional<RenderedBlock::Formula> RenderedBlock::formulaAt(const QPointF &point) const
+{
+    if (m_formula)
+        return pictureAt(point) ? formula(-1) : std::nullopt;
+    if (formulaCount() == 0)
+        return std::nullopt;
+    // (Positions of the document itself, not of the text: see JustifiedText.)
+    const int near = m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::FuzzyHit);
+    for (const int position : {near - 1, near}) {
+        if (position < 0 || m_doc->characterAt(position) != QChar::ObjectReplacementCharacter)
+            continue;
+        const QTextBlock block = m_doc->findBlock(position);
+        const int inBlock = position - block.position();
+        const QTextLine line = block.layout()->lineForTextPosition(inBlock);
+        for (auto it = block.begin(); line.isValid() && !it.atEnd(); ++it) {
+            if (!it.fragment().contains(position))
+                continue;
+            const QTextCharFormat format = it.fragment().charFormat();
+            if (format.objectType() != MathObject::type)
+                break;
+            const std::optional<Formula> found = formula(format.property(MathObject::indexProperty).toInt());
+            if (!found || !found->shapes)
+                break;
+            const QPointF origin = m_doc->documentLayout()->blockBoundingRect(block).topLeft() + contentOffset();
+            // Its line's height, or its own where that is more; a small one
+            // is easier to point at with a little room.
+            const qreal baseline = origin.y() + line.y() + line.ascent();
+            const qreal top = qMin(origin.y() + line.y(), baseline - found->shapes->ascent * found->scale);
+            const qreal bottom = qMax(origin.y() + line.y() + line.height(), baseline + found->shapes->depth * found->scale);
+            const qreal left = origin.x() + line.cursorToX(inBlock);
+            const QRectF rect(left, top, found->shapes->width * found->scale, bottom - top);
+            if (rect.adjusted(-2, 0, 2, 0).contains(point))
+                return found;
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<RenderedBlock::CopiedTable> RenderedBlock::tableAt(const QPointF &point) const
+{
+    if (m_kind != Kind::Rich || !m_doc)
+        return std::nullopt;
+    const QTextTable *table = theTable();
+    CopiedTable found;
+    if (const TableGrid *grid = table ? tableGrid() : nullptr) {
+        found.rect = QRectF(QPointF(grid->xs.front(), grid->ys.front()), QPointF(grid->xs.back(), grid->ys.back()));
+    } else {
+        QTextCursor cursor(m_doc.get());
+        const int position = m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::FuzzyHit);
+        if (position < 0)
+            return std::nullopt;
+        cursor.setPosition(position);
+        table = nullptr;
+        for (QTextFrame *frame = cursor.currentFrame(); frame; frame = frame->parentFrame()) {
+            if (const auto *outer = qobject_cast<const QTextTable *>(frame))
+                table = outer;
+        }
+        if (!table)
+            return std::nullopt;
+        found.rect = m_doc->documentLayout()->frameBoundingRect(const_cast<QTextTable *>(table)).translated(contentOffset());
+    }
+    if (!found.rect.adjusted(-2, -2, 2, 2).contains(point))
+        return std::nullopt;
+    const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
+    found.text = [table, doc] {
+        return TableText::read(*table, [doc](const QTextCharFormat &format) {
+            if (format.objectType() == MathObject::type) {
+                const MathObject::Placed *placed = doc->mathObject() ? doc->mathObject()->placed(format) : nullptr;
+                return placed ? placed->tex : QString();
+            }
+            return format.stringProperty(QTextFormat::ImageAltText);
+        });
+    };
+    return found;
 }
 
 QImage RenderedBlock::pictureImage(const Picture &picture) const

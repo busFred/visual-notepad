@@ -7,6 +7,7 @@
 #include "FigureIndex.h"
 #include "JustifiedText.h"
 #include "PicturePolicy.h"
+#include "TableText.h"
 
 #include <QByteArray>
 #include <QColor>
@@ -25,6 +26,7 @@
 #include <QUrl>
 #include <QVariant>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -461,6 +463,35 @@ public:
     // diagram's (empty for other blocks).
     std::shared_ptr<const DiagramDrawing> pictureDrawing() const;
     QSizeF pictureDrawingSize() const;
+    // A formula of the block: a display formula that is the whole block
+    // (index -1), or one in its text, counted from its start.
+    struct Formula
+    {
+        int index = -1;
+        QString tex; // As written, without the dollar signs.
+        bool display = false;
+        std::shared_ptr<const math::Formula> shapes; // (May be pending.)
+        // Its size at 100 % in the viewer, and what draws it into a
+        // rectangle there, sharp at any zoom.
+        QSizeF viewerSize() const;
+        std::function<void(QPainter &, const QRectF &)> draw() const;
+        QImage preview() const; // No larger than diagramPreviewSide.
+        qreal scale = 1; // Of its layout's size, as shown.
+    };
+    // The one at a point relative to the block's top-left, if any.
+    std::optional<Formula> formulaAt(const QPointF &point) const;
+    std::optional<Formula> formula(int index) const;
+    int formulaCount() const; // In its text.
+
+    // The table at a point relative to the block's top-left (the outer one of
+    // tables in tables), to copy: where it is in the block, and its cells.
+    struct CopiedTable
+    {
+        QRectF rect;
+        std::function<TableText()> text; // (Reads the block: use it while that is there.)
+    };
+    std::optional<CopiedTable> tableAt(const QPointF &point) const;
+
     // The decoded figures the block already holds, at their rendered sizes.
     QList<QImage> picturePreviews() const;
 
@@ -593,6 +624,7 @@ private:
     // A display formula, drawn m_formulaScale times its layout size.
     std::shared_ptr<const math::Formula> m_formula;
     qreal m_formulaScale = 1;
+    QString m_tex; // As written.
     // Its \tag, if any: drawn flush right, at its own scale.
     std::shared_ptr<const math::Formula> m_tag;
     qreal m_tagScale = 1;

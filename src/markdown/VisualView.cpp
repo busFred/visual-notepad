@@ -915,7 +915,10 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     connect(this, &TextView::scrolled, this, &VisualView::hideFigureBar);
     // What is under a pointer that did not move.
     connect(this, &TextView::scrolled, this, [this] {
-        updateHover(underMouse() ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1));
+        const QPoint point = underMouse() ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
+        updateHover(point);
+        hideCodeBar();
+        updateCodeBar(point);
     });
     connect(model, &MarkdownModel::optionsChanged, this, [this] {
         ++m_readLayoutSerial; // (The text font may be another.)
@@ -1241,6 +1244,7 @@ void VisualView::setHighlightActiveBlock(bool on)
 void VisualView::noteEdit(int from, int removed, int added)
 {
     trackReadAnchor(from, removed, added);
+    hideCodeBar();
     // As MarkdownModel::documentChanged: lines [first, oldLast] became
     // [first, lastNew].
     QTextDocument *doc = document();
@@ -2636,6 +2640,7 @@ void VisualView::foldsChanged()
     const Place kept = place();
     m_rowsStale = true;
     hideFigureBar();
+    hideCodeBar();
     m_blockRenderKeys.clear();
     resetRenders();
     relayout();
@@ -3108,6 +3113,8 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
     // picture takes a tenth of a second.
     const std::vector<ImageViewer::Entry> &shown = imageViewer->pictures();
     const auto entryOf = [&shown](const RenderedBlock &block, const RenderedBlock::Picture &p) {
+        if (const auto formula = block.formula(-1); formula && !formula->shapes->pending)
+            return formulaEntry(*formula);
         const QString version = RenderedBlock::pictureVersion(p);
         const auto same = std::find_if(shown.begin(), shown.end(), [&version](const ImageViewer::Entry &e) {
             return !version.isEmpty() && e.version == version;
@@ -3141,6 +3148,19 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
         if (block->hasPendingOther() && (set || (kind == ItemRequest::Kind::Diagram) == drawing)
             && (kind == ItemRequest::Kind::Figure || kind == ItemRequest::Kind::Diagram))
             return {ItemRefresh::Status::Pending, 0, 0, QString(), block->diagramWanted()};
+        if (picture.startsWith(QLatin1String("vn-formula:"))) {
+            // A formula in the text of a paragraph or a cell.
+            const std::optional<RenderedBlock::Formula> formula = formulaOfKey(*block, picture);
+            if (!formula)
+                continue;
+            ImageViewer::Entry entry = formulaEntry(*formula);
+            if (entry.image.isNull())
+                continue;
+            imageViewer->setPictures({std::move(entry)}, 0);
+            ItemRefresh shown = shownAt(spans[s].first, spans[s].last);
+            shown.picture = formulaKey(*formula);
+            return shown;
+        }
         if (set) {
             for (const RenderedBlock::Picture &p : block->pictures()) {
                 if (ImageViewer::Entry entry = entryOf(*block, p); !entry.image.isNull())
@@ -4601,9 +4621,14 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     if (!picture)
         return false;
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    // A diagram is drawn as shapes, sharp at any zoom.
-    const ImageViewer::Entry entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
-                                   block->pictureDrawingSize(), RenderedBlock::pictureVersion(*picture)};
+    // A diagram or a formula is drawn as shapes, sharp at any zoom (one still
+    // being drawn: as the picture that stands in for it).
+    const auto formula = block->formula(-1);
+    const ImageViewer::Entry entry =
+        formula && !formula->shapes->pending
+                ? formulaEntry(*formula)
+                : ImageViewer::Entry{block->pictureImage(*picture), picture->title, drawInto(block->pictureDrawing()),
+                                     block->pictureDrawingSize(), RenderedBlock::pictureVersion(*picture)};
     QApplication::restoreOverrideCursor();
     if (entry.image.isNull())
         return false;
@@ -4709,6 +4734,7 @@ void VisualView::mouseMoveEvent(QMouseEvent *event)
         const bool onReadChip = readChipHovered(event);
         updateHover(event->position().toPoint());
         updateFigureBar(event->position().toPoint());
+        updateCodeBar(event->position().toPoint());
         // The edges of a table: arrows to select a column or a row, and the
         // marks to insert one.
         const TableSpot spot = tableSpotAt(event->position());
@@ -4794,6 +4820,7 @@ bool VisualView::viewportEvent(QEvent *event)
         clearTableHover();
         // (Not left when the pointer went on to the bar.)
         updateFigureBar(viewport()->mapFromGlobal(QCursor::pos()));
+        updateCodeBar(viewport()->mapFromGlobal(QCursor::pos()));
     }
     return TextView::viewportEvent(event);
 }
@@ -5569,6 +5596,7 @@ void VisualView::contextMenuEvent(QContextMenuEvent *event)
         if (std::any_of(rects.begin(), rects.end(), [event](const QRectF &rect) { return rect.contains(event->pos()); })) {
             QMenu menu(this);
             populateSelectionMenu(&menu);
+            addToContextMenu(&menu, event);
             menu.exec(event->globalPos());
             return;
         }

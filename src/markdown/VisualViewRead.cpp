@@ -331,6 +331,7 @@ void VisualView::setReadMode(bool on, int startLine)
         m_readNeedsStart = true;
     }
     hideFigureBar();
+    hideCodeBar();
     clearTableHover();
     takeFigureScales(); // (Another layout, with sizes of its own.)
     // Rows lay out at another width: the column's, or the view's again.
@@ -352,6 +353,7 @@ void VisualView::setReadColumns(int columns)
     if (readActive()) {
         if (takeFigureScales() || readLayout().width != oldWidth) {
             hideFigureBar();
+            hideCodeBar();
             relayout(); // Figures and text lay out at the new width.
         }
         placeReadControls();
@@ -369,6 +371,7 @@ void VisualView::setReadChars(int chars)
     if (readActive()) {
         hideFigureBar();
         takeFigureScales(); // (Another number of columns may fit.)
+        hideCodeBar();
         relayout(); // (Figures fit the column: renders at the new width.)
         placeReadControls();
         noteReadScreen();
@@ -1059,6 +1062,7 @@ void VisualView::setWideOffset(int rowIndex, qreal offset)
         return;
     kept = offset;
     hideFigureBar();
+    hideCodeBar();
     viewport()->update();
 }
 

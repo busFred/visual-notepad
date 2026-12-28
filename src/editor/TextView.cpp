@@ -3123,6 +3123,7 @@ void TextView::contextMenuEvent(QContextMenuEvent *event)
             menu.addSeparator();
         addTableMenu(&menu);
     }
+    addToContextMenu(&menu, event);
     menu.exec(event->globalPos());
 }
 

@@ -1966,6 +1966,7 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
             saveTimer->start();
     });
     connect(tab, &DocumentTab::linkActivated, this, [this, tab](const QString &url) { openLink(tab, url); });
+    connect(tab, &DocumentTab::notice, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
     // Pictures, tables and the like asked for on their own open over this
     // window, beside it or in a window (itemPlace()).
     tab->setItemHandler([this, guard = QPointer<DocumentTab>(tab)](const ItemRequest &request) {
