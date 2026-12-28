@@ -965,7 +965,8 @@ damaged ones are refused with a sentence, as are two entries of one name and
 entries that lie over each other. Nothing in a pack is opened or run by itself,
 and web pictures need the same consent as in any document. The folder a pack
 has its files in is such a name too, as the pack is written again with it. Of
-its layouts and its prints, 8 MiB each are read, the newest first.
+its layouts and its prints, 16 MiB are unpacked (what is beyond stays in the
+pack as it is) and 8 MiB each are read, the newest first.
 
 **Other apps.** Some write a pack again with only what the standard names in
 it, but keep what is in info.json. So a copy of reading/ and printing/ is there

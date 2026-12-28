@@ -3,6 +3,7 @@
 #include "print/ReplacingFile.h"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -124,8 +125,14 @@ QList<Entry> entries(const QString &folder, Part part)
     QList<Entry> result;
     if (!isUsable(folder, part))
         return result;
+    QFileInfoList files;
+    // (Of a folder with far more in it than anyone has made, not all: this is
+    // asked again each time a window comes to the front.)
+    for (QDirIterator all(partPath(folder, part), {u'*' + suffix}, QDir::Files | QDir::Hidden);
+         files.size() < 10 * mostFiles && all.hasNext();)
+        files.append(all.nextFileInfo());
     // (Newest first, for the limit.)
-    const QFileInfoList files = QDir(partPath(folder, part)).entryInfoList({u'*' + suffix}, QDir::Files | QDir::Hidden, QDir::Time);
+    std::sort(files.begin(), files.end(), [](const QFileInfo &a, const QFileInfo &b) { return a.lastModified() > b.lastModified(); });
     for (const QFileInfo &file : files) {
         if (result.size() >= mostFiles)
             break;

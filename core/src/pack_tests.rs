@@ -315,6 +315,8 @@ fn each_limit_holds() {
     // Layouts beyond theirs are left aside.
     assert_eq!(run("small", &|l| l.small = 4), Ok(2));
     assert_eq!(run("files", &|l| l.small_files = 1), Ok(1));
+    assert_eq!(run("small-total", &|l| l.small_total = 9), Ok(1));
+    assert_eq!(run("small-exact", &|l| l.small_total = 10), Ok(0));
 }
 
 #[test]

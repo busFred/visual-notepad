@@ -37,6 +37,9 @@ struct Limits {
     small: u64,
     /// Files in reading/ and in printing/ (each).
     small_files: usize,
+    /// All the bytes of both: they are read again whenever a pack is closed
+    /// or written.
+    small_total: u64,
     /// Of all that is unpacked together.
     total: u64,
     /// The same as so many times the size of the pack, over `slack`: deflate
@@ -51,6 +54,7 @@ const LIMITS: Limits = Limits {
     text: 200 << 20,
     small: 4 << 20,
     small_files: 1000,
+    small_total: 16 << 20,
     total: 2 << 30,
     ratio: 100,
     slack: 64 << 20,
@@ -490,6 +494,7 @@ fn unpack_within(zip: &[u8], folder: &str, limits: &Limits) -> Result<Unpacked> 
 
     let mut left = limits.total.min((zip.len() as u64).saturating_mul(limits.ratio).saturating_add(limits.slack));
     let mut small_files = [0usize; 2];
+    let mut small_left = limits.small_total;
     let mut names = HashSet::new();
     let mut kept = Writer::default();
     let mut unpacked = Unpacked {
@@ -518,8 +523,11 @@ fn unpack_within(zip: &[u8], folder: &str, limits: &Limits) -> Result<Unpacked> 
         let limit = match kind {
             Kind::Text => limits.text,
             Kind::Asset => limits.asset,
-            Kind::Small(i) if small_files[i] < limits.small_files && entry.size <= limits.small => {
+            Kind::Small(i)
+                if small_files[i] < limits.small_files && entry.size <= limits.small.min(small_left) =>
+            {
                 small_files[i] += 1;
+                small_left -= entry.size;
                 limits.small
             }
             Kind::Info => limits.small,
