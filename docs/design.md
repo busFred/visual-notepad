@@ -232,6 +232,50 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   than http, https, mailto and file. Text files (scripts too) open in the
   app; network paths (UNC, `file://host`) are refused outright.
 
+### Justified text
+
+Preferences > Markdown > Rendering > "Justify text" (`markdown/justifyText`)
+gives paragraphs, list items and quotes in the Visual view two straight
+edges: Off, In columns (the default: only where the view shows columns; the
+preview beside the source scrolls) or Everywhere. It applies to open tabs at
+once.
+
+- A line is filled by dividing its last word with a hyphen, by letters 98 to
+  102 % as wide as they are, and by its spaces, which take what is left. No
+  space gets wider than twice a normal one or narrower than 0.8 of it; a
+  line that cannot be filled within that ends short, as the last line of a
+  paragraph does. At least two letters stand before a hyphen and three after
+  it, and no three lines in a row end in one where there is another way.
+- Two ways (`justify::Mode`). *Paragraph* weighs a whole paragraph at once
+  (Knuth and Plass's total fit: the breaks with the least demerits, wide
+  spaces and hyphens counting most) and lets hyphens, commas and full stops
+  stand half their width past the edge. *Lines* fills one line after the
+  other, so that no line above an edit changes (but the one just before it,
+  which may take its first word). A view that cannot be edited uses
+  Paragraph, one that can uses Lines for all of its text, so nothing moves
+  when the caret enters or leaves a paragraph.
+- Not justified: headings, tables, code, front matter, algorithms, captions,
+  centred text, text with tabs or written from right to left, and a line
+  that ends in a line break of its own. Inline code, links that show an
+  address, formulas and pictures in a line are neither divided nor
+  stretched.
+- Words are divided where TeX's patterns for American English allow
+  (`core/src/hyphenation.rs`, the hypher crate). Words with digits, capitals
+  inside or letters other than a to z, and those joined by a hyphen, slash
+  or dot, are left whole.
+- The breaks are the app's own, from the width of each word in the plain
+  layout: with the bundled fonts, whose widths are not hinted, lines end at
+  the same words on every system. `JustifiedText` puts them into the
+  rendered document as line separators (after a hyphen in a divided word)
+  and sets each line's letter width and spacing as layout formats. Nothing
+  else knows: `RenderedBlock` gives out and takes positions and text without
+  them, so the file, the clipboard, find, the caret, links and the check of
+  rendered edits see the text as it is.
+- A caret between the two parts of a divided word is drawn at the start of
+  the second line; End stops before the last letter of the first.
+- Printing can use Paragraph (`MarkdownSource::Options::justifyText`); it is
+  off, and the Print window has no switch for it yet.
+
 ## Visual editor
 
 The hybrid editor shows every block rendered and is typed into like a word
@@ -471,6 +515,8 @@ switches. Buttons: Help and Close; changes apply immediately. No search box.
 
 - Shortcuts: click a row and press keys; warns on conflicts; per-row reset
   and Reset All.
+- Markdown > Justify text: Off, In columns (default) or Everywhere (see
+  "Justified text").
 - Markdown > Remote images: Ask before loading (default) or Never load.
 - Markdown > Math macros: a Command / Expands to table (`\RR` to
   `\mathbb{R}`), as the old `markdown.math.macros` setting.
