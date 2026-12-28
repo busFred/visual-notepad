@@ -261,6 +261,7 @@ private Q_SLOTS:
     void saveAsAPack();
     void saveAsUnpacks();
     void saveAsThatFailsReplacesNothing();
+    void saveAsSaysWhatItCouldNotReplace();
     void saveAsAsksBeforeReplacing();
     void aDocumentIsNotSavedAsAPack();
     void changedOnDisk();
@@ -288,6 +289,9 @@ private Q_SLOTS:
     void theSessionBringsPacksBack();
     void unsavedPicturesComeBackAfterACrash();
     void aBackupWithoutItsFolder();
+    void aBackupWithoutItsPicturesAsks();
+    void aTextItsFolderDidNotTakeIsKeptAfterACrash_data();
+    void aTextItsFolderDidNotTakeIsKeptAfterACrash();
     void whatACrashLeftIsRemoved();
 
 private:
@@ -1252,6 +1256,30 @@ void TestPacks::saveAsThatFailsReplacesNothing()
     }
 }
 
+// A picture that is taken only after the text was written (another program
+// has it open, say): the others are replaced, and it says which is not.
+void TestPacks::saveAsSaysWhatItCouldNotReplace()
+{
+    const QByteArray text = "![](assets/a.png)\n![](assets/b.png)\n";
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", text}, {"assets/a.png", png(Qt::red)},
+                                           {"assets/b.png", png(Qt::blue)}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    QVERIFY(put(path("out/assets/a.png"), "mine"));
+    QVERIFY(put(path("out/assets/b.png"), "mine"));
+    TextFile::setSaveHook([this](TextFile::SaveStage at) {
+        if (at == TextFile::SaveStage::BeforeReplace && QFile::remove(path("out/assets/a.png")))
+            put(path("out/assets/a.png/in the way"), "x");
+    });
+    const auto done = qScopeGuard([] { TextFile::setSaveHook({}); });
+    QVERIFY(!tab->file()->save(path("out/b.md"), true));
+    QVERIFY2(tab->errorString().contains(QLatin1String("a.png")) && !tab->errorString().contains(QLatin1String("b.png")),
+             qPrintable(tab->errorString()));
+    QCOMPARE(bytesOf(path("out/b.md")), text);
+    QCOMPARE(bytesOf(path("out/assets/b.png")), png(Qt::blue));
+    QCOMPARE(tab->path(), path("b.textpack"));
+}
+
 void TestPacks::saveAsAsksBeforeReplacing()
 {
     QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "x\n"}, {"assets/a.png", png(Qt::red)},
@@ -1887,6 +1915,85 @@ void TestPacks::aBackupWithoutItsFolder()
     QCOMPARE(tab->file()->pack()->assets({}), QStringList{QStringLiteral("a.png")});
     QVERIFY(tab->save(tab->path()));
     QCOMPARE(*packed(QStringLiteral("b.textpack"))->savedText(), QByteArray("one\ntwo\n"));
+}
+
+// At the restart neither the unpacked folder nor the pack could be read: the
+// text is back without its pictures, and may not replace the pack unasked.
+void TestPacks::aBackupWithoutItsPicturesAsks()
+{
+    const QByteArray zip = zipOf({{"info.json", plainInfo}, {"text.md", "one\n"}, {"assets/a.png", png(Qt::red)}});
+    QVERIFY(put(path("b.textpack"), zip));
+    const QDateTime modified = QFileInfo(path("b.textpack")).lastModified();
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    append(tab, QStringLiteral("two\n"));
+    QVERIFY(SessionManager::instance().saveSession().isEmpty());
+    crash();
+    QVERIFY(QDir(packFolders()).removeRecursively());
+    QVERIFY(put(path("b.textpack"), "not to be read now"));
+    QVERIFY(SessionManager::instance().restore());
+    MainWindow *window = SessionManager::instance().windows().value(0);
+    QVERIFY(window);
+    QTRY_COMPARE_WITH_TIMEOUT(window->tabCount(), 1, 10000);
+    // It can be again, and is as the session knew it.
+    QVERIFY(put(path("b.textpack"), zip));
+    {
+        QFile file(path("b.textpack"));
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(modified, QFileDevice::FileModificationTime));
+    }
+    tab = window->currentTab();
+    QCOMPARE(tab->text(), QStringLiteral("one\ntwo\n"));
+    QVERIFY(!tab->file()->save(tab->path()));
+    QVERIFY(tab->file()->hasSaveConflict());
+    QCOMPARE(bytesOf(path("b.textpack")), zip);
+}
+
+void TestPacks::aTextItsFolderDidNotTakeIsKeptAfterACrash_data()
+{
+    QTest::addColumn<bool>("revert");
+    QTest::newRow("don't save") << false;
+    QTest::newRow("revert") << true;
+}
+
+void TestPacks::aTextItsFolderDidNotTakeIsKeptAfterACrash()
+{
+    QFETCH(bool, revert);
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "one\n"}, {"assets/a.png", png(Qt::red)}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    const QString text = tab->file()->pack()->textPath();
+    QVERIFY(QFile::remove(text));
+    QVERIFY(put(text + QStringLiteral("/in the way"), "x"));
+    append(tab, QStringLiteral("saved\n"));
+    QVERIFY(tab->save(tab->path()));
+    // (The older text, as if it had only been held open.)
+    QVERIFY(QDir(text).removeRecursively());
+    QVERIFY(put(text, "one\n"));
+    append(tab, QStringLiteral("not saved\n"));
+    QVERIFY(SessionManager::instance().saveSession().isEmpty());
+    crash();
+
+    QVERIFY(SessionManager::instance().restore());
+    MainWindow *window = SessionManager::instance().windows().value(0);
+    QVERIFY(window);
+    QTRY_COMPARE_WITH_TIMEOUT(window->tabCount(), 1, 10000);
+    tab = window->currentTab();
+    QCOMPARE(tab->text(), QStringLiteral("one\nsaved\nnot saved\n"));
+    if (revert) {
+        QVERIFY(tab->file()->revert());
+        QCOMPARE(tab->text(), QStringLiteral("one\nsaved\n"));
+        QVERIFY(!tab->isModified());
+    }
+    window->newFile();
+    Answers answers({QStringLiteral("Don't Save")});
+    QVERIFY(window->closeTabs(0, MainWindow::CloseScope::This));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QThreadPool::globalInstance()->waitForDone();
+    const auto pack = packed(QStringLiteral("b.textpack"));
+    QVERIFY(pack);
+    QCOMPARE(*pack->savedText(), QByteArray("one\nsaved\n"));
+    QCOMPARE(pack->assets({}), QStringList{QStringLiteral("a.png")});
 }
 
 void TestPacks::whatACrashLeftIsRemoved()

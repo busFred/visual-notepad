@@ -99,6 +99,7 @@ private:
     QSet<QString> m_builtAssets; // What setSaved() makes of the two.
     QByteArray m_builtLayouts;
     std::optional<QByteArray> m_unwritten; // The text saved last, if textPath() could not be written.
+    bool m_stale = false; // Then textPath() is an older one, or gone: never the saved text.
 };
 
 namespace pack {

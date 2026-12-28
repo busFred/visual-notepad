@@ -220,7 +220,16 @@ void ReadingLayouts::refresh()
                                   return file.name == layout->file.name;
                               });
                 }) > 0;
-    qint64 budget = 2 * layouts::mostBytes; // (Of a folder made to be slow.)
+    // Of a folder made to be slow, only the newest are read.
+    QSet<QString> unread;
+    QList<layouts::Entry> newest = files;
+    std::stable_sort(newest.begin(), newest.end(),
+                     [](const layouts::Entry &a, const layouts::Entry &b) { return a.modified > b.modified; });
+    qint64 budget = 2 * layouts::mostBytes;
+    for (const layouts::Entry &file : std::as_const(newest)) {
+        if ((budget -= file.size) < 0)
+            unread.insert(file.name);
+    }
     for (const layouts::Entry &file : files) {
         const auto known = std::find_if(m_layouts.begin(), m_layouts.end(),
                                         [&](const auto &layout) { return layout->file.name == file.name; });
@@ -228,10 +237,9 @@ void ReadingLayouts::refresh()
             continue;
         if (m_forgottenFiles.contains(file.name))
             continue; // (About to be taken away.)
-        budget -= file.size;
         std::unique_ptr<Layout> layout;
         const QDateTime looked = QDateTime::currentDateTimeUtc();
-        if (budget >= 0) {
+        if (!unread.contains(file.name)) {
             if (const auto json = layouts::read(m_folder, Part::Reading, file.name, QLatin1String(formatName))) {
                 if (known != m_layouts.end() && (*known)->inFile == *json) {
                     (*known)->file = file;

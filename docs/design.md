@@ -423,9 +423,10 @@ processor (`VisualView`, "Rendered editing").
     a spreadsheet would take for a formula (it starts with `=`, `+`, `-` or
     `@` and is no number) is marked as text in that HTML. In the CSV, which
     has no such mark, one that calls a function or asks another program or
-    file for its value (`(`, `|`, `!`) gets an apostrophe before it (and
-    the mark in Copy as HTML): the document may be someone else's. All others
-    stay as they are. A link goes
+    file for its value (`name(`, `|…!`, `sheet!`, `'file'#`) gets an
+    apostrophe before it (and the mark in Copy as HTML): the document may be
+    someone else's. All others stay as they are, such as `+1 (555) 123` or
+    `--verbose (optional)`. A link goes
     along only to a web, mail, phone or file address. The picture is drawn
     from the shapes at twice the size or the screen's scale, whole, on the
     page's background; of a very large table it is less sharp (at most 32
@@ -941,6 +942,10 @@ and `bundle/` in there is the document's folder (`TextFile::contentFolder`,
   are copied as they are, header and all (`kept.zip`). A picture in it that
   the text no longer shows stays in it; one pasted since the last save and
   taken out again does not go in.
+- If the unpacked text could not be written at a save, `state.json` says so:
+  after a crash the text saved last is read from the pack, not from there.
+  And if neither the folder nor the pack can be read at a restart, the text
+  comes back alone, and Save asks before it replaces the pack.
 - A change of a layout is written into the pack with the next save, or when
   the last tab closes, with the text as last saved. (Not a second later, as
   beside a document: it is the whole pack each time.) Not if the pack was
@@ -970,7 +975,9 @@ times the size of the pack, counted while unpacking. Encrypted, split and
 damaged ones are refused with a sentence, as are two entries of one name and
 entries that lie over each other. Nothing in a pack is opened or run by itself,
 and web pictures need the same consent as in any document. The folder a pack
-has its files in is such a name too, as the pack is written again with it. Of
+has its files in can have any name that leads nowhere else, as the pack is
+written again with it; entries the app does not know whose names do, links and
+devices are left out then. Of
 its layouts and its prints, 16 MiB are unpacked (what is beyond stays in the
 pack as it is) and 8 MiB each are read, the newest first.
 

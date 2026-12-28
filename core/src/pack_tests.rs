@@ -225,6 +225,22 @@ fn names_that_lead_elsewhere_are_not_unpacked() {
 }
 
 #[test]
+fn names_that_lead_elsewhere_are_not_written_again() {
+    let harmful = ["/etc/passwd", "\\x", "../up.png", "a/../../up.png", "assets\\..\\..\\up.png", "..", "C:/a.png", "c:a"];
+    let harmless = ["other/notes: 1.txt", "a..b", "..c/d", "aux.txt", "folder/", "assets/a.png."];
+    let mut entries: Vec<(&str, &[u8])> = vec![("text.md", b"good")];
+    entries.extend(harmful.iter().chain(&harmless).map(|name| (*name, b"".as_slice())));
+    let dir = Dir::new("again");
+    unpack(&zip(&entries), &dir.folder()).unwrap();
+    let pack = build("", &[part("text.md", b"good")], &dir.file("kept.zip"), 0).unwrap();
+    let names: Vec<_> = read_entries(&pack, &LIMITS).unwrap().iter().map(|e| String::from_utf8_lossy(e.name).into_owned()).collect();
+    assert_eq!(names, [&["text.md"], harmless.as_slice()].concat());
+    // Nor its own folder, whoever says so.
+    let pack = build("../", &[part("text.md", b"good")], &[], 0).unwrap();
+    assert_eq!(read_entries(&pack, &LIMITS).unwrap()[0].name, b"text.md");
+}
+
+#[test]
 fn one_file_for_names_that_differ_only_in_case() {
     let dir = Dir::new("case");
     let pack = zip(&[
@@ -385,8 +401,15 @@ fn packs_of_other_programs() {
     assert_eq!(text(&[("__MACOSX/text.md", b""), ("x/text.md", b"")]).unwrap(), "x/|text.md");
     assert_eq!(text(&[("y/text.md", b""), ("x.textbundle/text.md", b"")]).unwrap(), "x.textbundle/|text.md");
     // Not in one that leads elsewhere when another program unpacks it.
-    for root in ["../", "/", "C:/", "./", "con/", "a\\b/"] {
+    for root in ["../", "/", "C:/", "./", "a\\b/", "a\n/"] {
         assert!(text(&[(&format!("{root}text.md"), b"")]).is_err(), "{root}");
+    }
+    // Any other name a system allows, also when it is written again.
+    for root in ["What now?.textbundle/", "Plan: 2026.textbundle/", "A \"B\".textbundle/", "con/", "..a./"] {
+        assert_eq!(text(&[(&format!("{root}text.md"), b"")]).unwrap(), format!("{root}|text.md"));
+        let pack = build(root, &[part("text.md", b"")], &[], 0).unwrap();
+        assert_eq!(text(&[]).err(), Some(NO_TEXT.into()));
+        assert_eq!(find_text(&read_entries(&pack, &LIMITS).unwrap()).unwrap().0, root);
     }
     // Of several texts, the Markdown one.
     assert_eq!(text(&[("text.html", b""), ("text.markdown", b"")]).unwrap(), "|text.markdown");

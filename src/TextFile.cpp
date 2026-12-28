@@ -1226,7 +1226,7 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     m_encoding = encoding;
     m_lineEnding = lineEnding;
     std::shared_ptr<Pack> pack;
-    bool standIn = false;
+    m_standIn = false;
     if (Pack::isPackPath(path)) {
         // As it was open; else as it is on disk; else (it is gone, or no pack
         // any more) an empty one: the text is what matters.
@@ -1238,7 +1238,7 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
         }
         if (!pack) {
             pack = Pack::create(QFileInfo(path).completeBaseName(), nullptr);
-            standIn = true;
+            m_standIn = true;
         }
     }
     setPack(pack);
@@ -1247,16 +1247,13 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     if (!path.isEmpty()) {
         QFile file;
         if (openRegularFile(file, path, nullptr)) {
-            if (const std::optional<QByteArray> bytes = readWhole(file); bytes && !standIn) {
+            if (const std::optional<QByteArray> bytes = readWhole(file); bytes && !m_standIn) {
                 rememberDisk(*bytes);
             } else {
                 // There, but unread (or its pictures are not in the pack that
-                // would replace it): a baseline that nothing on disk
-                // matches, so that the save asks before writing over it.
+                // would replace it).
                 rememberDisk(QByteArray());
-                m_disk.modified = QDateTime();
-                m_disk.size = -1;
-                m_disk.hash = QByteArrayLiteral("unread");
+                forgetDiskContents();
             }
         }
     }
@@ -1327,9 +1324,20 @@ void TextFile::rememberDisk(const QByteArray &bytes)
     m_disk = saving::baseline(m_path, bytes);
 }
 
+// A baseline that nothing on disk matches: a save asks before writing over it.
+void TextFile::forgetDiskContents()
+{
+    m_disk.modified = QDateTime();
+    m_disk.size = -1;
+    m_disk.hash = QByteArrayLiteral("unread");
+}
+
 void TextFile::setDiskBaseline(const DiskState &state)
 {
     m_disk = state;
+    // (The pack there is as it was, but its pictures are not here.)
+    if (m_standIn)
+        forgetDiskContents();
 }
 
 bool TextFile::save(const QString &path, bool overwrite)
@@ -1444,7 +1452,7 @@ bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwr
     const QString from = m_pack->bundle() + QStringLiteral("/assets/");
     const QString to = QFileInfo(path).absolutePath() + QStringLiteral("/assets/");
     const QStringList names = m_pack->assets(this->text());
-    std::vector<std::unique_ptr<print::ReplacingFile>> replacing;
+    std::vector<std::pair<QString, std::unique_ptr<print::ReplacingFile>>> replacing;
     QStringList added;
     auto takeBack = qScopeGuard([&added] {
         for (const QString &file : std::as_const(added))
@@ -1480,7 +1488,7 @@ bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwr
             return false;
         }
         if (replaced.contains(name)) {
-            replacing.push_back(std::move(copy));
+            replacing.emplace_back(name, std::move(copy));
             continue;
         }
         if (!copy->commit(&m_error))
@@ -1490,11 +1498,18 @@ bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwr
     if (!writeFileSafely(path, text, &m_error))
         return false;
     takeBack.dismiss(); // (The text shows them.)
-    for (const auto &copy : replacing) {
-        if (!copy->commit(&m_error))
-            return false;
+    if (saving::saveHook())
+        saving::saveHook()(SaveStage::BeforeReplace);
+    QStringList failed;
+    QString why;
+    for (const auto &[name, copy] : replacing) {
+        if (!copy->commit(failed.isEmpty() ? &why : nullptr))
+            failed.append(name);
     }
-    return true;
+    if (failed.isEmpty())
+        return true;
+    m_error = tr("The text was written, but these pictures could not be replaced: %1. %2").arg(failed.join(QStringLiteral(", ")), why);
+    return false;
 }
 
 void TextFile::setReadFaultForTests(bool fail)

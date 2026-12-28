@@ -150,7 +150,7 @@ public:
     // For tests: reads of files fail as if the disk gave up part of the way.
     static void setReadFaultForTests(bool fail);
     // Tests only. Called on the worker before encoding and after writing.
-    enum class SaveStage { BeforeEncode, BeforeWrite, AfterWrite };
+    enum class SaveStage { BeforeEncode, BeforeWrite, AfterWrite, BeforeReplace };
     static void setSaveHook(std::function<void(SaveStage)> hook);
     // Reloads from disk, discarding unsaved changes, as one undoable edit.
     bool revert();
@@ -346,6 +346,7 @@ private:
     void setOrphaned(bool orphaned);
     void setChangedOnDisk(bool changed);
     void rememberDisk(const QByteArray &bytes);
+    void forgetDiskContents();
     // checkDisk() without updating the watches; the registry does that once
     // for a batch of checks.
     void compareWithDisk();
@@ -380,6 +381,7 @@ private:
     indentation::Settings m_indentation;
     bool m_indentationOverridden = false;
     DiskState m_disk;
+    bool m_standIn = false; // loadBackup() found neither the pack's folder nor a pack: m_pack is an empty one.
     bool m_orphaned = false;
     bool m_changedOnDisk = false;
     bool m_saveConflict = false;

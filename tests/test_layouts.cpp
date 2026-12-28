@@ -121,6 +121,7 @@ private Q_SLOTS:
     void safeFileNames();
     void filesAreWrittenWholeAndRead();
     void brokenLargeAndStrangeFilesAreLeftAlone();
+    void theNewestOfAVeryLargeFolderAreRead();
     void linksAreNotFollowed_data();
     void linksAreNotFollowed();
 
@@ -361,6 +362,27 @@ void TestLayouts::brokenLargeAndStrangeFilesAreLeftAlone()
     QVERIFY(after.removeOne(QStringLiteral("reading/1 column.json")));
     QCOMPARE(after, before);
     QCOMPARE(bytesOf(part + QStringLiteral("/large.json")), large);
+}
+
+void TestLayouts::theNewestOfAVeryLargeFolderAreRead()
+{
+    const QString folder = layouts::folderFor(document(QStringLiteral("notes.md"), "# a\n"));
+    const QString part = layouts::partPath(folder, Part::Reading);
+    QVERIFY(QDir().mkpath(part));
+    // The first by name is the oldest.
+    for (int columns = 1; columns <= 3; ++columns) {
+        const QString path = part + QStringLiteral("/%1.json").arg(columns);
+        QVERIFY(put(path, "{\"format\": \"visual-notepad-reading-layout\", \"columns\": " + QByteArray::number(columns) + ", \"x\": \""
+                              + QByteArray(layouts::mostBytes * 3 / 4, 'x') + "\"}"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTime().addDays(columns - 10), QFileDevice::FileModificationTime));
+    }
+    ReadingLayouts layouts;
+    layouts.setFolder(folder);
+    QCOMPARE(layouts.layouts().size(), 2);
+    for (int columns = 1; columns <= 3; ++columns)
+        QCOMPARE(layouts.layout(LayoutView{columns, {}}).has_value(), columns > 1);
 }
 
 void TestLayouts::linksAreNotFollowed_data()

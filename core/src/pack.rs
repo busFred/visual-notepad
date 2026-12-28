@@ -439,6 +439,15 @@ fn is_text(name: &str) -> bool {
     name.len() > "text.".len() && name.starts_with("text.") && is_plain(name)
 }
 
+/// A folder a pack may be written with: not one like "../". (Any other name
+/// a system allows: "What now?.textbundle/".)
+fn is_root(folder: &str) -> bool {
+    folder.is_empty()
+        || folder.strip_suffix('/').is_some_and(|name| {
+            !matches!(name, "" | ".") && !name.contains(|c: char| c.is_control() || "/\\".contains(c)) && !leads_out(folder.as_bytes())
+        })
+}
+
 /// The folder in the ZIP the pack's files are in ("" or "Name.textbundle/")
 /// and the name of its text.
 fn find_text(entries: &[Entry]) -> Result<(String, String)> {
@@ -448,9 +457,7 @@ fn find_text(entries: &[Entry]) -> Result<(String, String)> {
             continue;
         };
         let (folder, file) = name.split_at(name.find('/').map_or(0, |at| at + 1));
-        // (The pack is written again with this folder: never one like "../".)
-        let plain = folder.is_empty() || is_plain(folder.trim_end_matches('/'));
-        if is_text(file) && plain && folder != "__MACOSX/" {
+        if is_text(file) && is_root(folder) && folder != "__MACOSX/" {
             found.push((folder, file));
         }
     }
@@ -711,11 +718,21 @@ impl Writer {
     }
 }
 
+/// Whether a program that unpacks a file or folder of this name could write
+/// outside its own folder.
+fn leads_out(name: &[u8]) -> bool {
+    let slash = |c: &u8| matches!(c, b'/' | b'\\');
+    let drive = name.len() > 1 && name[0].is_ascii_alphabetic() && name[1] == b':';
+    drive || name.first().is_some_and(slash) || name.split(slash).any(|part| part == b"..")
+}
+
 /// A pack of these files, in this order, under the folder `root` in it, then
 /// the entries of `kept` (the "kept.zip" of `unpack`, or nothing) as they
-/// are. `time`: as ZIP has it. Fails rather than make a pack that `unpack`
-/// would refuse.
+/// are, but for those that could do harm where they are unpacked next.
+/// `time`: as ZIP has it. Fails rather than make a pack that `unpack` would
+/// refuse.
 pub fn build(root: &str, parts: &[PackPart], kept: &[u8], time: u32) -> Result<Vec<u8>> {
+    let root = if is_root(root) { root } else { "" };
     let mut writer = Writer::default();
     let mut total = 0u64;
     let mut names = HashSet::new();
@@ -744,7 +761,7 @@ pub fn build(root: &str, parts: &[PackPart], kept: &[u8], time: u32) -> Result<V
     if !kept.is_empty() {
         for entry in read_entries(kept, &LIMITS)? {
             // (One we could not read, and made anew since: never two of a name.)
-            if !names.contains(entry.name) {
+            if !names.contains(entry.name) && !leads_out(entry.name) && (entry.is_file() || entry.is_folder()) {
                 writer.copy(&entry, kept)?;
             }
         }

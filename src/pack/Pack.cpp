@@ -315,6 +315,7 @@ bool Pack::writeState() const
                             {QStringLiteral("text"), m_text},
                             {QStringLiteral("kept"), m_kept},
                             {QStringLiteral("unsafe"), m_unsafe},
+                            {QStringLiteral("stale"), m_stale},
                             {QStringLiteral("assets"), QJsonArray::fromStringList(m_savedAssets.values())}};
     return writeFileSafely(m_folder + QStringLiteral("/state.json"), QJsonDocument(state).toJson(), nullptr);
 }
@@ -348,6 +349,7 @@ std::shared_ptr<Pack> Pack::adopt(const QString &folderName)
     pack->m_text = text;
     pack->m_kept = state.value(QStringLiteral("kept")).toInt();
     pack->m_unsafe = state.value(QStringLiteral("unsafe")).toInt();
+    pack->m_stale = state.value(QStringLiteral("stale")).toBool();
     const QJsonArray assets = state.value(QStringLiteral("assets")).toArray();
     for (const QJsonValue &asset : assets)
         pack->m_savedAssets.insert(asset.toString());
@@ -391,8 +393,11 @@ void Pack::removeLeftovers(const QSet<QString> &keep)
 
 std::optional<QByteArray> Pack::savedText(QString *error) const
 {
-    if (const QMutexLocker locker(&m_mutex); m_unwritten)
+    if (const QMutexLocker locker(&m_mutex); m_unwritten || m_stale) {
+        if (!m_unwritten && error)
+            *error = Tr::tr("Its unpacked files are gone.");
         return m_unwritten;
+    }
     QFile file;
     if (!openRegularFile(file, textPath(), error))
         return std::nullopt;
@@ -404,9 +409,15 @@ void Pack::setSaved(const std::optional<QByteArray> &text)
     const QMutexLocker locker(&m_mutex);
     m_savedAssets = m_builtAssets;
     m_savedLayouts = m_builtLayouts;
-    // (The pack has it, the folder may not: a full disk, or a file held open.)
-    if (text)
-        m_unwritten = writeFileSafely(textPath(), *text, nullptr) ? std::nullopt : text;
+    // The pack has it, the folder may not: a full disk, or a file held open.
+    // The older text there must not pass for the saved one after a restart:
+    // it goes, and the state says so if it cannot.
+    if (text) {
+        m_stale = !writeFileSafely(textPath(), *text, nullptr);
+        m_unwritten = m_stale ? text : std::nullopt;
+        if (m_stale)
+            QFile::remove(textPath());
+    }
     writeState();
 }
 
@@ -493,7 +504,12 @@ std::optional<QByteArray> Pack::build(const std::optional<QByteArray> &text, con
     if (text) {
         add(m_text, {}, *text);
     } else {
-        const std::optional<QByteArray> unwritten = (QMutexLocker(&m_mutex), m_unwritten);
+        const auto [unwritten, stale] = (QMutexLocker(&m_mutex), std::pair(m_unwritten, m_stale));
+        if (stale && !unwritten) {
+            if (error)
+                *error = Tr::tr("Its unpacked files are gone.");
+            return std::nullopt;
+        }
         add(m_text, unwritten ? QString() : textPath(), unwritten.value_or(QByteArray()));
     }
     const QStringList names = assets(text ? content : QString());
