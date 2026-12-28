@@ -36,6 +36,14 @@ inline double threadCpuMs()
 #endif
 }
 
+// The least it goes up by: Windows counts whole ticks of its clock, and a
+// shorter time is 0 or one of them.
+#ifdef Q_OS_WIN
+constexpr double threadCpuStepMs = 15.625;
+#else
+constexpr double threadCpuStepMs = 0.001;
+#endif
+
 // Milliseconds of processor time all threads of this process have used. For
 // a test that waits for the program's work on other threads to end: a search
 // that never ends uses it as fast as the clock runs, while a busy machine,

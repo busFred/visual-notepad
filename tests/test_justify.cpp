@@ -441,7 +441,7 @@ void TestJustify::longParagraphsTakeTimeInProportion()
     const double a = time(shorter), b = time(longer);
     qInfo("4000 words: %.2f ms, 32000: %.2f ms", a, b);
     // 8 times the text; 64 times the time if it were quadratic.
-    QVERIFY(b < 24 * a);
+    QVERIFY(b < 24 * qMax(a, threadCpuStepMs));
 }
 
 void TestJustify::layingOutTakesTimeInProportion()
@@ -479,7 +479,7 @@ void TestJustify::layingOutTakesTimeInProportion()
         if (blocks == 4)
             shorter = paragraph;
         else if (blocks == 1) // 8 times the text.
-            QVERIFY2(paragraph < 24 * shorter, qPrintable(QStringLiteral("%1 and %2 ms").arg(shorter).arg(paragraph)));
+            QVERIFY2(paragraph < 24 * qMax(shorter, threadCpuStepMs), qPrintable(QStringLiteral("%1 and %2 ms").arg(shorter).arg(paragraph)));
     }
 }
 

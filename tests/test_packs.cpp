@@ -155,7 +155,7 @@ struct Answers
     void look()
     {
         QWidget *modal = QApplication::activeModalWidget();
-        if (!modal || !modal->isVisible())
+        if (!modal || !modal->isVisible() || accepting)
             return;
         const QString answer = left.isEmpty() ? QString() : left.takeFirst();
         if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
@@ -164,7 +164,12 @@ struct Answers
                 return dialog->reject();
             dialog->findChild<QLineEdit *>(QStringLiteral("fileNameEdit"))->setText(answer);
             // (Not from here: it may ask first, and this timer has to go on.)
-            QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+            // Nor is the same dialog answered twice, should the timer come first.
+            accepting = true;
+            QMetaObject::invokeMethod(dialog, [this, dialog] {
+                accepting = false;
+                QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
+            }, Qt::QueuedConnection);
             return;
         }
         auto *box = qobject_cast<QMessageBox *>(modal);
@@ -183,6 +188,7 @@ struct Answers
     }
     QStringList left;
     QStringList said;
+    bool accepting = false;
     QTimer timer;
 };
 
@@ -219,6 +225,17 @@ QStringList unpackedFolders()
             all << home + u'/' + number;
     }
     return all;
+}
+
+// As if they were cleaned away by hand. (All but the lock of this process:
+// Windows removes no file that is open.)
+bool removeUnpackedFolders()
+{
+    for (const QString &folder : unpackedFolders()) {
+        if (!QDir(packFolders() + u'/' + folder).removeRecursively())
+            return false;
+    }
+    return unpackedFolders().isEmpty();
 }
 
 } // namespace
@@ -669,7 +686,9 @@ void TestPacks::anUntitledDocumentIsPacked()
     QCOMPARE(said.size(), 3);
     const auto pack = packed(QStringLiteral("new.textpack"));
     QVERIFY(pack);
-    QCOMPARE(*pack->savedText(), QByteArray("![](assets/a.png)\n\n![](assets/b.png)\n"));
+    // (With the line endings new documents have here.)
+    QCOMPARE(pack->savedText()->replace("\r\n", "\n"), QByteArray("![](assets/a.png)\n\n![](assets/b.png)\n"));
+    QCOMPARE(pack->savedText()->contains('\r'), tab->file()->lineEnding() == TextFile::LineEnding::CRLF);
     ReadingLayouts layouts;
     layouts.setFolder(pack->bundle());
     QCOMPARE(layouts.figureScales(twoColumns).value(figures::pictureId(QStringLiteral("assets/a.png"))).value(1), 0.5);
@@ -1905,7 +1924,7 @@ void TestPacks::aBackupWithoutItsFolder()
     append(tab, QStringLiteral("two\n"));
     QVERIFY(SessionManager::instance().saveSession().isEmpty());
     crash();
-    QVERIFY(QDir(packFolders()).removeRecursively());
+    QVERIFY(removeUnpackedFolders());
     QVERIFY(SessionManager::instance().restore());
     MainWindow *window = SessionManager::instance().windows().value(0);
     QVERIFY(window);
@@ -1929,7 +1948,7 @@ void TestPacks::aBackupWithoutItsPicturesAsks()
     append(tab, QStringLiteral("two\n"));
     QVERIFY(SessionManager::instance().saveSession().isEmpty());
     crash();
-    QVERIFY(QDir(packFolders()).removeRecursively());
+    QVERIFY(removeUnpackedFolders());
     QVERIFY(put(path("b.textpack"), "not to be read now"));
     QVERIFY(SessionManager::instance().restore());
     MainWindow *window = SessionManager::instance().windows().value(0);
