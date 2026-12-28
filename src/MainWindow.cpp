@@ -19,6 +19,7 @@
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
+#include "pack/Pack.h"
 #include "print/PrintDialog.h"
 #include "vn_core_bridge/lib.h"
 
@@ -1722,7 +1723,8 @@ bool MainWindow::openFile(const QString &path, std::function<void(DocumentTab *)
         if (size >= TextFile::confirmLoadBytes && !confirmLargeOpen(path, size))
             return false;
         file = loading ? loading : TextFile::create();
-        if (loading || size >= TextFile::largeLoadBytes) {
+        // (A pack is unpacked first, whatever its size.)
+        if (loading || size >= TextFile::largeLoadBytes || (Pack::isPackPath(path) && QFileInfo(path).isFile())) {
             auto pending = std::make_shared<PendingOpen>();
             pending->file = file;
             pending->path = path;
@@ -1862,6 +1864,7 @@ void MainWindow::finishPendingOpens()
         auto *tab = new DocumentTab(entry->file);
         addTab(tab);
         Settings::instance().addRecentFile(QFileInfo(entry->path).absoluteFilePath());
+        showPackNotice(entry->file.get());
         if (entry->opened)
             entry->opened(tab);
     }
@@ -2171,14 +2174,45 @@ bool MainWindow::saveAs(DocumentTab *tab)
     const QString path = QFileDialog::getSaveFileName(this, tr("Save As"), suggested);
     if (path.isEmpty())
         return false;
-    if (!tab->save(path)) {
+    // A pack saved as a document of its own: its pictures go beside it.
+    const std::shared_ptr<Pack> pack = Pack::isPackPath(path) ? nullptr : tab->file()->pack();
+    const QStringList replaced = tab->file()->replacedBySave(path);
+    if (!replaced.isEmpty()) {
+        const qsizetype most = 10;
+        QString names = replaced.first(qMin(most, replaced.size())).join(u'\n');
+        if (replaced.size() > most)
+            names += u'\n' + tr("and %1 more").arg(replaced.size() - most);
+        QMessageBox box(QMessageBox::Warning, tr("Save As"),
+                        tr("Other files with the names of its pictures are there already. Replace them?"),
+                        QMessageBox::NoButton, this);
+        box.setInformativeText(
+            tr("In %1:").arg(QDir::toNativeSeparators(QFileInfo(path).absoluteDir().filePath(QStringLiteral("assets"))))
+            + u'\n' + names);
+        makePlainText(box);
+        QPushButton *replace = box.addButton(tr("&Replace"), QMessageBox::AcceptRole);
+        box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+        box.exec();
+        if (box.clickedButton() != replace)
+            return false;
+    }
+    // (Asked just now, or by the file dialog. A file that changed on disk is
+    // still asked about: that is only of the document's own path.)
+    if (!(replaced.isEmpty() ? tab->save(path) : tab->file()->save(path, true))) {
         plainWarning(this, tr("Save As"),
                      tr("Could not save %1:\n%2").arg(QDir::toNativeSeparators(path), tab->errorString()));
         return false;
     }
     updateTabTitle(tab);
     onCurrentTabChanged();
+    if (pack && pack->keptEntries() > 0)
+        statusBar()->showMessage(tr("The pack also had files of other apps. They are only in the pack."), 10000);
     return true;
+}
+
+void MainWindow::showPackNotice(TextFile *file)
+{
+    if (file->pack() && file->pack()->unsafePictures() > 0)
+        statusBar()->showMessage(tr("Some files in the pack have names that are not safe here. They are not shown."), 10000);
 }
 
 bool MainWindow::confirmDiscard(DocumentTab *tab)
@@ -3835,8 +3869,8 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
     const QString fragment = url.contains(u'#') ? url.section(u'#', 1) : QString();
     if (md::isNetworkPath(path)) // Not even a look: on Windows that is an SMB login.
         return;
-    if (QFileInfo(path).isRelative() && !tab->path().isEmpty())
-        path = QFileInfo(tab->path()).absoluteDir().filePath(path);
+    if (QFileInfo(path).isRelative())
+        path = tab->file()->linkedFile(path);
     // Checked and opened by the name of the file the OS opens: "evil.exe/."
     // and "evil.exe/x/.." are evil.exe.
     path = md::resolvedLocalPath(path);
@@ -3866,6 +3900,17 @@ void MainWindow::openLink(DocumentTab *tab, const QString &url)
                               md::isLaunchable(path) ? LaunchKind::Program : LaunchKind::OtherApp))
             return;
         openUrl(QUrl::fromLocalFile(path));
+        return;
+    }
+    if (const auto &pack = tab->file()->pack(); pack && path.startsWith(pack->bundle() + u'/')) {
+        // It is there only while the pack is open: changes to it would be lost.
+        QMessageBox box(QMessageBox::Information, productName(),
+                        tr("%1 is a text inside this pack, and cannot be opened from there. Save the pack as a "
+                           "Markdown document (File > Save As), and open the file in the folder assets beside it.")
+                            .arg(QFileInfo(path).fileName()),
+                        QMessageBox::Ok, this);
+        makePlainText(box);
+        box.exec();
         return;
     }
     openFile(path, [this, fragment](DocumentTab *opened) {
@@ -3935,6 +3980,8 @@ void MainWindow::print(DocumentTab *tab)
     if (document.markdown && tab->visualView())
         document.figureScales = tab->visualView()->figureScales();
     document.textDocument = tab->document();
+    document.baseDirectory = tab->file()->contentFolder();
+    document.baseHolder = tab->file()->pack();
     document.readOnly = tab->isReadOnly(); // View Only: a caption is for printing only
     // A diagram file prints as its diagram, as the Visual view shows it.
     document.diagram = tab->file()->diagram();

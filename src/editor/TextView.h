@@ -92,6 +92,9 @@ public:
     // The file being edited; relative paths in pasted links and images are
     // relative to its folder.
     void setDocumentPath(const QString &path);
+    // Of a pack (Pack::bundle), else empty: pictures pasted or dropped go
+    // into its assets/, and nothing says where it is unpacked.
+    void setPackFolder(const QString &folder) { m_packFolder = folder; }
 
     // A range drawn with a red wavy underline and a tooltip. Positions follow
     // edits; a range whose text is deleted disappears.
@@ -938,6 +941,7 @@ private:
     };
     QList<AutoClosed> m_autoClosed;
     QString m_documentPath;
+    QString m_packFolder;
     QList<DiagnosticRange> m_diagnostics;
     QList<md::LinkTarget> m_linkSpans;
     int m_linkRevision = -1;

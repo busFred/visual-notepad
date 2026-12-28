@@ -70,6 +70,10 @@ struct PrintDocument
     // to it from the Figures and Tables tab (null, or read-only, as a View
     // Only tab is: it is not offered, and a caption is for printing only).
     QPointer<QTextDocument> textDocument;
+    // Where the addresses of its pictures start, if not the file's folder,
+    // and what keeps them there while the window is open (an unpacked pack).
+    QString baseDirectory;
+    std::shared_ptr<void> baseHolder;
     bool readOnly = false;
 };
 

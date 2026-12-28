@@ -339,7 +339,9 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     // A Markdown file's title (its first heading), for the header.
     if (m_document.markdown && m_document.diagram == folding::DiagramLanguage::None && m_document.info.title.isEmpty())
         m_document.info.title = MarkdownSource::titleOf(m_document.text);
-    if (m_document.markdown && !m_document.info.path.isEmpty())
+    if (m_document.markdown && !m_document.baseDirectory.isEmpty())
+        m_baseDirectory = m_document.baseDirectory;
+    else if (m_document.markdown && !m_document.info.path.isEmpty())
         m_baseDirectory = QFileInfo(m_document.info.path).absolutePath();
 
     auto *outer = new QVBoxLayout(this);

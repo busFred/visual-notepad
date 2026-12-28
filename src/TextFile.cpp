@@ -13,6 +13,8 @@
 #include "markdown/MarkdownEditing.h"
 #include "markdown/BareAlgorithms.h"
 #include "markdown/MarkdownModel.h"
+#include "pack/Pack.h"
+#include "print/ReplacingFile.h"
 
 #include <KSyntaxHighlighting/Definition>
 #include <KSyntaxHighlighting/Repository>
@@ -33,6 +35,7 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 
@@ -234,6 +237,17 @@ std::optional<QByteArray> readWhole(QFile &file, QString *error = nullptr, const
     return bytes;
 }
 
+// The bytes of a file's text: the file's own, or those of the text in a pack,
+// which is unpacked for it. Null, and why in *error, for a pack that is none.
+static std::optional<QByteArray> textOf(const QString &path, const QByteArray &bytes, std::shared_ptr<Pack> &pack,
+                                        QString *error)
+{
+    if (!Pack::isPackPath(path))
+        return bytes;
+    pack = Pack::unpack(bytes, error);
+    return pack ? pack->savedText(error) : std::nullopt;
+}
+
 namespace load {
 
 // A file's bytes, decoded and examined: everything load() works out before it
@@ -245,6 +259,7 @@ struct Decoded
     TextFile::LineEnding lineEnding = TextFile::LineEnding::LF;
     TextFile::DiskState disk;
     bool highlightable = true;
+    std::shared_ptr<Pack> pack;
 };
 
 // With `hash` false the disk state has no hash yet: the caller takes it
@@ -310,7 +325,12 @@ void run(Job &job)
     // once (the future's copy of the bytes shares them), and building the
     // document goes on while it finishes.
     auto hash = std::async(std::launch::async, [bytes] { return hashOf(bytes); });
-    job.decoded = decodeBytes(job.path, bytes, encoding::detect(bytes, job.detect), false);
+    std::shared_ptr<Pack> pack;
+    const std::optional<QByteArray> own = textOf(job.path, bytes, pack, &job.error);
+    if (!own || job.cancel)
+        return;
+    job.decoded = decodeBytes(job.path, *own, encoding::detect(*own, job.detect), false);
+    job.decoded.pack = std::move(pack);
     job.decoded.disk.modified = modified;
     job.decoded.disk.size = size;
     job.decoded.disk.isSymLink = isSymLink;
@@ -351,19 +371,22 @@ struct Result
     QString content;
     TextFile::LineEnding lineEnding = TextFile::LineEnding::LF;
     TextFile::DiskState disk;
+    std::shared_ptr<Pack> pack;
+    bool failed = false; // A pack that cannot be read.
 };
 
 // Computes the hash (once, streaming across the old-size boundary when the
 // append fast path may apply) and decodes either the appended tail or the
 // full file.
-Result processBytes(const QByteArray &bytes, const TextFile::DiskState &beforeDisk,
+Result processBytes(const QString &path, const QByteArray &bytes, const TextFile::DiskState &beforeDisk,
                     const TextFile::DiskState &expectedDisk, const QString &encoding,
                     TextFile::LineEnding expectedLineEnding, bool skipDecode)
 {
     Result out;
     out.disk = beforeDisk;
 
-    const bool canTryAppend = !skipDecode && encoding == encoding::utf8 && expectedDisk.known
+    const bool isPack = Pack::isPackPath(path);
+    const bool canTryAppend = !skipDecode && !isPack && encoding == encoding::utf8 && expectedDisk.known
                               && expectedDisk.size > 0 && !expectedDisk.hash.isEmpty()
                               && bytes.size() > expectedDisk.size;
     bool prefixMatched = false;
@@ -411,7 +434,12 @@ Result processBytes(const QByteArray &bytes, const TextFile::DiskState &beforeDi
         }
     }
 
-    out.content = encoding::decode(bytes, encoding);
+    const std::optional<QByteArray> text = textOf(path, bytes, out.pack, nullptr);
+    if (!text) {
+        out.failed = true;
+        return out;
+    }
+    out.content = encoding::decode(*text, encoding);
     normalizeLineEndings(out.content, out.lineEnding);
     out.decoded = true;
     return out;
@@ -451,7 +479,7 @@ void run(Job &job)
         return;
     const QByteArray &bytes = *whole;
 
-    job.result = processBytes(bytes, beforeDisk, job.expectedDisk, job.encoding, job.expectedLineEnding, job.skipDecode);
+    job.result = processBytes(job.path, bytes, beforeDisk, job.expectedDisk, job.encoding, job.expectedLineEnding, job.skipDecode);
     job.ok = true;
 }
 
@@ -512,6 +540,14 @@ TextFile::DiskState baseline(const QString &path, const QByteArray &bytes)
     return disk;
 }
 
+// The bytes to write: the text's, or those of its pack with it. (`content`:
+// the text again, for which of its pictures it shows.)
+std::optional<QByteArray> fileBytes(const std::shared_ptr<Pack> &pack, const QByteArray &text, const QString &content,
+                                    QString &error)
+{
+    return pack ? pack->build(text, content, &error) : std::optional<QByteArray>(text);
+}
+
 // Read and changed only on the window thread.
 static qsizetype threshold = TextFile::largeSaveChars;
 
@@ -548,6 +584,7 @@ struct Job
     QString codec;
     TextFile::LineEnding ending;
     TextFile::DiskState expected;
+    std::shared_ptr<Pack> pack;
     std::function<void(TextFile::SaveStage)> hook;
 
     bool ok = false;
@@ -561,12 +598,17 @@ void run(Job &job)
     if (job.hook)
         job.hook(TextFile::SaveStage::BeforeEncode);
     job.raw.replace(QChar::ParagraphSeparator, u'\n');
+    const QString content = job.pack ? job.raw : QString();
     const auto encoded = encode(std::move(job.raw), job.ending, job.codec, job.error);
-    if (!encoded || !checkDisk(job.path, job.expected, job.conflict, job.error)
-        || !writeFileSafely(job.path, *encoded, &job.error))
+    if (!encoded || !checkDisk(job.path, job.expected, job.conflict, job.error))
         return;
+    const auto bytes = fileBytes(job.pack, *encoded, content, job.error);
+    if (!bytes || !writeFileSafely(job.path, *bytes, &job.error))
+        return;
+    if (job.pack)
+        job.pack->setSaved(*encoded);
 
-    job.disk = baseline(job.path, *encoded);
+    job.disk = baseline(job.path, *bytes);
     job.ok = true;
     if (job.hook)
         job.hook(TextFile::SaveStage::AfterWrite);
@@ -905,6 +947,7 @@ TextFile::~TextFile()
     waitForSave(false);
     delete m_layouts; // (While the document it looks at is there.)
     m_layouts = nullptr;
+    savePackLayouts();
     cancelLoad();
     cancelReload();
     TextFileRegistry::instance().remove(this);
@@ -927,11 +970,64 @@ void TextFile::setPath(const QString &path)
         return;
     m_path = path;
     if (m_layouts) // (Saved under this name, they have moved already: see save.)
-        m_layouts->setFolder(layouts::folderFor(path));
+        m_layouts->setFolder(layoutFolder());
     auto &registry = TextFileRegistry::instance();
     registry.rekey(this);
     registry.updateWatches();
     Q_EMIT pathChanged();
+}
+
+QString TextFile::contentFolder() const
+{
+    return m_pack ? m_pack->bundle() : m_path.isEmpty() ? QString() : QFileInfo(m_path).absolutePath();
+}
+
+QString TextFile::layoutFolder() const
+{
+    // (A pack not read yet has none: never a folder beside it.)
+    return m_pack ? m_pack->bundle() : Pack::isPackPath(m_path) ? QString() : layouts::folderFor(m_path);
+}
+
+QString TextFile::linkedFile(const QString &path) const
+{
+    if (m_path.isEmpty() || QDir::isAbsolutePath(path))
+        return path;
+    if (m_pack) {
+        const QString inside = QDir::cleanPath(m_pack->bundle() + u'/' + path);
+        if (inside.startsWith(m_pack->bundle() + QStringLiteral("/assets/")) && QFileInfo::exists(inside))
+            return inside;
+    }
+    return QFileInfo(m_path).absoluteDir().filePath(path);
+}
+
+// Another pack, or none, holds the document now: its layouts are there.
+void TextFile::setPack(const std::shared_ptr<Pack> &pack)
+{
+    if (m_pack == pack)
+        return;
+    const std::shared_ptr<Pack> old = std::exchange(m_pack, pack); // (Until its layouts are written.)
+    if (m_layouts)
+        m_layouts->setFolder(layoutFolder());
+}
+
+void TextFile::savePackLayouts()
+{
+    if (!m_pack || m_pack->isFolderKept() || m_path.isEmpty() || m_save || m_orphaned || m_changedOnDisk)
+        return;
+    if (m_layouts)
+        m_layouts->flush();
+    if (!m_pack->layoutsChanged())
+        return;
+    // The job holds the pack, and so its folder, until it is written. (What
+    // is opened again meanwhile reads the pack anew when it has changed.)
+    QThreadPool::globalInstance()->start([pack = m_pack, path = m_path, disk = m_disk] {
+        bool conflict = false;
+        QString error;
+        const auto bytes = pack->build(std::nullopt, {}, &error);
+        if (bytes && saving::checkDisk(path, disk, conflict, error) && QFileInfo::exists(path)
+            && writeFileSafely(path, *bytes, &error))
+            pack->setSaved(std::nullopt);
+    });
 }
 
 QString TextFile::notRegularFileError()
@@ -948,7 +1044,7 @@ bool TextFile::load(const QString &path)
     if (!openRegularFile(file, path, &m_error))
         return false;
     const std::optional<QByteArray> bytes = readWhole(file, &m_error);
-    return bytes && applyBytes(path, *bytes, encoding::detect(*bytes));
+    return bytes && applyBytes(path, *bytes, std::nullopt);
 }
 
 bool TextFile::reopenWithEncoding(const Encoding &encoding)
@@ -968,9 +1064,16 @@ bool TextFile::reopenWithEncoding(const Encoding &encoding)
 }
 
 // Never fails on bad bytes: undecodable input becomes U+FFFD.
-bool TextFile::applyBytes(const QString &path, const QByteArray &bytes, const Encoding &encoding)
+// (A pack that is damaged does fail.)
+bool TextFile::applyBytes(const QString &path, const QByteArray &bytes, const std::optional<Encoding> &encoding)
 {
-    load::Decoded decoded = load::decodeBytes(path, bytes, encoding);
+    std::shared_ptr<Pack> pack;
+    const std::optional<QByteArray> text = textOf(path, bytes, pack, &m_error);
+    if (!text)
+        return false;
+    load::Decoded decoded = load::decodeBytes(path, *text, encoding ? *encoding : encoding::detect(*text), false);
+    decoded.disk.hash = hashOf(bytes);
+    decoded.pack = std::move(pack);
     applyDecoded(path, decoded, false);
     return true;
 }
@@ -979,7 +1082,11 @@ void TextFile::applyDecoded(const QString &path, load::Decoded &decoded, bool do
 {
     m_lineEnding = decoded.lineEnding;
     m_encoding = decoded.encoding;
+    const bool otherFolder = m_pack != decoded.pack && m_path == path;
+    setPack(decoded.pack);
     setPath(path);
+    if (otherFolder)
+        Q_EMIT pathChanged();
     m_disk = decoded.disk;
     setOrphaned(false);
     setChangedOnDisk(false);
@@ -1088,13 +1195,28 @@ void TextFile::finishLoad()
     Q_EMIT loadFinished(true);
 }
 
-void TextFile::loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding)
+void TextFile::loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding,
+                          const QString &packFolder)
 {
     waitForSave();
     cancelReload();
     m_deferred = false;
     m_encoding = encoding;
     m_lineEnding = lineEnding;
+    std::shared_ptr<Pack> pack;
+    if (Pack::isPackPath(path)) {
+        // As it was open; else as it is on disk; else (it is gone, or no pack
+        // any more) an empty one: the text is what matters.
+        pack = Pack::adopt(packFolder);
+        QFile file;
+        if (!pack && openRegularFile(file, path, nullptr)) {
+            if (const std::optional<QByteArray> bytes = readWhole(file))
+                pack = Pack::unpack(*bytes, nullptr);
+        }
+        if (!pack)
+            pack = Pack::create(QFileInfo(path).completeBaseName(), nullptr);
+    }
+    setPack(pack);
     setPath(path);
     m_disk = {};
     if (!path.isEmpty()) {
@@ -1199,9 +1321,14 @@ bool TextFile::save(const QString &path, bool overwrite)
     }
     ensureLoaded();
     cancelReload();
-    const auto encoded = saving::encode(text(), m_lineEnding, m_encoding, m_error);
+    const QString content = text();
+    const auto encoded = saving::encode(content, m_lineEnding, m_encoding, m_error);
     if (!encoded)
         return false;
+    if (Pack::isPackPath(path) && !m_pack) {
+        m_error = tr("To make a pack of a document, use File > Pack into One File.");
+        return false;
+    }
 
     const QString target = keyFor(path);
     const bool renamed = m_path.isEmpty() || target != keyFor(m_path);
@@ -1216,21 +1343,103 @@ bool TextFile::save(const QString &path, bool overwrite)
         return false;
     }
 
-    if (!writeFileSafely(path, *encoded, &m_error))
-        return false;
+    const bool unpacked = m_pack && !Pack::isPackPath(path);
+    std::optional<QByteArray> bytes;
+    if (unpacked) {
+        if (!unpackTo(path, *encoded, overwrite))
+            return false;
+        bytes = *encoded;
+    } else {
+        if (m_pack && m_layouts)
+            m_layouts->flush(); // (They go into it.)
+        bytes = saving::fileBytes(m_pack, *encoded, content, m_error);
+        if (!bytes || !writeFileSafely(path, *bytes, &m_error))
+            return false;
+        if (m_pack)
+            m_pack->setSaved(*encoded);
+    }
 
     if (renamed) {
         m_languageOverridden = false;
-        readingLayouts()->moveTo(layouts::folderFor(path));
+        if (!m_pack || unpacked)
+            readingLayouts()->moveTo(layouts::folderFor(path));
+        if (unpacked) {
+            readingLayouts()->flush(); // (Copied from the pack while it is there.)
+            m_pack.reset();
+        }
         setPath(path);
         updateDefinition();
     }
-    rememberDisk(*encoded);
+    rememberDisk(*bytes);
     TextFileRegistry::instance().rearm(path);
     m_doc->setModified(false);
     setOrphaned(false);
     setChangedOnDisk(false);
     return true;
+}
+
+QStringList TextFile::replacedBySave(const QString &path) const
+{
+    if (!m_pack || Pack::isPackPath(path))
+        return {};
+    const QString from = m_pack->bundle() + QStringLiteral("/assets/");
+    const QString to = QFileInfo(path).absolutePath() + QStringLiteral("/assets/");
+    QStringList replaced = m_pack->assets(text());
+    replaced.removeIf([&](const QString &name) {
+        const QFileInfo there(to + name);
+        if (!there.exists() && !there.isSymLink())
+            return true;
+        QFile mine;
+        QFile other;
+        return !there.isSymLink() && there.size() == QFileInfo(from + name).size() && openRegularFile(mine, from + name)
+               && openRegularFile(other, to + name) && mine.readAll() == other.readAll();
+    });
+    return replaced;
+}
+
+// The pack's pictures beside the new file, then its text in it.
+bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwrite)
+{
+    const QStringList replaced = replacedBySave(path);
+    if (!replaced.isEmpty() && !overwrite) {
+        m_error = tr("There are other files where its pictures would go, in the folder assets.");
+        return false;
+    }
+    const QString from = m_pack->bundle() + QStringLiteral("/assets/");
+    const QString to = QFileInfo(path).absolutePath() + QStringLiteral("/assets/");
+    const QStringList names = m_pack->assets(this->text());
+    for (const QString &name : names) {
+        const QString target = to + name;
+        if (QFileInfo::exists(target) && !replaced.contains(name))
+            continue; // (There already, the same.)
+        // Never through a link: the folder may be anyone's.
+        for (QString step = QFileInfo(target).path(); step.size() >= to.size() - 1; step = QFileInfo(step).path()) {
+            if (QFileInfo(step).isSymLink() || QFileInfo(step).isJunction()) {
+                m_error = tr("%1 is a link to another place.").arg(QDir::toNativeSeparators(step));
+                return false;
+            }
+        }
+        QFile file;
+        if (!openRegularFile(file, from + name, &m_error))
+            return false;
+        const std::optional<QByteArray> bytes = readWhole(file, &m_error);
+        if (!bytes)
+            return false;
+        if (!QDir().mkpath(QFileInfo(target).path())) {
+            m_error = tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(QFileInfo(target).path()));
+            return false;
+        }
+        print::ReplacingFile copy(target);
+        if (!copy.open(&m_error))
+            return false;
+        if (copy.device()->write(*bytes) != bytes->size()) {
+            m_error = copy.device()->errorString();
+            return false;
+        }
+        if (!copy.commit(&m_error))
+            return false;
+    }
+    return writeFileSafely(path, text, &m_error);
 }
 
 void TextFile::setReadFaultForTests(bool fail)
@@ -1314,6 +1523,9 @@ void TextFile::startSave(DocumentTab *requester, saving::Queued &&queued)
     job->codec = queued.codec;
     job->ending = queued.ending;
     job->expected = m_disk;
+    job->pack = m_pack;
+    if (m_pack && m_layouts)
+        m_layouts->flush(); // (They go into it.)
     job->raw = std::move(queued.raw);
     job->hook = saving::saveHook();
     job->thread = QThread::create([worker = job.get()] { saving::run(*worker); });
@@ -1376,8 +1588,14 @@ bool TextFile::finishSave(bool reportFailure)
     return job->ok;
 }
 
-void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly)
+void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly,
+                                    const std::shared_ptr<Pack> &pack)
 {
+    if (m_pack != pack) {
+        // First: the text is shown with its own pictures.
+        setPack(pack);
+        Q_EMIT pathChanged();
+    }
     if (appendOnly) {
         if (!content.isEmpty()) {
             QTextCursor cursor(m_doc);
@@ -1444,11 +1662,16 @@ void TextFile::finishReload()
         setChangedOnDisk(true);
         return;
     }
+    // (No pack any more, or half written yet: looked at again when it changes.)
+    if (result.failed) {
+        setChangedOnDisk(true);
+        return;
+    }
     if (!result.decoded || (result.appendOnly && m_lineEnding != job->expectedLineEnding)) {
         scheduleDiskCheck();
         return;
     }
-    applyRevertedContent(std::move(job->result.content), result.lineEnding, result.disk, result.appendOnly);
+    applyRevertedContent(std::move(job->result.content), result.lineEnding, result.disk, result.appendOnly, result.pack);
 
     const QFileInfo after(m_path);
     if (after.exists() && (after.lastModified() != result.disk.modified || after.size() != result.disk.size))
@@ -1488,10 +1711,14 @@ bool TextFile::revert()
         return false;
     const QByteArray &bytes = *whole;
     disk.hash = hashOf(bytes);
-    QString content = encoding::decode(bytes, m_encoding);
+    std::shared_ptr<Pack> pack;
+    const std::optional<QByteArray> text = textOf(m_path, bytes, pack, &m_error);
+    if (!text)
+        return false;
+    QString content = encoding::decode(*text, m_encoding);
     LineEnding lineEnding;
     normalizeLineEndings(content, lineEnding);
-    applyRevertedContent(std::move(content), lineEnding, disk, false);
+    applyRevertedContent(std::move(content), lineEnding, disk, false, pack);
     return true;
 }
 
@@ -1561,7 +1788,7 @@ void TextFile::compareWithDisk()
     if (info.lastModified() == m_disk.modified && info.size() == m_disk.size)
         return;
 
-    if (info.size() >= largeLoadBytes) {
+    if (info.size() >= largeLoadBytes || m_pack) {
         auto job = std::make_unique<reload::Job>();
         job->path = m_path;
         job->encoding = m_encoding;
@@ -1597,7 +1824,7 @@ void TextFile::compareWithDisk()
     if (!whole)
         return;
     const QByteArray &bytes = *whole;
-    const reload::Result result = reload::processBytes(bytes, beforeDisk, m_disk, m_encoding, m_lineEnding, isModified());
+    const reload::Result result = reload::processBytes(m_path, bytes, beforeDisk, m_disk, m_encoding, m_lineEnding, isModified());
     if (linkChanged(result.disk)) {
         setChangedOnDisk(true);
         return;
@@ -1614,7 +1841,7 @@ void TextFile::compareWithDisk()
         setChangedOnDisk(true);
         return;
     }
-    applyRevertedContent(std::move(result.content), result.lineEnding, result.disk, result.appendOnly);
+    applyRevertedContent(std::move(result.content), result.lineEnding, result.disk, result.appendOnly, result.pack);
 }
 
 void TextFile::setOrphaned(bool orphaned)
@@ -1788,12 +2015,21 @@ ReadingLayouts *TextFile::readingLayouts()
 {
     if (!m_layouts) {
         m_layouts = new ReadingLayouts(this);
-        m_layouts->setFolder(layouts::folderFor(m_path));
+        m_layouts->setFolder(layoutFolder());
         m_layouts->setFigureCounts([this]() -> std::optional<FigureIndex> {
             // (Not while a change waits to be parsed: a picture could seem gone.)
             if (!m_model || m_model->hasPendingEdits() || m_model->diagram() != folding::DiagramLanguage::None)
                 return std::nullopt;
             return FigureIndex(m_model->parsedBlocks());
+        });
+        // A pack that cannot be written: said at the first change, not once
+        // it is closed (see savePackLayouts).
+        connect(m_layouts, &ReadingLayouts::changed, this, [this] {
+            if (m_pack && !m_toldPackReadOnly && !m_path.isEmpty() && !m_layouts->isSaved()
+                && QFileInfo::exists(m_path) && !QFileInfo(m_path).isWritable()) {
+                m_toldPackReadOnly = true;
+                Q_EMIT m_layouts->couldNotSave(tr("%1 can only be read.").arg(displayName()));
+            }
         });
     }
     return m_layouts;
@@ -1808,14 +2044,15 @@ void TextFile::updateDefinition(qsizetype chars)
     // (the old app's behaviour).
     auto &repository = theme::syntaxRepository();
     const bool markdownByDefault = Settings::instance().text(key::newFileLanguage) == QLatin1String("markdown");
+    const QString name = m_pack ? m_pack->languageName() : m_path;
     const auto def = m_languageOverridden ? (m_languageOverride.isEmpty() ? KSyntaxHighlighting::Definition()
                                                                           : repository.definitionForName(m_languageOverride))
                      : m_path.isEmpty() ? (markdownByDefault ? repository.definitionForName(QStringLiteral("Markdown"))
                                                            : KSyntaxHighlighting::Definition())
                      // (Graphviz's other extension, which its definition does not name.)
-                     : m_path.endsWith(QLatin1String(".gv"), Qt::CaseInsensitive)
+                     : name.endsWith(QLatin1String(".gv"), Qt::CaseInsensitive)
                          ? repository.definitionForName(QStringLiteral("dot"))
-                         : repository.definitionForFileName(m_path);
+                         : repository.definitionForFileName(name);
     m_highlighter->setDefinition(def);
     if (m_model && hasVisualView())
         m_model->setDiagram(diagram());
@@ -1886,7 +2123,6 @@ QList<TextView::Diagnostic> TextFile::brokenLinks() const
     static const QRegularExpression lineAnchor(QStringLiteral("^L\\d+"), QRegularExpression::CaseInsensitiveOption);
     const auto decode = [](const QString &s) { return QUrl::fromPercentEncoding(s.toUtf8()); };
 
-    const QDir dir = m_path.isEmpty() ? QDir() : QFileInfo(m_path).absoluteDir();
     const QString content = text();
     QStringList ownAnchors;
     bool ownLoaded = false;
@@ -1918,7 +2154,7 @@ QList<TextView::Diagnostic> TextFile::brokenLinks() const
         // "\\host\share" is on another machine, never touched for a check.
         if (path.startsWith(u'/') || md::isNetworkPath(path) || md::mayNameOtherMachine(dest))
             continue;
-        const QString file = QDir::isAbsolutePath(path) ? path : (m_path.isEmpty() ? QString() : dir.filePath(path));
+        const QString file = QDir::isAbsolutePath(path) ? path : (m_path.isEmpty() ? QString() : linkedFile(path));
         if (file.isEmpty())
             continue;
         const QFileInfo info(file);

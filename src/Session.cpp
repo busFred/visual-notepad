@@ -7,6 +7,7 @@
 #include "TextFile.h"
 #include "editor/TextView.h"
 #include "markdown/VisualView.h"
+#include "pack/Pack.h"
 
 #include <QApplication>
 #include <QDir>
@@ -457,8 +458,10 @@ void SessionManager::terminate()
     if (m_quitting)
         return;
     finishSaves();
-    if (enabled() && !m_windows.isEmpty())
+    if (enabled() && !m_windows.isEmpty()) {
         saveSession();
+        keepPackFolders();
+    }
     m_quitting = true;
     QApplication::closeAllWindows();
     QCoreApplication::quit();
@@ -509,8 +512,39 @@ void SessionManager::onCommitData(QSessionManager &)
     if (!enabled() || m_windows.isEmpty())
         return;
     const bool safe = saveSession().isEmpty();
-    if (safe && hotExit())
+    if (safe && hotExit()) {
+        keepPackFolders();
         m_quitting = true;
+    }
+}
+
+// The app ends without asking: a pack whose text is in a backup stays
+// unpacked for the next start (its entry in the session says where).
+void SessionManager::keepPackFolders()
+{
+    if (!hotExit())
+        return;
+    for (TextFile *file : TextFile::all()) {
+        if (file->pack() && file->isModified() && backupCurrent(file))
+            file->pack()->keepFolder();
+    }
+}
+
+void SessionManager::removeLeftoverPacks()
+{
+    if (!m_persistent)
+        return; // (The session is another process's: it knows.)
+    QSet<QString> keep;
+    const QJsonArray windows = readWindows();
+    for (const QJsonValue &window : windows) {
+        const QJsonArray tabs = window.toObject().value(QStringLiteral("tabs")).toArray();
+        for (const QJsonValue &tab : tabs) {
+            // (One without unsaved text is unpacked anew.)
+            if (tab.toObject().value(QStringLiteral("modified")).toBool())
+                keep.insert(tab.toObject().value(QStringLiteral("packFolder")).toString());
+        }
+    }
+    Pack::removeLeftovers(keep);
 }
 
 bool SessionManager::backupCurrent(const TextFile *file) const
@@ -738,6 +772,10 @@ SessionSnapshot SessionManager::buildSession(const QList<DocumentTab *> &skipBac
             if (!backup.isEmpty()) {
                 entry[QStringLiteral("backup")] = backup;
                 entry[QStringLiteral("modified")] = tab->isModified();
+                // Where a pack is unpacked, with the pictures and layouts
+                // it does not have on disk yet.
+                if (const auto &pack = tab->file()->pack())
+                    entry[QStringLiteral("packFolder")] = pack->folderName();
                 // What the edits were based on, to notice disk changes made
                 // while the app was not running.
                 const TextFile::DiskState disk = tab->file()->diskBaseline();
@@ -936,7 +974,8 @@ bool SessionManager::restore()
                 // of the session) while it is read and set up: it loads off
                 // the GUI thread, as opening it does, and its tab follows.
                 const bool second = loading.contains(path);
-                if (second || QFileInfo(path).size() >= TextFile::largeLoadBytes) {
+                if (second || QFileInfo(path).size() >= TextFile::largeLoadBytes
+                    || (Pack::isPackPath(path) && QFileInfo(path).isFile())) {
                     std::shared_ptr<TextFile> &file = loading[path];
                     if (!file) {
                         file = TextFile::create();
@@ -981,7 +1020,8 @@ bool SessionManager::restore()
                 if (!backupName.isEmpty()) {
                     QFile backup(backupsDir() + u'/' + backupName);
                     if (backup.open(QIODevice::ReadOnly)) {
-                        tab->loadBackup(path, QString::fromUtf8(backup.readAll()), encoding, lineEnding);
+                        tab->loadBackup(path, QString::fromUtf8(backup.readAll()), encoding, lineEnding,
+                                        entry.value(QStringLiteral("packFolder")).toString());
                         // Keep the existing backup file instead of rewriting it
                         // with an fsync when saveSession() finishes restore().
                         tab->file()->setBackupName(backupName);

@@ -155,6 +155,8 @@ int main(int argc, char *argv[])
         window->show();
     }
 
+    // (After a crash; what the session still needs of them stays.)
+    session.removeLeftoverPacks();
     externalFiles.finishStartup();
     const int code = app.exec();
     // Requests handed over while a dialog asked, and then the app quit: they

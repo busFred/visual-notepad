@@ -13,6 +13,7 @@
 #include "markdown/MarkdownModel.h"
 #include "markdown/MathRenderer.h"
 #include "markdown/VisualView.h"
+#include "pack/Pack.h"
 
 #include <KSyntaxHighlighting/Definition>
 #include <KSyntaxHighlighting/Format>
@@ -266,9 +267,9 @@ bool DocumentTab::load(const QString &path)
 }
 
 void DocumentTab::loadBackup(const QString &path, const QString &content, const Encoding &encoding,
-                             LineEnding lineEnding)
+                             LineEnding lineEnding, const QString &packFolder)
 {
-    m_file->loadBackup(path, content, encoding, lineEnding);
+    m_file->loadBackup(path, content, encoding, lineEnding, packFolder);
 }
 
 bool DocumentTab::save(const QString &path)
@@ -443,7 +444,7 @@ void DocumentTab::updateViews()
     }
     if (mode != ViewMode::Source) {
         ensureVisualView();
-        m_visual->setBaseDirectory(path().isEmpty() ? QString() : QFileInfo(path()).absolutePath());
+        m_visual->setBaseDirectory(m_file->contentFolder());
     }
     applyMarkdownState();
     m_file->syncHighlighting();
@@ -807,9 +808,12 @@ void DocumentTab::applyMarkdownState()
     const bool markdown = isMarkdown();
     m_editor->setMarkdownEditing(markdown);
     m_editor->setDocumentPath(path());
+    const QString packFolder = m_file->pack() ? m_file->pack()->bundle() : QString();
+    m_editor->setPackFolder(packFolder);
     if (m_visual) {
         m_visual->setMarkdownEditing(markdown);
         m_visual->setDocumentPath(path());
+        m_visual->setPackFolder(packFolder);
     }
 }
 

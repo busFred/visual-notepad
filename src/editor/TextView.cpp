@@ -3,6 +3,7 @@
 #include "../PlainText.h"
 #include "../Settings.h"
 #include "../Theme.h"
+#include "../pack/Pack.h"
 #include "DocumentLayout.h"
 #include "Highlighter.h"
 #include "TableSizePicker.h"
@@ -4483,7 +4484,8 @@ void TextView::copy()
         mime->setText(lines.join(u'\n') + u'\n');
         mime->setData(wholeLinesMime, QByteArray("1"));
     }
-    if (m_markdown && !m_documentPath.isEmpty() && Settings::instance().flag(key::updateLinksOnPaste))
+    if (m_markdown && !m_documentPath.isEmpty() && m_packFolder.isEmpty()
+        && Settings::instance().flag(key::updateLinksOnPaste))
         mime->setData(markdownSourceMime, m_documentPath.toUtf8());
     QApplication::clipboard()->setMimeData(mime);
 }
@@ -4580,8 +4582,24 @@ void TextView::insertFileLinks(const QStringList &files)
 {
     const QString dir = m_documentPath.isEmpty() ? QString() : QFileInfo(m_documentPath).absolutePath();
     QStringList links;
-    for (const QString &file : files)
-        links.append(md::linkForFile(file, dir));
+    for (const QString &file : files) {
+        const QString link = md::linkForFile(file, dir);
+        if (m_packFolder.isEmpty() || !link.startsWith(u'!')) {
+            links.append(link);
+            continue;
+        }
+        // A picture for a pack: a copy goes into it.
+        QString error;
+        const QString name = pack::addAsset(m_packFolder, file, &error);
+        if (name.isEmpty()) {
+            plainWarning(this, QApplication::applicationDisplayName(),
+                         tr("Could not put %1 into the pack:\n%2").arg(QDir::toNativeSeparators(file), error));
+            continue;
+        }
+        links.append(QStringLiteral("![](%1)").arg(pack::assetAddress(name)));
+    }
+    if (links.isEmpty())
+        return;
     insertTextAtCarets(links.join(u'\n'));
 }
 
@@ -4594,8 +4612,9 @@ void TextView::pasteImage(const QImage &image)
                                  tr("Save the document before pasting images."));
         return;
     }
-    const QString documentDir = QFileInfo(m_documentPath).absolutePath();
-    const QString folder = Settings::instance().text(key::pasteImageFolder).trimmed();
+    const QString documentDir = m_packFolder.isEmpty() ? QFileInfo(m_documentPath).absolutePath() : m_packFolder;
+    const QString folder = m_packFolder.isEmpty() ? Settings::instance().text(key::pasteImageFolder).trimmed()
+                                                  : QStringLiteral("assets");
     const QString targetDir = folder.isEmpty()             ? documentDir
                               : QDir::isAbsolutePath(folder) ? folder
                                                              : QDir(documentDir).filePath(folder);

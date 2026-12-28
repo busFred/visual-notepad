@@ -13,6 +13,10 @@
 // modified one is only marked changedOnDisk and a later save reports a
 // conflict instead of overwriting. A deleted file is marked orphaned after a
 // short recheck and recovers when the file comes back.
+//
+// A TextPack (pack/Pack.h) is one file too: what is on disk, its hash and
+// its changes are the pack's; the document is the text in it, and the folder
+// it is unpacked in is where its pictures and layouts are (contentFolder()).
 #pragma once
 
 #include "Encodings.h"
@@ -28,6 +32,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QTextDocument;
 class QTimer;
@@ -38,6 +43,7 @@ class BareAlgorithms;
 class DocumentTab;
 class Highlighter;
 class MarkdownModel;
+class Pack;
 class ReadingLayouts;
 // Private to TextFile.cpp: a decoded file, and the worker of loadAsync().
 namespace load {
@@ -113,12 +119,17 @@ public:
     // Unsaved content from hot exit; the file is marked modified. The disk
     // baseline for conflict detection is what is on disk now unless
     // setDiskBaseline() is called afterwards.
-    void loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding);
+    // `packFolder`: of a pack, the folder it was open in (Pack::folderName),
+    // with the pictures added since the last save.
+    void loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding,
+                    const QString &packFolder = QString());
     // Fails with hasSaveConflict() set when `path` is this file's path and
     // its content on disk changed since it was loaded or last saved, unless
     // `overwrite`. Saving under another path moves the file (and every tab
     // showing it) to that path; that fails if the path is open as another
-    // file.
+    // file. A pack saved as another kind of file is unpacked beside it: that
+    // fails if there are other files where its pictures go (replacedBySave),
+    // unless `overwrite`.
     bool save(const QString &path, bool overwrite = false);
     // Manual and automatic saves to the current path only. False means the
     // caller should use save() (small or untitled file). A second request
@@ -145,6 +156,23 @@ public:
     bool revert();
 
     QString path() const { return m_path; }
+    // The pack this is the text of (null: an ordinary file).
+    const std::shared_ptr<Pack> &pack() const { return m_pack; }
+    // The folder relative addresses of pictures start from: the file's, or
+    // the one its pack is unpacked in. Empty for an untitled file.
+    QString contentFolder() const;
+    // The folder of its layouts and records of prints (layouts::Part).
+    QString layoutFolder() const;
+    // The file a relative path in the document names: in the pack, if it is
+    // there, else beside the file.
+    QString linkedFile(const QString &path) const;
+    // The files (names in assets/) that saving a pack as `path` would replace
+    // by others.
+    QStringList replacedBySave(const QString &path) const;
+    // Writes changed layouts into the pack, with the text as last saved, on a
+    // helper thread; the app waits for it before it ends. When the last tab
+    // closes; not if the pack on disk is not the one read.
+    void savePackLayouts();
     QString displayName() const;
     QString errorString() const { return m_error; }
     QTextDocument *document() const { return m_doc; }
@@ -275,7 +303,10 @@ Q_SIGNALS:
 private:
     TextFile();
     bool loadDeferred();
-    bool applyBytes(const QString &path, const QByteArray &bytes, const Encoding &encoding);
+    // (No encoding: as the bytes say.)
+    bool applyBytes(const QString &path, const QByteArray &bytes, const std::optional<Encoding> &encoding);
+    void setPack(const std::shared_ptr<Pack> &pack);
+    bool unpackTo(const QString &path, const QByteArray &text, bool overwrite);
     // The part of loading that follows decoding, with the text already in the
     // document (loadAsync) or still to be set.
     void applyDecoded(const QString &path, load::Decoded &decoded, bool documentBuilt);
@@ -288,7 +319,8 @@ private:
     bool linkChanged(const DiskState &now) const;
     void cancelReload();
     void finishReload();
-    void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly);
+    void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly,
+                              const std::shared_ptr<Pack> &pack);
     // Replaces the text by the changed middle only, as one undo step.
     void replaceText(const QString &content);
     void setPath(const QString &path);
@@ -315,6 +347,8 @@ private:
     MarkdownModel *m_model = nullptr;
     BareAlgorithms *m_bareAlgorithms = nullptr;
     ReadingLayouts *m_layouts = nullptr;
+    std::shared_ptr<Pack> m_pack;
+    bool m_toldPackReadOnly = false;
     QTimer *m_linkTimer;
     QList<TextView::Diagnostic> m_diagnostics;
     QList<DocumentTab *> m_views;

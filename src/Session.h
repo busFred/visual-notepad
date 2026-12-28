@@ -66,6 +66,9 @@ public:
     // session's unsaved tabs in the session file so the next plain start
     // restores them.
     void carryOverUnsaved();
+    // Takes away what a crash left of unpacked packs, but for those the
+    // session still needs. Once, at the start.
+    void removeLeftoverPacks();
 
     // Writes session.json and backups without prompting. Returns the modified
     // tabs whose content could not be saved.
@@ -112,6 +115,7 @@ private:
     SessionSnapshot buildSession(const QList<DocumentTab *> &skipBackup, bool writeBackups);
     void startSessionWrite(SessionSnapshot snapshot);
     QString writeBackup(DocumentTab *tab, bool write);
+    void keepPackFolders();
     // The backup `file` already has is of its current text and still there.
     bool backupCurrent(const TextFile *file) const;
     // Copies the text of the documents whose backup is out of date and hands

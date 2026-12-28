@@ -87,7 +87,8 @@ public:
     bool save(const QString &path);
     // Restores unsaved content saved by hot exit: the tab keeps `path` (empty
     // for untitled), shows `content` and is marked modified.
-    void loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding);
+    void loadBackup(const QString &path, const QString &content, const Encoding &encoding, LineEnding lineEnding,
+                    const QString &packFolder = QString());
 
     QString path() const { return m_file->path(); }
     QString displayName() const { return m_file->displayName(); }
