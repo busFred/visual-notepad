@@ -38,6 +38,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
@@ -258,6 +259,7 @@ private Q_SLOTS:
     void saveAsAsksBeforeReplacing();
     void aDocumentIsNotSavedAsAPack();
     void changedOnDisk();
+    void aPackThatGrowsIsFollowed();
     void brokenOnDisk();
     void deletedOnDisk();
     void readOnlyFiles();
@@ -1202,6 +1204,45 @@ void TestPacks::changedOnDisk()
     QVERIFY(tab->file()->revert());
     QCOMPARE(tab->text(), QStringLiteral("![](assets/a.png)\n\nthree three\n"));
     QVERIFY(shows(tab, 0, Qt::green));
+}
+
+void TestPacks::aPackThatGrowsIsFollowed()
+{
+    // As a plain file: the end stays on the screen if it was there, though
+    // the pack's pictures are read anew.
+    const auto zip = [](int paragraphs, int height) {
+        QByteArray text = "![](assets/a.png)\n\n";
+        for (int i = 1; i <= paragraphs; ++i)
+            text += "Paragraph " + QByteArray::number(i) + ".\n\n";
+        return zipOf({{"info.json", plainInfo}, {"text.md", text}, {"assets/a.png", png(Qt::red, 640, height)}});
+    };
+    QVERIFY(put(path("b.textpack"), zip(80, 160)));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("b.textpack"));
+    QVERIFY(tab);
+    for (const Mode mode : {Mode::Visual, Mode::Source}) {
+        const int now = int(tab->document()->blockCount()) / 2 - 1;
+        tab->setViewMode(mode);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        TextView *view = mode == Mode::Visual ? static_cast<TextView *>(tab->visualView()) : tab->editor();
+        QVERIFY(mode != Mode::Visual || shows(tab, 0, Qt::red));
+        QVERIFY(!view->showsTextEnd());
+        QTRY_VERIFY((view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum()), view->showsTextEnd()));
+        QVERIFY(put(path("b.textpack"), zip(now + 40, 320)));
+        const QString last = QStringLiteral("Paragraph %1.\n").arg(now + 40);
+        QTRY_VERIFY_WITH_TIMEOUT(tab->text().contains(last), 10000);
+        QTRY_VERIFY(view->showsTextEnd());
+        // Elsewhere the place stays.
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum() / 2);
+        view->grab();
+        const int top = view->topLine();
+        QVERIFY(put(path("b.textpack"), zip(now + 80, 320)));
+        QTRY_VERIFY_WITH_TIMEOUT(tab->text().contains(QStringLiteral("Paragraph %1.\n").arg(now + 80)), 10000);
+        view->grab();
+        QCOMPARE(view->topLine(), top);
+        QVERIFY(!view->showsTextEnd());
+        view->verticalScrollBar()->setValue(0);
+    }
 }
 
 void TestPacks::brokenOnDisk()
