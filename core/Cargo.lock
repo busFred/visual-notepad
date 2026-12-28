@@ -2407,6 +2407,7 @@ name = "vn-core"
 version = "0.0.26"
 dependencies = [
  "comrak",
+ "crc32fast",
  "cxx",
  "flate2",
  "hypher",

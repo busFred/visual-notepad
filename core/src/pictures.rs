@@ -4,13 +4,13 @@
 //! that only looks like a picture (in code, in an HTML comment, in another
 //! tag's attribute) is not one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use comrak::nodes::NodeValue;
+use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, parse_document};
 
-use crate::ffi::{HtmlImage, PictureSpan, RenderOptions};
-use crate::md;
+use crate::ffi::{HtmlImage, PictureSpan, RenderOptions, Repointed};
+use crate::{links, md};
 
 /// A picture in byte offsets of the source.
 struct Span {
@@ -20,6 +20,12 @@ struct Span {
     alt_end: usize,
     html: bool,
     dest: String,
+    /// Where its address is written in it: a Markdown picture's, or the whole
+    /// value of an `<img>`'s src (with its quotes). None: a reference's (its
+    /// definition has it), or an `<img>` without one.
+    address: Option<(usize, usize)>,
+    /// Of a Markdown picture.
+    title: String,
 }
 
 /// Finds the `]` that closes a picture's description, as its brackets and
@@ -367,6 +373,7 @@ fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, 
                 .map_or((i + 4, i + 4), |a| (a.name.0, a.value.map_or(a.name.1, |v| v.1)));
             // Its address as written.
             let dest = value(src, &tag, b"src");
+            let address = tag.attribute(src, b"src").and_then(|a| a.value);
             out.push(Span {
                 start: i,
                 end: tag.end,
@@ -374,6 +381,8 @@ fn html_pictures(src: &[u8], from: usize, to: usize, raw: &mut Option<Vec<u8>>, 
                 alt_end,
                 html: true,
                 dest,
+                address,
+                title: String::new(),
             });
         } else if !tag.closing
             && let Some(name) = RAW_TEXT.iter().find(|name| tag.is(src, name))
@@ -398,7 +407,11 @@ pub fn spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan> {
 fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> Vec<PictureSpan> {
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, &md::options(options.math, options.linkify));
-    let starts = md::line_starts(markdown);
+    to_utf16(markdown, spans_in(markdown, root, &md::line_starts(markdown), read))
+}
+
+/// The pictures of a parsed document, in byte offsets, in order.
+fn spans_in<'a>(markdown: &str, root: &'a AstNode<'a>, starts: &[usize], read: &mut usize) -> Vec<Span> {
     let src = markdown.as_bytes();
     let mut found = Vec::new();
     let mut brackets: Option<Brackets> = None;
@@ -413,8 +426,8 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
                         continue; // (In a script or the like.)
                     }
                     let (Some(start), Some(last)) = (
-                        md::byte_offset(&starts, data.sourcepos.start),
-                        md::byte_offset(&starts, data.sourcepos.end),
+                        md::byte_offset(starts, data.sourcepos.start),
+                        md::byte_offset(starts, data.sourcepos.end),
                     ) else {
                         continue;
                     };
@@ -432,6 +445,12 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
                         alt_end: close,
                         html: false,
                         dest: link.url.clone(),
+                        address: (src.get(close + 1) == Some(&b'('))
+                            .then(|| links::destination(src, close + 2))
+                            .flatten()
+                            .filter(|d| d.end < end)
+                            .map(|d| (d.start, d.end)),
+                        title: link.title.clone(),
                     });
                 }
                 NodeValue::HtmlBlock(_) => {
@@ -441,12 +460,12 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
                     };
                     let from = from + data.sourcepos.start.column.saturating_sub(1);
                     raw = None; // (A block ends what it opened.)
-                    html_pictures(src, from, block_end(&starts, src.len(), last), &mut raw, &mut found);
+                    html_pictures(src, from, block_end(starts, src.len(), last), &mut raw, &mut found);
                 }
                 NodeValue::HtmlInline(_) => {
                     let (Some(from), Some(last)) = (
-                        md::byte_offset(&starts, data.sourcepos.start),
-                        md::byte_offset(&starts, data.sourcepos.end),
+                        md::byte_offset(starts, data.sourcepos.start),
+                        md::byte_offset(starts, data.sourcepos.end),
                     ) else {
                         continue;
                     };
@@ -466,7 +485,10 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
     *read += brackets.map_or(0, |b| b.read);
     found.sort_by_key(|s| s.start);
     found.dedup_by_key(|s| s.start);
+    found
+}
 
+fn to_utf16(markdown: &str, found: Vec<Span>) -> Vec<PictureSpan> {
     // Byte offsets to UTF-16, in one forward pass over the sorted offsets.
     let mut offsets: Vec<usize> = found
         .iter()
@@ -495,6 +517,98 @@ fn spans_counted(markdown: &str, options: &RenderOptions, read: &mut usize) -> V
         .collect()
 }
 
+/// A label as references are matched by it.
+fn label_key(label: &str) -> String {
+    label.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// The label a reference picture names its definition by.
+fn label_of(markdown: &str, span: &Span) -> String {
+    let after = markdown.get(span.alt_end + 1..span.end).unwrap_or("");
+    let label = after.strip_prefix('[').and_then(|l| l.strip_suffix(']')).unwrap_or("");
+    label_key(if label.is_empty() { &markdown[span.alt_start..span.alt_end] } else { label })
+}
+
+/// The document with other addresses for its pictures: `to[i]` for the i-th
+/// of `spans` (empty: as it is). A reference's is changed in its definition;
+/// where that is not found (in a list, say) the reference becomes a picture
+/// with an address of its own. What came of it is read again, not believed.
+pub fn repoint(markdown: &str, options: &RenderOptions, to: &[String]) -> Repointed {
+    let arena = Arena::new();
+    let parse_options = md::options(options.math, options.linkify);
+    let root = parse_document(&arena, markdown, &parse_options);
+    let starts = md::line_starts(markdown);
+    let found = spans_in(markdown, root, &starts, &mut 0);
+    let wanted = |i: usize| to.get(i).filter(|t| !t.is_empty());
+
+    let mut definitions: HashMap<String, (usize, usize)> = HashMap::new();
+    for definition in links::definitions(markdown, &starts, &links::covered_lines(root, starts.len())) {
+        let label = markdown[definition.start..definition.dest.start].trim_start();
+        // (No "]:" is in a label unescaped.)
+        if let Some(end) = label.rfind("]:") {
+            let dest = (definition.dest.start, definition.dest.end);
+            definitions.entry(label_key(&label[1..end])).or_insert(dest); // The first one counts.
+        }
+    }
+
+    // Which are still wrong in `text` (by its own pictures), if they can be told apart.
+    let wrong = |text: &str| -> Vec<usize> {
+        let arena = Arena::new();
+        let root = parse_document(&arena, text, &parse_options);
+        let now = spans_in(text, root, &md::line_starts(text), &mut 0);
+        let same = now.len() == found.len();
+        (0..found.len())
+            .filter(|&i| wanted(i).is_some_and(|t| !same || now[i].dest != *t) || (same && wanted(i).is_none() && now[i].dest != found[i].dest))
+            .collect()
+    };
+
+    let mut inline: HashSet<usize> = HashSet::new();
+    let mut text = markdown.to_owned();
+    let mut failed = Vec::new();
+    for _ in 0..2 {
+        // (start, end) of the source: what goes there.
+        let mut edits: BTreeMap<(usize, usize), String> = BTreeMap::new();
+        for (i, span) in found.iter().enumerate() {
+            let Some(address) = wanted(i) else {
+                continue;
+            };
+            let own = !inline.contains(&i);
+            if span.html {
+                if let Some(at) = span.address {
+                    edits.insert(at, format!("\"{address}\""));
+                }
+            } else if let Some(at) = span.address.filter(|_| own) {
+                edits.insert(at, address.clone());
+            } else if let Some(&at) = definitions.get(&label_of(markdown, span)).filter(|_| own && span.address.is_none()) {
+                edits.insert(at, address.clone());
+            } else {
+                let alt = &markdown[span.alt_start..span.alt_end];
+                let title: String = span.title.split_whitespace().collect::<Vec<_>>().join(" ");
+                let title = title.replace('\\', "\\\\").replace('"', "\\\"").replace('|', "\\|");
+                let title = if title.is_empty() { title } else { format!(" \"{title}\"") };
+                edits.insert((span.start, span.end), format!("![{alt}]({address}{title})"));
+            }
+        }
+        text.clear();
+        let mut last = 0;
+        for ((start, end), new) in edits {
+            if start < last {
+                continue; // (Inside another that was written anew: read again below.)
+            }
+            text.push_str(&markdown[last..start]);
+            text.push_str(&new);
+            last = end;
+        }
+        text.push_str(&markdown[last..]);
+        failed = wrong(&text);
+        if failed.is_empty() {
+            break;
+        }
+        inline.extend(&failed);
+    }
+    Repointed { text, failed }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,6 +623,59 @@ mod tests {
             diagram: 0,
             algorithm_style: 0,
         }
+    }
+
+    #[test]
+    fn repoint_changes_only_the_addresses() {
+        let doc = "\u{1f600} ![a](img/a.png \"t\") ![b](<my img/b.png>) `![c](img/c.png)`\n\n\
+                   <p><img alt=x src=img/d.png> <IMG SRC='img/e.png'></p>\n\n\
+                   ![keep](https://x.org/f.png) [link](img/a.png)\n";
+        let to = ["assets/a.png", "assets/b.png", "assets/d.png", "assets/e.png", ""].map(String::from);
+        let new = repoint(doc, &options(), &to);
+        assert!(new.failed.is_empty());
+        assert_eq!(
+            new.text,
+            "\u{1f600} ![a](assets/a.png \"t\") ![b](<assets/b.png>) `![c](img/c.png)`\n\n\
+             <p><img alt=x src=\"assets/d.png\"> <IMG SRC=\"assets/e.png\"></p>\n\n\
+             ![keep](https://x.org/f.png) [link](img/a.png)\n"
+        );
+    }
+
+    #[test]
+    fn repoint_changes_the_definition_of_a_reference() {
+        let doc = "![x][My  Pic] ![my pic] ![my pic][] [see][my pic]\n\n[my pic]: /home/me/a.png 'T'\n[other]: b.png\n";
+        let to = vec!["assets/a.png".to_owned(); 3];
+        let new = repoint(doc, &options(), &to);
+        assert!(new.failed.is_empty());
+        assert_eq!(new.text, doc.replace("/home/me/a.png", "assets/a.png"));
+    }
+
+    #[test]
+    fn repoint_gives_a_reference_its_own_address_if_need_be() {
+        // Definitions inside a list or a quote; one that is shadowed.
+        let doc = "- ![x][p]\n\n  [p]: a.png\n\n> ![q]\n>\n> [q]: b.png \"A | \\\"b\\\"\"\n";
+        let to = ["assets/a.png", "assets/b.png"].map(String::from);
+        let new = repoint(doc, &options(), &to);
+        assert!(new.failed.is_empty(), "{}", new.text);
+        let now = spans(&new.text, &options());
+        assert_eq!(now.iter().map(|s| s.dest.as_str()).collect::<Vec<_>>(), to);
+        assert!(new.text.contains("![q](assets/b.png \"A \\| \\\"b\\\"\")"), "{}", new.text);
+    }
+
+    #[test]
+    fn repoint_in_every_place_a_picture_can_be() {
+        let doc = "# ![1](1.png)\n\n| ![2](2.png) | b |\n|---|---|\n| ![3](3.png \"x\") | <img src=\"4.png\"> |\n\n\
+                   > - [![5](5.png)](l.md)\n>   ![6\\]](6.png)\n\n![7 ![8](8.png)](7.png)\n\n[^n]: ![9](9.png)\n\n\
+                   text[^n] ![10](10.png)\r\n![11](a\\(b.png) ![12](a&amp;b.png)\n";
+        let count = spans(doc, &options()).len();
+        assert_eq!(count, 12, "{:?}", found(doc));
+        let to: Vec<String> = (0..count).map(|i| format!("assets/n{i}.png")).collect();
+        let new = repoint(doc, &options(), &to);
+        assert!(new.failed.is_empty(), "{:?} {}", new.failed, new.text);
+        let now: Vec<String> = spans(&new.text, &options()).into_iter().map(|s| s.dest).collect();
+        assert_eq!(now, to);
+        // Nothing to change: not a byte is.
+        assert_eq!(repoint(doc, &options(), &vec![String::new(); count]).text, doc);
     }
 
     /// Each picture as (whole, description) text.

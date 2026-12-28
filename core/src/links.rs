@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use comrak::nodes::NodeValue;
+use comrak::nodes::{AstNode, NodeValue};
 use comrak::{Arena, parse_document};
 
 use crate::ffi::LinkTarget;
@@ -46,7 +46,7 @@ fn label_end(src: &[u8], from: usize) -> Option<usize> {
 
 /// The destination starting at `from` (after whitespace), either `<...>` or
 /// bare with balanced parentheses.
-fn destination(src: &[u8], from: usize) -> Option<Dest> {
+pub(crate) fn destination(src: &[u8], from: usize) -> Option<Dest> {
     let start = skip_space(src, from);
     if start >= src.len() {
         return None;
@@ -196,6 +196,8 @@ fn definition_at(src: &[u8], start: usize) -> Option<(Dest, usize)> {
 
 /// A link reference definition found in the source.
 pub(crate) struct Definition {
+    /// Where it starts (its line).
+    pub start: usize,
     pub first_line: usize,
     pub last_line: usize,
     pub dest: Dest,
@@ -230,6 +232,7 @@ pub(crate) fn definitions(src: &str, starts: &[usize], covered: &[bool]) -> Vec<
                 Some((dest, end)) => {
                     let last_line = line_of(end).min(run_end);
                     out.push(Definition {
+                        start: starts[l],
                         first_line: l,
                         last_line,
                         dest,
@@ -244,19 +247,25 @@ pub(crate) fn definitions(src: &str, starts: &[usize], covered: &[bool]) -> Vec<
     out
 }
 
-fn destinations(markdown: &str) -> Vec<Dest> {
-    let arena = Arena::new();
-    let root = parse_document(&arena, markdown, &md::options(true, false));
-    let starts = md::line_starts(markdown);
-    let bytes = markdown.as_bytes();
-    let mut out = Vec::new();
-    let mut covered = vec![false; starts.len()];
+/// Which lines the top-level nodes of a document cover.
+pub(crate) fn covered_lines<'a>(root: &'a AstNode<'a>, lines: usize) -> Vec<bool> {
+    let mut covered = vec![false; lines];
     for node in root.children() {
         let (first, last) = md::line_range(node);
         for flag in covered.iter_mut().take(last + 1).skip(first) {
             *flag = true;
         }
     }
+    covered
+}
+
+fn destinations(markdown: &str) -> Vec<Dest> {
+    let arena = Arena::new();
+    let root = parse_document(&arena, markdown, &md::options(true, false));
+    let starts = md::line_starts(markdown);
+    let bytes = markdown.as_bytes();
+    let mut out = Vec::new();
+    let covered = covered_lines(root, starts.len());
     for node in root.descendants() {
         let data = node.data();
         let image = match data.value {

@@ -15,6 +15,7 @@ mod mathml;
 mod md;
 mod mermaid;
 mod merman_svg;
+mod pack;
 mod pictures;
 mod render;
 mod table;
@@ -218,6 +219,28 @@ mod ffi {
         error: String,
     }
 
+    /// What `pack_unpack` found in a TextPack.
+    struct Unpacked {
+        /// The folder in the ZIP its files are in: "" or "Name.textbundle/".
+        root: String,
+        /// The name of its text ("text.md").
+        text: String,
+        /// The files unpacked in assets/, by their names there.
+        assets: Vec<String>,
+        /// Entries that are not used, kept as they are.
+        kept: usize,
+        /// Of them, those in assets/: under names (or as links) that are not safe.
+        unsafe_names: usize,
+    }
+
+    /// A file for a TextPack: "info.json", "text.md", "assets/a.png", ...
+    struct PackPart {
+        name: String,
+        /// Where its contents are read from; empty: `bytes`.
+        file: String,
+        bytes: Vec<u8>,
+    }
+
     /// A link, image or definition destination in the source text.
     struct LinkTarget {
         /// UTF-16 offset of the destination's first character.
@@ -246,6 +269,13 @@ mod ffi {
         /// destination (a reference's from its definition), an `<img>`'s src
         /// as written (without quotes; entities not decoded).
         dest: String,
+    }
+
+    /// A document whose pictures have other addresses (`repoint_pictures`).
+    struct Repointed {
+        text: String,
+        /// The pictures that could not be given theirs, by their number.
+        failed: Vec<usize>,
     }
 
     /// The first `<img>` tag shown in some HTML: its src and alt values as
@@ -431,11 +461,23 @@ mod ffi {
         fn link_targets(markdown: &str) -> Vec<LinkTarget>;
         /// The pictures of a document, in order.
         fn picture_spans(markdown: &str, options: &RenderOptions) -> Vec<PictureSpan>;
+        /// The document with other addresses for its pictures: `to[i]` for
+        /// the i-th of `picture_spans` (empty: as it is). The new ones are
+        /// percent-encoded: no spaces, quotes, brackets or `&`.
+        fn repoint_pictures(markdown: &str, options: &RenderOptions, to: &Vec<String>) -> Repointed;
         /// The first `<img>` shown in `html`.
         fn html_image(html: &str) -> HtmlImage;
         /// Contents of gzip data (all members), or nothing if it is not valid
         /// gzip or longer than `limit` bytes.
         fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8>;
+        /// Unpacks a TextPack into `folder` (there, and empty): its files in
+        /// "bundle", and in "kept.zip" the entries that are not used. The
+        /// error is a sentence for the user.
+        fn pack_unpack(zip: &[u8], folder: &str) -> Result<Unpacked>;
+        /// A TextPack of these files in the folder `root` in it, with the
+        /// entries of `kept` (a "kept.zip", or nothing) as they are. `time`:
+        /// a date and time as ZIP has them.
+        fn pack_build(root: &str, parts: &Vec<PackPart>, kept: &[u8], time: u32) -> Result<Vec<u8>>;
         /// Where the English words of `text` (UTF-16) may be divided at the
         /// end of a line: offsets into it, ascending.
         fn hyphen_points(text: &[u16]) -> Vec<u32>;
@@ -487,6 +529,14 @@ fn tex_to_mathml(tex: &str, display: bool) -> ffi::MathMl {
         Ok(markup) => ffi::MathMl { markup, error: String::new() },
         Err(error) => ffi::MathMl { markup: String::new(), error },
     }
+}
+
+fn pack_unpack(zip: &[u8], folder: &str) -> Result<ffi::Unpacked, String> {
+    guarded(|| pack::unpack(zip, folder), || Err("It could not be read.".to_owned()))
+}
+
+fn pack_build(root: &str, parts: &Vec<ffi::PackPart>, kept: &[u8], time: u32) -> Result<Vec<u8>, String> {
+    guarded(|| pack::build(root, parts, kept, time), || Err("It could not be made.".to_owned()))
 }
 
 fn hyphen_points(text: &[u16]) -> Vec<u32> {
@@ -574,6 +624,16 @@ fn link_targets(markdown: &str) -> Vec<ffi::LinkTarget> {
 
 fn picture_spans(markdown: &str, options: &ffi::RenderOptions) -> Vec<ffi::PictureSpan> {
     guarded(|| pictures::spans(markdown, options), Vec::new)
+}
+
+fn repoint_pictures(markdown: &str, options: &ffi::RenderOptions, to: &Vec<String>) -> ffi::Repointed {
+    guarded(
+        || pictures::repoint(markdown, options, to),
+        || ffi::Repointed {
+            text: markdown.to_owned(),
+            failed: (0..to.len()).filter(|&i| !to[i].is_empty()).collect(),
+        },
+    )
 }
 
 fn html_image(html: &str) -> ffi::HtmlImage {
