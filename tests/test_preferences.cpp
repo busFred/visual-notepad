@@ -316,6 +316,13 @@ void TestPreferences::readModeRows()
     QCOMPARE(Settings::instance().text(key::caretMove), QStringLiteral("lines"));
     moves->setCurrentIndex(moves->findText(QStringLiteral("Turn the page")));
     QCOMPARE(Settings::instance().text(key::caretMove), QStringLiteral("page"));
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        QTest::qWait(50);
+        for (QWidget *parent = moves->parentWidget(); parent; parent = parent->parentWidget())
+            if (auto *area = qobject_cast<QScrollArea *>(parent))
+                area->ensureWidgetVisible(moves, 20, 40);
+        QVERIFY(prefsWindow()->grab().save(QDir(dir).filePath(QStringLiteral("prefs-read-mode.png"))));
+    }
 }
 
 // Read mode > Start in, and Characters per line in Scroll (a plain number: the

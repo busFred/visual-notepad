@@ -1884,7 +1884,8 @@ void VisualView::readKeyStarting(QKeyEvent *event)
 {
     if (!event->isAutoRepeat())
         m_readCaretKey.noted = false;
-    const QRectF caret = isReadOnly() ? QRectF() : caretRect(primaryCaret().position);
+    // (Esc closes a block open as source: its text moves, not the caret in it.)
+    const QRectF caret = isReadOnly() || event->key() == Qt::Key_Escape ? QRectF() : caretRect(primaryCaret().position);
     m_readCaretKey.column = caret.isNull() ? -1 : readColumnOf(caret);
     if (m_readFlow)
         m_readCaretKey.start = m_readFlow->screen().start;

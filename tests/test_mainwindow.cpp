@@ -183,6 +183,7 @@ private Q_SLOTS:
     void nonMarkdownTabsShowNoModeButtons();
     void diagramFilesHaveTheViewModes();
     void modeScreenshots();
+    void columnEditingScreenshots();
     void mermaidScreenshots();
     void columnsMenuItemMirrorsTheSwitch();
     void columnsArePerTabAndNotSaved();
@@ -2542,6 +2543,84 @@ void TestMainWindow::modeScreenshots()
         QTest::qWait(200);
         QVERIFY(window.grab().save(QDir(dir).filePath(QStringLiteral("mode-%1.png").arg(names.at(i)))));
     }
+}
+
+// The Visual Editor in columns: typing in the second, a block open as source
+// over the break, a table's box and toolbar, the Columns popup, and three
+// columns of 40 characters; for a look, only with VN_SCREENSHOT_DIR set.
+void TestMainWindow::columnEditingScreenshots()
+{
+    const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
+    if (dir.isEmpty())
+        QSKIP("VN_SCREENSHOT_DIR not set");
+    QVERIFY(QDir().mkpath(dir));
+    vn::Settings::instance().reset(vn::key::readChars);
+    const QByteArray paragraph = "Transmission improves considerably once the satellite is more than ten degrees above "
+                                 "the horizon. Below that, the atmosphere and the hills weaken the signal, and short "
+                                 "interruptions appear in the recording.\n\n";
+    QByteArray text = "# Field notes\n\nThese notes follow an invented satellite, *Lark-1*, from its first orbit to its "
+                      "first picture.\n\n## The station\n\n" + paragraph
+                      + "The antenna stands on a hill west of the village and turns by itself.\n\n```python\n";
+    for (int i = 1; i <= 12; ++i)
+        text += "step_" + QByteArray::number(i) + " = track(satellite, minute=" + QByteArray::number(i) + ")\n";
+    text += "```\n\n## Contacts\n\nEvery contact is short.\n\n| Pass | Start | Length |\n|---|---|---|\n| 1 | 06:12 | 9 min |\n"
+            "| 2 | 07:48 | 11 min |\n| 3 | 09:25 | 7 min |\n\n## What we learned\n\n";
+    for (int i = 0; i < 8; ++i)
+        text += paragraph;
+    vn::MainWindow window;
+    window.setMinimumSize(1100, 640); // (More than the offscreen screen.)
+    window.resize(1100, 640);
+    QVERIFY(window.openFile(write(QStringLiteral("satellite-notes.md"), text)));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.activateWindow();
+    modeButtons(window).at(2)->click(); // The Visual Editor.
+    vn::DocumentTab *tab = window.currentTab();
+    tab->setReadChars(50);
+    tab->setReadColumns(2);
+    tab->setColumns(true);
+    vn::VisualView *visual = tab->visualView();
+    focusView(visual);
+    QTRY_VERIFY(visual->showsReadColumns() && visual->readColumnCount() == 2);
+    const auto shoot = [&](const char *name) {
+        QTest::qWait(50);
+        QVERIFY(window.grab().save(QDir(dir).filePath(QLatin1String(name))));
+    };
+    const auto lineOf = [tab](const QString &start) {
+        QTextBlock block = tab->document()->begin();
+        while (block.isValid() && !block.text().startsWith(start))
+            block = block.next();
+        return block;
+    };
+    QTextCursor caret(lineOf(QStringLiteral("Every contact")));
+    caret.movePosition(QTextCursor::EndOfBlock);
+    visual->setTextCursor(caret);
+    QTest::keyClicks(visual, QStringLiteral(" The station listens for ten minutes"));
+    QVERIFY(visual->caretViewRect(visual->textCursor().position()).left() > visual->readColumnRect(1).left());
+    shoot("caret-in-column-2.png");
+    visual->setTextCursor(QTextCursor(lineOf(QStringLiteral("step_10"))));
+    visual->openBlockAtCaret();
+    shoot("source-over-the-break.png");
+    QTest::keyClick(visual, Qt::Key_Escape);
+    const int table = lineOf(QStringLiteral("| Pass")).blockNumber();
+    visual->grab();
+    QTest::mouseClick(visual->viewport(), Qt::LeftButton, {}, visual->tableCellViewRect(table, 2, 1).center());
+    shoot("table-in-column-2.png");
+    visual->setFocus();
+    viewButton(window, true)->click();
+    auto *popup = window.findChild<QFrame *>(QStringLiteral("ReadPopup"));
+    QVERIFY(popup);
+    QTest::qWait(50);
+    QVERIFY(popup->grab().save(QDir(dir).filePath(QStringLiteral("columns-popup.png"))));
+    popup->close();
+    window.setMinimumSize(1340, 640);
+    window.resize(1340, 640);
+    tab->setReadChars(40);
+    tab->setReadColumns(3);
+    visual->setTextCursor(caret);
+    visual->grab();
+    QCOMPARE(visual->readColumnCount(), 3);
+    shoot("three-columns-at-40.png");
 }
 
 // A labeled Mermaid tree in the Visual view, in "Match app" and Mermaid's

@@ -618,6 +618,7 @@ private Q_SLOTS:
     void columnsEditTables();
     void columnsEditATableOverTheBreak();
     void columnsKeepWhatIsClicked();
+    void columnsOpenContextMenusWhereClicked();
     void columnsNoteTheCaretsNewColumn();
     void columnsTakeTouch();
     void columnsTypingMeasuresOnlyTheScreen();
@@ -7574,7 +7575,7 @@ void TestVisualView::readColumnsFollowWidthCharactersAndZoom()
     // The text is laid out at the column's width.
     QCOMPARE(static_cast<ProbeView *>(m_view)->columnWidth(), qreal(firstColumn.width()));
 
-    // Asking for all the columns that fit at 50 narrows the 75-character wish.
+    // Asking for all the columns that fit at 40 narrows the 75-character wish.
     const int at75 = m_view->readColumnCount();
     const int fit = m_view->readMaxColumns();
     QVERIFY(fit > at75);
@@ -10629,10 +10630,16 @@ void TestVisualView::columnsOpenABlockAsSource()
     QCOMPARE(m_view->readScreen().start, start);
     if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty())
         QVERIFY(m_view->grab().save(dir + QStringLiteral("/source-over-the-break.png")));
+    if (auto *shown = m_view->findChild<QLabel *>(QStringLiteral("ColumnsCaretNote")))
+        shown->hide();
+    // (On a line that is in the first column when the code is drawn.)
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(code + 1 + (24 * 3) / 5)));
     QTest::keyClick(m_view, Qt::Key_Escape);
     QVERIFY(!m_view->isBlockOpen());
     m_view->grab();
     QCOMPARE(m_view->readScreen().start, start);
+    auto *note = m_view->findChild<QLabel *>(QStringLiteral("ColumnsCaretNote"));
+    QVERIFY(!note || !note->isVisible()); // The text moved, the caret in it did not.
     // Again, closed by a click in the gap beside the columns.
     const QRect again = segmentOfLine(code);
     QTest::mouseDClick(m_view->viewport(), Qt::LeftButton, {}, again.topLeft() + QPoint(40, 40));
@@ -10872,6 +10879,36 @@ void TestVisualView::columnsEditATableOverTheBreak()
     QCOMPARE(shades.size(), 3);
     for (int i = 0; i < 3; ++i)
         QVERIFY(QRectF(m_view->readColumnRect(qMin(i, 1))).adjusted(-2, -2, 2, 2).contains(shades.at(i)));
+}
+
+// The context menus where the pointer is: the table's over its selection, the
+// text's elsewhere, which drops the table's selection.
+void TestVisualView::columnsOpenContextMenusWhereClicked()
+{
+    startEditingColumns(shortParagraphs(16) + QStringLiteral("| Fruit | Qty |\n|---|---|\n| apple | 3 |\n\n")
+                            + shortParagraphs(60), 1100, 500);
+    QWidget *viewport = m_view->viewport();
+    const QRect cell = m_view->tableCellViewRect(32, 0, 1);
+    QVERIFY(m_view->readColumnRect(1).contains(cell));
+    const auto menuAt = [&](const QPoint &at) {
+        QStringList texts;
+        QTimer::singleShot(0, viewport, [&texts] {
+            if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                for (const QAction *action : menu->actions())
+                    texts << action->text();
+                menu->close();
+            }
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, at, viewport->mapToGlobal(at));
+        QApplication::sendEvent(viewport, &event);
+        return texts.join(u'|');
+    };
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(cell.center().x(), cell.top() - 6));
+    QVERIFY(static_cast<ProbeView *>(m_view)->hasTableSelection());
+    QVERIFY(menuAt(m_view->tableCellViewRect(32, 1, 1).center()).contains(QStringLiteral("Clear Cells")));
+    const QString text = menuAt(m_view->readColumnRect(1).topLeft() + QPoint(20, 8));
+    QVERIFY(text.contains(QStringLiteral("Paste")) && !text.contains(QStringLiteral("Clear Cells")));
+    QVERIFY(!static_cast<ProbeView *>(m_view)->hasTableSelection());
 }
 
 // Links, task boxes, the picture's bar and an input method, in the second
