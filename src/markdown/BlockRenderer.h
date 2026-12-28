@@ -181,6 +181,11 @@ struct RenderContext
     // its text stands to the right of a chevron. Printing has None.
     enum class Arrow { None, Open, Closed };
     Arrow arrow = Arrow::None;
+    // The block is in an open foldable section, or in one in another: how
+    // far it stands to the right of the column's left edge (see
+    // sectionIndent). It takes what is left of the width, and all places it
+    // gives out and takes stay relative to the column's left edge.
+    qreal indent = 0;
 };
 
 // What to highlight in a block: ranges of rendered-text characters (for code,
@@ -241,6 +246,13 @@ public:
 
     static std::unique_ptr<RenderedBlock> create(const core::Block &block, const QString &source,
                                                  const RenderContext &context);
+
+    // RenderContext::indent of a block with this many open foldable sections
+    // around it: a step for each, the deepest ones alike so that narrow
+    // columns keep room for the text.
+    static qreal sectionIndent(int depth);
+    // The one the block was made with.
+    qreal indent() const { return m_indent; }
 
     // A code box too long to highlight (code, front matter, a block too heavy
     // for rich text: see create) can be made in parts of partLines source
@@ -318,8 +330,9 @@ public:
     // RenderContext::overflow; a diagram kept from shrinking by
     // RenderContext::diagramTextFloor); else the column's
     // width. A wide block has room for a thin scrollbar under it (see
-    // scrollTrack); a viewer shows all of it (see contentSize).
-    qreal contentWidth() const { return m_contentWidth > 0 ? m_contentWidth : m_width; }
+    // scrollTrack); a viewer shows all of it (see contentSize). With the
+    // indent, as the column's width.
+    qreal contentWidth() const { return m_indent + (m_contentWidth > 0 ? m_contentWidth : m_width); }
     // The track of that scrollbar for a column `width` wide, relative to the
     // block's top-left; null for a block that is not wider.
     QRectF scrollTrack(qreal width) const;
@@ -515,7 +528,7 @@ public:
         int nth = 1;           // ... and which of this id it is in the block.
         qreal percent = 100;   // Its width as a part of the picture's own, in per cent.
         qreal factor = 1;      // Relative to the fitted size.
-        qreal maxFactor = 1;   // The most that keeps it within the column.
+        qreal maxFactor = 1;   // The most that keeps it within the column (less the indent).
         qreal fittedWidth = 0; // What it measures when fitted.
     };
     std::vector<Figure> figures() const;
@@ -608,6 +621,10 @@ private:
     static std::unique_ptr<RenderedBlock> codeBox(std::unique_ptr<RenderedBlock> result, const QString &source,
                                                   const RenderContext &context, bool code = false);
     QPointF contentOffset() const;
+    // The context without its indent, for what the indent leaves of the
+    // width; and the indent put before the block made so.
+    static RenderContext indented(const RenderContext &context);
+    void setIndent(qreal indent);
     // An algorithm (folding::isPseudocode) typeset by the core: its margins,
     // and its rules and line numbers, which paint() draws.
     void appendError(); // m_error, under a code box's text
@@ -658,7 +675,8 @@ private:
     qreal m_diagramRatio = 1;
     QString m_error;
     qreal m_height = 0;
-    qreal m_width = 0; // Of the column it was made for.
+    qreal m_width = 0; // Of the column it was made for, less the indent.
+    qreal m_indent = 0; // RenderContext::indent
     qreal m_contentWidth = 0; // See contentWidth(); 0: the column's.
     qreal m_scrollRoom = 0;   // Under a wide block, for its scrollbar.
     qsizetype m_pictureBytes = 0; // Of the pictures in the rich text.

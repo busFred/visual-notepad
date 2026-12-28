@@ -1529,7 +1529,7 @@ void VisualView::paintReadPart(QPainter &painter, const std::vector<md::Segment>
     }
     painter.save();
     painter.setFont(readNoteFont());
-    RenderedBlock::drawSecondaryText(painter, rect.adjusted(0, 0, 0, -2),
+    RenderedBlock::drawSecondaryText(painter, rect.adjusted(sectionIndent(s.row), 0, 0, -2),
                                      Qt::AlignLeft | Qt::AlignBottom | Qt::TextSingleLine, readPartText(segments, index));
     painter.restore();
 }
@@ -1545,7 +1545,9 @@ std::unique_ptr<RenderedBlock> VisualView::makeReadChip(int row, int column, int
     const QString text = count == 1 ? readPictureName(row) : tr("%1 images").arg(count);
     const bool lastColumn = column + 1 == int(m_readFlow->screen().columns.size());
     const QString where = lastColumn ? tr("\u00B7 on the next page") : tr("\u00B7 in the next column");
-    return RenderedBlock::createChip({text, where}, renderContext());
+    RenderContext ctx = renderContext();
+    ctx.indent = sectionIndent(row);
+    return RenderedBlock::createChip({text, where}, ctx);
 }
 
 int VisualView::readChipAt(const QPointF &point)

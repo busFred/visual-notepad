@@ -361,8 +361,13 @@ processor (`VisualView`, "Rendered editing").
   its `open` attribute says when first met (`VisualView::syncSections`);
   "Blocks start: Collapsed" does not touch it. Tags without a partner, or
   without a summary, and sections in a list or a quote show all they hold,
-  as raw HTML. On paper all sections are open and the boxes have a line all
-  around.
+  as raw HTML. What is in an open section is moved in, a step for each
+  section around it, four at most (`RenderContext::indent`,
+  `VisualView::sectionIndent`): `RenderedBlock` lays the block out in the
+  width that is left and shifts every place it takes and gives, so the view
+  keeps counting from the column's edge. Source lines are not moved in, nor
+  is anything on paper, where tables and pictures have places of their own.
+  On paper all sections are open and the boxes have a line all around.
 - In Columns all of this holds too (`VisualViewRead.cpp`). Every row is where
   `md::ReadFlow` puts it: a block opened as source breaks between any two of
   its lines, as code does; the caret, the cell box, the table toolbar and the

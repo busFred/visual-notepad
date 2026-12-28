@@ -474,12 +474,17 @@ private:
         std::vector<folding::DetailsSection> list;
         std::unordered_map<int, int> byFirst;
         QSet<int> ends;
+        // How many sections are open after each block (none: no sections).
+        std::vector<int> around;
     };
     const Sections &sections() const;
     const folding::DetailsSection *sectionAt(int blockIndex) const;
     // Rows by what they show of one: its summary, or nothing (its end tag).
     bool isSummaryRow(int index) const;
     bool isSectionEnd(int index) const;
+    // How far a row's block is moved in: a step for each section it is in
+    // (RenderedBlock::sectionIndent). Lines of source are not.
+    qreal sectionIndent(int index) const;
     int summaryEnd(int line, int last) const;
     // Whether a caret is after the summary in the block that has it.
     bool caretInSectionStart(int line, int last, const std::vector<int> &carets) const;

@@ -546,8 +546,8 @@ core::Block detailsBlock(const core::Block &block, bool open)
     }
     QString html = blocks ? QStringLiteral("<div>%1</div>").arg(summary)
                           : QStringLiteral("<p style=\"-qt-user-state:%1;\"><b>%2</b></p>").arg(summaryState).arg(summary.trimmed());
-    if (open)
-        html += fromRust(block.rest);
+    if (open && !block.rest.empty())
+        html += QStringLiteral("<div class=\"section\">%1</div>").arg(fromRust(block.rest));
     const QByteArray utf8 = html.toUtf8();
     shown.html = rust::String(utf8.constData(), utf8.size());
     return shown;

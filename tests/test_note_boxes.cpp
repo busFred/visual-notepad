@@ -118,6 +118,10 @@ private Q_SLOTS:
     void arrowsPassClosedSections();
     void sectionsKeepTheirStateThroughEdits();
     void sectionsAllInOneBlock();
+    void openSectionsAreMovedIn_data();
+    void openSectionsAreMovedIn();
+    void movedInRowsAreLaidOutAgain();
+    void textTypedInASectionIsMovedIn();
     void unclosedSectionsHideNothing();
     void foldsWithHeadingsAndCollapseAll();
     void copiedTabKeepsItsSections();
@@ -658,6 +662,230 @@ void TestNoteBoxes::sectionsAllInOneBlock()
     QVERIFY(m_view->renderedTextAt(0).contains(QStringLiteral("line of text")));
 }
 
+// Everything a section can hold, in a section and in one inside it.
+static QString everything()
+{
+    const auto body = [](const QString &name) {
+        QString list;
+        for (int i = 0; i < 40; ++i)
+            list += QStringLiteral("- %1item%2\n").arg(name).arg(i);
+        return QStringLiteral("%1text and some more words, enough of them to go on in a second line of the view.\n\n"
+                              "## %1heading\n\n| %1cell | b |\n|---|---|\n| %1low | 2 |\n\n```\n%1code\n```\n\n"
+                              "> %1quote\n\n> [!TIP]\n> %1note\n\n$$\nx^2\n$$\n\n")
+                   .arg(name)
+               + list + u'\n';
+    };
+    return QStringLiteral("outside\n\n<details open>\n<summary>Onesummary</summary>\n\n") + body(QStringLiteral("one"))
+           + QStringLiteral("<details open>\n<summary>Twosummary</summary>\n\n") + body(QStringLiteral("two"))
+           + QStringLiteral("</details>\n\nonelast\n\n</details>\n\nafterwards\n");
+}
+
+void TestNoteBoxes::openSectionsAreMovedIn_data()
+{
+    QTest::addColumn<bool>("inColumns");
+    QTest::newRow("scroll") << false;
+    QTest::newRow("columns") << true;
+}
+
+void TestNoteBoxes::openSectionsAreMovedIn()
+{
+    QFETCH(bool, inColumns);
+    const QString source = everything();
+    show(source);
+    if (inColumns)
+        columns(1100, 700);
+    const auto lineOf = [&](const QString &word) { return m_doc->find(word).blockNumber(); };
+    const qreal step = RenderedBlock::sectionIndent(1);
+    QVERIFY(step > 0);
+    QCOMPARE(m_view->blockOfLine(0)->indent(), 0.0);
+    QCOMPARE(m_view->blockOfLine(lineOf(QStringLiteral("afterwards")))->indent(), 0.0);
+    QCOMPARE(m_view->blockOfLine(lineOf(QStringLiteral("Onesummary")) - 1)->indent(), 0.0);
+    QCOMPARE(m_view->blockOfLine(lineOf(QStringLiteral("Twosummary")) - 1)->indent(), step);
+    QCOMPARE(m_view->blockOfLine(lineOf(QStringLiteral("onelast")))->indent(), step);
+    const qreal width = m_view->blockOfLine(0)->contentWidth();
+    for (const int depth : {1, 2}) {
+        const QString name = depth == 1 ? QStringLiteral("one") : QStringLiteral("two");
+        for (const char *what : {"text", "heading", "cell", "low", "code", "quote", "note", "item0", "item39"}) {
+            const QString word = name + QLatin1String(what);
+            const int at = int(source.indexOf(word)) + 2;
+            QTextCursor c(m_doc);
+            c.setPosition(at);
+            m_view->setTextCursor(c);
+            m_view->revealCaret();
+            m_view->grab();
+            const int line = c.blockNumber();
+            const RenderedBlock *block = m_view->blockOfLine(line);
+            QVERIFY2(block, qPrintable(word));
+            QCOMPARE(block->indent(), depth * step);
+            // It fits the column, and starts after the indent.
+            QCOMPARE(block->contentWidth(), width);
+            QVERIFY(block->caretRect(0)->left() >= depth * step);
+            QImage image(qCeil(width), qMax(1, qCeil(block->height())), QImage::Format_RGB32);
+            const QColor paper = theme::color(theme::Role::editor);
+            image.fill(paper);
+            {
+                QPainter painter(&image);
+                block->paint(painter, {}, width, {});
+            }
+            int leftmost = image.width();
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < leftmost; ++x) {
+                    if (image.pixelColor(x, y) != paper)
+                        leftmost = x;
+                }
+            }
+            QVERIFY2(leftmost >= depth * step - 1, qPrintable(word + u' ' + QString::number(leftmost)));
+            // A click on a letter puts the caret at it.
+            const int row = int(m_view->renderedTextAt(line).indexOf(word));
+            QVERIFY(row >= 0);
+            const QPoint now = inColumns ? m_view->caretViewRect(at).center().toPoint() : pointOf(line, word.mid(2));
+            QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, now);
+            QVERIFY2(m_view->textCursor().position() == at,
+                     qPrintable(word + u' ' + QString::number(m_view->textCursor().position() - at)));
+            QTest::keyClick(m_view, Qt::Key_Escape); // (Of a cell's box.)
+        }
+        // A cell's place is where its text is.
+        const RenderedBlock *table = m_view->blockOfLine(lineOf(name + QStringLiteral("cell")));
+        QVERIFY(table->tableGrid());
+        QVERIFY(table->tableGrid()->xs.front() >= depth * step - 1 && table->tableGrid()->xs.back() <= width + 1);
+        const auto cell = table->tableCellAt(table->caretRect(0)->center());
+        QVERIFY(cell && cell->row == 0 && cell->col == 0);
+        QVERIFY(!table->tableCellAt(QPointF(depth * step - 4, table->caretRect(0)->center().y())));
+        // A formula is in the middle of what is left.
+        const int formula = lineOf(name + QStringLiteral("item0")) - 4;
+        QTRY_VERIFY((m_view->grab(), !m_view->blockOfLine(formula)->isPending()));
+        const RenderedBlock *math = m_view->blockOfLine(formula);
+        QCOMPARE(math->indent(), depth * step);
+        QVERIFY(math->pictureAt(QPointF((width + depth * step) / 2, math->height() / 2 - 1)));
+        QVERIFY(!math->pictureAt(QPointF(depth * step + 1, math->height() / 2 - 1)));
+        // Collapsed, its chip is moved in too.
+        const int first = lineOf(name + QStringLiteral("cell"));
+        caretTo(0);
+        QVERIFY(m_view->setFolded(first, true));
+        m_view->grab();
+        QCOMPARE(m_view->blockOfLine(first)->kind(), RenderedBlock::Kind::Chip);
+        QCOMPARE(m_view->blockOfLine(first)->chipRect().left(), depth * step);
+        // (From under it, so that it is on screen.)
+        m_view->setTextCursor(m_doc->find(name + QStringLiteral("code")));
+        m_view->revealCaret();
+        m_view->grab();
+        QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, m_view->foldSpotRect(first).center());
+        QVERIFY(!m_view->isFolded(first));
+        m_view->grab();
+        // The heading's chevron stands beside it.
+        const int heading = lineOf(name + QStringLiteral("heading"));
+        caretTo(heading, 5);
+        m_view->revealCaret();
+        m_view->grab();
+        const QRect spot = m_view->foldSpotRect(heading);
+        QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, spot.center() + QPoint(4, 0));
+        QVERIFY(m_view->isFolded(heading));
+        m_view->grab();
+        QVERIFY(m_view->setFolded(heading, false));
+        m_view->grab();
+    }
+    QCOMPARE(text(), source);
+    // Text in the summary's own block, and sections deep in others.
+    m_view->setReadMode(false);
+    show(QStringLiteral("<details open><summary>S</summary>bodytext</details>\n\nEnd\n"), 54);
+    const RenderedBlock *one = m_view->blockOfLine(0);
+    const int body = int(one->renderedText().indexOf(QStringLiteral("bodytext")));
+    QCOMPARE(one->caretRect(body)->left(), step);
+    QString deep;
+    for (int i = 0; i < 8; ++i)
+        deep += QStringLiteral("<details open>\n<summary>s</summary>\n\n");
+    deep += QStringLiteral("bottom\n\n");
+    for (int i = 0; i < 8; ++i)
+        deep += QStringLiteral("</details>\n\n");
+    show(deep + QStringLiteral("End\n"), int(deep.size()));
+    QCOMPARE(m_view->blockOfLine(24)->indent(), RenderedBlock::sectionIndent(8));
+    QVERIFY(RenderedBlock::sectionIndent(8) <= 4 * step);
+}
+
+void TestNoteBoxes::movedInRowsAreLaidOutAgain()
+{
+    // Laid out again at another width and size, the blocks look as if made for it.
+    show(everything());
+    m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    const auto blocks = [&](Probe &view) {
+        QList<QImage> shown;
+        for (int line = 0; line < m_doc->blockCount(); ++line) {
+            const RenderedBlock *block = view.blockOfLine(line);
+            for (int i = 0; block && block->isPending() && i < 200; ++i) { // (Formulas are drawn on a worker.)
+                QTest::qWait(10);
+                view.grab();
+                block = view.blockOfLine(line);
+            }
+            if (!block || block->height() <= 0)
+                continue;
+            QImage image(qCeil(block->contentWidth()), qCeil(block->height()), QImage::Format_RGB32);
+            image.fill(theme::color(theme::Role::editor));
+            QPainter painter(&image);
+            block->paint(painter, {}, block->contentWidth(), {});
+            painter.end();
+            shown.append(image);
+        }
+        return shown;
+    };
+    const auto check = [&](const char *what) {
+        m_view->grab();
+        Probe fresh(m_model);
+        fresh.setMarkdownEditing(true);
+        fresh.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        fresh.setFont(m_view->font());
+        fresh.resize(m_view->size());
+        fresh.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&fresh));
+        fresh.grab();
+        const QList<QImage> again = blocks(*m_view);
+        const QList<QImage> made = blocks(fresh);
+        QVERIFY(made.size() > 90);
+        QCOMPARE(again.size(), made.size());
+        for (int i = 0; i < made.size(); ++i)
+            QVERIFY2(again[i] == made[i], qPrintable(QStringLiteral("%1 %2").arg(QLatin1String(what)).arg(i)));
+    };
+    blocks(*m_view);
+    m_view->resize(560, 700);
+    check("narrower");
+    m_view->resize(900, 700);
+    check("wider");
+    QFont font = m_view->font();
+    font.setPointSizeF(font.pointSizeF() * 1.4);
+    m_view->setFont(font);
+    check("larger");
+}
+
+void TestNoteBoxes::textTypedInASectionIsMovedIn()
+{
+    show(nested);
+    QVERIFY(m_view->setFolded(2, false));
+    const qreal step = RenderedBlock::sectionIndent(1);
+    const auto indentAt = [&](const QString &word) {
+        m_view->grab();
+        const RenderedBlock *block = m_view->blockOfLine(m_doc->find(word).blockNumber());
+        return block ? block->indent() : -1;
+    };
+    QCOMPARE(indentAt(QStringLiteral("Outer text")), step);
+    // A paragraph more, before and after it is parsed.
+    caretTo(5, 11);
+    QTest::keyClick(m_view, Qt::Key_Return);
+    QTest::keyClicks(m_view, QStringLiteral("Newer"));
+    QCOMPARE(indentAt(QStringLiteral("Newer")), step);
+    m_model->flush();
+    QCOMPARE(indentAt(QStringLiteral("Newer")), step);
+    QCOMPARE(indentAt(QStringLiteral("item one")), 2 * step);
+    // The end tag of the inner one gone: the rest is in it, and in no other.
+    QTextCursor end = m_doc->find(QStringLiteral("</details>"));
+    end.removeSelectedText();
+    m_model->flush();
+    QCOMPARE(indentAt(QStringLiteral("item one")), step);
+    QCOMPARE(indentAt(QStringLiteral("Newer")), 0.0);
+    QCOMPARE(indentAt(QStringLiteral("After.")), 0.0);
+    m_doc->undo();
+    m_model->flush();
+    QCOMPARE(indentAt(QStringLiteral("item one")), 2 * step);
+}
+
 void TestNoteBoxes::unclosedSectionsHideNothing()
 {
     show(QStringLiteral("<details>\n<summary>Never closed</summary>\n\nBody\n\nMore\n"));
@@ -790,10 +1018,22 @@ void TestNoteBoxes::screenshots()
         "<details open>\n<summary>What is <em>in</em> a release</summary>\n\nA list and a table:\n\n- the program\n- its fonts\n\n"
         "| File | Size |\n|---|---:|\n| app | 40 MB |\n\n<details>\n<summary>Older releases</summary>\n\nHidden.\n\n</details>\n\n</details>\n\n"
         "The end.\n\n");
+    const QString sections = QStringLiteral(
+        "Text before the sections, long enough to show where the lines of the page start and end, and where they go on.\n\n"
+        "<details open>\n<summary>All measurements</summary>\n\n"
+        "Pass 1 lasted 9 minutes, pass 2 lasted 11. The station heard both from the horizon up, and lost the second early.\n\n"
+        "### By pass\n\n| Pass | Start | Length |\n|---|---|---|\n| 1 | 06:12 | 9 min |\n| 2 | 07:48 | 11 min |\n\n"
+        "> [!NOTE]\n> Times are local.\n\n"
+        "<details open>\n<summary>How they were made</summary>\n\n- by hand\n- with a clock\n  - checked twice\n\n"
+        "```python\ndef period(height):\n    return 2 * pi * sqrt(height ** 3 / MU)\n```\n\n"
+        "$$\nT = 2\\pi\\sqrt{\\frac{a^3}{\\mu}}\n$$\n\n> An ordinary quote.\n\n"
+        "<details>\n<summary>Closed, in both</summary>\n\nHidden.\n\n</details>\n\n</details>\n\n"
+        "Back in the outer section.\n\n</details>\n\nNext paragraph, after all of it.\n");
+    const int formula = int(sections.left(sections.indexOf(QStringLiteral("$$"))).count(u'\n'));
     const QString themeId = theme::currentThemeId();
     const QList<std::pair<const char *, QColor>> dark = {
         {"editor", QColor(0x1e1e1e)}, {"text", QColor(0xd4d4d4)}, {"mutedText", QColor(0x9d9d9d)},
-        {"surface", QColor(0x252526)}, {"codeBlock", QColor(0x2a2a2a)}, {"divider", QColor(0x454545)},
+        {"surface", QColor(0x252526)}, {"sideBar", QColor(0x252526)}, {"codeBlock", QColor(0x2a2a2a)}, {"divider", QColor(0x454545)},
         {"activeBlock", QColor(0x2a2d2e)}, {"button", QColor(0x333333)}, {"buttonHover", QColor(0x3e3e3e)},
     };
     for (const bool inDark : {false, true}) {
@@ -817,6 +1057,16 @@ void TestNoteBoxes::screenshots()
         show(boxes);
         columns(1200, 620);
         save(QStringLiteral("columns") + suffix);
+        // Sections in sections, open, with all they can hold.
+        m_view->setReadMode(false);
+        m_view->setReadOnly(false);
+        m_view->resize(760, 1500);
+        show(sections);
+        QTRY_VERIFY((m_view->grab(), !m_view->blockOfLine(formula)->isPending()));
+        save(QStringLiteral("nested-scroll") + suffix);
+        m_view->setReadOnly(true);
+        columns(1200, 620);
+        save(QStringLiteral("nested-columns") + suffix);
     }
     const theme::UpdateBlocker blocker;
     for (const auto &[role, color] : dark)

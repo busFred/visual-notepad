@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <climits>
 #include <functional>
+#include <numeric>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -1667,6 +1668,7 @@ void VisualView::updateTableToolbar()
         y = int(firstTop) - size.height() - gap;
     else if (lastShown && lastBottom + size.height() + gap <= viewport()->height())
         y = int(lastBottom) + gap;
+    left += sectionIndent(rowOfLine(info.firstLine));
     const int x = qBound(0, int(left - activeBarInset), qMax(0, viewport()->width() - size.width()));
     m_tableToolbar->move(x, y);
     m_tableToolbar->show();
@@ -2675,6 +2677,14 @@ const VisualView::Sections &VisualView::sections() const
             if (m_foldable.list[i].last != m_foldable.list[i].first)
                 m_foldable.ends.insert(m_foldable.list[i].last);
         }
+        if (!m_foldable.list.empty()) {
+            m_foldable.around.assign(m_model->parsedBlockCount(), 0);
+            for (const folding::DetailsSection &section : m_foldable.list) {
+                ++m_foldable.around[section.first];
+                --m_foldable.around[section.last];
+            }
+            std::partial_sum(m_foldable.around.begin(), m_foldable.around.end(), m_foldable.around.begin());
+        }
     }
     return m_foldable;
 }
@@ -2692,6 +2702,30 @@ bool VisualView::isSummaryRow(int index) const
         return false;
     const MarkdownModel::Span *span = spanOf(*m_model, m_rows[index].span);
     return span && m_rows[index].row.firstLine == span->first && sectionAt(span->block >= 0 ? span->block : span->previous);
+}
+
+qreal VisualView::sectionIndent(int index) const
+{
+    const Sections &all = sections();
+    if (all.around.empty() || index < 0 || index >= int(m_rows.size()))
+        return 0;
+    const auto &spans = m_model->spans();
+    const auto after = [&](int block) { return block >= 0 && block < int(all.around.size()) ? all.around[block] : 0; };
+    for (int s = qMin(m_rows[index].span, int(spans.size()) - 1); s >= 0; --s) {
+        const int block = spans[s].block >= 0 ? spans[s].block : spans[s].previous;
+        // (One just typed is where the block before it leaves off.)
+        if (block < 0)
+            continue;
+        int depth = after(block);
+        if (s == m_rows[index].span) {
+            // A summary is not in the section it opens.
+            const folding::DetailsSection *own = sectionAt(block);
+            if (own && own->last != own->first)
+                --depth;
+        }
+        return RenderedBlock::sectionIndent(depth);
+    }
+    return 0;
 }
 
 bool VisualView::isSectionEnd(int index) const
@@ -3044,7 +3078,7 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
         // The margin left of the heading's first line.
         const std::optional<QRectF> first = block->caretRect(0);
         const qreal height = first ? first->bottom() : bodyLineHeight();
-        if (QRectF(left - sideMargin, top, sideMargin, height).contains(point)) {
+        if (QRectF(left + block->indent() - sideMargin, top, sideMargin, height).contains(point)) {
             spot.where = FoldSpot::Chevron;
             return spot;
         }
@@ -3075,7 +3109,7 @@ QRect VisualView::foldSpotRect(int line)
         const QRectF strip = stripRect(index, QPointF(left, top), block);
         return QRectF(strip.left(), strip.top(), 2 * stripLabelPad, strip.height()).toAlignedRect();
     }
-    return QRectF(left - sideMargin, top, sideMargin, bodyLineHeight()).toAlignedRect();
+    return QRectF(left + block->indent() - sideMargin, top, sideMargin, bodyLineHeight()).toAlignedRect();
 }
 
 bool VisualView::foldPressed(QMouseEvent *event)
@@ -3162,7 +3196,7 @@ QRectF VisualView::stripRect(int index, const QPointF &rowTopLeft, const Rendere
     qreal top = rowTopLeft.y() - qMin(height, roomAbove(index));
     if (readActive())
         top = qMax<qreal>(top, readLayout().top);
-    return QRectF(rowTopLeft.x(), top, textWidth(), height);
+    return QRectF(rowTopLeft.x() + block->indent(), top, textWidth() - block->indent(), height);
 }
 
 QRectF VisualView::stripLabelRect(const QRectF &strip, const Render *render)
@@ -3204,7 +3238,7 @@ QRectF VisualView::openRect(const RenderedBlock *block, const QRectF &rect)
     if (!readActive() || block->stripHeight() <= 0 || block->contentWidth() <= textWidth() || block->pictureDrawing())
         return {};
     const qreal width = QFontMetricsF(renderContext().font).horizontalAdvance(tr("Open")) + 2 * openPad;
-    return QRectF(rect.left() + textWidth() - width, rect.top() + 1, width, block->stripHeight() - 2);
+    return QRectF(rect.right() - width, rect.top() + 1, width, block->stripHeight() - 2);
 }
 
 QRect VisualView::readOpenRect(int line)
@@ -3253,7 +3287,7 @@ bool VisualView::openWideBlock(const Row &r)
     const MarkdownModel::Span &span = spans[index];
     RenderContext ctx = renderContext();
     ctx.overflow = true;
-    ctx.width = std::ceil(shown->contentWidth());
+    ctx.width = std::ceil(shown->contentWidth() - shown->indent());
     ctx.picturesLater = false; // (Never rendered again.)
     // (A shared hold: make() is copied about, and takes it once.)
     auto own = std::make_shared<std::unique_ptr<RenderedBlock>>(
@@ -3438,7 +3472,7 @@ void VisualView::paintHeadingMarks(QPainter &painter, const RowInfo &info, const
     if (info.folded || info.row.firstLine == m_hoverLine) {
         const std::optional<QRectF> first = block->caretRect(0);
         const qreal y = rect.top() + (first ? first->center().y() : bodyLineHeight() / 2);
-        RenderedBlock::paintChevron(painter, QPointF(rect.left() - headingChevronOffset, y), !info.folded,
+        RenderedBlock::paintChevron(painter, QPointF(rect.left() + block->indent() - headingChevronOffset, y), !info.folded,
                                     theme::color(theme::Role::text));
     }
     if (!info.folded || info.hint.isEmpty())
@@ -3952,9 +3986,10 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         m_rendersFigureHeight = figureBoxHeight();
         m_rendersFigureRevision = m_figureRevision;
     }
+    const qreal indent = sectionIndent(rowOfLine(r.firstLine));
     if (const auto it = m_renders.find(r.firstLine); it != m_renders.end()) {
         Render &memo = it->second;
-        const bool sameLayout = (memo.laidWidth < 0 || memo.laidWidth == width)
+        const bool sameLayout = memo.block->indent() == indent && (memo.laidWidth < 0 || memo.laidWidth == width)
                                 && (memo.laidFont.pointSizeF() <= 0 || memo.laidFont == bodyFont())
                                 && (memo.laidCodeFont.pointSizeF() <= 0 || memo.laidCodeFont == font());
         if (sameLayout) {
@@ -3963,7 +3998,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                 math::prioritize(memo.block->pendingMathKeys());
             return &memo;
         }
-        const RenderContext &ctx = renderContext();
+        RenderContext ctx = renderContext();
+        ctx.indent = indent;
         RenderContext before = ctx;
         before.width = memo.laidWidth;
         before.font = memo.laidFont;
@@ -4018,14 +4054,17 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         std::erase(m_renderOrder, r.firstLine);
     }
 
-    // The summary of a foldable section has an arrow.
+    // The summary of a foldable section has an arrow, and what is in one is
+    // moved in.
     const bool summary = isSummaryRow(rowOfLine(r.firstLine));
-    std::optional<RenderContext> withArrow;
-    if (summary) {
-        withArrow = renderContext();
-        withArrow->arrow = m_rows[rowOfLine(r.firstLine)].closed ? RenderContext::Arrow::Closed : RenderContext::Arrow::Open;
+    std::optional<RenderContext> own;
+    if (summary || indent > 0) {
+        own = renderContext();
+        own->indent = indent;
+        if (summary)
+            own->arrow = m_rows[rowOfLine(r.firstLine)].closed ? RenderContext::Arrow::Closed : RenderContext::Arrow::Open;
     }
-    const RenderContext &ctx = withArrow ? *withArrow : renderContext();
+    const RenderContext &ctx = own ? *own : renderContext();
     Render memo;
     if (item) {
         const int listBlock = m_itemLists[item->list].block;
@@ -4086,7 +4125,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                 known = cached;
         }
     }
-    if (known) {
+    if (known && known->block->indent() == indent) {
         memo = *known;
     } else {
     RenderedBlock::Part part;
@@ -4206,7 +4245,7 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
 {
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key.
-    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12")
+    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12|%13")
                       .arg(int(ctx.width))
                       .arg(ctx.font.pointSizeF())
                       .arg(ctx.font.family())
@@ -4218,7 +4257,8 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
                       .arg(source.size())
                       .arg(qHash(source))
                       .arg(ctx.overflow)
-                      .arg(int(ctx.justify));
+                      .arg(int(ctx.justify))
+                      .arg(ctx.indent);
     // Only blocks with figures depend on the box they fit (the height of the
     // view) and on what the user made of them.
     if (mayHaveFigure(source)) {

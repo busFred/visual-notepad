@@ -70,6 +70,11 @@ constexpr qreal chipChevronGap = 7;
 constexpr qreal chevronSize = 8;
 // The text of a summary starts this far right of its chevron's left edge.
 constexpr qreal summaryIndent = chevronSize + 7;
+// What is in an open section stands a little further in than its summary's
+// text, so that one sees where the section ends; sections in more than this
+// many others are not moved in further.
+constexpr qreal sectionStep = 24;
+constexpr int sectionSteps = 4;
 // A note box: the line at its left, and the space between that and the text.
 constexpr qreal noteBar = 3;
 constexpr qreal notePadX = 11;
@@ -2297,12 +2302,13 @@ QString styleSheet(const RenderContext &context)
     // Every rich block asks for it, nearly always with the same inputs.
     static QString lastKey;
     static QString lastSheet;
-    const QString key = QStringLiteral("%1|%2|%3|%4|%5|")
+    const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|")
                             .arg(px)
                             .arg(context.lineHeight)
                             .arg(context.codeFont.family())
                             .arg(context.tablePixels)
                             .arg(context.footnotePixels)
+                            .arg(int(context.arrow))
                         + hex(theme::Role::accent) + hex(theme::Role::text) + hex(theme::Role::codeBlock)
                         + hex(theme::Role::divider) + hex(theme::Role::sideBar) + hex(theme::Role::mutedText);
     if (key == lastKey)
@@ -2327,6 +2333,7 @@ th { background-color: %10; font-weight: 600; }
 td, th { border: 1px solid %9; }
 table.frontmatter th { text-align: left; color: %11; font-weight: normal; }
 div.footnote { font-size: %12px; color: #444444; }
+div.section { margin-left: %14px; }
 )")
         .arg(qRound(px * headingScale[0]))
         .arg(qRound(px * headingScale[1]))
@@ -2335,7 +2342,9 @@ div.footnote { font-size: %12px; color: #444444; }
         .arg(hex(theme::Role::accent), hex(theme::Role::text), context.codeFont.family(), hex(theme::Role::codeBlock), hex(theme::Role::divider))
         .arg(hex(theme::Role::sideBar), hex(theme::Role::mutedText))
         .arg(qRound(context.footnotePixels > 0 ? context.footnotePixels : px * 0.9))
-        .arg(qRound(context.lineHeight * 100));
+        .arg(qRound(context.lineHeight * 100))
+        // (Text in the summary's own block, after the room for the chevron.)
+        .arg(context.arrow == RenderContext::Arrow::None ? 0 : qRound(sectionStep - summaryIndent));
     if (context.tablePixels > 0)
         lastSheet += QStringLiteral("td, th { font-size: %1px; }\n").arg(qRound(context.tablePixels));
     return lastSheet;
@@ -3597,6 +3606,11 @@ bool RenderedBlock::wrapsAnywhere(const QString &source)
 std::unique_ptr<RenderedBlock> RenderedBlock::createPart(const QString &source, const Part &part,
                                                          const RenderContext &context)
 {
+    if (context.indent > 0) {
+        auto inside = createPart(source, part, indented(context));
+        inside->setIndent(context.indent);
+        return inside;
+    }
     auto result = std::unique_ptr<RenderedBlock>(new RenderedBlock);
     RenderedBlock &r = *result;
     r.m_width = context.width;
@@ -3644,6 +3658,25 @@ void RenderedBlock::useMermaidRendererSetting()
 void RenderedBlock::setLayoutGuardEnabled(bool on)
 {
     layoutGuard = on;
+}
+
+qreal RenderedBlock::sectionIndent(int depth)
+{
+    return qBound(0, depth, sectionSteps) * sectionStep;
+}
+
+RenderContext RenderedBlock::indented(const RenderContext &context)
+{
+    RenderContext inside = context;
+    inside.width = qMax<qreal>(1, context.width - context.indent);
+    inside.indent = 0;
+    return inside;
+}
+
+void RenderedBlock::setIndent(qreal indent)
+{
+    m_indent = indent;
+    m_chipRect.translate(indent, 0);
 }
 
 std::unique_ptr<RenderedBlock> RenderedBlock::create(const core::Block &block, const QString &source,
@@ -3747,6 +3780,11 @@ qreal RenderedBlock::stripHeight(const RenderContext &context)
 
 std::unique_ptr<RenderedBlock> RenderedBlock::createChip(const ChipInfo &info, const RenderContext &context)
 {
+    if (context.indent > 0) {
+        auto inside = createChip(info, indented(context));
+        inside->setIndent(context.indent);
+        return inside;
+    }
     auto result = std::unique_ptr<RenderedBlock>(new RenderedBlock);
     RenderedBlock &r = *result;
     r.m_kind = Kind::Chip;
@@ -3802,6 +3840,11 @@ void RenderedBlock::drawSecondaryText(QPainter &painter, const QRectF &rect, int
 std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, const QString &source,
                                                     const RenderContext &context, bool item)
 {
+    if (context.indent > 0) {
+        auto inside = build(block, source, indented(context), item);
+        inside->setIndent(context.indent);
+        return inside;
+    }
     auto result = std::unique_ptr<RenderedBlock>(new RenderedBlock);
     RenderedBlock &r = *result;
     r.m_width = context.width;
@@ -4094,7 +4137,7 @@ QStringList RenderedBlock::remoteImages(const core::Block &block, const RenderCo
 
 bool RenderedBlock::reflow(const RenderContext &context)
 {
-    if (!m_reflows || !m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
+    if (!m_reflows || !m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code) || context.indent != m_indent)
         return false;
     // A new font size is taken where the text follows the font as it is
     // (code, and text whose HTML and formats set no size): its layout is
@@ -4114,13 +4157,13 @@ bool RenderedBlock::reflow(const RenderContext &context)
         if (m_ownGrid)
             m_ownGrid->placed = {};
     }
-    m_width = context.width;
+    m_width = m_indent > 0 ? qMax<qreal>(1, context.width - m_indent) : context.width;
     m_tableGrid.reset();
     m_breaks.reset();
     m_lineAnchors.clear();
     if (m_kind == Kind::Code) {
         // As codeBox() and createPart() lay it out.
-        m_doc->setTextWidth(context.width - 2 * codePadX);
+        m_doc->setTextWidth(m_width - 2 * codePadX);
         const qreal textHeight = m_part.last ? m_doc->size().height()
                                              : m_doc->documentLayout()->blockBoundingRect(m_doc->lastBlock()).top();
         m_height = textHeight + (m_part.first ? codePadY : 0) + (m_part.last ? codePadY + blockGap : 0);
@@ -4139,7 +4182,7 @@ bool RenderedBlock::reflow(const RenderContext &context)
         else
             format.clearProperty(QTextFormat::TableColumnWidthConstraints);
         table->setFormat(format);
-        if (const qreal wide = fitTable(*m_doc, *table, context.width); wide > 0) {
+        if (const qreal wide = fitTable(*m_doc, *table, m_width); wide > 0) {
             m_doc->setTextWidth(wide);
             m_contentWidth = wide;
             m_scrollRoom = scrollBarHeight;
@@ -4327,10 +4370,11 @@ QSizeF RenderedBlock::pictureSize() const
 QPointF RenderedBlock::contentOffset() const
 {
     if (m_note)
-        return QPointF(noteBar + notePadX, notePadY + m_noteLabel);
+        return QPointF(m_indent + noteBar + notePadX, notePadY + m_noteLabel);
     if (m_arrow != RenderContext::Arrow::None)
-        return QPointF(summaryIndent, 0);
-    return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_part.first ? codePadY : 0) : QPointF();
+        return QPointF(m_indent + summaryIndent, 0);
+    return m_kind == Kind::Code ? QPointF(m_indent + codePadX + m_gutter, m_part.first ? codePadY : 0)
+                                : QPointF(m_indent, 0);
 }
 
 // The nesting of an algorithm's line (its block's indent is made a margin).
@@ -4484,13 +4528,16 @@ void RenderedBlock::paintAlgorithm(QPainter &painter, qreal width) const
     painter.restore();
 }
 
-void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width, const RenderedSelection &selection) const
+void RenderedBlock::paint(QPainter &painter, const QPointF &at, qreal width, const RenderedSelection &selection) const
 {
+    // The block itself, after its indent (which contentOffset() has too).
+    const QPointF topLeft = at + QPointF(m_indent, 0);
+    width -= m_indent;
     switch (m_kind) {
     case Kind::Empty:
         return;
     case Kind::Chip: {
-        const QRectF box = m_chipRect.translated(topLeft);
+        const QRectF box = m_chipRect.translated(at);
         const QFontMetricsF metrics(m_chipFont);
         painter.save();
         painter.setFont(m_chipFont);
@@ -4587,7 +4634,7 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         painter.save();
         if (m_cutLines) // Long lines end at the box's edge.
             painter.setClipRect(QRectF(topLeft.x(), topLeft.y(), width - codePadX / 2, m_height), Qt::IntersectClip);
-        painter.translate(topLeft + contentOffset());
+        painter.translate(at + contentOffset());
         if (m_algorithm.made)
             paintAlgorithm(painter, width);
         if (m_gutter > 0) {
@@ -5033,7 +5080,7 @@ std::optional<RenderedBlock::Picture> RenderedBlock::pictureAt(const QPointF &po
     if (m_kind == Kind::Image) {
         const QSizeF size = pictureSize();
         // paint() centres these in the column.
-        const qreal x = m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0;
+        const qreal x = m_indent + (m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0);
         if (!QRectF(QPointF(x, codePadY), size).contains(point))
             return std::nullopt;
         return Picture{m_diagramCode.isNull() ? QObject::tr("Equation") : QObject::tr("Diagram"), {}};
@@ -5111,7 +5158,7 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
     if (m_kind == Kind::Image && !m_diagramCode.isNull()) {
         // Centred in the column, as paint() draws it.
         const QSizeF size = pictureSize();
-        const qreal x = m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0;
+        const qreal x = m_indent + (m_centered ? qMax<qreal>(0, (m_width - size.width()) / 2) : 0);
         Figure figure = m_diagramFigure;
         figure.rect = QRectF(QPointF(x, codePadY), size);
         result.push_back(figure);
