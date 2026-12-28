@@ -69,6 +69,7 @@ Crates used only to build the app (procedural macros) are listed too.
 | html5ever | 0.40.1 | MIT OR Apache-2.0 | `arrayvec-0.7.8/LICENSE-APACHE`, `html5ever-0.40.1/LICENSE-MIT` |
 | htmlize | 1.1.0 | MIT OR Apache-2.0 | `htmlize-1.1.0/LICENSE-APACHE`, `htmlize-1.1.0/LICENSE-MIT`, `htmlize-1.1.0/entities.json-LICENSE` |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 | `block-buffer-0.12.2/LICENSE-APACHE`, `hybrid-array-0.4.16/LICENSE-MIT` |
+| hypher | 0.1.8 | MIT OR Apache-2.0 | `anyhow-1.0.104/LICENSE-APACHE`, `hypher-0.1.8/LICENSE-MIT` |
 | icu_collections | 2.4.0 | Unicode-3.0 | `icu_collections-2.4.0/LICENSE` |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | `icu_collections-2.4.0/LICENSE` |
 | icu_normalizer | 2.4.0 | Unicode-3.0 | `icu_collections-2.4.0/LICENSE` |

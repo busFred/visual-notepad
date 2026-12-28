@@ -68,7 +68,7 @@ def main():
 
     # License texts of code built into the executable (resources/licenses/<name>/...).
     kept = os.path.join(root, "resources", "licenses")
-    for required in ("merman/README.md", "ratex/README.md", "rust/README.md"):
+    for required in ("hyphenation/hyph-en-us-NOTICE.txt", "merman/README.md", "ratex/README.md", "rust/README.md"):
         if not os.path.isfile(os.path.join(kept, required)):
             sys.exit("missing resources/licenses/" + required)
     for dirpath, _, files in os.walk(kept):

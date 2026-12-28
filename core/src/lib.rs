@@ -7,6 +7,7 @@ mod format;
 mod graphviz;
 mod gzip;
 mod html_table;
+mod hyphenation;
 mod links;
 mod md;
 mod mermaid;
@@ -397,6 +398,9 @@ mod ffi {
         /// Contents of gzip data (all members), or nothing if it is not valid
         /// gzip or longer than `limit` bytes.
         fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8>;
+        /// Where the English words of `text` (UTF-16) may be divided at the
+        /// end of a line: offsets into it, ascending.
+        fn hyphen_points(text: &[u16]) -> Vec<u32>;
     }
 }
 
@@ -431,6 +435,10 @@ fn unparsed_blocks(markdown: &str) -> Vec<ffi::Block> {
 
 fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8> {
     guarded(|| gzip::gunzip_bounded(data, limit), Vec::new)
+}
+
+fn hyphen_points(text: &[u16]) -> Vec<u32> {
+    guarded(|| hyphenation::points(text), Vec::new)
 }
 
 fn blocks(markdown: &str, options: &ffi::RenderOptions) -> Vec<ffi::Block> {

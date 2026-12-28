@@ -41,6 +41,9 @@ rustybuzz = "0.20"
 unicode-bidi = "0.3"
 # Graphviz (DOT) diagrams: parser and layout; drawn by graphviz.rs.
 layout-rs = { version = "0.1.3", default-features = false }
+# Where English words may be divided (justified text): TeX's patterns, built
+# in; no other language's. alloc: words over 45 letters.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 
 # Debug builds (the default for local CMake builds) would otherwise compile
 # comrak, resvg and the mermaid renderer unoptimized; only this crate stays
