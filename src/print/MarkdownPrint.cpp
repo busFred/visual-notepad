@@ -103,6 +103,7 @@ struct MarkdownSource::Row : Kept
     bool gap = false;
     bool spacing = false; // A gap row with the space between two blocks
     core::Block block;
+    int blockIndex = 0; // Among those parsed
     // Its block as rendered (block() makes it again if it was let go).
     mutable std::shared_ptr<RenderedBlock> rendered;
     bool made = false; // Rendered (its block may have been let go since)
@@ -1441,7 +1442,7 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
     switch (c.width) {
     case FigureWidth::Automatic:
         // As the user sized it in the Visual view, else fitted to the line.
-        fig.figureScales = m_options.figureScales;
+        fig.figureScales = m_figures.scalesAt(m_options.figureScales, figures::find(row.block), {row.blockIndex, 0});
         break;
     case FigureWidth::Percent:
         fig.width = qMax<qreal>(1, std::floor(column * c.widthPercent / 100));
@@ -1972,6 +1973,7 @@ void MarkdownSource::parse()
     parsing.diagram = MarkdownModel::diagramOption(m_options.diagram);
     parsing.algorithm_style = m_options.algorithmStyle;
     const rust::Vec<core::Block> blocks = core::blocks(rust::Str(utf8.constData(), utf8.size()), parsing);
+    m_figures = FigureIndex(std::span(blocks.data(), blocks.size()));
     const int lines = int(m_lineStarts.size());
     int equations = 0;
     // A gap row for each blank line, and the space between two blocks on
@@ -2027,6 +2029,7 @@ void MarkdownSource::parse()
         row.firstLine = first;
         row.lastLine = last;
         row.block = block;
+        row.blockIndex = int(&block - blocks.data());
         if (block.kind != core::BlockKind::Hidden) {
             row.figures = m_options.diagram != folding::DiagramLanguage::None || RenderedBlock::mayHaveFigure(sourceOf(row));
             const std::string_view html(block.html.data(), block.html.size());

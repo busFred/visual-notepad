@@ -994,6 +994,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
         relayout();
         updateRemoteBanner();
     });
+    setReadingLayouts(new ReadingLayouts(this)); // (Until it is given its document's.)
     // Rows are built when the view is first shown (see showEvent).
 }
 
@@ -1341,7 +1342,7 @@ void VisualView::showEvent(QShowEvent *event)
     // (its source shows meanwhile).
     if (m_model->hasUsableSpans() || !m_model->parseInBackground())
         m_model->flush();
-    if (m_rowsStale)
+    if (const bool sizes = takeFigureScales(); sizes || m_rowsStale)
         relayout();
     updateRemoteBanner();
 }
@@ -1557,8 +1558,9 @@ void VisualView::resizeEvent(QResizeEvent *event)
     placeReadControls();
     if (readActive())
         noteReadScreen();
-    // Figures fit the height shown: only blocks with them render again.
-    if (m_figuresRendered && figureBoxHeight() != m_rendersFigureHeight)
+    // Figures fit the height shown: only blocks with them render again. (So
+    // do they when another number of columns fits, with sizes of its own.)
+    if (const bool sizes = takeFigureScales(); sizes || (m_figuresRendered && figureBoxHeight() != m_rendersFigureHeight))
         relayout();
 }
 
@@ -3333,7 +3335,6 @@ RenderContext VisualView::context() const
     }
     ctx.figureWidth = qMin(ctx.width, figureColumns * QFontMetricsF(ctx.font).averageCharWidth());
     ctx.figureHeight = figureBoxHeight();
-    ctx.figureScales = m_figureScales;
     ctx.overflow = readActive();
     ctx.justify = justifyMode();
     ctx.picturesLater = true; // (The view renders pending blocks again.)
@@ -3590,7 +3591,8 @@ bool VisualView::itemRows(int s, int line, int last)
     return true;
 }
 
-VisualView::Render VisualView::itemRender(const ItemRow &item, const QString &source, const RenderContext &ctx)
+VisualView::Render VisualView::itemRender(const ItemRow &item, const QString &source, const RenderContext &ctx,
+                                          FigureIndex::Place place)
 {
     const ItemList &list = m_itemLists[item.list];
     const ListItems::Item range{item.from, item.to, item.line, false};
@@ -3611,7 +3613,10 @@ VisualView::Render VisualView::itemRender(const ItemRow &item, const QString &so
                                    },
                                    &math);
     }
-    return itemRender(html, math, source, ctx);
+    if (m_figureScales.isEmpty())
+        return itemRender(html, math, source, ctx);
+    const QByteArray utf8 = html.toUtf8();
+    return itemRender(html, math, source, contextWith(ctx, figures::findInHtml({utf8.constData(), size_t(utf8.size())}), place));
 }
 
 VisualView::Render VisualView::itemRender(const QString &html, const QStringList &math, const QString &source,
@@ -3784,13 +3789,13 @@ const VisualView::Render *VisualView::rendered(const Row &r)
             if (const auto it = m_itemMemo.find(id); it != m_itemMemo.end()) {
                 memo = it->second;
             } else {
-                memo = itemRender(*item, m_model->sourceText(r.firstLine, r.lastLine), ctx);
+                memo = itemRender(*item, m_model->sourceText(r.firstLine, r.lastLine), ctx, figurePlace(r));
                 if (m_itemMemo.size() >= size_t(renderMax / 2))
                     m_itemMemo.clear(); // (The cache keeps them.)
                 m_itemMemo.emplace(id, memo);
             }
         } else {
-            memo = itemRender(*item, m_model->sourceText(r.firstLine, r.lastLine), ctx);
+            memo = itemRender(*item, m_model->sourceText(r.firstLine, r.lastLine), ctx, figurePlace(r));
         }
         if (memo.block->kind() == RenderedBlock::Kind::Rich && !memo.block->isRegularItem())
             irregularItem(listBlock);
@@ -3800,7 +3805,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                                      [&](const core::Block &b) { return int(b.first_line) == r.firstLine - span.first; });
         if (it == blocks.end())
             return nullptr;
-        memo = liveRender(*it, m_model->sourceText(r.firstLine, r.lastLine), r.firstLine, ctx);
+        memo = liveRender(*it, m_model->sourceText(r.firstLine, r.lastLine), r.firstLine,
+                          m_figureScales.isEmpty() ? ctx : contextWith(ctx, figures::find(*it), figurePlace(r)));
     } else {
     const core::Block &block = m_model->parsedBlock(blockIndex);
     // A part of a long code box: the lines of the row, and where it sits in the box.
@@ -3854,7 +3860,10 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key. A stand-in pairs an old parse with new source:
     // never mistake it for the real render of that source.
-    QString key = renderKey(ctx, block.kind, source) + algorithmKey(block);
+    const RenderContext &sized = m_figureScales.isEmpty() || chip || inParts
+                                     ? ctx
+                                     : contextWith(ctx, figures::find(block), figurePlace(r));
+    QString key = renderKey(sized, block.kind, source) + algorithmKey(block);
     if (chip)
         key += QStringLiteral("|chip");
     else if (inParts)
@@ -3876,7 +3885,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
             text = folding::chipText(block);
         const std::shared_ptr<RenderedBlock> created(
             chip ? RenderedBlock::createChip({text.label, text.detail}, ctx)
-                 : inParts ? RenderedBlock::createPart(source, part, ctx) : RenderedBlock::create(block, source, ctx));
+                 : inParts ? RenderedBlock::createPart(source, part, ctx) : RenderedBlock::create(block, source, sized));
         const int cost = created->cost() + int(source.size() / 512);
         ++m_renderCount;
         memo = {source, key, created, block.kind, cost, isTextual(block, source)};
@@ -3955,8 +3964,14 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
     // view) and on what the user made of them.
     if (mayHaveFigure(source)) {
         key += QStringLiteral("|fig:%1:%2:%3").arg(int(ctx.figureWidth)).arg(int(ctx.figureHeight)).arg(ctx.diagramTextFloor);
-        for (const qreal scale : ctx.figureScales.value(RenderedBlock::figureId(source)))
-            key += u':' + QString::number(scale);
+        QStringList ids = ctx.figureScales.keys();
+        ids.sort();
+        for (const QString &id : std::as_const(ids)) {
+            key += QLatin1String("|size:") + id;
+            const QMap<int, qreal> sizes = ctx.figureScales.value(id);
+            for (auto it = sizes.cbegin(); it != sizes.cend(); ++it)
+                key += QStringLiteral(":%1=%2").arg(it.key()).arg(it.value());
+        }
     }
     return key;
 }
@@ -4794,6 +4809,132 @@ qreal VisualView::figureBoxHeight() const
     return qMax(1, steps) * qreal(figureHeightStep);
 }
 
+// A diagram file's one diagram is kept as that, whatever its code is now.
+static QString layoutFigureId(const MarkdownModel *model, const QString &id)
+{
+    return model->diagram() == folding::DiagramLanguage::None ? id : figures::documentDiagramId();
+}
+
+void VisualView::setReadingLayouts(ReadingLayouts *layouts)
+{
+    if (m_layouts == layouts)
+        return;
+    if (m_layouts) {
+        disconnect(m_layouts, nullptr, this, nullptr);
+        if (m_layouts->parent() == this)
+            delete m_layouts;
+    }
+    m_layouts = layouts;
+    m_figureScalesSerial = -1;
+    connect(m_layouts, &ReadingLayouts::changed, this, &VisualView::figureScalesChanged);
+    figureScalesChanged();
+}
+
+void VisualView::setLayoutName(const QString &name)
+{
+    if (m_layoutName == name)
+        return;
+    m_layoutName = name;
+    figureScalesChanged();
+}
+
+LayoutView VisualView::layoutView() const
+{
+    if (!m_layoutName.isEmpty())
+        return {0, m_layoutName};
+    return {readActive() ? readLayout().count : 0, {}};
+}
+
+void VisualView::figureScalesChanged()
+{
+    // (A hidden view takes them when it is shown.)
+    if (!isVisible() || !takeFigureScales())
+        return;
+    if (!m_sizingFigure) // (Whose bar stays.)
+        hideFigureBar();
+    relayout();
+}
+
+bool VisualView::takeFigureScales()
+{
+    const LayoutView view = layoutView();
+    if (!m_layouts || (m_figureScalesSerial == m_layouts->serial() && m_figureScalesOf == view))
+        return false;
+    // (The serial after: it reads the folder the first time.)
+    FigureScales scales = m_layouts->figureScales(view);
+    m_figureScalesSerial = m_layouts->serial();
+    m_figureScalesOf = view;
+    if (scales == m_figureScales)
+        return false;
+    m_figureScales = std::move(scales);
+    ++m_figureRevision;
+    return true;
+}
+
+FigureScales VisualView::figureScales()
+{
+    takeFigureScales();
+    FigureScales scales = m_figureScales;
+    if (m_model->diagram() != folding::DiagramLanguage::None && !scales.isEmpty()) {
+        // (By its code, as everything that draws it knows it.)
+        const QMap<int, qreal> own = scales.value(figures::documentDiagramId());
+        scales.clear();
+        for (const core::Block &block : m_model->parsedBlocks()) {
+            for (const figures::Found &figure : figures::find(block))
+                scales.insert(figure.id, own);
+        }
+    }
+    return scales;
+}
+
+const FigureIndex &VisualView::figureIndex()
+{
+    if (m_figureIndexGeneration != m_model->parseGeneration()) {
+        m_figureIndexGeneration = m_model->parseGeneration();
+        m_figureIndex = FigureIndex(m_model->parsedBlocks());
+    }
+    return m_figureIndex;
+}
+
+FigureIndex::Place VisualView::figurePlace(const Row &r)
+{
+    if (const ItemRow *item = itemOfRow(rowOfLine(r.firstLine))) {
+        const int block = m_itemLists[item->list].block;
+        if (item->live < 0)
+            return {block, item->from};
+        // Edited since the parse: after the last item before it that was not.
+        for (int i = int(item - m_itemRows.data()) - 1; i >= 0 && m_itemRows[i].list == item->list; --i) {
+            if (m_itemRows[i].live < 0)
+                return {block, m_itemRows[i].to};
+        }
+        return {block, 0};
+    }
+    const auto &spans = m_model->spans();
+    for (int i = spanForRow(r); i >= 0 && i < int(spans.size()); --i) {
+        const int block = spans[i].block >= 0 ? spans[i].block : spans[i].previous;
+        if (block >= 0)
+            return {i == spanForRow(r) ? block : block + 1, 0};
+    }
+    return {};
+}
+
+const RenderContext &VisualView::contextWith(const RenderContext &ctx, const QList<figures::Found> &found,
+                                             FigureIndex::Place place)
+{
+    FigureScales here;
+    if (m_model->diagram() != folding::DiagramLanguage::None) {
+        if (const auto own = m_figureScales.constFind(figures::documentDiagramId()); own != m_figureScales.cend() && !found.isEmpty())
+            here.insert(found.first().id, *own);
+    } else if (!found.isEmpty()) {
+        here = figureIndex().scalesAt(m_figureScales, found, place);
+    }
+    if (here.isEmpty())
+        return ctx;
+    m_contextWithFigures = ctx;
+    m_contextWithFigures.figureScales = std::move(here);
+    return m_contextWithFigures;
+}
+
 bool VisualView::dropFigureRenders()
 {
     bool dropped = false;
@@ -4887,15 +5028,11 @@ void VisualView::figureAction(int action)
         factor = qMax(RenderedBlock::minFigureFactor, hundredths(found->factor - RenderedBlock::figureStep));
     else if (action == int(FigureBar::Action::Larger))
         factor = qMin(found->maxFactor, hundredths(found->factor + RenderedBlock::figureStep));
-    const QString id = RenderedBlock::figureId(render->source);
-    QList<qreal> &scales = m_figureScales[id];
-    while (scales.size() <= number)
-        scales.append(1);
-    scales[number] = factor;
-    if (std::all_of(scales.begin(), scales.end(), [](qreal scale) { return scale == 1; }))
-        m_figureScales.remove(id);
-    ++m_figureRevision;
-    relayout();
+    // Kept as the one of the document it is: that lays this view out again,
+    // and the others showing the layout (figureScalesChanged).
+    const int nth = figureIndex().before(found->id, figurePlace(r)) + found->nth;
+    const QScopedValueRollback<bool> sizing(m_sizingFigure, true);
+    m_layouts->setFigureScale(layoutView(), layoutFigureId(m_model, found->id), nth, factor);
     // The figure changed size; the bar follows its corner.
     const Row again = row(rowOfLine(line));
     const RenderedBlock *block = renderedForRow(again);
@@ -5562,6 +5699,7 @@ void VisualView::changeEvent(QEvent *event)
         m_renderKeys.clear();
         m_blockRenderKeys.clear();
         m_fontChanged = true;
+        takeFigureScales(); // (Another number of columns may fit.)
     }
     TextView::changeEvent(event);
     if (event->type() == QEvent::FontChange)

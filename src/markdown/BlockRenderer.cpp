@@ -1648,7 +1648,7 @@ public:
     // width or height counts as the picture's own size. A picture not
     // loaded yet (a download in progress, a file not read) is left for
     // loadResource().
-    void sizeFigures(const QList<qreal> &factors)
+    void sizeFigures(const FigureScales &factors)
     {
         struct Spot
         {
@@ -1668,9 +1668,14 @@ public:
             }
         }
         const qreal dpr = m_context.devicePixelRatio;
+        QHash<QString, int> counts;
         for (size_t index = 0; index < spots.size(); ++index) {
             QTextImageFormat format = spots[index].format;
             const QString name = format.name();
+            // (Alike pictures side by side are one spot, sized as its first.)
+            const QString id = figures::pictureId(name);
+            const int nth = counts.value(id) + 1;
+            counts[id] += spots[index].length;
             const QUrl url(name);
             QSizeF own;
             QString path;
@@ -1704,7 +1709,7 @@ public:
                 own = QSizeF(format.width(), format.width() * aspect);
             else if (format.height() > 0)
                 own = QSizeF(format.height() / aspect, format.height());
-            const FigureFit fit = fitFigure(own, m_context, int(index) < factors.size() ? factors[int(index)] : 1);
+            const FigureFit fit = fitFigure(own, m_context, factors.value(id).value(nth, 1));
             const qreal width = qMax<qreal>(1, fit.size.width());
             bool waiting = false;
             const QImage image = !path.isEmpty() ? cachedLocalImage(path, m_context.pictures, width, dpr, decoded,
@@ -1740,6 +1745,8 @@ public:
             cursor.mergeCharFormat(format);
             RenderedBlock::Figure figure;
             figure.index = int(index);
+            figure.id = id;
+            figure.nth = nth;
             figure.rect.setSize(shown);
             figure.percent = qRound(100 * shown.width() / own.width());
             figure.factor = fit.factor;
@@ -3860,14 +3867,14 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 // changing the scale the shapes are drawn at; but not so
                 // small that its text is drawn smaller than the floor.
                 const QSizeF own = r.m_diagram->size();
-                const QList<qreal> factors = context.figureScales.value(figureId(source));
+                r.m_diagramFigure.id = figures::diagramId(text);
                 const qreal textSize = r.m_diagram->textSize() > 0     ? r.m_diagram->textSize()
                                        : context.diagramFontSize > 0 ? context.diagramFontSize
                                                                      : defaultDiagramTextSize;
                 // Drawn for 100 %: as large as the view's zoom makes the text
                 // around it, then fitted.
                 const qreal zoom = context.diagramZoom > 0 ? context.diagramZoom : 1;
-                const FigureFit fit = fitFigure(own * zoom, context, factors.isEmpty() ? 1 : factors.first(),
+                const FigureFit fit = fitFigure(own * zoom, context, context.figureScales.value(r.m_diagramFigure.id).value(1, 1),
                                                 context.diagramTextFloor / (textSize * zoom));
                 if (fit.size.width() > 0)
                     r.m_diagramScale = fit.size.width() / own.width();
@@ -3932,7 +3939,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->nameDataPictures();
         doc->dropNetworkImages();
         doc->placeMath();
-        doc->sizeFigures(context.figureScales.value(figureId(source)));
+        doc->sizeFigures(context.figureScales);
         doc->fitImages(context.width);
         if (algorithm)
             r.layOutAlgorithm(doc.get(), html, context);
@@ -4922,11 +4929,6 @@ std::optional<RenderedBlock::Picture> RenderedBlock::pictureOfSource(const QStri
         return std::nullopt;
     const QString name = QFileInfo(url.path()).fileName();
     return Picture{name.isEmpty() ? url.host() : name, {}, url.toString(QUrl::FullyEncoded)};
-}
-
-QString RenderedBlock::figureId(const QString &source)
-{
-    return QStringLiteral("%1:%2").arg(source.size()).arg(qHash(source));
 }
 
 bool RenderedBlock::mayHaveFigure(const QString &source)

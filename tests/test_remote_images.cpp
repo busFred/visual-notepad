@@ -573,7 +573,7 @@ void TestRemoteImages::downloadsFitTheFigureBox()
     QVERIFY2(qAbs(figures[0].rect.width() - 300) < 1.5, qPrintable(QString::number(figures[0].rect.width())));
     QVERIFY(qAbs(figures[0].rect.height() - 75) < 1.5);
     // The user's size, and the box's height.
-    ctx.figureScales.insert(RenderedBlock::figureId(imageTag(url)), {0.5});
+    ctx.figureScales.insert(figures[0].id, {{1, 0.5}});
     figures = renderHtml(imageTag(url), ctx)->figures();
     QVERIFY(qAbs(figures[0].rect.width() - 150) < 1.5);
     ctx.figureScales.clear();

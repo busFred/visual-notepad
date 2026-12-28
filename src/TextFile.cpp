@@ -7,6 +7,8 @@
 #include "Theme.h"
 #include "editor/DocumentLayout.h"
 #include "editor/Highlighter.h"
+#include "layouts/LayoutFolder.h"
+#include "layouts/ReadingLayouts.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/MarkdownEditing.h"
 #include "markdown/BareAlgorithms.h"
@@ -901,6 +903,8 @@ TextFile::TextFile()
 TextFile::~TextFile()
 {
     waitForSave(false);
+    delete m_layouts; // (While the document it looks at is there.)
+    m_layouts = nullptr;
     cancelLoad();
     cancelReload();
     TextFileRegistry::instance().remove(this);
@@ -922,6 +926,8 @@ void TextFile::setPath(const QString &path)
     if (m_path == path)
         return;
     m_path = path;
+    if (m_layouts) // (Saved under this name, they have moved already: see save.)
+        m_layouts->setFolder(layouts::folderFor(path));
     auto &registry = TextFileRegistry::instance();
     registry.rekey(this);
     registry.updateWatches();
@@ -1215,6 +1221,7 @@ bool TextFile::save(const QString &path, bool overwrite)
 
     if (renamed) {
         m_languageOverridden = false;
+        readingLayouts()->moveTo(layouts::folderFor(path));
         setPath(path);
         updateDefinition();
     }
@@ -1775,6 +1782,21 @@ BareAlgorithms *TextFile::bareAlgorithms()
     if (!m_bareAlgorithms)
         m_bareAlgorithms = new BareAlgorithms(m_doc, this);
     return m_bareAlgorithms;
+}
+
+ReadingLayouts *TextFile::readingLayouts()
+{
+    if (!m_layouts) {
+        m_layouts = new ReadingLayouts(this);
+        m_layouts->setFolder(layouts::folderFor(m_path));
+        m_layouts->setFigureCounts([this]() -> std::optional<FigureIndex> {
+            // (Not while a change waits to be parsed: a picture could seem gone.)
+            if (!m_model || m_model->hasPendingEdits() || m_model->diagram() != folding::DiagramLanguage::None)
+                return std::nullopt;
+            return FigureIndex(m_model->parsedBlocks());
+        });
+    }
+    return m_layouts;
 }
 
 void TextFile::updateDefinition(qsizetype chars)

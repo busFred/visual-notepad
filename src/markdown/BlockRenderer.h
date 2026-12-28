@@ -4,6 +4,7 @@
 #pragma once
 
 #include "vn_core_bridge/lib.h"
+#include "FigureIndex.h"
 #include "JustifiedText.h"
 #include "PicturePolicy.h"
 
@@ -121,10 +122,10 @@ struct RenderContext
     // figureHeight (0: no limit), and never enlarged past its own size.
     qreal figureWidth = 0;
     qreal figureHeight = 0;
-    // What the user made of figures, by RenderedBlock::figureId() of the
-    // block's source: for each figure of the block, in order, how large it
-    // is relative to its fitted size (1: fitted; missing: 1).
-    QHash<QString, QList<qreal>> figureScales;
+    // What the user made of this block's figures: how large each is relative
+    // to its fitted size, by its id and which of the block's figures of that
+    // id it is (FigureIndex::scalesAt gives them for a place in a document).
+    FigureScales figureScales;
     // Read mode: a display formula keeps its size when it is wider than the
     // column, and a block that is one table fits the column as a browser
     // fits one (long text wraps, words and formulas stay whole, short columns
@@ -470,15 +471,14 @@ public:
     {
         QRectF rect;           // Relative to the block's top-left.
         int index = 0;         // Among the block's figures, in order.
+        QString id;            // As RenderContext::figureScales has it...
+        int nth = 1;           // ... and which of this id it is in the block.
         qreal percent = 100;   // Its width as a part of the picture's own, in per cent.
         qreal factor = 1;      // Relative to the fitted size.
         qreal maxFactor = 1;   // The most that keeps it within the column.
         qreal fittedWidth = 0; // What it measures when fitted.
     };
     std::vector<Figure> figures() const;
-    // How the figures of the blocks made of `source` are named in
-    // RenderContext::figureScales.
-    static QString figureId(const QString &source);
     // False if the Markdown source is sure to have no picture or diagram.
     static bool mayHaveFigure(const QString &source);
     // The text size of a diagram that does not tell its own (and the

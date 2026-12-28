@@ -7,6 +7,7 @@
 #include "editor/FindBar.h"
 #include "editor/ReadControls.h"
 #include "editor/TextView.h"
+#include "layouts/LayoutFolder.h"
 #include "markdown/BareAlgorithms.h"
 #include "markdown/MarkdownEditing.h"
 #include "markdown/MarkdownModel.h"
@@ -174,6 +175,7 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
         forEachView([&](TextView *view) { view->formatsChanged(first, last); });
         updatePlainTextColor();
     });
+    watchLayouts();
     onDefinitionChanged();
     applyDiagnostics();
 }
@@ -186,6 +188,7 @@ DocumentTab::~DocumentTab()
     m_file->removeView(this);
     m_editor->removeEventFilter(this);
     m_editor->disconnect(this);
+    m_file->readingLayouts()->disconnect(this);
     if (m_visual) {
         m_visual->removeEventFilter(this);
         m_visual->disconnect(this);
@@ -209,6 +212,7 @@ DocumentTab *DocumentTab::openAnotherView(QWidget *parent) const
     tab->setCaretMove(m_caretMove);
     // A copy shows what this tab does (columns too, as read mode always was).
     tab->m_wantsColumns = m_wantsColumns;
+    tab->setLayoutName(m_layoutName);
     tab->updateColumns();
     // The views take their fonts when the tab is shown, as after setZoom.
     tab->m_settingsStale = true;
@@ -225,6 +229,7 @@ DocumentTab *DocumentTab::openAnotherView(QWidget *parent) const
 void DocumentTab::setClosing()
 {
     m_file->removeView(this);
+    m_file->readingLayouts()->flush(); // (What was changed a moment ago.)
 }
 
 QList<DocumentTab *> DocumentTab::otherViews() const
@@ -349,6 +354,8 @@ void DocumentTab::ensureVisualView()
             Q_EMIT cursorPositionChanged();
     });
     m_visual->setItemHandler(m_itemHandler);
+    m_visual->setReadingLayouts(m_file->readingLayouts());
+    m_visual->setLayoutName(m_layoutName);
     m_visual->setReadColumns(m_readColumns);
     m_visual->setReadChars(m_readChars);
     m_visual->setCaretMove(m_caretMove);
@@ -566,8 +573,81 @@ void DocumentTab::setColumns(bool on)
 {
     if (m_wantsColumns == on)
         return;
+    setLayoutName({}); // (Another view: with a layout of its own.)
     m_wantsColumns = on;
     updateColumns(true);
+}
+
+LayoutView DocumentTab::layoutView() const
+{
+    return m_layoutName.isEmpty() ? LayoutView{isReadMode() ? columnsShownCount() : 0, {}} : LayoutView{0, m_layoutName};
+}
+
+bool DocumentTab::canUseLayouts() const
+{
+    return hasVisualView() && m_viewMode != ViewMode::Source;
+}
+
+bool DocumentTab::useLayout(const LayoutView &view)
+{
+    int columns = view.columns;
+    int chars = 0;
+    QString name;
+    if (!view.name.isEmpty()) {
+        const auto layout = m_file->readingLayouts()->layout(view);
+        if (!layout)
+            return false;
+        columns = layout->view.columns;
+        chars = layout->chars;
+        name = layout->view.name;
+    }
+    setLayoutName({});
+    if (columns > 0)
+        setReadColumns(columns);
+    if (chars > 0)
+        setReadChars(chars);
+    setColumns(columns > 0);
+    setLayoutName(name);
+    Q_EMIT readStateChanged();
+    return true;
+}
+
+bool DocumentTab::saveLayoutAs(const QString &name)
+{
+    const int columns = m_wantsColumns ? qMax(1, isReadMode() ? columnsShownCount() : m_readColumns) : 0;
+    if (!m_file->readingLayouts()->saveAs(name, layoutView(), columns, m_readChars))
+        return false;
+    return useLayout({0, layouts::cleanName(name)});
+}
+
+void DocumentTab::setLayoutName(const QString &name)
+{
+    if (m_layoutName == name)
+        return;
+    m_layoutName = name;
+    if (m_visual)
+        m_visual->setLayoutName(name);
+}
+
+void DocumentTab::watchLayouts()
+{
+    ReadingLayouts *layouts = m_file->readingLayouts();
+    connect(layouts, &ReadingLayouts::renamed, this, [this](const QString &from, const QString &to) {
+        if (m_layoutName.isEmpty() || m_layoutName.compare(from, Qt::CaseInsensitive) != 0)
+            return;
+        setLayoutName(to);
+        Q_EMIT readStateChanged();
+    });
+    connect(layouts, &ReadingLayouts::changed, this, [this, layouts] {
+        if (!m_layoutName.isEmpty() && !layouts->hasName(m_layoutName)) {
+            setLayoutName({});
+            Q_EMIT readStateChanged();
+        }
+    });
+    connect(layouts, &ReadingLayouts::couldNotSave, this, [this](const QString &reason) {
+        if (m_file->views().value(0) == this)
+            Q_EMIT layoutsNotSaved(reason);
+    });
 }
 
 bool DocumentTab::isReadMode() const
@@ -614,7 +694,10 @@ void DocumentTab::resolveReadColumns()
 
 void DocumentTab::setReadColumns(int columns)
 {
-    m_readColumns = qMax(0, columns);
+    columns = qMax(0, columns);
+    if (columns != m_readColumns)
+        setLayoutName({}); // (Another view: with a layout of its own.)
+    m_readColumns = columns;
     m_editor->setColumnCount(m_readColumns);
     if (m_visual)
         m_visual->setReadColumns(m_readColumns);
@@ -626,14 +709,19 @@ void DocumentTab::setReadChars(int chars)
     m_editor->setColumnChars(m_readChars);
     if (m_visual)
         m_visual->setReadChars(m_readChars);
+    if (!m_layoutName.isEmpty())
+        m_file->readingLayouts()->setChars(m_layoutName, m_readChars);
 }
 
 void DocumentTab::setCaretMove(md::CaretMove move)
 {
+    const bool different = m_caretMove != move;
     m_caretMove = move;
     m_editor->setCaretMove(move);
     if (m_visual)
         m_visual->setCaretMove(move);
+    if (different)
+        Q_EMIT readStateChanged(); // (The session keeps it.)
 }
 
 QList<DocumentTab::CaretMoveChoice> DocumentTab::caretMoveChoices()

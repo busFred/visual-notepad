@@ -6,6 +6,7 @@
 #include "TextFile.h"
 #include "editor/Indentation.h"
 #include "editor/TextView.h"
+#include "layouts/ReadingLayouts.h"
 #include "markdown/ReadFlow.h"
 
 #include <QByteArray>
@@ -174,16 +175,16 @@ public:
     void formatDocument();
 
     // Columns: the view switch (Scroll | Columns) of the status bar. A tab
-    // chooses for itself: it opens in Scroll and nothing is saved. They show
-    // in Source (TextView::setColumnsShown) and in the Visual Editor
-    // (VisualView::setReadMode), and the text edits in them in both; locking
-    // the Visual Editor (View Only) is another matter, and neither changes the
-    // other. Where they cannot (Source / Visual) the tab shows Scroll, keeping
-    // the same line at the top and the caret at its start, and keeps the wish:
-    // columns come back, from the caret's line, where they can again. The
-    // Columns popup sets the number of columns, their width and what happens
-    // when the caret passes the last one; those are this tab's, not saved;
-    // Preferences give where a new tab starts.
+    // chooses for itself: it opens in Scroll, and the session keeps what it
+    // chose (Session.cpp). They show in Source (TextView::setColumnsShown)
+    // and in the Visual Editor (VisualView::setReadMode), and the text edits
+    // in them in both; locking the Visual Editor (View Only) is another
+    // matter, and neither changes the other. Where they cannot (Source /
+    // Visual) the tab shows Scroll, keeping the same line at the top and the
+    // caret at its start, and keeps the wish: columns come back, from the
+    // caret's line, where they can again. The Columns popup sets the number
+    // of columns, their width and what happens when the caret passes the last
+    // one, for this tab too; Preferences give where a new tab starts.
     // Columns show if wished (not in Source / Visual, where the switch is greyed).
     bool canShowColumns() const;
     bool wantsColumns() const { return m_wantsColumns; }
@@ -209,6 +210,19 @@ public:
     // What the view does when the caret goes past the last column.
     md::CaretMove caretMove() const { return m_caretMove; }
     void setCaretMove(md::CaretMove move);
+    // The reading layout in use: the picture sizes shown are those of the
+    // number of columns on screen (0: Scroll), or of a layout the user named.
+    // A named one is in use until they choose another, another number of
+    // columns, or Scroll; the width set meanwhile is kept in it.
+    LayoutView layoutView() const;
+    QString layoutName() const { return m_layoutName; }
+    // Shows a layout: Scroll or columns, and for a named one their number and
+    // width as it has them. False if there is no such named one.
+    bool useLayout(const LayoutView &view);
+    // Whether layouts apply: the document is shown rendered.
+    bool canUseLayouts() const;
+    // Keeps what is shown as a layout of this name, which is then in use.
+    bool saveLayoutAs(const QString &name);
     // The choices as the popup and Preferences name them, with the value the
     // preference has for each.
     struct CaretMoveChoice
@@ -237,6 +251,9 @@ Q_SIGNALS:
     // The file's name or its deleted / changed-on-disk state changed.
     void titleChanged();
     void saveFailed(bool automatic);
+    // The reading layouts cannot be written beside the document (said once,
+    // by one of its tabs).
+    void layoutsNotSaved(const QString &reason);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -270,6 +287,10 @@ private:
     void mirrorSelection(TextView *from, TextView *to);
     void setActiveView(TextView *view);
     void applyMarkdownState();
+    void setLayoutName(const QString &name);
+    // Follows the layouts: another tab, or another program, may have renamed
+    // or removed the one in use.
+    void watchLayouts();
     // "As many as fit" (a count of 0) becomes the count that fits, once, at
     // the first columns layout shown; the count then stays.
     void resolveReadColumns();
@@ -322,6 +343,7 @@ private:
     int m_readChars = 75;
     md::CaretMove m_caretMove = md::CaretMove::Column;
     bool m_wantsColumns = false;
+    QString m_layoutName; // The named layout in use, if one is.
     // The view showing columns, if any.
     TextView *m_columnsView = nullptr;
     // Whether columns could show, as the status bar last heard.

@@ -118,6 +118,8 @@ add_library(vn_app STATIC
     src/layouts/LayoutFolder.h
     src/layouts/PrintRecords.cpp
     src/layouts/PrintRecords.h
+    src/layouts/ReadingLayouts.cpp
+    src/layouts/ReadingLayouts.h
     src/markdown/BareAlgorithms.cpp
     src/markdown/BareAlgorithms.h
     src/markdown/BlockRenderer.cpp
@@ -129,6 +131,8 @@ add_library(vn_app STATIC
     src/markdown/DiagramDrawing.h
     src/markdown/FigureBar.cpp
     src/markdown/FigureBar.h
+    src/markdown/FigureIndex.cpp
+    src/markdown/FigureIndex.h
     src/markdown/Folding.cpp
     src/markdown/Folding.h
     src/markdown/ImageViewer.cpp

@@ -7,6 +7,7 @@
 
 #include "../editor/ReadControls.h"
 #include "../editor/TextView.h"
+#include "../layouts/ReadingLayouts.h"
 #include "BlockRenderer.h"
 #include "Folding.h"
 #include "ReadFlow.h"
@@ -15,6 +16,7 @@
 #include <QCache>
 #include <QCursor>
 #include <QHash>
+#include <QPointer>
 #include <QSet>
 #include <QStringList>
 #include <QTextCursor>
@@ -118,9 +120,15 @@ public:
 
     void setBaseDirectory(const QString &directory);
     void setHighlightActiveBlock(bool on);
-    // What the user made of figures here (RenderContext::figureScales), for
-    // printing them so.
-    const QHash<QString, QList<qreal>> &figureScales() const { return m_figureScales; }
+    // The document's reading layouts, shared by its views (TextFile's): the
+    // sizes figures have here are those of the layout in use, by the number
+    // of columns shown (0: Scroll) or, if it is not empty, by the name of one
+    // the user chose. A view given none has layouts of its own, in memory.
+    void setReadingLayouts(ReadingLayouts *layouts);
+    void setLayoutName(const QString &name);
+    LayoutView layoutView() const;
+    // What the user made of figures here, for printing them so.
+    FigureScales figureScales();
     // Blocks currently shown as source (opened, and the view has the focus).
     int expandedBlockCount() const { return int(m_expandedBlocks.size()); }
     // Whether the blocks holding the carets are open as source (they show
@@ -545,7 +553,7 @@ private:
     // The items of a list of the last parse (blocks of either size), once a parse.
     const ListItems &parsedItems(int blockIndex);
     // The render of an item row (see ItemRow), made once per source and HTML.
-    Render itemRender(const ItemRow &item, const QString &source, const RenderContext &ctx);
+    Render itemRender(const ItemRow &item, const QString &source, const RenderContext &ctx, FigureIndex::Place place);
     Render itemRender(const QString &html, const QStringList &math, const QString &source, const RenderContext &ctx);
     // Renders the items of a list block of a parse made apart (see rendersAs)
     // as rows would: the block's text, or null if it is not a list shown so.
@@ -594,7 +602,7 @@ private:
 
     // Pictures and diagrams fit a box (RenderContext::figureWidth and
     // figureHeight); pointing at one shows a bar to make it smaller or
-    // larger, kept in memory for this view (m_figureScales).
+    // larger, kept in the reading layout in use (m_layouts).
     //
     // The most a picture's height may be: three quarters of what the view
     // shows, in steps, so that a window being resized does not render the
@@ -607,6 +615,18 @@ private:
     void placeFigureBar(int line, const RenderedBlock::Figure &figure, const QPointF &rowOrigin);
     void hideFigureBar();
     void figureAction(int action); // A FigureBar::Action.
+    // Takes the sizes of the layout in use, if they or it changed: true if
+    // figures have other sizes now (the caller lays out again).
+    bool takeFigureScales();
+    void figureScalesChanged(); // The layouts say they changed.
+    // Where the figures of the last parse are, made when it is needed.
+    const FigureIndex &figureIndex();
+    // The place of a row's figures among the document's (a block edited since
+    // the last parse: where it was).
+    FigureIndex::Place figurePlace(const Row &row);
+    // renderContext() with the sizes of a block's (an item's) figures.
+    const RenderContext &contextWith(const RenderContext &ctx, const QList<figures::Found> &found,
+                                     FigureIndex::Place place);
 
     // Cell editing in rendered tables: a click on a cell of a rendered
     // table (editable view) opens a text box over it instead of the table's
@@ -821,9 +841,17 @@ private:
         int line = -1;
         int index = -1;
     } m_figureHover;
-    // How large the user made figures, by RenderedBlock::figureId(); not saved.
-    QHash<QString, QList<qreal>> m_figureScales;
+    // How large the user made figures, in the document (takeFigureScales).
+    QPointer<ReadingLayouts> m_layouts;
+    QString m_layoutName;
+    FigureScales m_figureScales;
+    LayoutView m_figureScalesOf;
+    int m_figureScalesSerial = -1;
+    bool m_sizingFigure = false; // In figureAction().
     int m_figureRevision = 0; // Bumped when m_figureScales changes.
+    FigureIndex m_figureIndex;
+    int m_figureIndexGeneration = -1;
+    RenderContext m_contextWithFigures; // See contextWith().
     bool m_figuresRendered = false; // A block that may have figures was rendered.
     bool m_showsPictures = false;   // Counted in picturedViews (see the destructor).
     bool m_toolbarUpdatePending = false;

@@ -4635,7 +4635,7 @@ void TestVisualView::diagramsFitTheBox()
     // The user's size, within the column.
     ctx.figureHeight = 0;
     ctx.figureWidth = natural / 2;
-    ctx.figureScales.insert(RenderedBlock::figureId(text), {1.5});
+    ctx.figureScales.insert(own[0].id, {{1, 1.5}});
     QVERIFY(qAbs(made()->figures()[0].rect.width() - natural * 0.75) < 1);
     // The picture to zoom is the diagram, wherever it is.
     const auto block = made();
@@ -4743,7 +4743,7 @@ void TestVisualView::wideDiagramsKeepTheirTextSize()
     QVERIFY(made()->figures()[0].rect.height() <= ctx.figureHeight + 0.5);
     ctx.figureHeight = 0;
     // What the user made of it (its bar's −) still shrinks it.
-    ctx.figureScales.insert(RenderedBlock::figureId(text), {0.3});
+    ctx.figureScales.insert(made()->figures()[0].id, {{1, 0.3}});
     QVERIFY(qAbs(made()->figures()[0].rect.width() - natural * 0.3) < 1);
     ctx.figureScales.clear();
 

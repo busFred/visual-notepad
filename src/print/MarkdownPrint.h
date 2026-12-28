@@ -20,6 +20,7 @@
 // blocks may stretch or shrink a little to fill columns (Options::fitPages).
 #pragma once
 
+#include "markdown/FigureIndex.h"
 #include "markdown/Folding.h"
 #include "markdown/ReadFlow.h"
 #include "print/PrintLayout.h"
@@ -113,8 +114,8 @@ public:
         bool wrapNarrow = false;
         QList<ItemChoices> items;
         // What the user made of figures in the Visual view
-        // (RenderContext::figureScales), for FigureWidth::Automatic.
-        QHash<QString, QList<qreal>> figureScales;
+        // (VisualView::figureScales), for FigureWidth::Automatic.
+        FigureScales figureScales;
         // The paper as it lies and the margins of the content area on it,
         // and the least margins the printer can print in (QPageLayout::
         // minimumMargins; none for a PDF), in points: tables grow into the
@@ -486,6 +487,7 @@ private:
     QString m_title;
     std::vector<int> m_lineStarts;
     std::vector<Row> m_rows;
+    FigureIndex m_figures; // Of the blocks parsed (Row::blockIndex)
     std::vector<int> m_lineToRow;
     bool m_parsed = false;
     std::unique_ptr<Rows> m_source;

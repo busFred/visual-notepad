@@ -616,7 +616,7 @@ void TestPrintFigures::figureSizedInVisual()
     source.paginate(content);
     const qreal fitted = source.items()[0].rect.width();
     QVERIFY(qAbs(fitted - source.columnWidth()) < 1.5);
-    o.figureScales.insert(RenderedBlock::figureId(picture), {0.5});
+    o.figureScales.insert(figures::pictureId(QStringLiteral("wide.png")), {{1, 0.5}});
     source.setOptions(o);
     source.paginate(content);
     QVERIFY(qAbs(source.items()[0].rect.width() - fitted / 2) < 1.5);
@@ -1590,7 +1590,7 @@ void TestPrintFigures::windowPassesChoices()
     PrintDocument document;
     document.markdown = true;
     document.text = QStringLiteral("![Wide](wide.png)\n\n") + table(3, 2);
-    document.figureScales.insert(RenderedBlock::figureId(QStringLiteral("![Wide](wide.png)")), {0.5});
+    document.figureScales.insert(figures::pictureId(QStringLiteral("wide.png")), {{1, 0.5}});
     PrintDialog dialog(document);
     auto *paper = dialog.findChild<QComboBox *>(QStringLiteral("paper"));
     paper->setCurrentIndex(paper->findData(int(QPageSize::Letter)));

@@ -38,6 +38,7 @@ class BareAlgorithms;
 class DocumentTab;
 class Highlighter;
 class MarkdownModel;
+class ReadingLayouts;
 // Private to TextFile.cpp: a decoded file, and the worker of loadAsync().
 namespace load {
 struct Decoded;
@@ -186,6 +187,9 @@ public:
     // The algorithms outside code blocks, for the bar about them. Created on
     // first use; for Markdown only.
     BareAlgorithms *bareAlgorithms();
+    // How the user likes to read the document, kept beside it (made on first
+    // use; nothing is read before it is asked for).
+    ReadingLayouts *readingLayouts();
 
     // The file was deleted (or moved away) on disk.
     bool isOrphaned() const { return m_orphaned; }
@@ -310,6 +314,7 @@ private:
     Highlighter *m_highlighter;
     MarkdownModel *m_model = nullptr;
     BareAlgorithms *m_bareAlgorithms = nullptr;
+    ReadingLayouts *m_layouts = nullptr;
     QTimer *m_linkTimer;
     QList<TextView::Diagnostic> m_diagnostics;
     QList<DocumentTab *> m_views;
