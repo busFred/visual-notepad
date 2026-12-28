@@ -420,7 +420,13 @@ processor (`VisualView`, "Rendered editing").
     is RFC 4180, as `text/csv` and as text; the same table is beside it as
     plain HTML, as spreadsheets take that first and put it in cells, where
     commas alone would end in one column or in an import dialog. A cell that
-    starts with `=`, `+`, `-` or `@` is not changed. The picture is drawn
+    a spreadsheet would take for a formula (it starts with `=`, `+`, `-` or
+    `@` and is no number) is marked as text in that HTML. In the CSV, which
+    has no such mark, one that calls a function or asks another program or
+    file for its value (`(`, `|`, `!`) gets an apostrophe before it (and
+    the mark in Copy as HTML): the document may be someone else's. All others
+    stay as they are. A link goes
+    along only to a web, mail, phone or file address. The picture is drawn
     from the shapes at twice the size or the screen's scale, whole, on the
     page's background; of a very large table it is less sharp (at most 32
     million pixels, 32000 a side), and none is made below the size on

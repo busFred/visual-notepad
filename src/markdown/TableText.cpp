@@ -1,13 +1,46 @@
 #include "TableText.h"
 
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextTable>
+#include <QUrl>
+
+#include <algorithm>
 
 namespace vn {
 
 namespace {
+
+// A spreadsheet takes a cell that starts so for a formula of its own.
+bool isFormula(const QString &text)
+{
+    const QString cell = text.trimmed();
+    if (cell.isEmpty() || !QLatin1String("=+-@").contains(cell.at(0)))
+        return false;
+    static const QRegularExpression number(
+        QStringLiteral("^[+-][\\s$€£¥]*[\\d.,\\s]*\\d[\\d.,]*(?:[eE][+-]?\\d+)?\\s*%?$"));
+    return !number.match(cell).hasMatch();
+}
+
+// One that could also do something: it calls a function, or asks another
+// program or file for its value. The document may be someone else's.
+bool mayAct(const QString &text)
+{
+    return isFormula(text) && (text.contains(u'(') || text.contains(u'|') || text.contains(u'!'));
+}
+
+// What a link may open once it is pasted somewhere else: no script.
+bool isPlainAddress(const QString &href)
+{
+    static const QStringList schemes{QString(), QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("mailto"),
+                                     QStringLiteral("tel"), QStringLiteral("ftp"), QStringLiteral("file")};
+    if (std::any_of(href.begin(), href.end(), [](QChar c) { return c.unicode() <= 0x20; })) // (Left out by some.)
+        return false;
+    const QUrl url(href);
+    return url.isValid() && schemes.contains(url.scheme().toLower());
+}
 
 // The HTML of a stretch of a cell in one format.
 QString formattedHtml(const QString &text, const QTextCharFormat &format, bool header)
@@ -24,7 +57,7 @@ QString formattedHtml(const QString &text, const QTextCharFormat &format, bool h
     wrap(!header && format.fontWeight() > QFont::Medium, "b");
     // (The view's own marks and task boxes are no links.)
     const QString href = format.isAnchor() ? format.anchorHref() : QString();
-    if (!href.isEmpty() && !href.startsWith(QLatin1String("vn-")))
+    if (!href.isEmpty() && !href.startsWith(QLatin1String("vn-")) && isPlainAddress(href))
         html = QStringLiteral("<a href=\"%1\">").arg(href.toHtmlEscaped()) + html + QLatin1String("</a>");
     return html;
 }
@@ -103,7 +136,9 @@ QString TableText::csv() const
     const std::vector<QString> places = grid();
     QString out;
     for (size_t i = 0; i < places.size(); ++i) {
-        const QString &text = places[i];
+        // (As one marks text by hand in a spreadsheet. Only what could do
+        // harm there: a cell "--all" or "-5" stays as it is.)
+        const QString text = mayAct(places[i]) ? u'\'' + places[i] : places[i];
         // (Spaces at the ends are a cell's own too: some readers drop them.)
         const bool quoted = text.contains(u',') || text.contains(u'"') || text.contains(u'\n') || text.contains(u'\r')
                             || text != text.trimmed();
@@ -147,6 +182,11 @@ QString TableText::html(bool formatted) const
             out += QLatin1String(" align=\"right\"");
         else if (cell.alignment & Qt::AlignLeft)
             out += QLatin1String(" align=\"left\"");
+        // Text, for a spreadsheet, whatever it starts with: nothing to see
+        // anywhere else. (HTML asked for as such is left plain, but for one
+        // that could do harm.)
+        if (formatted ? mayAct(cell.text) : isFormula(cell.text))
+            out += QLatin1String(" style=\"mso-number-format:'\\@'\"");
         QString content = formatted ? cell.html : formattedHtml(cell.text, QTextCharFormat(), true);
         // Excel starts a new row at a <br> that does not say otherwise.
         if (!formatted)
