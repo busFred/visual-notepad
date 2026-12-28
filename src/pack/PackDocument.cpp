@@ -22,6 +22,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 
 namespace vn::pack {
@@ -103,8 +104,10 @@ QList<DocumentFigure> figuresOf(const rust::Vec<core::Block> &blocks)
     return all;
 }
 
-// Links to files on this computer, as the text has them.
-void findLinks(const QString &text, const rust::Vec<core::Block> &blocks, const QSet<QString> &pictures, Plan &plan)
+// Links to files on this computer, as the text has them; not those `isPacked`
+// says are of files that go in.
+void findLinks(const QString &text, const rust::Vec<core::Block> &blocks, const QSet<QString> &pictures,
+               const std::function<bool(const QString &path)> &isPacked, Plan &plan)
 {
     QStringList targets;
     for (const md::LinkTarget &target : md::linkTargets(text))
@@ -135,6 +138,8 @@ void findLinks(const QString &text, const rust::Vec<core::Block> &blocks, const 
         if (seen.contains(path))
             continue;
         seen.insert(path);
+        if (isPacked(path))
+            continue;
         plan.links.append(path);
         if (file || QDir::isAbsolutePath(path) || path.startsWith(u'~') || path.startsWith(u'\\')
             || QRegularExpression(QStringLiteral("^[A-Za-z]:")).match(path).hasMatch())
@@ -253,7 +258,7 @@ QJsonObject withItems(QJsonObject record, const Plan &plan)
 
 } // namespace
 
-Plan plan(const QString &document, const QString &baseDirectory, const core::RenderOptions &options)
+Plan plan(const QString &document, const QString &baseDirectory, const core::RenderOptions &options, const Pack *source)
 {
     Plan plan;
     const QByteArray utf8 = document.toUtf8();
@@ -273,6 +278,27 @@ Plan plan(const QString &document, const QString &baseDirectory, const core::Ren
         assets.insert(assetAddress(name));
         return name;
     };
+    // The files of an open pack, which keep their names: a link to one, or a
+    // picture whose address cannot be changed, leads to it in the copy too.
+    QStringList unused = source ? source->assets(document) : QStringList();
+    const QSet<QString> inPack(unused.cbegin(), unused.cend());
+    for (const QString &name : std::as_const(inPack)) {
+        taken.insert(name.toCaseFolded());
+        taken.insert(name.section(u'/', 0, 0).toCaseFolded());
+    }
+    const QString assetsOfPack = source ? QFileInfo(source->bundle() + QStringLiteral("/assets")).canonicalFilePath() : QString();
+    // The name in assets/ of the file at this path; empty: none of the pack's.
+    const auto nameInPack = [&](const QString &path) {
+        const QString file = path.isEmpty() || assetsOfPack.isEmpty() ? QString() : QFileInfo(path).canonicalFilePath();
+        const QString name = file.startsWith(assetsOfPack + u'/') ? file.mid(assetsOfPack.size() + 1) : QString();
+        return inPack.contains(name) ? name : QString();
+    };
+    const auto use = [&](const QString &name, bool picture) {
+        if (!unused.removeOne(name))
+            return; // (In already.)
+        const QString file = assetsOfPack + u'/' + name;
+        (picture && isPicture(file) ? plan.pictures : plan.files).append({file, name, false});
+    };
     for (const core::PictureSpan &span : spans) {
         const std::string raw(span.dest.data(), span.dest.size());
         const QString address = span.html ? figures::attributeText(raw) : QString::fromStdString(raw);
@@ -286,7 +312,13 @@ Plan plan(const QString &document, const QString &baseDirectory, const core::Ren
         } else {
             const QString path = localPicturePath(url, baseDirectory);
             const QString file = path.isEmpty() ? QString() : QFileInfo(path).canonicalFilePath();
-            if (!file.isEmpty() && byFile.contains(file)) {
+            if (const QString name = nameInPack(path); !name.isEmpty()) {
+                use(name, true);
+                assets.insert(assetAddress(name));
+                // (As it is written, unless that says more than its name.)
+                if (QUrl::fromPercentEncoding(address.toUtf8()) != QStringLiteral("assets/") + name)
+                    changed = assetAddress(name);
+            } else if (!file.isEmpty() && byFile.contains(file)) {
                 changed = byFile.value(file);
             } else if (!file.isEmpty() && isPicture(file)) {
                 const QString name = newAddress(QFileInfo(path).fileName());
@@ -334,13 +366,32 @@ Plan plan(const QString &document, const QString &baseDirectory, const core::Ren
             || id.startsWith(QLatin1String("p:http:"), Qt::CaseInsensitive)
             || id.startsWith(QLatin1String("p:https:"), Qt::CaseInsensitive))
             continue;
+        // (Not changed, and right as it is in a copy of a pack.)
+        if (const QString name = id.startsWith(QLatin1String("p:")) ? nameInPack(localPicturePath(QUrl(id.mid(2)), baseDirectory))
+                                                                    : QString();
+            !name.isEmpty()) {
+            use(name, true);
+            continue;
+        }
         unchanged(figure.line);
     }
     for (const size_t at : repointed.failed)
         unchanged(int(document.left(qsizetype(spans[at].start)).count(u'\n')) + 1);
     std::sort(plan.unchanged.begin(), plan.unchanged.end());
 
-    findLinks(plan.text, blocks, assets, plan);
+    const auto isPacked = [&](const QString &path) {
+        const QString name = QDir::isAbsolutePath(path) ? QString() : nameInPack(baseDirectory + u'/' + path);
+        if (!name.isEmpty())
+            use(name, false);
+        return !name.isEmpty();
+    };
+    findLinks(plan.text, blocks, assets, isPacked, plan);
+    if (source) {
+        plan.fromPack = true;
+        plan.otherEntries = source->keptEntries();
+        for (const QString &name : std::as_const(unused))
+            (isPicture(assetsOfPack + u'/' + name) ? plan.unusedPictures : plan.unusedFiles).append(name);
+    }
     mapItems(document, plan.text, plan);
     return plan;
 }
@@ -357,17 +408,30 @@ QString question(const Plan &plan)
         outside[QDir::toNativeSeparators(info.path())].append(info.fileName());
         ++outsideCount;
     }
-    if (outside.empty() && plan.missing.isEmpty() && plan.unchanged.isEmpty() && plan.fullPaths.isEmpty())
+    if (outside.empty() && plan.missing.isEmpty() && plan.unchanged.isEmpty() && plan.fullPaths.isEmpty()
+        && plan.unusedPictures.isEmpty() && plan.unusedFiles.isEmpty() && plan.otherEntries == 0)
         return {};
     QStringList parts;
     const qsizetype insideCount = plan.pictures.size() - outsideCount;
     if (insideCount > 0) {
-        parts.append(insideCount == 1 ? Tr::tr("1 picture from the document's folder goes in.")
-                                      : Tr::tr("%1 pictures from the document's folder go in.").arg(insideCount));
+        if (plan.fromPack)
+            parts.append(insideCount == 1 ? Tr::tr("1 picture from the pack goes in.")
+                                          : Tr::tr("%1 pictures from the pack go in.").arg(insideCount));
+        else
+            parts.append(insideCount == 1 ? Tr::tr("1 picture from the document's folder goes in.")
+                                          : Tr::tr("%1 pictures from the document's folder go in.").arg(insideCount));
+    }
+    if (!plan.files.isEmpty()) {
+        parts.append(plan.files.size() == 1 ? Tr::tr("1 other file from the pack that the text names goes in.")
+                                            : Tr::tr("%1 other files from the pack that the text names go in.").arg(plan.files.size()));
     }
     if (outsideCount > 0) {
-        QString part = outsideCount == 1 ? Tr::tr("1 picture from outside the document's folder goes in too:")
-                                         : Tr::tr("%1 pictures from outside the document's folder go in too:").arg(outsideCount);
+        QString part = plan.fromPack
+                           ? (outsideCount == 1 ? Tr::tr("1 picture from outside the pack goes in too:")
+                                                : Tr::tr("%1 pictures from outside the pack go in too:").arg(outsideCount))
+                       : outsideCount == 1
+                           ? Tr::tr("1 picture from outside the document's folder goes in too:")
+                           : Tr::tr("%1 pictures from outside the document's folder go in too:").arg(outsideCount);
         int folders = 0;
         qsizetype more = 0;
         for (const auto &[folder, names] : outside) {
@@ -380,6 +444,26 @@ QString question(const Plan &plan)
         if (more > 0)
             part += u'\n' + Tr::tr("From other folders: %1 more").arg(more);
         parts.append(part);
+    }
+    if (!plan.unusedPictures.isEmpty()) {
+        parts.append((plan.unusedPictures.size() == 1
+                          ? Tr::tr("1 picture in the pack that the text no longer shows stays out:")
+                          : Tr::tr("%1 pictures in the pack that the text no longer shows stay out:")
+                                .arg(plan.unusedPictures.size()))
+                     + u'\n' + namesIn(plan.unusedPictures, QStringLiteral(", "), 5));
+    }
+    if (!plan.unusedFiles.isEmpty()) {
+        parts.append((plan.unusedFiles.size() == 1
+                          ? Tr::tr("1 other file in the pack that the text does not name stays out:")
+                          : Tr::tr("%1 other files in the pack that the text does not name stay out:")
+                                .arg(plan.unusedFiles.size()))
+                     + u'\n' + namesIn(plan.unusedFiles, QStringLiteral(", "), 5));
+    }
+    if (plan.otherEntries > 0) {
+        // (Folders are counted too, and names that were not safe to unpack.)
+        parts.append(plan.otherEntries == 1
+                         ? Tr::tr("1 item in the pack that this app does not use stays out.")
+                         : Tr::tr("%1 items in the pack that this app does not use stay out.").arg(plan.otherEntries));
     }
     if (!plan.missing.isEmpty()) {
         parts.append((plan.missing.size() == 1
@@ -423,12 +507,14 @@ bool run(const Job &job, QString *error)
     if (!pack)
         return false;
     const QString assets = pack->bundle() + QStringLiteral("/assets");
-    if (!job.plan.pictures.isEmpty() && !QDir().mkdir(assets)) {
-        if (error)
-            *error = Tr::tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(assets));
-        return false;
-    }
-    for (const Plan::Picture &picture : job.plan.pictures) {
+    for (const Plan::Picture &picture : job.plan.pictures + job.plan.files) {
+        // (One from a pack may be in a folder there.)
+        const QString folder = QFileInfo(assets + u'/' + picture.name).path();
+        if (!QDir().mkpath(folder)) {
+            if (error)
+                *error = Tr::tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(folder));
+            return false;
+        }
         QFile from;
         QString reason;
         bool copied = openRegularFile(from, picture.file, &reason);
@@ -453,8 +539,7 @@ bool run(const Job &job, QString *error)
         layouts::writeNew(pack->bundle(), Part::Reading, name, withFigures(json, job.plan).toObject());
 
     if (!job.documentPath.isEmpty()) {
-        const QString folder = layouts::folderFor(job.documentPath);
-        const print::PrintRecords records(job.documentPath);
+        const print::PrintRecords records(job.documentPath, job.layoutFolder);
         const print::PrintRecords packed(QString(), pack->bundle());
         for (const print::PrintRecord &record : records.list()) {
             if (record.old) {
@@ -465,7 +550,7 @@ bool run(const Job &job, QString *error)
                                      .value(QStringLiteral("items"))
                                      .toArray();
                 packed.add(settings, record.lastPrinted);
-            } else if (const auto json = layouts::read(folder, Part::Printing, record.file,
+            } else if (const auto json = layouts::read(job.layoutFolder, Part::Printing, record.file,
                                                        QLatin1String(print::PrintRecords::formatName))) {
                 layouts::writeNew(pack->bundle(), Part::Printing, QFileInfo(record.file).completeBaseName(),
                                   withItems(*json, job.plan));

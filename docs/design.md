@@ -717,6 +717,12 @@ of the text on the screen. As it is made to be sent:
   the document's folder that go in (a link in the folder to a file elsewhere
   counts as outside), pictures that stay out, links that name folders of this
   computer. Afterwards the links to files that are not in the pack are listed.
+- Of a pack that is open the command makes a clean copy to send, under another
+  name ("notes copy.textpack"); the open pack is not changed. In go the files
+  in assets/ that the text shows or links to, under the names they have. Out
+  stay pictures the text no longer shows, other files it does not name, the
+  entries of other apps and their keys in info.json. The question says how many
+  of each stay out. (Save As copies the pack with all that is in it.)
 - Layouts and records of prints name pictures by their addresses, so those are
   changed too (`Plan::figures`, `Plan::items`): the figures of both texts are
   walked side by side.

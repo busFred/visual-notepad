@@ -283,7 +283,8 @@ private:
     bool save(DocumentTab *tab);
     bool saveAs(DocumentTab *tab);
     // File > Pack into One File: asks where, and makes the pack on a helper
-    // thread. The document stays as it is (pack/PackDocument.h).
+    // thread. The document stays as it is (pack/PackDocument.h). Of an open
+    // pack: a clean copy of it.
     void packDocument(DocumentTab *tab);
     // After a pack was opened: says so if pictures in it were left out.
     void showPackNotice(TextFile *file);

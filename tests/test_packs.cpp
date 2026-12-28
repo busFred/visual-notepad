@@ -239,6 +239,9 @@ private Q_SLOTS:
     void lineEndingsAreKept();
     void theCommandIsForMarkdownOnly();
     void aPackThatIsOpenIsNotReplaced();
+    void aCleanCopyOfAPack();
+    void aCleanCopyKeepsWhatTheTextNames();
+    void aCleanCopyOfACleanPackAsksNothing();
 
     void aPackOpensInEveryView();
     void aPackOpensWithoutBlocking();
@@ -674,8 +677,8 @@ void TestPacks::theCommandIsForMarkdownOnly()
     QVERIFY(!action->isEnabled());
     QVERIFY(open(window, path("b.md")));
     QVERIFY(action->isEnabled());
-    QVERIFY(open(window, path("c.textpack"))); // It is one already: Save As makes a copy.
-    QVERIFY(!action->isEnabled());
+    QVERIFY(open(window, path("c.textpack"))); // A clean copy of it.
+    QVERIFY(action->isEnabled());
 }
 
 void TestPacks::aPackThatIsOpenIsNotReplaced()
@@ -690,6 +693,141 @@ void TestPacks::aPackThatIsOpenIsNotReplaced()
     const QStringList said = packWith(tab, {path("c.textpack"), QStringLiteral("Yes"), QStringLiteral("OK")});
     QVERIFY2(said.last().contains(QLatin1String("is open")), qPrintable(said.join(u'\n')));
     QCOMPARE(bytesOf(path("c.textpack")), zip);
+}
+
+void TestPacks::aCleanCopyOfAPack()
+{
+    // What was deleted from the text, what other apps put there, a key of
+    // theirs in info.json: none of it is in the copy, and it is said.
+    const QByteArray info = R"({"version": 2, "type": "net.daringfireball.markdown", "sourceURL": "file:///home/someone/x.md"})";
+    const QByteArray zip = zipOf({{"info.json", info},
+                                  {"text.md", "![](assets/a.png)\n\n![](assets/b.png)\n\n![](assets/my%20pic.png)\n"},
+                                  {"assets/a.png", png(Qt::red)}, {"assets/b.png", png(Qt::blue)},
+                                  {"assets/my pic.png", png(Qt::green)}, {"assets/old.png", png(Qt::black)},
+                                  {"assets/draft.txt", "secret"}, {"notes/other.bin", "x"}, {"QuickLook/Preview.pdf", "%PDF"}});
+    QVERIFY(put(path("notes.textpack"), zip));
+    QVERIFY(put(path("photos/new.png"), png(Qt::yellow)));
+    QVERIFY(put(path("notes copy.textpack"), "one made before"));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("notes.textpack"));
+    QVERIFY(tab);
+    ReadingLayouts *layouts = tab->file()->readingLayouts();
+    layouts->setFigureScale(twoColumns, figures::pictureId(QStringLiteral("assets/a.png")), 1, 0.7);
+    layouts->setFigureScale(twoColumns, figures::pictureId(QStringLiteral("assets/b.png")), 1, 0.5);
+    const QString before = tab->text();
+    print::PrintSettings settings;
+    print::ItemChoices choice;
+    choice.id = print::MarkdownSource::documentItems(before, {}).at(1).id;
+    choice.caption = QStringLiteral("The second");
+    settings.setItemChoices(choice);
+    QVERIFY(!print::PrintRecords(tab->path(), tab->file()->layoutFolder()).add(settings).isEmpty());
+    // On the screen, not saved: the first picture is gone, one is pasted.
+    {
+        QTextCursor cut(tab->document());
+        cut.setPosition(int(before.indexOf(QLatin1String("![](assets/b.png)"))), QTextCursor::KeepAnchor);
+        cut.removeSelectedText();
+    }
+    auto *files = new QMimeData;
+    files->setUrls({QUrl::fromLocalFile(path("photos/new.png"))});
+    QApplication::clipboard()->setMimeData(files);
+    append(tab, QStringLiteral("\n"));
+    {
+        QTextCursor end(tab->document());
+        end.movePosition(QTextCursor::End);
+        tab->editor()->setTextCursor(end);
+    }
+    tab->editor()->paste();
+    QApplication::clipboard()->clear();
+    const QString text = tab->text();
+    QVERIFY(text.contains(QLatin1String("assets/new.png")));
+    const auto unpacked = filesIn(tab->file()->pack()->bundle());
+
+    const QStringList said = packWith(tab, {QStringLiteral("Pack…"), path("send.textpack")});
+    QCOMPARE(said.size(), 2);
+    const QString asked = said.at(0);
+    QVERIFY2(asked.contains(QLatin1String("clean copy of notes.textpack")), qPrintable(asked));
+    QVERIFY2(asked.contains(QLatin1String("3 pictures from the pack go in.")), qPrintable(asked));
+    QVERIFY2(asked.contains(QLatin1String("2 pictures in the pack that the text no longer shows stay out:\na.png, old.png")), qPrintable(asked));
+    QVERIFY2(asked.contains(QLatin1String("1 other file in the pack that the text does not name stays out:\ndraft.txt")), qPrintable(asked));
+    QVERIFY2(asked.contains(QLatin1String("2 items in the pack that this app does not use stay out.")), qPrintable(asked));
+    QCOMPARE(said.at(1), QStringLiteral("file: ") + path("notes copy 2.textpack"));
+
+    // The open pack is as it was: in the window, unpacked and on disk.
+    QCOMPARE(tab->text(), text);
+    QVERIFY(tab->isModified());
+    QCOMPARE(tab->path(), path("notes.textpack"));
+    QCOMPARE(bytesOf(path("notes.textpack")), zip);
+    for (auto it = unpacked.cbegin(); it != unpacked.cend(); ++it) {
+        if (!it.key().startsWith(QLatin1String("reading/"))) // (Written a moment later, as always.)
+            QCOMPARE(bytesOf(tab->file()->pack()->bundle() + u'/' + it.key()), *it);
+    }
+
+    const auto copy = packed(QStringLiteral("send.textpack"));
+    QVERIFY(copy);
+    QCOMPARE(QString::fromUtf8(*copy->savedText()), text);
+    QCOMPARE(copy->assets({}), (QStringList{QStringLiteral("b.png"), QStringLiteral("my pic.png"), QStringLiteral("new.png")}));
+    QCOMPARE(bytesOf(copy->bundle() + QStringLiteral("/assets/new.png")), png(Qt::yellow));
+    QCOMPARE(copy->keptEntries(), 0);
+    const QByteArray sent = bytesOf(path("send.textpack"));
+    for (const char *gone : {"old.png", "draft", "secret", "other.bin", "QuickLook", "someone"})
+        QVERIFY2(!sent.contains(gone), gone);
+    // Layouts and prints came along, of the pictures that are left.
+    ReadingLayouts there;
+    there.setFolder(copy->bundle());
+    const FigureScales scales = there.figureScales(twoColumns);
+    QCOMPARE(scales.size(), 1);
+    QCOMPARE(scales.value(figures::pictureId(QStringLiteral("assets/b.png"))).value(1), 0.5);
+    const QList<print::PrintRecord> prints = print::PrintRecords(QString(), copy->bundle()).list();
+    QCOMPARE(prints.size(), 1);
+    QCOMPARE(prints.at(0).settings.itemChoices().value(0).id, print::MarkdownSource::documentItems(text, {}).at(0).id);
+}
+
+void TestPacks::aCleanCopyKeepsWhatTheTextNames()
+{
+    // A linked file, one in a folder, a picture whose address goes over two
+    // lines (the core does not find that one) and a picture that this app
+    // cannot read keep their names; a picture from elsewhere on this computer
+    // is asked about, and gets a name of its own.
+    QVERIFY(put(path("a.png"), png(Qt::yellow)));
+    const QString text = QStringLiteral("[list](assets/list.txt#top) and [gone](assets/gone.txt)\n\n![](assets/in/b.png)\n\n"
+                                        "![x](assets/c.png\n\"A title\") ![](assets/d.png)\n\n![](assets/photo.heic)\n\n![](%1)\n")
+                             .arg(path("a.png"));
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", text.toUtf8()}, {"assets/list.txt", "milk"},
+                                           {"assets/in/b.png", png(Qt::red)}, {"assets/c.png", png(Qt::blue)},
+                                           {"assets/d.png", png(Qt::green)}, {"assets/a.png", png(Qt::black)},
+                                           {"assets/photo.heic", "heic"}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    const QStringList said = packWith(tab, {QStringLiteral("Pack…"), path("send.textpack"), QStringLiteral("OK")});
+    QCOMPARE(said.size(), 3);
+    QVERIFY2(said.at(0).contains(QLatin1String("3 pictures from the pack go in.")), qPrintable(said.at(0)));
+    QVERIFY2(said.at(0).contains(QLatin1String("2 other files from the pack that the text names go in.")), qPrintable(said.at(0)));
+    QVERIFY2(said.at(0).contains(QLatin1String("1 picture from outside the pack goes in too:")), qPrintable(said.at(0)));
+    QVERIFY2(said.at(0).contains(QLatin1String("no longer shows stays out:\na.png")), qPrintable(said.at(0)));
+    QVERIFY2(!said.at(0).contains(QLatin1String("cannot be read")), qPrintable(said.at(0)));
+    QVERIFY2(said.at(2).contains(QLatin1String("assets/gone.txt")) && !said.at(2).contains(QLatin1String("list.txt")), qPrintable(said.at(2)));
+    const auto copy = packed(QStringLiteral("send.textpack"));
+    QVERIFY(copy);
+    QCOMPARE(QString::fromUtf8(*copy->savedText()), QString(text).replace(path("a.png"), QStringLiteral("assets/a-2.png")));
+    const auto files = filesIn(copy->bundle() + QStringLiteral("/assets"));
+    QCOMPARE(files.keys(), (QStringList{QStringLiteral("a-2.png"), QStringLiteral("c.png"), QStringLiteral("d.png"),
+                                        QStringLiteral("in/b.png"), QStringLiteral("list.txt"), QStringLiteral("photo.heic")}));
+    QCOMPARE(files.value(QStringLiteral("a-2.png")), png(Qt::yellow));
+}
+
+void TestPacks::aCleanCopyOfACleanPackAsksNothing()
+{
+    QVERIFY(put(path("b.textpack"),
+                zipOf({{"info.json", plainInfo}, {"text.md", "![](assets/a.png)\n"}, {"assets/a.png", png(Qt::red)}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    QCOMPARE(packWith(tab, {path("c.textpack")}), QStringList{QStringLiteral("file: ") + path("b copy.textpack")});
+    QVERIFY(packed(QStringLiteral("c.textpack")));
+    // Its own name is refused: it is open.
+    const QByteArray zip = bytesOf(path("b.textpack"));
+    const QStringList said = packWith(tab, {path("b.textpack"), QStringLiteral("Yes"), QStringLiteral("OK")});
+    QVERIFY2(said.last().contains(QLatin1String("is open")), qPrintable(said.join(u'\n')));
+    QCOMPARE(bytesOf(path("b.textpack")), zip);
 }
 
 // ---------------------------------------------------------------------------

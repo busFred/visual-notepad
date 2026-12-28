@@ -2224,22 +2224,25 @@ void MainWindow::showPackNotice(TextFile *file)
 void MainWindow::packDocument(DocumentTab *tab)
 {
     TextFile *file = tab->file();
-    if (!tab->isMarkdown() || file->pack())
+    if (!tab->isMarkdown())
         return;
     // As it is on the screen now: what is typed while the pack is made is not in it.
     pack::Job job;
     {
         QApplication::setOverrideCursor(Qt::WaitCursor);
         const auto restore = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
-        job.plan = pack::plan(tab->text(), file->contentFolder(), MarkdownModel::options());
+        job.plan = pack::plan(tab->text(), file->contentFolder(), MarkdownModel::options(), file->pack().get());
     }
+    job.source = file->pack();
     job.crlf = file->lineEnding() == TextFile::LineEnding::CRLF;
     job.layouts = file->readingLayouts()->exported();
     job.documentPath = file->path();
+    job.layoutFolder = file->layoutFolder();
 
     if (const QString asked = pack::question(job.plan); !asked.isEmpty()) {
         QMessageBox box(QMessageBox::Question, tr("Pack into One File"),
-                        tr("Pack %1 into one file?").arg(tab->displayName()), QMessageBox::NoButton, this);
+                        (job.source ? tr("Pack a clean copy of %1?") : tr("Pack %1 into one file?")).arg(tab->displayName()),
+                        QMessageBox::NoButton, this);
         box.setInformativeText(wrappable(asked));
         makePlainText(box); // Names files.
         QPushButton *go = box.addButton(tr("&Pack…"), QMessageBox::AcceptRole);
@@ -2251,9 +2254,16 @@ void MainWindow::packDocument(DocumentTab *tab)
             return;
     }
 
-    const QString name = job.documentPath.isEmpty() ? tr("Untitled") : QFileInfo(job.documentPath).completeBaseName();
+    QString name = job.documentPath.isEmpty() ? tr("Untitled") : QFileInfo(job.documentPath).completeBaseName();
     const QDir folder = job.documentPath.isEmpty() ? QDir::home() : QFileInfo(job.documentPath).absoluteDir();
     const QString suffix = QStringLiteral(".textpack");
+    if (job.source) {
+        // Not the open pack's own name: that one stays as it is.
+        const QString own = name;
+        name = tr("%1 copy").arg(own);
+        for (int i = 2; QFileInfo::exists(folder.filePath(name + suffix)); ++i)
+            name = tr("%1 copy %2").arg(own).arg(i);
+    }
     job.target = QFileDialog::getSaveFileName(this, tr("Pack into One File"), folder.filePath(name + suffix),
                                               tr("Packed documents (*.textpack)"));
     if (job.target.isEmpty())
@@ -4102,7 +4112,7 @@ void MainWindow::updateModeControls()
     DocumentTab *tab = currentTab();
     const bool markdown = tab && tab->isMarkdown();
     action(QStringLiteral("file.print"))->setEnabled(tab != nullptr);
-    action(QStringLiteral("file.pack"))->setEnabled(markdown && !tab->file()->pack());
+    action(QStringLiteral("file.pack"))->setEnabled(markdown);
     // What only a document can do (an item tab, or no tab, is current).
     for (const char *id : {"file.save", "file.saveAs", "edit.find", "edit.replace", "edit.findNext", "edit.findPrevious",
                            "edit.findNextSelection", "edit.findPreviousSelection", "edit.goToLine", "edit.changeLanguage"})
