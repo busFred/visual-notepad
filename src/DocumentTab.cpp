@@ -7,6 +7,7 @@
 #include "editor/FindBar.h"
 #include "editor/ReadControls.h"
 #include "editor/TextView.h"
+#include "markdown/BareAlgorithms.h"
 #include "markdown/MarkdownEditing.h"
 #include "markdown/MarkdownModel.h"
 #include "markdown/MathRenderer.h"
@@ -29,6 +30,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QPushButton>
 #include <QSlider>
 #include <QSplitter>
 #include <QTextBlock>
@@ -121,7 +123,8 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->addWidget(m_splitter);
+    layout->setSpacing(0);
+    layout->addWidget(m_splitter, 1); // (All the height a bar above it leaves.)
 
     connect(m_editor, &TextView::scrolled, this, [this] { syncScroll(m_editor, m_visual); });
     connect(m_editor, &TextView::selectionChanged, this, [this] { mirrorSelection(m_editor, m_visual); });
@@ -457,7 +460,100 @@ void DocumentTab::updateViews()
         m_visual->setReadOnly(visualReadOnly());
     updateAccent();
     updateColumns();
+    updateAlgorithmBar();
     Q_EMIT zoomChanged();
+}
+
+void DocumentTab::updateAlgorithmBar()
+{
+    if (!isVisible())
+        return; // (showEvent() asks again.)
+    // (Not made for a document only read: View Only, or not Markdown.)
+    int count = 0;
+    if (isMarkdown() && !isReadOnly()) {
+        BareAlgorithms *algorithms = m_file->bareAlgorithms();
+        if (!m_watchesAlgorithms) {
+            m_watchesAlgorithms = true;
+            connect(algorithms, &BareAlgorithms::due, this, &DocumentTab::updateAlgorithmBar);
+            connect(algorithms, &BareAlgorithms::changed, this, &DocumentTab::updateAlgorithmBar);
+        }
+        algorithms->refresh();
+        count = algorithms->count();
+    }
+    if (count == 0) {
+        if (m_algorithmBar)
+            m_algorithmBar->hide();
+        return;
+    }
+    if (!m_algorithmBar)
+        makeAlgorithmBar();
+    m_algorithmText->setText(count == 1 ? tr("This file has an algorithm outside a code block.")
+                                        : tr("This file has %1 algorithms outside a code block.").arg(count));
+    m_algorithmButton->setText(count == 1 ? tr("Put It in a Code Block") : tr("Put Them in Code Blocks"));
+    m_algorithmBar->show();
+}
+
+void DocumentTab::makeAlgorithmBar()
+{
+    // It looks like the visual view's bar about remote pictures, which comes
+    // under it (see VisualView::makeBanner).
+    m_algorithmBar = new QFrame(this);
+    m_algorithmBar->setObjectName(QStringLiteral("AlgorithmBanner"));
+    m_algorithmBar->setAttribute(Qt::WA_StyledBackground);
+    auto *row = new QHBoxLayout(m_algorithmBar);
+    row->setContentsMargins(26, 6, 84, 6);
+    row->setSpacing(8);
+    m_algorithmText = new QLabel(m_algorithmBar);
+    m_algorithmText->setWordWrap(true);
+    row->addWidget(m_algorithmText, 1);
+    m_algorithmButton = new QPushButton(m_algorithmBar);
+    auto *notNow = new QPushButton(tr("Not Now"), m_algorithmBar);
+    for (QPushButton *button : {m_algorithmButton, notNow}) {
+        button->setObjectName(QStringLiteral("BannerButton"));
+        row->addWidget(button);
+    }
+    connect(m_algorithmButton, &QPushButton::clicked, this, &DocumentTab::putAlgorithmsInCodeBlocks);
+    connect(notNow, &QPushButton::clicked, this, [this] {
+        m_file->bareAlgorithms()->dismiss();
+        editor()->setFocus();
+    });
+    static_cast<QVBoxLayout *>(layout())->insertWidget(0, m_algorithmBar);
+}
+
+void DocumentTab::putAlgorithmsInCodeBlocks()
+{
+    if (!isMarkdown() || isReadOnly())
+        return;
+    const QTextBlock last = m_doc->lastBlock();
+    m_file->bareAlgorithms()->putInCodeBlocks();
+    // Carets move with the text (see TextView::insertText). Only one at the
+    // very end of the text went past the fence that was put there: back to
+    // the end of its line.
+    if (last != m_doc->lastBlock() && m_doc->lastBlock().text().startsWith(QLatin1String("```"))) {
+        const int newEnd = m_doc->characterCount() - 1;
+        const int own = m_doc->lastBlock().position() - 1;
+        for (DocumentTab *tab : m_file->views()) {
+            tab->forEachView([&](TextView *view) {
+                QList<TextView::CaretRange> carets = view->caretRanges();
+                bool moved = false;
+                int primary = 0;
+                for (int i = 0; i < carets.size(); ++i) {
+                    TextView::CaretRange &c = carets[i];
+                    if (c.anchor == view->primaryCaret().anchor && c.position == view->primaryCaret().position)
+                        primary = i;
+                    for (int *p : {&c.anchor, &c.position}) {
+                        if (*p == newEnd) {
+                            *p = own;
+                            moved = true;
+                        }
+                    }
+                }
+                if (moved)
+                    view->setCaretRanges(carets, primary);
+            });
+        }
+    }
+    editor()->setFocus();
 }
 
 bool DocumentTab::canShowColumns() const
@@ -715,6 +811,7 @@ void DocumentTab::setVisualLocked(bool locked)
     if (m_visual)
         m_visual->setReadOnly(visualReadOnly());
     updateColumns();
+    updateAlgorithmBar();
     Q_EMIT viewModeChanged();
 }
 
@@ -739,6 +836,7 @@ void DocumentTab::showEvent(QShowEvent *event)
     }
     m_file->applyPendingSettings();
     resolveReadColumns();
+    updateAlgorithmBar();
 }
 
 bool DocumentTab::eventFilter(QObject *watched, QEvent *event)

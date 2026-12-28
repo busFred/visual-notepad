@@ -368,8 +368,8 @@ processor (`VisualView`, "Rendered editing").
 
 ## Pseudocode
 
-A fenced block whose info string is `pseudocode` or `algorithm` shows as a
-typeset algorithm that looks as LaTeX's algorithm2e sets one (options
+A fenced block whose info string is `pseudocode`, `pseudo` (the name Obsidian's
+Pseudocode plugin uses) or `algorithm` shows as a typeset algorithm that looks as LaTeX's algorithm2e sets one (options
 `ruled,linesnumbered,longend`), on screen, in print and in PDFs: thin rules
 around "Algorithm N:" and the caption and under the last line, small bold line
 numbers, bold keywords, conditions in italics, comments and `\SetKwFunction`
@@ -396,13 +396,26 @@ may mix them. algorithm2e's other layout settings are read and dropped, except
 printed. Unknown commands show as written and unbalanced blocks are laid
 out as well as can be. Over 128 KiB, 5000 lines or 32 nested blocks, or with
 no lines at all, the source shows with the error, as a Mermaid error does.
-LaTeX's own `\begin{algorithm}` (`algorithm*`, `algorithm2e`, `algorithmic`)
-needs no fence, as for pandoc: from that line to the one with its `\end{...}`,
-blank lines included, is one such block (`latex_algorithms` in the comrak
-copy), and Format Document leaves it as it is. One not closed yet runs to
-the end, as a code fence does. No LaTeX package is loaded.
+No LaTeX package is loaded.
 Only top-level blocks are typeset (as for Mermaid); it collapses like code
 and takes no typing until opened.
+
+LaTeX's own `\begin{algorithm}` (`algorithm*`, `algorithm2e`, `algorithmic`)
+straight in the text is plain text on screen and in print, as in other
+Markdown editors. A bar above the views says how many the file has and offers
+"Put It in a Code Block" and "Not Now" (`BareAlgorithms`, one per file). The
+first puts a ```` ```pseudocode ```` fence around each (longer if the text has
+one in it), with blank lines around it where there are none, as one undo step,
+the carets staying at their text; the second hides the bar until the file is
+opened again. Only closed ones at the top level count; the bar does not show
+in View Only, where nothing can be edited. The core finds them
+(`core/src/algorithms.rs`) with the parser option `latex_algorithms` of the
+comrak copy, 400 ms after typing pauses and only if the text has
+`\begin{algorithm` in it; without, an edit costs a look at the characters
+around it. A text over 256 K characters is looked through on a worker thread,
+one over 8 M not at all. Format Document and table editing still read one, from
+that line to the one with its `\end{...}` (or the end), as a block and leave
+its lines as they are.
 
 ## Diagram files
 

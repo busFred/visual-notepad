@@ -18,7 +18,10 @@
 #include <memory>
 #include <utility>
 
+class QFrame;
+class QLabel;
 class QLineEdit;
+class QPushButton;
 class QSplitter;
 class QTimer;
 class QTextDocument;
@@ -273,6 +276,11 @@ private:
     // Columns follow the wish, the mode and the lock; switched: the user
     // asked for them (or for Scroll) just now.
     void updateColumns(bool switched = false);
+    // Shows the bar about LaTeX algorithms outside code blocks where the
+    // text can be edited and has any (see BareAlgorithms).
+    void updateAlgorithmBar();
+    void makeAlgorithmBar();
+    void putAlgorithmsInCodeBlocks();
     // Gives the Visual view the preferred Scroll width, if this is View Only.
     void applyScrollChars();
 
@@ -281,6 +289,11 @@ private:
     TextView *m_editor; // Source view.
     VisualView *m_visual = nullptr;
     QSplitter *m_splitter;
+    // The bar above the views about algorithms outside code blocks.
+    QFrame *m_algorithmBar = nullptr;
+    QLabel *m_algorithmText = nullptr;
+    QPushButton *m_algorithmButton = nullptr;
+    bool m_watchesAlgorithms = false;
     TextView *m_active = nullptr;
     bool m_syncingScroll = false;
     bool m_plainDefinition = false; // The file's text has no syntax definition.

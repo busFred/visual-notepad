@@ -9,6 +9,7 @@
 #include "editor/Highlighter.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/MarkdownEditing.h"
+#include "markdown/BareAlgorithms.h"
 #include "markdown/MarkdownModel.h"
 
 #include <KSyntaxHighlighting/Definition>
@@ -1767,6 +1768,13 @@ MarkdownModel *TextFile::markdownModel()
         m_model->setDiagram(diagram());
     }
     return m_model;
+}
+
+BareAlgorithms *TextFile::bareAlgorithms()
+{
+    if (!m_bareAlgorithms)
+        m_bareAlgorithms = new BareAlgorithms(m_doc, this);
+    return m_bareAlgorithms;
 }
 
 void TextFile::updateDefinition(qsizetype chars)

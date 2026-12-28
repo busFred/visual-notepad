@@ -34,6 +34,7 @@ class QTimer;
 
 namespace vn {
 
+class BareAlgorithms;
 class DocumentTab;
 class Highlighter;
 class MarkdownModel;
@@ -182,6 +183,9 @@ public:
     // (after definitionChanged, so views can let go of it first).
     MarkdownModel *markdownModel();
     const MarkdownModel *existingMarkdownModel() const { return m_model; }
+    // The algorithms outside code blocks, for the bar about them. Created on
+    // first use; for Markdown only.
+    BareAlgorithms *bareAlgorithms();
 
     // The file was deleted (or moved away) on disk.
     bool isOrphaned() const { return m_orphaned; }
@@ -305,6 +309,7 @@ private:
     QTextDocument *m_doc;
     Highlighter *m_highlighter;
     MarkdownModel *m_model = nullptr;
+    BareAlgorithms *m_bareAlgorithms = nullptr;
     QTimer *m_linkTimer;
     QList<TextView::Diagnostic> m_diagnostics;
     QList<DocumentTab *> m_views;
