@@ -1007,8 +1007,10 @@ void PrintDialog::setCardsStep()
         m_setsTimer->stop();
         return;
     }
-    if (m_drag)
+    if (m_drag) {
+        m_setsTimer->setInterval(setsDelay); // (Not spinning meanwhile.)
         return;
+    }
     m_setsTimer->setInterval(0);
     if (m_setMaking < 0) {
         for (int i = 0; i < m_setCards.size() && m_setMaking < 0; ++i) {
