@@ -95,6 +95,18 @@ pub(crate) fn delimiter_alignment(cell: &str) -> Option<(bool, bool)> {
     (valid && cell.len() - inner.len() <= 2).then(|| (cell.starts_with(':'), cell.ends_with(':')))
 }
 
+/// comrak escapes the marks of a note box's first line (`> \[\!NOTE\]`),
+/// which means the same but is not how anyone writes it: the line without
+/// them, or `None` for any other.
+fn note_line(line: &str) -> Option<String> {
+    let text = line.trim_start_matches([' ', '>']);
+    let prefix = &line[..line.len() - text.len()];
+    let (name, after) = text.strip_prefix("\\[")?.trim_start_matches('\\').strip_prefix('!')?.split_once("\\]")?;
+    let known = ["note", "tip", "important", "warning", "caution"];
+    (prefix.contains('>') && matches!(after, "" | "\\") && known.iter().any(|k| name.eq_ignore_ascii_case(k)))
+        .then(|| format!("{prefix}[!{name}]{after}"))
+}
+
 /// comrak prints tables with minimal padding; pad every column to its widest
 /// cell. Works on the printed text, skipping fenced code and LaTeX algorithms.
 fn align_tables(text: &str) -> String {
@@ -135,7 +147,8 @@ fn align_tables(text: &str) -> String {
             i = end;
             continue;
         }
-        push_line(&mut out, i > 0, line);
+        let note = if fence.is_none() { note_line(line) } else { None };
+        push_line(&mut out, i > 0, note.as_deref().unwrap_or(line));
         i += 1;
     }
     out
@@ -267,6 +280,15 @@ fn push_spaces(line: &mut String, n: usize) {
 #[cfg(test)]
 mod tests {
     use super::format;
+
+    #[test]
+    fn note_boxes_keep_their_first_line() {
+        let doc = "> [!NOTE]\n> text\n\n> [!warning]\n>\n> - a\n\n```\n> \\[!NOTE\\]\n```\n\n> [!NOTE] a \\* b\n";
+        let once = format(doc);
+        assert!(once.starts_with("> [!NOTE]\n> text\n\n> [!warning]\n> \n> - a\n"), "{once}");
+        assert!(once.contains("```\n> \\[!NOTE\\]\n```") && once.contains("a \\* b"), "{once}");
+        assert_eq!(format(&once), once);
+    }
 
     #[test]
     fn already_formatted_text_is_unchanged() {
