@@ -1104,6 +1104,8 @@ void TestLayouts::sizesComeBackInEachView()
 // The + and - of the bar over a picture, on the second of one picture.
 void TestLayouts::theBarSizesThePictureInItsView()
 {
+    // Each picture on its own (as a group: test_picture_groups).
+    Settings::instance().setValue(key::picturesTogether, QStringLiteral("below"));
     picture(QStringLiteral("a.png"));
     const QString path = document(QStringLiteral("notes.md"), "![a](a.png)\n\n![again](a.png)\n\n- item\n\n  ![third](a.png)\n");
     MainWindow *window = makeWindow();
@@ -1152,6 +1154,8 @@ void TestLayouts::theBarSizesThePictureInItsView()
 // The text around pictures is edited, and pictures are moved: each keeps its size.
 void TestLayouts::sizesFollowPicturesInTheText()
 {
+    // Each picture on its own (as a group: test_picture_groups).
+    Settings::instance().setValue(key::picturesTogether, QStringLiteral("below"));
     for (const char *name : {"a.png", "b.png"})
         picture(QLatin1String(name));
     const QString path = document(QStringLiteral("notes.md"), "![a](a.png)\n\n![b](b.png)\n\n![a](a.png)\n\nEnd\n");
@@ -1612,7 +1616,7 @@ void TestLayouts::menuShowsTheLayouts()
     QVERIFY(menu->menuAction()->isEnabled());
     // Nothing set yet: the view on screen, and nothing to forget.
     QCOMPARE(itemsOf(menu), (QStringList{QStringLiteral("*Scroll"), QStringLiteral("-"), QStringLiteral("Save &As…"), QStringLiteral("(&Rename…)"),
-                                         QStringLiteral("(&Delete…)"), QStringLiteral("(&Forget Changes: Picture Sizes in Scroll)")}));
+                                         QStringLiteral("(&Delete…)"), QStringLiteral("(&Forget Changes: Picture Sizes and Groups in Scroll)")}));
     layouts->setFigureScale(oneColumn, pictureA, 1, 0.5);
     QVERIFY(layouts->saveAs(QStringLiteral("R&D"), oneColumn, 2, 50));
     tab->setColumns(true);
@@ -1621,7 +1625,7 @@ void TestLayouts::menuShowsTheLayouts()
     QCOMPARE(itemsOf(menu),
              (QStringList{QStringLiteral("1 Column|changed today"), QStringLiteral("*2 Columns|as in 1 Column"), QStringLiteral("-"),
                           QStringLiteral("R&&D|changed today"), QStringLiteral("-"), QStringLiteral("Save &As…"), QStringLiteral("(&Rename…)"),
-                          QStringLiteral("(&Delete…)"), QStringLiteral("&Forget Changes: Picture Sizes in 2 Columns")}));
+                          QStringLiteral("(&Delete…)"), QStringLiteral("&Forget Changes: Picture Sizes and Groups in 2 Columns")}));
     // Choosing one shows it.
     itemOf(menu, QStringLiteral("1 Column"))->trigger();
     QCOMPARE(tab->layoutView(), oneColumn);
@@ -1634,7 +1638,7 @@ void TestLayouts::menuShowsTheLayouts()
     QVERIFY(itemsOf(menu).contains(QStringLiteral("*R&&D|changed today")));
     QVERIFY(itemsOf(menu).contains(QStringLiteral("&Rename…")));
     QVERIFY(itemsOf(menu).contains(QStringLiteral("&Delete…")));
-    QCOMPARE(itemsOf(menu).last(), QStringLiteral("&Forget Changes: Picture Sizes in “R&&D”"));
+    QCOMPARE(itemsOf(menu).last(), QStringLiteral("&Forget Changes: Picture Sizes and Groups in “R&&D”"));
 }
 
 void TestLayouts::menuKeepsRenamesAndForgets()
@@ -1651,7 +1655,7 @@ void TestLayouts::menuKeepsRenamesAndForgets()
     QString note;
     QVERIFY(!answerName(itemOf(layoutMenu(window), QStringLiteral("Save &As")), QStringLiteral("   ")));
     QVERIFY(answerName(itemOf(layoutMenu(window), QStringLiteral("Save &As")), QStringLiteral("Train/Bus"), &note));
-    QCOMPARE(note, QStringLiteral("Keeps the number of columns, their width and the picture sizes."));
+    QCOMPARE(note, QStringLiteral("Keeps the number of columns, their width, and the sizes and arrangement of the pictures."));
     QCOMPARE(tab->layoutName(), QStringLiteral("Train/Bus"));
     QVERIFY(layouts->flush());
     QVERIFY(QFileInfo::exists(path + QStringLiteral(".layout/reading/Train_Bus.json")));
@@ -1704,7 +1708,7 @@ void TestLayouts::menuDeletesTheNamedLayoutInUse()
     // Cancel, the default, changes nothing.
     QString first;
     QCOMPARE(answerBoxes(itemOf(layoutMenu(window), QStringLiteral("&Delete")), {QMessageBox::Cancel}, &first),
-             QStringList{QStringLiteral("Delete the reading layout “<b>R&D</b>”?|Its picture sizes are lost. This cannot be undone.")});
+             QStringList{QStringLiteral("Delete the reading layout “<b>R&D</b>”?|Its picture sizes and groups are lost. This cannot be undone.")});
     QCOMPARE(first, QStringLiteral("Cancel"));
     QCOMPARE(tab->layoutName(), name);
     QCOMPARE(everythingIn(path + QStringLiteral(".layout")).size(), 3);

@@ -41,7 +41,7 @@ const QStringList &knownKeys()
     static const QStringList keys{QStringLiteral("format"),  QStringLiteral("version"),
                                   QStringLiteral("name"),    QStringLiteral("columns"),
                                   QStringLiteral("changed"), QStringLiteral("charactersPerColumn"),
-                                  QStringLiteral("pictures")};
+                                  QStringLiteral("pictures"), QStringLiteral("pictureGroups")};
     return keys;
 }
 
@@ -58,6 +58,18 @@ constexpr int mostColumns = 99;
 constexpr qreal leastScale = 0.05;
 constexpr qreal mostScale = 20;
 
+// A picture by its address, as an entry of the file has it. (An address is
+// made an id again, not trusted to be one: a file from elsewhere may have
+// any.) Empty if there is none.
+QString pictureOf(const QJsonObject &entry)
+{
+    const QString address = entry.value(QStringLiteral("address")).toString();
+    const QString hash = entry.value(QStringLiteral("addressHash")).toString();
+    return !address.isEmpty() && address.size() <= 10000 ? figures::pictureId(address)
+           : !hash.isEmpty() && hash.size() <= 64        ? QStringLiteral("p#") + hash
+                                                         : QString();
+}
+
 } // namespace
 
 struct ReadingLayouts::Layout
@@ -68,9 +80,14 @@ struct ReadingLayouts::Layout
     FigureScales scales;
     // Since when a picture of a size is gone from the document.
     QHash<std::pair<QString, int>, QDate> gone;
+    // How groups of pictures are shown, by their first picture; and since
+    // when that is gone.
+    GroupChoices groups;
+    QHash<std::pair<QString, int>, QDate> groupsGone;
     QJsonObject other; // What the file has that is not known here.
     // Entries of "pictures" that are not understood.
     QJsonArray otherPictures;
+    QJsonArray otherGroups;
 
     // Its file, as last read or written; no name: none yet.
     layouts::Entry file;
@@ -296,8 +313,11 @@ ReadingLayouts::Layout &ReadingLayouts::own(const LayoutView &view)
     if (const Layout *from = nearest(view)) {
         layout->scales = from->scales;
         layout->gone = from->gone;
+        layout->groups = from->groups;
+        layout->groupsGone = from->groupsGone;
         layout->other = from->other;
         layout->otherPictures = from->otherPictures;
+        layout->otherGroups = from->otherGroups;
     }
     layout->view = view;
     m_layouts.push_back(std::move(layout));
@@ -338,12 +358,44 @@ void ReadingLayouts::setFigureScale(const LayoutView &view, const QString &id, i
     touch(layout);
 }
 
+GroupChoices ReadingLayouts::groupChoices(const LayoutView &view) const
+{
+    const Layout *layout = nearest(view);
+    return layout ? layout->groups : GroupChoices();
+}
+
+void ReadingLayouts::setGroupChoice(const LayoutView &view, const QList<std::pair<QString, int>> &pictures,
+                                    const GroupChoice &choice)
+{
+    const auto known = [](const std::pair<QString, int> &p) { return !p.first.isEmpty() && p.second > 0; };
+    const auto first = std::find_if(pictures.cbegin(), pictures.cend(), known);
+    if (first == pictures.cend())
+        return;
+    GroupChoices changed = groupChoices(view);
+    for (const auto &[id, nth] : pictures) {
+        if (const auto it = changed.find(id); it != changed.end()) {
+            it->remove(nth);
+            if (it->isEmpty())
+                changed.erase(it);
+        }
+    }
+    if (!choice.isDefault())
+        changed[first->first].insert(first->second, choice);
+    if (changed == groupChoices(view))
+        return;
+    Layout &layout = own(view);
+    layout.groups = std::move(changed);
+    for (const auto &picture : pictures)
+        layout.groupsGone.remove(picture);
+    touch(layout);
+}
+
 std::optional<ReadingLayouts::Info> ReadingLayouts::layout(const LayoutView &view) const
 {
     const Layout *l = find(view);
     if (!l)
         return std::nullopt;
-    return Info{l->view, l->changed, l->chars, l->scales.isEmpty() && l->other.isEmpty()};
+    return Info{l->view, l->changed, l->chars, l->scales.isEmpty() && l->groups.isEmpty() && l->other.isEmpty()};
 }
 
 QList<ReadingLayouts::Info> ReadingLayouts::layouts() const
@@ -472,8 +524,11 @@ void ReadingLayouts::forget(const LayoutView &view)
     Layout &mine = own(view);
     mine.scales.clear();
     mine.gone.clear();
+    mine.groups.clear();
+    mine.groupsGone.clear();
     mine.other = {};
     mine.otherPictures = {};
+    mine.otherGroups = {};
     mine.forgotten = true;
     touch(mine);
 }
@@ -503,15 +558,10 @@ std::unique_ptr<ReadingLayouts::Layout> ReadingLayouts::fromJson(const QJsonObje
         if (++read > mostFigures)
             break;
         const QJsonObject picture = value.toObject();
-        const QString address = picture.value(QStringLiteral("address")).toString();
-        const QString hash = picture.value(QStringLiteral("addressHash")).toString();
         const QString diagram = picture.value(QStringLiteral("diagram")).toString();
-        // (An address is made an id again, not trusted to be one: a file
-        // from elsewhere may have any.)
-        const QString id = !address.isEmpty() && address.size() <= 10000 ? figures::pictureId(address)
-                           : !hash.isEmpty() && hash.size() <= 64        ? QStringLiteral("p#") + hash
-                           : !diagram.isEmpty() && diagram.size() <= 64  ? QStringLiteral("d:") + diagram
-                                                                         : QString();
+        QString id = pictureOf(picture);
+        if (id.isEmpty() && !diagram.isEmpty() && diagram.size() <= 64)
+            id = QStringLiteral("d:") + diagram;
         const int nth = picture.value(QStringLiteral("which")).toInt(1);
         const double size = picture.value(QStringLiteral("size")).toDouble(0);
         if (id.isEmpty() || nth < 1 || !(size > 0)) {
@@ -521,6 +571,29 @@ std::unique_ptr<ReadingLayouts::Layout> ReadingLayouts::fromJson(const QJsonObje
         layout->scales[id].insert(nth, qBound(leastScale, size, mostScale));
         if (const QDate gone = QDate::fromString(picture.value(QStringLiteral("goneSince")).toString(), Qt::ISODate); gone.isValid())
             layout->gone.insert({id, nth}, gone);
+    }
+    read = 0;
+    const QJsonArray groups = json.value(QStringLiteral("pictureGroups")).toArray();
+    for (const QJsonValue &value : groups) {
+        if (++read > mostFigures)
+            break;
+        const QJsonObject group = value.toObject();
+        const QString id = pictureOf(group);
+        const int nth = group.value(QStringLiteral("which")).toInt(1);
+        const QString show = group.value(QStringLiteral("show")).toString();
+        GroupChoice choice;
+        choice.together = togetherFrom(show);
+        if (const double size = group.value(QStringLiteral("size")).toDouble(1); size > 0)
+            choice.size = qBound(leastScale, size, mostScale);
+        choice.large = qBound(1, group.value(QStringLiteral("large")).toInt(1), figures::mostTogether);
+        // (One shown in a way this version does not know stays in the file.)
+        if (id.isEmpty() || nth < 1 || choice.isDefault() || (!show.isEmpty() && !choice.together)) {
+            layout->otherGroups.append(value);
+            continue;
+        }
+        layout->groups[id].insert(nth, choice);
+        if (const QDate gone = QDate::fromString(group.value(QStringLiteral("goneSince")).toString(), Qt::ISODate); gone.isValid())
+            layout->groupsGone.insert({id, nth}, gone);
     }
     layout->other = json;
     for (const QString &key : knownKeys())
@@ -559,6 +632,31 @@ QJsonObject ReadingLayouts::toJson(const Layout &layout)
     for (const QJsonValue &value : layout.otherPictures)
         pictures.append(value);
     json.insert(QStringLiteral("pictures"), pictures);
+    QJsonArray groups;
+    ids = layout.groups.keys();
+    ids.sort();
+    for (const QString &id : std::as_const(ids)) {
+        const QMap<int, GroupChoice> choices = layout.groups.value(id);
+        for (auto it = choices.cbegin(); it != choices.cend(); ++it) {
+            QJsonObject group{{QLatin1String(id.startsWith(QLatin1String("p#")) ? "addressHash" : "address"), id.mid(2)}};
+            if (it.key() > 1)
+                group.insert(QStringLiteral("which"), it.key());
+            if (it->together)
+                group.insert(QStringLiteral("show"), togetherName(*it->together));
+            if (it->size != 1)
+                group.insert(QStringLiteral("size"), qRound(it->size * 1000) / 1000.0);
+            if (it->large != 1)
+                group.insert(QStringLiteral("large"), it->large);
+            if (const auto gone = layout.groupsGone.constFind({id, it.key()}); gone != layout.groupsGone.cend())
+                group.insert(QStringLiteral("goneSince"), gone->toString(Qt::ISODate));
+            groups.append(group);
+        }
+    }
+    for (const QJsonValue &value : layout.otherGroups)
+        groups.append(value);
+    // (None: as a file from before there were any.)
+    if (!groups.isEmpty())
+        json.insert(QStringLiteral("pictureGroups"), groups);
     return json;
 }
 
@@ -571,9 +669,12 @@ QList<std::pair<QString, QJsonObject>> ReadingLayouts::exported() const
     return files;
 }
 
-void ReadingLayouts::dropGone(Layout &layout, const std::optional<FigureIndex> &index) const
+// Of what is kept by pictures (their sizes, the choices for groups), notes
+// what is of pictures that are gone, and drops the oldest of that.
+template<typename Value>
+static void dropGoneOf(QHash<QString, QMap<int, Value>> &kept, QHash<std::pair<QString, int>, QDate> &since,
+                       const std::optional<FigureIndex> &index, const QDate &today)
 {
-    const QDate today = now().date();
     struct Gone
     {
         QDate since;
@@ -582,18 +683,18 @@ void ReadingLayouts::dropGone(Layout &layout, const std::optional<FigureIndex> &
     };
     QList<Gone> gone;
     qsizetype all = 0;
-    for (auto it = layout.scales.cbegin(); it != layout.scales.cend(); ++it) {
-        for (auto size = it->cbegin(); size != it->cend(); ++size) {
+    for (auto it = kept.cbegin(); it != kept.cend(); ++it) {
+        for (auto one = it->cbegin(); one != it->cend(); ++one) {
             ++all;
-            const std::pair key(it.key(), size.key());
+            const std::pair key(it.key(), one.key());
             if (index) {
-                if (size.key() <= index->count(it.key()))
-                    layout.gone.remove(key);
-                else if (!layout.gone.contains(key))
-                    layout.gone.insert(key, today);
+                if (one.key() <= index->count(it.key()))
+                    since.remove(key);
+                else if (!since.contains(key))
+                    since.insert(key, today);
             }
-            if (const auto since = layout.gone.constFind(key); since != layout.gone.cend())
-                gone.append({*since, it.key(), size.key()});
+            if (const auto day = since.constFind(key); day != since.cend())
+                gone.append({*day, it.key(), one.key()});
         }
     }
     // The longest gone first: over goneDays, over mostGone, or over what a
@@ -601,16 +702,24 @@ void ReadingLayouts::dropGone(Layout &layout, const std::optional<FigureIndex> &
     std::sort(gone.begin(), gone.end(), [](const Gone &a, const Gone &b) { return a.since < b.since; });
     qsizetype left = gone.size();
     for (const Gone &g : std::as_const(gone)) {
-        if (g.since.daysTo(today) <= goneDays && left <= mostGone && all <= mostFigures)
+        if (g.since.daysTo(today) <= ReadingLayouts::goneDays && left <= ReadingLayouts::mostGone
+            && all <= ReadingLayouts::mostFigures)
             break;
-        layout.gone.remove({g.id, g.nth});
-        QMap<int, qreal> &sizes = layout.scales[g.id];
-        sizes.remove(g.nth);
-        if (sizes.isEmpty())
-            layout.scales.remove(g.id);
+        since.remove({g.id, g.nth});
+        QMap<int, Value> &those = kept[g.id];
+        those.remove(g.nth);
+        if (those.isEmpty())
+            kept.remove(g.id);
         --left;
         --all;
     }
+}
+
+void ReadingLayouts::dropGone(Layout &layout, const std::optional<FigureIndex> &index) const
+{
+    const QDate today = now().date();
+    dropGoneOf(layout.scales, layout.gone, index, today);
+    dropGoneOf(layout.groups, layout.groupsGone, index, today);
 }
 
 bool ReadingLayouts::isSaved() const

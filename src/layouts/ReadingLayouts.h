@@ -60,6 +60,12 @@ public:
     FigureScales figureScales(const LayoutView &view) const;
     // Makes one figure larger or smaller in the view (1: as it fits).
     void setFigureScale(const LayoutView &view, const QString &id, int nth, qreal scale);
+    // How groups of pictures are shown in the view (figures::pictureGroups),
+    // and a choice for the group of `pictures` (their ids, and which of that
+    // id each is). It is kept by the first of them that has an id; whatever
+    // was kept by any of the others goes, as the group is one.
+    GroupChoices groupChoices(const LayoutView &view) const;
+    void setGroupChoice(const LayoutView &view, const QList<std::pair<QString, int>> &pictures, const GroupChoice &choice);
     // Goes up with every change of a layout.
     int serial() const { return m_serial; }
 

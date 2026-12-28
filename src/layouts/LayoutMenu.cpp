@@ -102,7 +102,7 @@ void fillLayoutMenu(QMenu *menu, DocumentTab *tab, QWidget *window)
     QObject::connect(menu->addAction(QObject::tr("Save &As…")), &QAction::triggered, menu, [=] {
         QString name;
         if (askLayoutName(window, QObject::tr("Save Reading Layout"),
-                          QObject::tr("Keeps the number of columns, their width and the picture sizes."), &name, taken)
+                          QObject::tr("Keeps the number of columns, their width, and the sizes and arrangement of the pictures."), &name, taken)
             && guard)
             guard->saveLayoutAs(name);
     });
@@ -132,10 +132,11 @@ void fillLayoutMenu(QMenu *menu, DocumentTab *tab, QWidget *window)
     });
     // It says what goes: there is no undo.
     QAction *forget = menu->addAction(
-        QObject::tr("&Forget Changes: Picture Sizes in %1")
+        QObject::tr("&Forget Changes: Picture Sizes and Groups in %1")
             .arg(now.name.isEmpty() ? layoutTitle(now) : QObject::tr("“%1”").arg(menuText(menu, now.name))));
     const std::optional<ReadingLayouts::Info> own = layouts->layout(now);
-    forget->setEnabled((own && !own->plain) || !layouts->figureScales(now).isEmpty());
+    forget->setEnabled((own && !own->plain) || !layouts->figureScales(now).isEmpty()
+                       || !layouts->groupChoices(now).isEmpty());
     QObject::connect(forget, &QAction::triggered, menu, [guard, now] {
         if (guard)
             guard->file()->readingLayouts()->forget(now);
@@ -146,7 +147,7 @@ bool confirmLayoutDeletion(QWidget *parent, const QString &name)
 {
     QMessageBox box(QMessageBox::Warning, QObject::tr("Delete Reading Layout"),
                     QObject::tr("Delete the reading layout “%1”?").arg(name), QMessageBox::NoButton, parent);
-    box.setInformativeText(QObject::tr("Its picture sizes are lost. This cannot be undone."));
+    box.setInformativeText(QObject::tr("Its picture sizes and groups are lost. This cannot be undone."));
     makePlainText(box); // Names the layout.
     const QPushButton *remove = box.addButton(QObject::tr("&Delete"), QMessageBox::DestructiveRole);
     box.setDefaultButton(box.addButton(QMessageBox::Cancel));
