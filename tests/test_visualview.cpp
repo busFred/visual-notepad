@@ -824,6 +824,9 @@ void TestVisualView::init()
 
 void TestVisualView::cleanup()
 {
+    // (QTest::mouseDClick() can leave the button down, for the next test too.)
+    if (QGuiApplication::mouseButtons() & Qt::LeftButton)
+        QTest::mouseRelease(m_view->viewport(), Qt::LeftButton);
     delete m_view;
     delete m_doc;
     delete m_source;
