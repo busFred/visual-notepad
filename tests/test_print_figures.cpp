@@ -620,6 +620,16 @@ void TestPrintFigures::figureSizedInVisual()
     source.setOptions(o);
     source.paginate(content);
     QVERIFY(qAbs(source.items()[0].rect.width() - fitted / 2) < 1.5);
+    // The one in a foldable section, closed in the source, is the second of
+    // that file: the summary has the first.
+    o.figureScales = {{figures::pictureId(QStringLiteral("wide.png")), {{1, 0.8}, {2, 0.5}, {3, 0.7}}}};
+    MarkdownSource section(QStringLiteral("<details>\n<summary><img src=\"wide.png\"> S</summary>\n\n") + picture
+                               + QStringLiteral("\n\n</details>\n\n") + picture + u'\n',
+                           o);
+    section.paginate(content);
+    QCOMPARE(section.items().size(), 2);
+    QVERIFY(qAbs(section.items()[0].rect.width() - fitted * 0.5) < 1.5);
+    QVERIFY(qAbs(section.items()[1].rect.width() - fitted * 0.7) < 1.5);
 }
 
 // A diagram wider than the column shrinks to it on paper (the Visual view

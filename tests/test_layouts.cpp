@@ -148,6 +148,7 @@ private Q_SLOTS:
     void theBarSizesThePictureInItsView();
     void sizesFollowPicturesInTheText();
     void aSizedPictureInJustifiedText();
+    void sizedPicturesInSectionsAndNoteBoxes();
     void aDiagramFileKeepsItsSize();
     void twoTabsAndWindowsShareTheLayouts();
     void untitledIsKeptWithTheFirstSave();
@@ -1266,6 +1267,52 @@ void TestLayouts::aSizedPictureInJustifiedText()
         QTRY_COMPARE(drawn(), scale);
         QVERIFY2(straight() > 0.8, qPrintable(QString::number(straight())));
     }
+}
+
+// Each picture of the same file keeps the size it was given, wherever it is:
+// in a section's summary, in the section, in a note box in it and after it,
+// with the section open, closed (its pictures not shown) and open again.
+void TestLayouts::sizedPicturesInSectionsAndNoteBoxes()
+{
+    picture(QStringLiteral("a.png"));
+    const QString path = document(QStringLiteral("notes.md"),
+                                  "![a](a.png)\n\n"                                                   // 0
+                                  "<details>\n<summary><img src=\"a.png\"> Pictures</summary>\n\n"   // 2
+                                  "![a](a.png)\n\n"                                                   // 5
+                                  "> [!NOTE]\n> Text ![a](a.png) and ![a](a.png)\n\n"                 // 7
+                                  "</details>\n\n"                                                    // 10
+                                  "> [!TIP]\n> ![a](a.png)\n\nEnd\n");                                // 12
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path);
+    QVERIFY(tab);
+    VisualView *view = tab->visualView();
+    ReadingLayouts *layouts = tab->file()->readingLayouts();
+    const QList<qreal> sizes{0.9, 0.3, 0.6, 0.4, 0.7, 0.5};
+    for (int i = 0; i < sizes.size(); ++i)
+        layouts->setFigureScale(scrollView, pictureA, i + 1, sizes[i]);
+    const auto closed = [&] {
+        QVERIFY(view->isFolded(2));
+        QCOMPARE(factorAt(tab, 0), 0.9);
+        QCOMPARE(factorAt(tab, 2), 0.3);
+        QCOMPARE(factorAt(tab, 12), 0.5);
+    };
+    closed();
+    for (int round = 0; round < 2; ++round) {
+        QVERIFY(view->setFolded(2, false));
+        QCOMPARE(factorAt(tab, 0), 0.9);
+        QCOMPARE(factorAt(tab, 2), 0.3);
+        QCOMPARE(factorAt(tab, 5), 0.6);
+        QCOMPARE(factorAt(tab, 7, 0), 0.4);
+        QCOMPARE(factorAt(tab, 7, 1), 0.7);
+        QCOMPARE(factorAt(tab, 12), 0.5);
+        QVERIFY(view->setFolded(2, true));
+        closed();
+    }
+    // A size changed while it is open is the one it has the next time.
+    QVERIFY(view->setFolded(2, false));
+    layouts->setFigureScale(scrollView, pictureA, 3, 0.8);
+    QCOMPARE(factorAt(tab, 5), 0.8);
+    QCOMPARE(factorAt(tab, 7, 0), 0.4);
 }
 
 // The one diagram of a diagram file is the same however it is edited.

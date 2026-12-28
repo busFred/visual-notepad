@@ -107,6 +107,9 @@ private Q_SLOTS:
     void notesSelectWithTheirLabel();
     void notesBreakBetweenLinesInColumns();
     void noteColoursAreReadable();
+    void linksInABoxOpen();
+    void findInsideABox();
+    void picturesInABoxAndInASection();
 
     void sectionsStartAsTheSourceSays();
     void clicksOpenAndClose_data();
@@ -131,6 +134,8 @@ private Q_SLOTS:
     void screenshots();
 
 private:
+    // A picture file 200 x 100, for documents in `dir`.
+    static bool picture(const QTemporaryDir &dir);
     void show(const QString &text, int position = 0);
     void columns(int width = 1100, int height = 420);
     void caretTo(int line, int column = 0);
@@ -211,6 +216,13 @@ QPoint TestNoteBoxes::pointOf(int line, const QString &word)
     if (!block || at < 0 || !m_view->lineBounds(line, &top, &bottom))
         return {};
     return (QPointF(m_view->textLeft() + 1, top) + block->caretRect(at)->center()).toPoint();
+}
+
+bool TestNoteBoxes::picture(const QTemporaryDir &dir)
+{
+    QImage image(200, 100, QImage::Format_RGB32);
+    image.fill(QColor(0xc02020));
+    return image.save(dir.filePath(QStringLiteral("red.png")));
 }
 
 void TestNoteBoxes::notesShowAsBoxes_data()
@@ -373,6 +385,121 @@ void TestNoteBoxes::noteColoursAreReadable()
                 std::swap(a, b);
             QVERIFY2(a / b >= 4.5, qPrintable(QStringLiteral("%1 on %2: %3").arg(kind).arg(editor.name()).arg(a / b)));
         }
+    }
+}
+
+void TestNoteBoxes::linksInABoxOpen()
+{
+    const QString source = QStringLiteral("> [!TIP]\n> See [the page](https://example.com/a) now.\n\n"
+                                          "<details open>\n<summary>More</summary>\n\nAlso [this](https://example.com/b).\n\n</details>\n");
+    QSignalSpy links(m_view, &VisualView::linkActivated);
+    for (const bool inColumns : {false, true}) {
+        show(source);
+        if (inColumns)
+            columns();
+        const auto click = [&](int line, const QString &word) {
+            links.clear();
+            const QPoint at = inColumns ? m_view->caretViewRect(int(source.indexOf(word)) + 1).center().toPoint() + QPoint(2, 0)
+                                        : pointOf(line, word.mid(1));
+            QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, at);
+            return links.isEmpty() ? QString() : links.first().first().toString();
+        };
+        QCOMPARE(click(0, QStringLiteral("the page")), QStringLiteral("https://example.com/a"));
+        QCOMPARE(click(6, QStringLiteral("this")), QStringLiteral("https://example.com/b"));
+        QCOMPARE(click(0, QStringLiteral("now")), QString());
+        m_view->setReadMode(false);
+    }
+}
+
+void TestNoteBoxes::findInsideABox()
+{
+    QTemporaryDir dir;
+    QFile file(dir.filePath(QStringLiteral("box.md")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    const QString source = QStringLiteral("Before.\n\n> [!NOTE]\n> A note with a needle in it.\n>\n> - and a needle here\n\nAfter.\n");
+    file.write(source.toUtf8());
+    file.close();
+    DocumentTab tab;
+    QVERIFY(tab.load(file.fileName()));
+    tab.setViewMode(DocumentTab::ViewMode::Visual);
+    tab.resize(760, 600);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    tab.showFind(false);
+    FindBar *bar = tab.findBar();
+    QVERIFY(bar);
+    VisualView *visual = tab.visualView();
+    const auto marked = [&] {
+        // How much of the view has the colour of a found word.
+        const QImage image = visual->viewport()->grab().toImage();
+        const QRgb color = theme::color(theme::Role::selection).rgb();
+        int count = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x)
+                count += image.pixel(x, y) == color;
+        }
+        return count;
+    };
+    QTest::keyClicks(bar->findField(), QStringLiteral("needle"));
+    const int first = int(source.indexOf(QStringLiteral("needle")));
+    const int second = int(source.lastIndexOf(QStringLiteral("needle")));
+    QTRY_COMPARE(visual->textCursor().selectionStart(), first);
+    QVERIFY(marked() > 100);
+    QTest::keyClick(bar->findField(), Qt::Key_Return);
+    QCOMPARE(visual->textCursor().selectionStart(), second);
+    QCOMPARE(visual->textCursor().selectionEnd(), second + 6);
+    QVERIFY(marked() > 100);
+    // The box stays a box.
+    QVERIFY(visual->renderedTextAt(2).startsWith(QStringLiteral("A note with")));
+    // The word of the marker, which the label stands for, is found in the source.
+    QTest::keyClick(bar->findField(), Qt::Key_A, Qt::ControlModifier);
+    QTest::keyClicks(bar->findField(), QStringLiteral("[!NOTE]"));
+    QTRY_COMPARE(visual->textCursor().selectionStart(), int(source.indexOf(QStringLiteral("[!NOTE]"))));
+}
+
+void TestNoteBoxes::picturesInABoxAndInASection()
+{
+    QTemporaryDir dir;
+    QVERIFY(picture(dir));
+    const QString source = QStringLiteral("> [!NOTE]\n> ![in a box](red.png)\n\n<details open>\n<summary>Pictures</summary>\n\n"
+                                          "![in a section](red.png)\n\n</details>\n\n![alone](red.png)\n");
+    QFile file(dir.filePath(QStringLiteral("pictures.md")));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(source.toUtf8());
+    file.close();
+    DocumentTab tab;
+    QVERIFY(tab.load(file.fileName()));
+    tab.setViewMode(DocumentTab::ViewMode::Visual);
+    tab.setVisualLocked(true); // (A click enlarges then.)
+    tab.resize(760, 700);
+    tab.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&tab));
+    auto *visual = static_cast<Probe *>(tab.visualView());
+    QList<int> opened;
+    visual->setItemHandler([&](const ItemRequest &request) {
+        opened.append(request.firstLine);
+        return true;
+    });
+    for (const int line : {0, 6, 10}) {
+        const auto figure = [&]() -> QRectF {
+            visual->grab();
+            const auto figures = visual->figuresAtLine(line);
+            return figures.size() == 1 && figures[0].rect.width() > 1 ? figures[0].rect : QRectF();
+        };
+        QTRY_COMPARE(figure().size(), QSizeF(200, 100));
+        qreal top = 0;
+        qreal bottom = 0;
+        QVERIFY(visual->lineBounds(line, &top, &bottom));
+        const QRectF rect = figure().translated(visual->textLeft(), top);
+        // Drawn where the view says it is, corner to corner.
+        const QImage image = visual->viewport()->grab().toImage();
+        const auto red = [&](const QPointF &p) { return image.pixelColor(p.toPoint()).name() == QStringLiteral("#c02020"); };
+        QVERIFY2(red(rect.topLeft() + QPointF(3, 3)) && red(rect.bottomRight() - QPointF(3, 3)), qPrintable(QString::number(line)));
+        QVERIFY(!red(rect.topLeft() - QPointF(3, 0)) && !red(rect.bottomRight() + QPointF(3, 0)));
+        QTest::mouseClick(visual->viewport(), Qt::LeftButton, {}, (rect.bottomLeft() + QPointF(4, -4)).toPoint());
+        QCOMPARE(opened.size() ? opened.takeLast() : -1, line);
+        QTest::mouseClick(visual->viewport(), Qt::LeftButton, {}, (rect.topLeft() - QPointF(6, -20)).toPoint());
+        QCOMPARE(opened.size(), 0);
     }
 }
 
