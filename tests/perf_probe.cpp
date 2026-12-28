@@ -24,6 +24,8 @@
 // VN_PROBE_RELOAD=1 grows a copy of the file by a paragraph 20 times, the end
 // of the text on the screen, and times what taking it in and painting it costs
 // the window's thread: not followed, as before the app did that, and followed.
+// VN_PROBE_SCROLL=1 scrolls down and up the Visual view with the wheel, at most
+// 400 steps each way, each painted, with the slowest.
 // VN_PROBE_JUSTIFY=off, columns or everywhere: "Justify text" as in
 // Preferences (columns is the default).
 #include "DocumentTab.h"
@@ -40,6 +42,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QWheelEvent>
 
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
@@ -340,6 +343,33 @@ int main(int argc, char **argv)
                                       << "longest turn cpu ms" << QString::number(slowest, 'f', 1) << "end shows"
                                       << grows.editor()->showsTextEnd();
                 }
+            }
+        }
+        if (qEnvironmentVariableIntValue("VN_PROBE_SCROLL") != 0 && tab.isMarkdown()) {
+            // Down the visual view, a third of a line of the wheel at a time,
+            // and up again, when everything has been made once.
+            tab.setViewMode(vn::DocumentTab::ViewMode::Visual);
+            vn::VisualView *visual = tab.visualView();
+            tab.setVisualLocked(true);
+            visual->grab();
+            for (const int direction : {1, -1}) {
+                double slowest = 0;
+                int steps = 0;
+                lap.restart();
+                while (steps < 400 && (direction > 0 ? !visual->isAtScrollEnd() : visual->scrollPixels() > 0)) {
+                    QElapsedTimer one;
+                    one.start();
+                    const QPointF middle(visual->viewport()->rect().center());
+                    QWheelEvent wheel(middle, visual->viewport()->mapToGlobal(middle), QPoint(0, -40 * direction),
+                                      QPoint(0, -40 * direction), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QApplication::sendEvent(visual->viewport(), &wheel);
+                    visual->grab();
+                    QCoreApplication::processEvents(); // (Pictures read meanwhile come in.)
+                    slowest = qMax(slowest, one.nsecsElapsed() / 1e6);
+                    ++steps;
+                }
+                qInfo().noquote() << argv[i] << (direction > 0 ? "scroll down+paint ms" : "scroll up+paint ms")
+                                  << lap.take(qMax(1, steps)) << "slowest" << QString::number(slowest, 'f', 1) << "over" << steps;
             }
         }
         if (qEnvironmentVariableIntValue("VN_PROBE_COLUMNS") != 0) {

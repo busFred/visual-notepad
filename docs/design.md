@@ -149,7 +149,8 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   in a tab beside its document (`ItemTab`): in the group to the right of
   the document's, or a new one split off to the right; the document keeps
   the focus. The tab, "Diagram – notes.md" and the like, holds the zoom
-  viewer (Fit, −, slider, +, 1:1, per cent; ‹ › for a set of pictures).
+  viewer (Fit, −, slider, +, 1:1, per cent; ‹ › for a set of pictures, each
+  read from its file when it is shown, and only that one held).
   Opening the same item again brings its tab (or window) forward. Its menu:
   Close, Close Others, Close to the Right, Close All | Show in Document
   (selects its lines), Copy Image | Split Up/Down/Left/Right (moving it) |
@@ -452,6 +453,55 @@ view, in Scroll and in Columns (`TextViewFollow.cpp`):
 - In Source / Visual a half that did not show the end stays level with the one
   that did. A tab behind another goes to the end when it is shown.
 
+### Pictures that stand together
+
+Two or more pictures with nothing but white space between them (in one
+paragraph, on lines of their own, or in paragraphs one after the other) are a
+group and share the space. `figures::pictureGroups` says which, from the
+parsed blocks alone, so that printing can ask it too. Not in a group: a
+picture with words beside it, diagrams, formulas, tables, pictures in lists,
+quotes, note boxes and tables, and a line of badges (all lower than two lines of text).
+More than 200 are more than one group. On screen only; printing shows each
+picture on its own.
+
+- Four ways (`together::layOut`, `PictureLayout.cpp`): *Side by Side*, rows of
+  one height, about a third of the column's width, no picture cut or larger
+  than it is, the last row no higher than the one before; *One Large, the Rest
+  Small*, where a click on a small one shows it above, in room that stays the
+  same for all of them; *Equal Tiles*, 3:2, cut; *One Below the Other*, each
+  as a picture alone. The description (the alternative text, or else the
+  title) is under each, in the muted colour, at most two lines; tiles have
+  none, and the large one has "2 of 4" with it.
+- Preferences has the way for all groups; "Pictures Together" in the
+  right-click menu has it for one, kept in the reading layout in use, so for
+  each number of columns. A group is found again by its pictures: the first
+  that has a choice kept gives it, so text edited around the group, or a
+  picture added at its end or before it, does not lose it.
+- The bar on a picture sizes its whole group (in Side by Side the height of
+  the rows): a picture larger than the others would break the rows. A picture
+  sized while it was alone has that size again in One Below the Other.
+- The paragraphs of a group are one row of the view (`RowInfo::joined`), drawn
+  by one `RenderedBlock` whose document holds a character for each picture, so
+  that carets, selections and copying are as in any paragraph. That document
+  is never laid out by Qt, which would read every picture. Pictures are
+  read from their files when they are first painted, those on screen only. A
+  caret on the blank line between two of them, one opened as source, or one
+  collapsed on its own, divides the group for as long as it is so.
+- In an open foldable section a group is moved in with everything else there.
+- In columns a group that fits a column is moved whole, as a picture is; a
+  higher one breaks between its rows.
+- A picture whose size is not known (missing, or not downloaded yet) has a
+  place of 3:2 in the row; a group of which none is known shows as text.
+
+**Point to enlarge** (`PicturePeek`): a pointer that rests on a picture for
+half a second shows it large in a frame, if that makes it at least a quarter
+wider: beside the picture where the window has most room, or else beside the
+pointer, never under it nor over the bar. The pointer leaving the picture, a
+key, a scroll, a click and the window losing the focus close it. It takes no
+focus and no mouse events, reads the picture through the same cache as the
+page and downloads nothing. Not for diagrams, nor for pictures carried in the
+text (`data:`).
+
 ## Pseudocode
 
 A fenced block whose info string is `pseudocode`, `pseudo` (the name Obsidian's
@@ -625,6 +675,9 @@ switches. Buttons: Help and Close; changes apply immediately. No search box.
 - Markdown > Remote images: Ask before loading (default) or Never load.
 - Markdown > Math macros: a Command / Expands to table (`\RR` to
   `\mathbb{R}`), as the old `markdown.math.macros` setting.
+- Markdown > Images > Pictures together: Side by Side (default), One Large,
+  the Rest Small, Equal Tiles or One Below the Other; Enlarge pictures when
+  pointing at them (on by default). See "Pictures that stand together".
 - Markdown > Images: the size of the decoded-picture cache
   (`performance/pictureCacheMiB`, 16-2048 MiB, default 128), applied live to
   all windows; pictures are only kept while their document is open.
@@ -676,6 +729,9 @@ more, then Scroll. A change there makes its own, starting from that. A file:
             { "address": "img/a.png", "size": 0.8 },
             { "address": "img/a.png", "which": 2, "size": 1.3 },
             { "diagram": "5e1c...", "size": 0.5, "goneSince": "2026-12-20" }
+        ],
+        "pictureGroups": [
+            { "address": "img/a.png", "show": "large", "large": 2, "size": 0.8 }
         ]
     }
 
@@ -686,6 +742,10 @@ more, then Scroll. A change there makes its own, starting from that. A file:
   this computer or the network, or holds a password, is there only as a
   hash ("addressHash"). The one diagram of a diagram file is "document".
   Editing a diagram's code inside a document makes it another one.
+- "pictureGroups" (from 0.0.27 on; a file without it is as before) are what
+  was chosen for pictures that stand together, by the group's first picture:
+  "show" is "side", "large", "tiles" or "below" (none: as in
+  Preferences), "size" that of the group, "large" the one shown large, from 1.
 - A size whose picture is gone is noted with the day ("goneSince") and
   dropped after 30 days; at most 200 such are kept in a layout.
 - Written by a helper thread a second after a change, and at once when a tab
@@ -697,8 +757,8 @@ more, then Scroll. A change there makes its own, starting from that. A file:
 - View > Reading Layout lists them, a check mark at the one in use: the
   views (at their right when they changed, or whose sizes they show), the
   named ones, Save As…, Rename…, Delete… and Forget Changes, which says what it takes
-  away: the picture sizes of this view (there is no undo). Save As… keeps the
-  number of columns shown, their width and the sizes; choosing it brings all
+  away: the picture sizes and groups of this view (there is no undo). Save As…
+  keeps the number of columns shown, their width, the sizes and the groups; choosing it brings all
   of them back. A named layout is in use until another number of columns or
   Scroll is chosen; a new width goes into it. Delete… (only for the named one
   in use) asks first, then takes away that layout and its file at once; every

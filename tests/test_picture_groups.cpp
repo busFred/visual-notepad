@@ -155,7 +155,8 @@ private:
     QPoint pointOn(int line, int number);
     // Right click at a point: the texts of "Pictures Together" (* the one
     // in use), and chooses the one named.
-    QStringList menuAt(const QPoint &point, const QString &choose = {});
+    QStringList menuAt(const QPoint &point, const QString &choose = {},
+                       QContextMenuEvent::Reason reason = QContextMenuEvent::Mouse);
     QWidget *peek() const { return m_view->window()->findChild<QWidget *>(QStringLiteral("PicturePeek")); }
     bool peekShows() const { return peek() && peek()->isVisible(); }
     void moveTo(const QPoint &point) { QTest::mouseMove(m_view->viewport(), point); }
@@ -250,7 +251,7 @@ QPoint TestPictureGroups::pointOn(int line, int number)
     return QPoint(int(m_view->textMargin() + rect.center().x()), int(top + rect.center().y()));
 }
 
-QStringList TestPictureGroups::menuAt(const QPoint &point, const QString &choose)
+QStringList TestPictureGroups::menuAt(const QPoint &point, const QString &choose, QContextMenuEvent::Reason reason)
 {
     QStringList texts;
     QTimer::singleShot(0, this, [&] {
@@ -268,7 +269,7 @@ QStringList TestPictureGroups::menuAt(const QPoint &point, const QString &choose
         }
         menu->close();
     });
-    QContextMenuEvent event(QContextMenuEvent::Mouse, point, m_view->viewport()->mapToGlobal(point));
+    QContextMenuEvent event(reason, point, m_view->viewport()->mapToGlobal(point));
     QApplication::sendEvent(m_view->viewport(), &event);
     return texts;
 }
@@ -649,6 +650,17 @@ void TestPictureGroups::theMenuIsForGroupsOnly()
     m_view->boundsOfLine(4, &top, &bottom);
     QVERIFY(!menuAt(pointOn(4, 0)).isEmpty());
     QVERIFY(menuAt(QPoint(60, int(bottom) + 30)).isEmpty());
+    // The menu key: where the caret is, wherever the pointer is.
+    m_view->setReadOnly(false);
+    QTextCursor at(m_doc.get());
+    m_view->setTextCursor(at);
+    QVERIFY(menuAt(pointOn(4, 0), {}, QContextMenuEvent::Keyboard).isEmpty());
+    for (const int position : {m_doc->findBlockByNumber(4).position(), m_doc->findBlockByNumber(6).position(),
+                               m_doc->findBlockByNumber(6).position() + m_doc->findBlockByNumber(6).length() - 1}) {
+        at.setPosition(position);
+        m_view->setTextCursor(at);
+        QVERIFY(!menuAt(QPoint(5, 5), {}, QContextMenuEvent::Keyboard).isEmpty());
+    }
 }
 
 // Text edited around a group, a picture added at its end or put before it:
