@@ -138,6 +138,8 @@ private Q_SLOTS:
     void htmlKeepsAlignmentSpansAndMarks();
     void picturesOfTables_data() { addWays(); }
     void picturesOfTables();
+    void picturesOfTablesInAnyFont_data();
+    void picturesOfTablesInAnyFont();
     void hugeTablesArePicturedWithinBounds();
     void formulaMenu_data() { addWays(); }
     void formulaMenu();
@@ -442,6 +444,49 @@ void TestCopying::picturesOfTables()
     QVERIFY(longest(QRect(0, h - 1, w, 1), 0, -1) > w - 60);
     QVERIFY(longest(QRect(0, 0, 1, h), 1, 0) > h - 60);
     QVERIFY(longest(QRect(w - 1, 0, 1, h), -1, 0) > h - 60);
+}
+
+void TestCopying::picturesOfTablesInAnyFont_data()
+{
+    // (Of the app's own, as they are there on every system.)
+    QTest::addColumn<QString>("family");
+    for (const char *const family : {"Selawik", "Inconsolata SemiExpanded", "LM Mono 10", "LM Roman 10"})
+        QTest::newRow(family) << QString::fromLatin1(family);
+}
+
+// The line under the last row is in the picture, however far apart a font
+// has its lines.
+void TestCopying::picturesOfTablesInAnyFont()
+{
+    QFETCH(QString, family);
+    const auto restore = qScopeGuard([] { Settings::instance().setValue(key::textFontFamily, QString()); });
+    Settings::instance().setValue(key::textFontFamily, family);
+    delete m_view;
+    m_view = new ProbeView(m_model);
+    m_view->resize(1000, 600);
+    m_view->show();
+    QVERIFY(QTest::qWaitForWindowExposed(m_view));
+    open(QStringLiteral("| a | b |\n|---|---|\n| one | two<br>three<br>four |\n\nEnd.\n"));
+    QMenu menu;
+    menuAt(m_view->tableCellViewRect(0, 1, 0).center(), &menu);
+    QAction *copy = actionOf(menu, QStringLiteral("Copy as Picture"));
+    QVERIFY(copy);
+    copy->trigger();
+    const QImage image = QGuiApplication::clipboard()->image();
+    QVERIFY(!image.isNull());
+    const QRgb page = theme::color(theme::Role::editor).rgb();
+    // From the bottom up: the page, then the line, along the whole table.
+    int y = image.height() - 1;
+    const auto inked = [&] {
+        int count = 0;
+        for (int x = 0; x < image.width(); ++x)
+            count += image.pixel(x, y) != page;
+        return count;
+    };
+    while (y > 0 && inked() == 0)
+        --y;
+    QVERIFY2(inked() > image.width() - 60, qPrintable(QStringLiteral("%1 of %2 at %3 of %4").arg(inked()).arg(image.width()).arg(y).arg(image.height())));
+    QVERIFY2(image.height() - y < 24 && image.height() - y > 8, qPrintable(QStringLiteral("%1 of %2").arg(y).arg(image.height())));
 }
 
 void TestCopying::hugeTablesArePicturedWithinBounds()

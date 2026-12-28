@@ -5417,8 +5417,13 @@ std::optional<QRectF> RenderedBlock::tableCellRect(int row, int col) const
     const qreal edge = table->format().cellPadding() + 1.5;
     const qreal top = own.top() - edge;
     const qreal left = own.left() - edge;
-    // (The last row: as far as the text of its fullest cell, and its padding.)
+    // (The last row: as far as it is drawn. The space between lines is under
+    // the last one too, and is not in what the text of a cell says it takes.)
     const auto lastBottom = [&] {
+        if (m_ownGrid) {
+            const OwnGrid::Place &place = m_ownGrid->place(*m_doc);
+            return place.offset.y() + place.ys.back();
+        }
         qreal b = own.bottom();
         for (int c = 0; c < table->columns(); ++c) {
             const QRectF r = content(row, c);
