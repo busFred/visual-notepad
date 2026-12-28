@@ -276,8 +276,9 @@ once.
   rendered edits see the text as it is.
 - A caret between the two parts of a divided word is drawn at the start of
   the second line; End stops before the last letter of the first.
-- Printing can use Paragraph (`MarkdownSource::Options::justifyText`); it is
-  off, and the Print window has no switch for it yet.
+- Printing can use Paragraph (`MarkdownSource::Options::justifyText`): "Justified
+  text" in the Print window (`PrintSettings::justifyText`), off at first and
+  apart from the setting for the screen.
 
 ## Visual editor
 

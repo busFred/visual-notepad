@@ -144,6 +144,7 @@ struct PrintSettings
     bool sourceText = false; // Print the source text, not as the Visual view shows it
     int columns = 1;
     LinkAddresses linkAddresses = LinkAddresses::None;
+    bool justifyText = false; // Both edges of paragraphs straight
     // Figures and tables.
     bool numberFigures = false; // Figure 1, Table 1
     Captions captions = Captions::Description;

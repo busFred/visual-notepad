@@ -304,7 +304,8 @@ QJsonObject PrintSettings::toJson() const
     json.insert(QStringLiteral("markdown"),
                 QJsonObject{{QStringLiteral("print"), sourceText ? QStringLiteral("source") : QStringLiteral("visual")},
                             {QStringLiteral("columns"), columns},
-                            {QStringLiteral("linkAddresses"), idOf(linkNames, linkAddresses)}});
+                            {QStringLiteral("linkAddresses"), idOf(linkNames, linkAddresses)},
+                            {QStringLiteral("justifyText"), justifyText}});
     json.insert(QStringLiteral("figuresAndTables"),
                 QJsonObject{{QStringLiteral("number"), numberFigures},
                             {QStringLiteral("captions"), idOf(captionNames, captions)},
@@ -372,6 +373,7 @@ std::optional<PrintSettings> PrintSettings::fromJson(const QJsonObject &json, QS
     s.sourceText = readText(markdown, "print", QStringLiteral("visual")) == QLatin1String("source");
     s.columns = int(readNumber(markdown, "columns", d.columns, 1, 2));
     s.linkAddresses = read(markdown, "linkAddresses", linkNames, d.linkAddresses);
+    s.justifyText = readFlag(markdown, "justifyText", d.justifyText);
     const QJsonObject figures = group(json, "figuresAndTables");
     s.numberFigures = readFlag(figures, "number", d.numberFigures);
     s.captions = read(figures, "captions", captionNames, d.captions);

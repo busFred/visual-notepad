@@ -720,6 +720,7 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.columns = s.columns;
     options.linkAddresses = s.linkAddresses == LinkAddresses::After;
     options.linkFootnotes = s.linkAddresses == LinkAddresses::Footnotes;
+    options.justifyText = s.justifyText;
     options.sizes = s.sizes;
     options.codeLines = s.codeLines;
     options.codeLineNumbers = s.codeLineNumbers;
@@ -1475,6 +1476,11 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
                                       "paragraph can stay on a page instead of moving to the next one, and pages "
                                       "end level."));
         sizes->addWidget(withReset(fitPagesRow, m_fitPages, [](const PrintSettings &d) { return d.fitPages; }));
+        m_justifyText = toggle(QStringLiteral("justifyText"));
+        QWidget *justifyRow = pref::row(tr("Justified text"), m_justifyText);
+        pref::addInfo(justifyRow, tr("Both edges of each paragraph are straight. Long words may be divided at the end "
+                                     "of a line."));
+        sizes->addWidget(withReset(justifyRow, m_justifyText, [](const PrintSettings &d) { return d.justifyText; }));
         // Other sizes: shown on demand.
         auto *toggleRow = new QWidget;
         toggleRow->setObjectName(QStringLiteral("PrefRow"));
@@ -2508,6 +2514,7 @@ PrintSettings PrintDialog::settings() const
     s.sizes.body = m_bodySize->currentData().toDouble();
     s.sizes.scale = m_scaleSizes->isChecked();
     s.fitPages = m_fitPages->isChecked();
+    s.justifyText = m_justifyText->isChecked();
     s.sizes.smallestTable = m_smallestTable->currentData().toDouble();
     if (!s.sizes.scale) {
         for (const SizeRow &row : m_sizeRows)
@@ -2595,6 +2602,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
                 m_bodySize->setCurrentIndex(0);
             m_scaleSizes->setChecked(s.sizes.scale);
             m_fitPages->setChecked(s.fitPages);
+            m_justifyText->setChecked(s.justifyText);
             const TextSizes resolved = s.sizes.resolved();
             for (const SizeRow &row : std::as_const(m_sizeRows))
                 selectPoints(row.combo, resolved.*row.size);
