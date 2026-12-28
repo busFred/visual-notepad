@@ -175,6 +175,12 @@ QList<int> codeCuts(const QList<int> &lineTops);
 // of every row, the header rows (headerRows of them) first.
 QList<int> tableCuts(const QList<int> &rowTops, int headerRows = 1);
 
+// What the view does when the caret goes past the end of the last column (and,
+// mirrored, past the start of the first): the text moves on by one column, by
+// as few lines as show the caret, or to the page that starts with the caret's
+// line (going up, that ends with it).
+enum class CaretMove { Column, Lines, Page };
+
 // The input of a layout. The column width is already in the row heights;
 // width and revision are here to tell when a remembered position (a row
 // number) no longer means what it did.
@@ -228,6 +234,9 @@ struct Segment
 
 struct Column
 {
+    // Where it starts: a fill from here shows this column first, the pictures
+    // that moved to its top included.
+    Position start;
     std::vector<Segment> segments;
     int used = 0; // Height taken, headers included (not the foot's).
     // At the bottom of the column, in this order: pictures placed at the
@@ -268,7 +277,10 @@ public:
 
     // The layout. A different layout (or revision) keeps the first source
     // line on screen and fills again from it, and forgets the page history.
-    void setGeometry(const Geometry &geometry);
+    // With `start` (a place in the rows as they are now) it fills from there
+    // instead: an edit renumbered the rows, and the caller knows where the
+    // place shown went.
+    void setGeometry(const Geometry &geometry, std::optional<Position> start = std::nullopt);
     const Geometry &geometry() const { return m_geometry; }
     // Lines of the previous page that stay at the top of the next, 0 to 5.
     void setKeptLines(int lines);
@@ -291,7 +303,7 @@ public:
     // rows changed only as estimated heights of long lines settled; a screen
     // made from its end (to the end, a page back) is then filled back from
     // its end, so what was at the bottom stays there.
-    const Screen &reflow(bool settled = false);
+    const Screen &reflow(bool settled = false) { return reflow(settled, std::nullopt); }
     // Forgets what it keeps of rows (their line tops and cuts): some were
     // made again (printing), without a fill.
     void forgetRows()
@@ -315,6 +327,15 @@ public:
     const Screen &toEnd();
     const Screen &goToLine(int line);
     const Screen &goTo(Position position);
+    // Column 2 comes to column 1's place (1), or a column comes in before
+    // column 1 (-1); with one column, a line. False if there is nothing that way.
+    bool shift(int direction);
+    // Whether the screen shows the line at `place` (a line top).
+    bool shows(Position place) const { return shows(m_screen, place); }
+    // Shows the line at `place`, which the caret went to: as `how` says if it
+    // is within a column of the screen; from farther away, the screen that
+    // starts with it (the last screen, if that one ends the text).
+    const Screen &showCaret(Position place, CaretMove how);
 
     // Source line <-> place. Survives reflow because lines do.
     int lineOf(Position position) const;
@@ -396,6 +417,10 @@ private:
     Position backwardStart(Position end) const;
     void markKept(Screen &screen, Position until) const;
 
+    bool shows(const Screen &screen, Position place) const;
+    // The start of the screen a column before this one.
+    Position columnBefore();
+    const Screen &reflow(bool settled, std::optional<Position> start);
     const Screen &show(Screen screen);
     void ensureScreen();
 

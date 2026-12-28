@@ -299,6 +299,10 @@ private slots:
     void cachedRowsFollowReflow();
     void shorterTextShowsItsEnd();
     void evenRowsKeepTheirListsAcrossSettling();
+    void caretPastTheLastColumnMovesAsChosen();
+    void caretBeforeTheFirstColumnMovesAsChosen();
+    void caretFarAwayBringsItsPage();
+    void editedRowsFillFromThePlaceGiven();
 };
 
 void TestReadFlow::cachedRowsFollowReflow()
@@ -2020,6 +2024,103 @@ void TestReadFlow::gapsFitEachColumn()
     QCOMPARE(describe(screen, source), QStringLiteral("0 1 2 3 4 | 6"));
     QCOMPARE(glueOf(screen.columns[0]), QList<int>({0, -5, 0, -5, 0}));
     QCOMPARE(glueOf(screen.columns[1]), QList<int>({0}));
+}
+
+// Rows of a line each, two columns of ten: the caret on the line after the
+// screen moves it on by a column, by a line or by a page, and so does one a
+// few lines after.
+void TestReadFlow::caretPastTheLastColumnMovesAsChosen()
+{
+    FakeSource source;
+    source.singles(200);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    const auto after = [&](int row, CaretMove how) {
+        flow.goTo({0, 0});
+        flow.showCaret({row, 0}, how);
+        return flow.screen().start.row;
+    };
+    for (const CaretMove how : {CaretMove::Column, CaretMove::Lines, CaretMove::Page}) {
+        QCOMPARE(after(0, how), 0); // On the screen: nothing moves.
+        QCOMPARE(after(19, how), 0);
+    }
+    QCOMPARE(after(20, CaretMove::Column), 10);
+    QCOMPARE(after(25, CaretMove::Column), 10);
+    QCOMPARE(after(20, CaretMove::Lines), 1);
+    QCOMPARE(after(25, CaretMove::Lines), 6);
+    QCOMPARE(after(20, CaretMove::Page), 20);
+    QCOMPARE(after(25, CaretMove::Page), 25);
+    // One column: a column on would leave nothing of the text before, so it
+    // flows.
+    flow.setGeometry(geo(1, 100));
+    QCOMPARE(after(10, CaretMove::Column), 1);
+    QCOMPARE(after(10, CaretMove::Page), 10);
+}
+
+void TestReadFlow::caretBeforeTheFirstColumnMovesAsChosen()
+{
+    FakeSource source;
+    source.singles(200);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    const auto after = [&](int row, CaretMove how) {
+        flow.goTo({50, 0});
+        flow.showCaret({row, 0}, how);
+        return flow.screen().start.row;
+    };
+    QCOMPARE(after(49, CaretMove::Column), 40);
+    QCOMPARE(after(45, CaretMove::Column), 40);
+    QCOMPARE(after(49, CaretMove::Lines), 49);
+    QCOMPARE(after(45, CaretMove::Lines), 45);
+    QCOMPARE(after(49, CaretMove::Page), 30); // The page that ends with it.
+    QCOMPARE(flow.lineRange().last, 49);
+    QCOMPARE(after(45, CaretMove::Page), 26);
+    // Near the start there is no whole page before: the first.
+    flow.goTo({5, 0});
+    flow.showCaret({4, 0}, CaretMove::Page);
+    QCOMPARE(flow.screen().start.row, 0);
+}
+
+// Find, Go to Line: the page that starts with it, whatever the choice; at
+// the end of the text the last full page.
+void TestReadFlow::caretFarAwayBringsItsPage()
+{
+    FakeSource source;
+    source.singles(200);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    for (const CaretMove how : {CaretMove::Column, CaretMove::Lines, CaretMove::Page}) {
+        flow.goTo({0, 0});
+        flow.showCaret({100, 0}, how);
+        QCOMPARE(flow.screen().start.row, 100);
+        flow.showCaret({20, 0}, how);
+        QCOMPARE(flow.screen().start.row, 20);
+        flow.showCaret({195, 0}, how);
+        QCOMPARE(flow.screen().start.row, 180);
+        source.touched.clear();
+        flow.showCaret({60, 0}, how);
+        QVERIFY2(source.touched.size() < 100, qPrintable(QString::number(source.touched.size())));
+    }
+}
+
+// An edit made other rows: the screen fills from where its text went, also
+// from inside a row, and the page history is forgotten.
+void TestReadFlow::editedRowsFillFromThePlaceGiven()
+{
+    FakeSource source;
+    for (int i = 0; i < 20; ++i)
+        source.para(8, 1);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    flow.goTo({3, 30});
+    QCOMPARE(flow.screen().start, (Position{3, 30}));
+    // A row more, before it.
+    source.rows.insert(source.rows.begin(), source.rows.front());
+    flow.setGeometry(geo(2, 100, 100, 1), Position{4, 30});
+    QCOMPARE(flow.screen().start, (Position{4, 30}));
+    // Without a place: the row with the first source line.
+    flow.setGeometry(geo(2, 100, 100, 2));
+    QCOMPARE(flow.screen().start.y, 0);
 }
 
 QTEST_APPLESS_MAIN(TestReadFlow)

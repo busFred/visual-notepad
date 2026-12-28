@@ -1,5 +1,6 @@
 #include "ReadFlow.h"
 
+#include <QScopedValueRollback>
 #include <QtGlobal>
 
 #include <algorithm>
@@ -71,11 +72,11 @@ ReadFlow::ReadFlow(RowSource *source)
 {
 }
 
-void ReadFlow::setGeometry(const Geometry &geometry)
+void ReadFlow::setGeometry(const Geometry &geometry, std::optional<Position> start)
 {
     m_geometry = geometry;
     m_geometry.columns = qMax(1, m_geometry.columns);
-    reflow();
+    reflow(false, start);
 }
 
 void ReadFlow::setKeptLines(int lines)
@@ -361,6 +362,8 @@ Screen ReadFlow::fill(Position start) const
     for (int c = 0; c < int(screen.columns.size()); ++c) {
         Column &column = screen.columns[c];
         const bool last = c + 1 == int(screen.columns.size());
+        column.start = position;
+        column.start.floatRow = pending;
         placeCarriedNote(position, column, screen, pending);
         if (pending >= 0) {
             const size_t placed = column.segments.size() + column.bottom.size();
@@ -1212,19 +1215,19 @@ bool ReadFlow::hasText() const
     return skipGaps({0, 0}) != endOfDocument();
 }
 
-const Screen &ReadFlow::reflow(bool settled)
+const Screen &ReadFlow::reflow(bool settled, std::optional<Position> start)
 {
     m_rowCache.clear();
     const bool same = m_hasScreen && m_screenKey == m_geometry.key();
     if (!same)
         m_history.clear();
     // The same rows: the same place. Others: the place of the same source line.
-    const Position from = same ? m_screen.start : positionOfLine(m_startLine);
+    const Position from = start ? *start : same ? m_screen.start : positionOfLine(m_startLine);
     // The place is gone, its line or all from there on: the last screen, not
     // an empty one or the last line alone. (Of an empty text there is none;
     // the place is kept for when the text comes back.)
     const int rows = m_source->count();
-    const bool lineGone = !same && rows > 0 && m_startLine > m_source->lastLine(rows - 1);
+    const bool lineGone = !same && !start && rows > 0 && m_startLine > m_source->lastLine(rows - 1);
     if (pastTheText(from) || (lineGone && hasText()))
         return toEnd();
     // A screen made from its end (to the end, a page back) whose estimated
@@ -1239,7 +1242,7 @@ const Screen &ReadFlow::reflow(bool settled)
         markKept(m_screen, *m_keptUntil);
     else
         m_keptUntil.reset();
-    if (same && !m_screen.empty())
+    if ((same || start) && !m_screen.empty())
         m_startLine = lineOf(m_screen.start);
     return m_screen;
 }
@@ -1251,6 +1254,93 @@ const Screen &ReadFlow::goTo(Position position)
     if (pastTheText(position))
         return toEnd();
     return show(fill(position));
+}
+
+bool ReadFlow::shows(const Screen &screen, Position place) const
+{
+    return std::any_of(screen.columns.begin(), screen.columns.end(), [place](const Column &column) {
+        return std::any_of(column.segments.begin(), column.segments.end(), [place](const Segment &s) {
+            return s.part == Segment::Part::Row && s.row == place.row && s.yFrom <= place.y && place.y < s.yTo;
+        });
+    });
+}
+
+// The one column that ends where this screen starts, worked out as a page back is.
+Position ReadFlow::columnBefore()
+{
+    const QScopedValueRollback one(m_geometry.columns, 1);
+    return startingBefore(m_screen.start, m_screen.start);
+}
+
+bool ReadFlow::shift(int direction)
+{
+    ensureScreen();
+    if (direction == 0 || (direction > 0 ? m_screen.atEnd : m_screen.atStart))
+        return false;
+    const Position before = m_screen.start;
+    if (m_screen.columns.size() < 2)
+        return nudge(direction > 0 ? 1 : -1).start != before;
+    if (direction > 0) {
+        if (m_screen.columns[1].segments.empty())
+            return false;
+        goTo(Position(m_screen.columns[1].start));
+    } else {
+        goTo(columnBefore());
+    }
+    return m_screen.start != before;
+}
+
+const Screen &ReadFlow::showCaret(Position place, CaretMove how)
+{
+    ensureScreen();
+    place.floatRow = -1;
+    if (shows(place))
+        return m_screen;
+    // (One column: moving on by a column would be a page.)
+    if (how == CaretMove::Column && m_screen.columns.size() < 2)
+        how = CaretMove::Lines;
+    const Position start = m_screen.start;
+    const auto columnShows = [&](Position from) {
+        const QScopedValueRollback one(m_geometry.columns, 1);
+        return shows(fill(from), place);
+    };
+    if (place < start && start.floatRow < 0) {
+        const Position back = columnBefore();
+        if (columnShows(back)) {
+            if (how == CaretMove::Column && goTo(back).start != start && shows(place))
+                return m_screen;
+            if (how == CaretMove::Page) {
+                // The page that ends with the caret's line.
+                const auto after = nextLine(place);
+                const Position from = startingBefore(after ? *after : endOfDocument(), start);
+                if (shows(fill(from), place))
+                    return goTo(from);
+            }
+            return goTo(place);
+        }
+    } else if (place >= start && !m_screen.atEnd && columnShows(m_screen.end)) {
+        if (how == CaretMove::Column) {
+            goTo(Position(m_screen.columns[1].start));
+            if (shows(place))
+                return m_screen;
+        } else if (how == CaretMove::Lines) {
+            // A line at a time until the caret's line is on the screen. (At
+            // most about a column of lines; what is measured is kept.)
+            Position from = start.floatRow >= 0 ? Position{start.floatRow, 0} : start;
+            for (int i = 0; i < maxSearchLines; ++i) {
+                const auto next = nextLine(from);
+                if (!next || *next > place)
+                    break;
+                from = *next;
+                if (from > start && shows(fill(from), place))
+                    return goTo(from);
+            }
+        }
+        // The page that starts with the caret's line, however little follows.
+        return goTo(place);
+    }
+    goTo(place);
+    return m_screen.atEnd ? toEnd() : m_screen; // (Not a screen with its end empty.)
 }
 
 const Screen &ReadFlow::goToLine(int line)
