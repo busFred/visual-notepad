@@ -20,6 +20,7 @@
 #include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
 #include "pack/Pack.h"
+#include "pack/PackDocument.h"
 #include "print/PrintDialog.h"
 #include "vn_core_bridge/lib.h"
 
@@ -48,6 +49,7 @@
 #include <QMimeDatabase>
 #include <QPushButton>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QScreen>
 #include <QScrollBar>
 #include <QSet>
@@ -686,6 +688,10 @@ void MainWindow::createActions()
         if (auto *tab = currentTab())
             saveAs(tab);
     });
+    makeAction(QStringLiteral("file.pack"), [this] {
+        if (auto *tab = currentTab())
+            packDocument(tab);
+    })->setEnabled(false);
     makeAction(QStringLiteral("file.print"), [this] {
         if (auto *tab = currentTab())
             print(tab);
@@ -940,7 +946,7 @@ void MainWindow::createMenus()
     QMenu *file = menuBar()->addMenu(menus.at(0));
     add(file, {"file.new", "file.newWindow", "file.open"});
     m_recentMenu = file->addMenu(tr("Open &Recent"));
-    add(file, {"-", "file.save", "file.saveAs", "-", "file.print", "-", "file.closeTab", "file.closeWindow", "-", "file.quit"});
+    add(file, {"-", "file.save", "file.saveAs", "file.pack", "-", "file.print", "-", "file.closeTab", "file.closeWindow", "-", "file.quit"});
     connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::fillRecentMenu);
     m_recentMenu->menuAction()->setVisible(Settings::instance().flag(key::rememberRecent));
 
@@ -2213,6 +2219,89 @@ void MainWindow::showPackNotice(TextFile *file)
 {
     if (file->pack() && file->pack()->unsafePictures() > 0)
         statusBar()->showMessage(tr("Some files in the pack have names that are not safe here. They are not shown."), 10000);
+}
+
+void MainWindow::packDocument(DocumentTab *tab)
+{
+    TextFile *file = tab->file();
+    if (!tab->isMarkdown() || file->pack())
+        return;
+    // As it is on the screen now: what is typed while the pack is made is not in it.
+    pack::Job job;
+    {
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const auto restore = qScopeGuard([] { QApplication::restoreOverrideCursor(); });
+        job.plan = pack::plan(tab->text(), file->contentFolder(), MarkdownModel::options());
+    }
+    job.crlf = file->lineEnding() == TextFile::LineEnding::CRLF;
+    job.layouts = file->readingLayouts()->exported();
+    job.documentPath = file->path();
+
+    if (const QString asked = pack::question(job.plan); !asked.isEmpty()) {
+        QMessageBox box(QMessageBox::Question, tr("Pack into One File"),
+                        tr("Pack %1 into one file?").arg(tab->displayName()), QMessageBox::NoButton, this);
+        box.setInformativeText(wrappable(asked));
+        makePlainText(box); // Names files.
+        QPushButton *go = box.addButton(tr("&Pack…"), QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(go);
+        const QPointer<DocumentTab> guard(tab);
+        box.exec();
+        if (box.clickedButton() != go || !guard)
+            return;
+    }
+
+    const QString name = job.documentPath.isEmpty() ? tr("Untitled") : QFileInfo(job.documentPath).completeBaseName();
+    const QDir folder = job.documentPath.isEmpty() ? QDir::home() : QFileInfo(job.documentPath).absoluteDir();
+    const QString suffix = QStringLiteral(".textpack");
+    job.target = QFileDialog::getSaveFileName(this, tr("Pack into One File"), folder.filePath(name + suffix),
+                                              tr("Packed documents (*.textpack)"));
+    if (job.target.isEmpty())
+        return;
+    if (!Pack::isPackPath(job.target)) {
+        job.target += suffix;
+        // (The dialog asked about the name without the ending.)
+        if (QFileInfo::exists(job.target)) {
+            QMessageBox box(QMessageBox::Warning, tr("Pack into One File"),
+                            tr("%1 already exists.\nDo you want to replace it?").arg(QFileInfo(job.target).fileName()),
+                            QMessageBox::Yes | QMessageBox::No, this);
+            makePlainText(box);
+            box.setDefaultButton(QMessageBox::No);
+            if (box.exec() != QMessageBox::Yes)
+                return;
+        }
+    }
+    const QString shown = QDir::toNativeSeparators(job.target);
+    if (TextFile::find(job.target) || TextFile::findLoading(job.target)) {
+        plainWarning(this, tr("Pack into One File"),
+                     tr("%1 is open. Close it first, or choose another name.").arg(shown));
+        return;
+    }
+    statusBar()->showMessage(tr("Packing %1...").arg(shown));
+    // The job has all it needs: the tab, and the window, may close meanwhile.
+    QThreadPool::globalInstance()->start([window = QPointer<MainWindow>(this), job, shown] {
+        QString error;
+        const bool ok = pack::run(job, &error);
+        QMetaObject::invokeMethod(qApp, [window, ok, error, shown, left = pack::report(job.plan)] {
+            if (!window)
+                return;
+            window->statusBar()->clearMessage();
+            if (!ok) {
+                plainWarning(window, tr("Pack into One File"), tr("Could not save %1:\n%2").arg(shown, error));
+                return;
+            }
+            if (left.isEmpty()) {
+                window->statusBar()->showMessage(tr("Packed into %1").arg(shown), 10000);
+                return;
+            }
+            auto *box = new QMessageBox(QMessageBox::Information, tr("Pack into One File"),
+                                        tr("Packed into %1").arg(QFileInfo(shown).fileName()), QMessageBox::Ok, window);
+            box->setInformativeText(wrappable(left));
+            makePlainText(*box);
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->open();
+        });
+    });
 }
 
 bool MainWindow::confirmDiscard(DocumentTab *tab)
@@ -4013,6 +4102,7 @@ void MainWindow::updateModeControls()
     DocumentTab *tab = currentTab();
     const bool markdown = tab && tab->isMarkdown();
     action(QStringLiteral("file.print"))->setEnabled(tab != nullptr);
+    action(QStringLiteral("file.pack"))->setEnabled(markdown && !tab->file()->pack());
     // What only a document can do (an item tab, or no tab, is current).
     for (const char *id : {"file.save", "file.saveAs", "edit.find", "edit.replace", "edit.findNext", "edit.findPrevious",
                            "edit.findNextSelection", "edit.findPreviousSelection", "edit.goToLine", "edit.changeLanguage"})

@@ -96,6 +96,9 @@ public:
     // Writes what is still to be written, and waits for it. False if that failed.
     bool flush();
     bool isSaved() const;
+    // What the files hold, or would (changes not written yet too), by their
+    // names without ".json": for a copy of the document that is packed.
+    QList<std::pair<QString, QJsonObject>> exported() const;
     // For every document: before the app ends; when a window is activated.
     static void flushAll();
     static void refreshAll();

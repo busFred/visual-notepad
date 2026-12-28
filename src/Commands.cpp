@@ -60,6 +60,7 @@ QList<Command> build()
         {QStringLiteral("file.open"), file, tr("&Open…"), {k("Ctrl+O")}},
         {QStringLiteral("file.save"), file, tr("&Save"), {k("Ctrl+S")}},
         {QStringLiteral("file.saveAs"), file, tr("Save &As…"), {k("Ctrl+Shift+S")}},
+        {QStringLiteral("file.pack"), file, tr("Pac&k into One File…")},
         {QStringLiteral("file.print"), file, tr("Save as &PDF / Print…"), {k("Ctrl+P")}},
         {QStringLiteral("file.closeTab"), file, tr("&Close Tab"), {k("Ctrl+W")}},
         {QStringLiteral("file.closeWindow"), file, tr("Clos&e Window"), {k("Ctrl+Shift+W")}},

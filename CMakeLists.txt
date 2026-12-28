@@ -123,7 +123,9 @@ add_library(vn_app STATIC
     src/layouts/ReadingLayouts.cpp
     src/layouts/ReadingLayouts.h
     src/pack/Pack.cpp
+    src/pack/PackDocument.cpp
     src/pack/Pack.h
+    src/pack/PackDocument.h
     src/markdown/BareAlgorithms.cpp
     src/markdown/BareAlgorithms.h
     src/markdown/BlockRenderer.cpp

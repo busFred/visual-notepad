@@ -282,6 +282,9 @@ private:
     void openWithDialog();
     bool save(DocumentTab *tab);
     bool saveAs(DocumentTab *tab);
+    // File > Pack into One File: asks where, and makes the pack on a helper
+    // thread. The document stays as it is (pack/PackDocument.h).
+    void packDocument(DocumentTab *tab);
     // After a pack was opened: says so if pictures in it were left out.
     void showPackNotice(TextFile *file);
     // Opens the Print window for the tab (a snapshot of its text).

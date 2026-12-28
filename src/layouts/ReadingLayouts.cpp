@@ -562,6 +562,15 @@ QJsonObject ReadingLayouts::toJson(const Layout &layout)
     return json;
 }
 
+QList<std::pair<QString, QJsonObject>> ReadingLayouts::exported() const
+{
+    ensureRead();
+    QList<std::pair<QString, QJsonObject>> files;
+    for (const auto &layout : m_layouts)
+        files.append({fileNameFor(layout->view), toJson(*layout)});
+    return files;
+}
+
 void ReadingLayouts::dropGone(Layout &layout, const std::optional<FigureIndex> &index) const
 {
     const QDate today = now().date();
