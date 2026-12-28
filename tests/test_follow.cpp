@@ -53,6 +53,7 @@ private Q_SLOTS:
     void aFileWrittenAgain();
     void anEditOfTheUserEndsIt();
     void openingAFoldEndsIt();
+    void aClosedSectionComesIn();
     void aTabBehindGoesThereWhenShown_data() { layouts(); }
     void aTabBehindGoesThereWhenShown();
     void aRevertStays();
@@ -512,6 +513,25 @@ void TestFollow::openingAFoldEndsIt()
     const int top = this->top();
     grow(paragraphs(42, 1));
     QCOMPARE(this->top(), top);
+}
+
+void TestFollow::aClosedSectionComesIn()
+{
+    // A section shows its summary alone: that is the end then, and what goes
+    // on after it is followed.
+    for (const bool columns : {false, true}) {
+        init();
+        open(paragraphs(1, 60), Mode::Visual, true, columns);
+        toEnd();
+        QVERIFY(atEnd());
+        grow("<details>\n<summary>The log</summary>\n\n" + paragraphs(61, 40) + "</details>\n\n");
+        QVERIFY(m_tab->editor()->showsTextEnd());
+        grow(paragraphs(101, 2));
+        QVERIFY(atEnd());
+        m_tab->grab();
+        QTest::qWait(200);
+        QVERIFY(atEnd());
+    }
 }
 
 void TestFollow::aTabBehindGoesThereWhenShown()
