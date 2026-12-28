@@ -687,6 +687,86 @@ and numbers, page ranges and captions the user typed; no printer). The
 `notes.md.v1.vnprint` files from before are listed and read too, never
 changed. The print window does not write records yet.
 
+## A document in one file
+
+A pack ("notes.textpack") is one document with its pictures, reading layouts
+and records of prints in one file, to send or to keep: a TextPack
+(<https://textbundle.org/spec/>), which other Markdown apps open too. It is a
+ZIP of a TextBundle folder:
+
+    Notes.textbundle/
+        info.json              version 2, type net.daringfireball.markdown
+        text.md
+        assets/a.png
+        reading/, printing/    as in "notes.md.layout"
+
+**Making one** (`src/pack/PackDocument`). Only File > Pack into One File makes
+a pack of a document. The document and its files stay as they are; the pack is
+of the text on the screen. As it is made to be sent:
+
+- Every picture the document shows from this computer goes into assets/, each
+  file once, and the packed text has the new addresses (`repoint_pictures` in
+  `core/src/pictures.rs` changes the addresses and nothing else, but for the
+  quotes around one in HTML). Two files of
+  one name: the second is "a-2.png". Web pictures keep their addresses, and
+  nothing is downloaded.
+- A picture that is missing, or that the app could not read as one, gets an
+  address in assets/ all the same: no address the app writes says where on
+  this computer anything was. Links stay as the user wrote them.
+- One question before, only if there is something to say: files from outside
+  the document's folder that go in (a link in the folder to a file elsewhere
+  counts as outside), pictures that stay out, links that name folders of this
+  computer. Afterwards the links to files that are not in the pack are listed.
+- Layouts and records of prints name pictures by their addresses, so those are
+  changed too (`Plan::figures`, `Plan::items`): the figures of both texts are
+  walked side by side.
+
+**A pack that is open** (`src/pack/Pack`) is a `TextFile` like any other: the
+file on disk, its hash and what others do to it are the pack's; the document
+is the text in it. It is unpacked in `<data folder>/packs/<process>/<number>/`,
+and `bundle/` in there is the document's folder (`TextFile::contentFolder`,
+`layoutFolder`) for its pictures and layouts.
+
+- Always read on a helper thread, and written on one from 8 MiB up.
+- A save writes the whole pack anew beside it and puts it in its place.
+  Entries the app does not know, and pictures whose names it would not unpack,
+  are copied as they are, header and all (`kept.zip`). A picture in it that
+  the text no longer shows stays in it; one pasted since the last save and
+  taken out again does not go in.
+- A change of a layout is written into the pack with the next save, or when
+  the last tab closes, with the text as last saved. (Not a second later, as
+  beside a document: it is the whole pack each time.) Not if the pack was
+  changed by another program meanwhile.
+- A picture pasted or dropped goes into assets/, whatever folder Preferences
+  names.
+- Save As a .md or .markdown unpacks it: assets/ beside the text, layouts in
+  its layout folder. It asks before it replaces other files in assets/. Save
+  As a .textpack is only for packs: of a document it would be half of one.
+- A link leads to a file in assets/, else beside the pack. A text in assets/
+  is not opened in a tab: its changes would be gone with the folder.
+- The folder is only the user's (0700) and goes when the last tab closes. The
+  session file names it when there is unsaved text (`packFolder`), so that
+  pictures pasted since the last save come back after a crash too. A lock file
+  beside `<process>/` says whether that process is still there; what others
+  left is removed at the next start, but for what the session names.
+
+**Packs from strangers** (`core/src/pack.rs`, our own reader on flate2: what
+matters here is what it refuses). Only info.json, text.*, assets/, reading/ and
+printing/ are unpacked, and only under names that are plain on every system: no
+"..", no drive, no backslash, no device name, no link, no two that differ only
+in case. At most 10,000 entries, 512 MiB for one, 2 GiB for all and a hundred
+times the size of the pack, counted while unpacking. Encrypted, split and
+damaged ones are refused with a sentence, as are two entries of one name and
+entries that lie over each other. Nothing in a pack is opened or run by itself,
+and web pictures need the same consent as in any document.
+
+**Other apps.** Some write a pack again with only what the standard names in
+it, but keep what is in info.json. So a copy of reading/ and printing/ is there
+as well, under `io.github.busfred.visnotepad`, if they are 64 KiB or less
+together; it is used when a pack has neither folder.
+
+A `.textbundle` (the folder, not zipped) cannot be opened as a document.
+
 ## Shortcuts
 
 Follow VS Code's Windows/Linux defaults, with Notepad touches: Ctrl+Q quits,

@@ -17,6 +17,8 @@ for Windows, Linux and macOS. Built with Qt 6 and a small Rust core. See
   and replace. It is an editor, not a development environment: it does not
   run, build or debug code.
 - **Printing** and saving as PDF.
+- **One file to send:** a document with its pictures as a TextPack, which other
+  Markdown apps open too.
 - **Private:** no account, ads, usage tracking or analytics. Pictures from the
   web are loaded only after you choose "Load images".
 
