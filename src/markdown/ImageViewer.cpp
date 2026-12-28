@@ -4,6 +4,7 @@
 #include "ZoomBar.h"
 #include "../editor/ReadControls.h"
 
+#include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -56,9 +57,9 @@ ImageViewer::ImageViewer(const QImage &image, const QString &title, QWidget *par
 }
 
 // An entry's size at 100 %: its own (a diagram's, drawn), else its picture's.
-static QSizeF sizeOf(const ImageViewer::Entry &entry)
+static QSizeF sizeOf(const ImageViewer::Entry &entry, const QImage &image)
 {
-    return entry.draw && !entry.size.isEmpty() ? entry.size : QSizeF(entry.image.size());
+    return entry.draw && !entry.size.isEmpty() ? entry.size : QSizeF(image.size());
 }
 
 void ImageViewer::resizeToPicture()
@@ -67,15 +68,16 @@ void ImageViewer::resizeToPicture()
 }
 
 ImageViewer::ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent)
-    : ImageViewer(pictures.empty() ? QImage() : pictures[qBound(0, index, int(pictures.size()) - 1)].image, QString(), parent)
+    : ImageViewer(QImage(), QString(), parent)
 {
-    if (!pictures.empty()) {
-        m_size = sizeOf(pictures[qBound(0, index, int(pictures.size()) - 1)]);
-        resizeToPicture();
-    }
     m_pictures = std::move(pictures);
     makeSteps();
     showIndex(qBound(0, index, qMax(0, count() - 1)));
+    if (!m_pictures.empty()) {
+        // The window is as large as the first one shown needs.
+        resizeToPicture();
+        fit();
+    }
 }
 
 void ImageViewer::makeSteps()
@@ -142,9 +144,18 @@ void ImageViewer::showIndex(int index, bool keepZoom)
         return;
     m_index = index;
     const Entry &entry = m_pictures[index];
-    m_image = entry.image;
+    if (!entry.image.isNull() || !entry.load) {
+        m_image = entry.image;
+        m_loaded.clear();
+    } else if (entry.version.isEmpty() || entry.version != m_loaded) {
+        // (The same file shown again, as after an edit, is not read again.)
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        m_image = entry.load();
+        QApplication::restoreOverrideCursor();
+        m_loaded = entry.version;
+    }
     m_draw = entry.draw;
-    m_size = sizeOf(entry);
+    m_size = sizeOf(entry, m_image);
     setWindowTitle(count() > 1 ? tr("%1 (%2 of %3)").arg(entry.title).arg(index + 1).arg(count()) : entry.title);
     if (m_back) {
         m_back->setEnabled(index > 0);

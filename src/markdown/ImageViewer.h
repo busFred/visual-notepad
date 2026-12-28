@@ -44,6 +44,9 @@ public:
         // The version of the file `image` was read from, if it was (see
         // RenderedBlock::pictureVersion): what a refresh compares to keep it.
         QString version;
+        // Without an `image`: reads it, each time it comes to be shown. Of
+        // many pictures only the one shown is held.
+        std::function<QImage()> load;
     };
     ImageViewer(std::vector<Entry> pictures, int index, QWidget *parent = nullptr);
 
@@ -107,6 +110,7 @@ private:
     QPointF m_lastPos;
     std::vector<Entry> m_pictures; // Empty: one picture.
     int m_index = 0;
+    QString m_loaded; // Entry::version of `m_image`, if load() made it.
     columns::PageButton *m_back = nullptr;
     columns::PageButton *m_forward = nullptr;
 };
