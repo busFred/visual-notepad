@@ -113,11 +113,16 @@ QString plain(const QString &fragment)
     return plainTextOfHtml(fragment).simplified();
 }
 
-QString attribute(const Tag &tag, const char *name)
+// (Kept by the callers: a group of pictures asks for each of its own.)
+QRegularExpression attributePattern(QLatin1String name)
 {
-    const QRegularExpression pattern(QStringLiteral("(?:^|\\s)%1\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))")
-                                         .arg(QLatin1String(name)),
-                                     QRegularExpression::CaseInsensitiveOption);
+    return QRegularExpression(
+        QStringLiteral("(?:^|\\s)%1\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))").arg(name),
+        QRegularExpression::CaseInsensitiveOption);
+}
+
+QString attribute(const Tag &tag, const QRegularExpression &pattern)
+{
     const QRegularExpressionMatch m = pattern.match(tag.attributes);
     if (!m.hasMatch())
         return {};
@@ -170,6 +175,9 @@ bool isPictureOnly(const QString &html, Picture *picture)
 {
     static constexpr std::array wrappers{QLatin1String("p"), QLatin1String("div"), QLatin1String("center"),
                                          QLatin1String("a"), QLatin1String("br"),  QLatin1String("span")};
+    static const QRegularExpression srcOf = attributePattern(QLatin1String("src"));
+    static const QRegularExpression altOf = attributePattern(QLatin1String("alt"));
+    static const QRegularExpression titleOf = attributePattern(QLatin1String("title"));
     Tag tag;
     qsizetype pos = 0;
     while (nextTag(html, pos, &tag)) {
@@ -177,13 +185,13 @@ bool isPictureOnly(const QString &html, Picture *picture)
             return false; // Text beside the picture.
         pos = tag.end;
         if (tag.name == QLatin1String("img")) {
-            const QString src = attribute(tag, "src");
+            const QString src = attribute(tag, srcOf);
             if (src.startsWith(QLatin1String("vn-math")))
                 return false;
             if (picture->count++ == 0) {
-                picture->name = attribute(tag, "alt");
+                picture->name = attribute(tag, altOf);
                 if (picture->name.isEmpty())
-                    picture->name = attribute(tag, "title");
+                    picture->name = attribute(tag, titleOf);
                 if (picture->name.isEmpty()) // The file's name.
                     picture->name = src.left(src.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(
                         QLatin1Char('/'), -1);

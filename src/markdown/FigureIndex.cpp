@@ -18,7 +18,11 @@ namespace {
 
 QString hashOf(const QString &text)
 {
-    return QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex().left(24));
+    // (Kept: Qt may load its cryptography anew for each one made.)
+    thread_local QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.reset();
+    hash.addData(text.toUtf8());
+    return QString::fromLatin1(hash.result().toHex().left(24));
 }
 
 // A longer address is known by its hash: it would only fill the file.
@@ -271,7 +275,9 @@ QList<PictureGroup> pictureGroups(std::span<const core::Block> blocks)
         run = {};
     };
     for (size_t i = 0; i < blocks.size(); ++i) {
-        const QList<GroupPicture> pictures = onlyPictures(blocks[i], int(i));
+        // (All of a long document at each key press: most say themselves that
+        // there is none, without a look at their HTML.)
+        const QList<GroupPicture> pictures = blocks[i].has_picture ? onlyPictures(blocks[i], int(i)) : QList<GroupPicture>();
         if (pictures.isEmpty() || (!run.pictures.isEmpty() && run.pictures.size() + pictures.size() > mostTogether))
             finish();
         if (pictures.isEmpty())

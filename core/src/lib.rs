@@ -72,6 +72,9 @@ mod ffi {
         /// (Markdown image, raw HTML img src/source, background attribute,
         /// or CSS url() in a style attribute or element).
         has_remote_image: bool,
+        /// True if there is an <img> tag in the `html` of an Html block (a
+        /// formula too): any picture, wherever its file is.
+        has_picture: bool,
         /// A quote GitHub shows as a note box: 1 note, 2 tip, 3 important,
         /// 4 warning, 5 caution. Its `html` starts with
         /// `<blockquote class="note">` and is without the `[!NOTE]` line.
@@ -512,6 +515,7 @@ fn unparsed_blocks(markdown: &str) -> Vec<ffi::Block> {
         text: markdown.to_owned(),
         inline_math: Vec::new(),
         has_remote_image: false,
+        has_picture: false,
         note: 0,
         details: 0,
         closes: 0,

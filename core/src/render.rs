@@ -225,12 +225,21 @@ fn hidden_block(first_line: usize, last_line: usize) -> Block {
         text: String::new(),
         inline_math: Vec::new(),
         has_remote_image: false,
+        has_picture: false,
         note: 0,
         details: 0,
         closes: 0,
         starts_open: false,
         rest: String::new(),
     }
+}
+
+/// See `Block::has_picture`.
+fn has_picture(html: &str) -> bool {
+    html.match_indices('<').any(|(at, _)| {
+        let tag = html.as_bytes().get(at + 1..at + 4);
+        tag.is_some_and(|tag| tag.eq_ignore_ascii_case(b"img"))
+    })
 }
 
 /// The start of the HTML of a note box, see `Block::note`.
@@ -515,6 +524,7 @@ impl<'r> Html<'r> {
             (limited.unwrap_or_else(|| html.to_string()), remote)
         };
         (block.html, block.has_remote_image) = clean(&piece.range);
+        block.has_picture = has_picture(&block.html);
         match &piece.part {
             details::Part::Html => {}
             details::Part::Opens { open, summary, rest } | details::Part::Whole { open, summary, rest } => {
@@ -631,6 +641,7 @@ impl<'r> Html<'r> {
                         }
                     }
                     block.has_remote_image = self.has_remote_image || html_remote;
+                    block.has_picture = has_picture(&block.html);
                     block.inline_math = std::mem::take(&mut self.inline_math);
                     meta.slugs = std::mem::take(&mut self.heading_slugs);
                 }
@@ -1646,6 +1657,18 @@ mod tests {
                 assert!(qt_html::limit_nesting(&block.html).is_none());
             }
         }
+    }
+
+    #[test]
+    fn records_picture_flag() {
+        let has = |md: &str| blocks(md, &opts()).iter().any(|b| b.has_picture);
+        assert!(has("![a](a.png)\n"));
+        assert!(has("Text ![a](http://example.com/a.png)\n"));
+        assert!(has("<p align=center><IMG SRC='a.png'></p>\n"));
+        assert!(has("<details><summary>x</summary>\n\n<img src=a.png>\n\n</details>\n"));
+        assert!(!has("Words about <b>img</b> and `<img src=\"a.png\">`.\n"));
+        assert!(!has("```html\n<img src=\"a.png\">\n```\n"));
+        assert!(!has("| a |\n|---|\n| b |\n"));
     }
 
     #[test]

@@ -908,10 +908,22 @@ QList<std::pair<int, QString>> MarkdownSource::mentions() const
     return result;
 }
 
+// The file's name in a picture's address.
+static QString fileNameOf(const QString &address)
+{
+    static const QRegularExpression after(QStringLiteral("[?#]"));
+    return address.left(address.indexOf(after)).section(u'/', -1);
+}
+
 // The part of an item's id from its block's source.
 static QString sourceHash(const QString &source)
 {
-    return QString::fromLatin1(QCryptographicHash::hash(source.toUtf8(), QCryptographicHash::Sha1).toHex().left(8));
+    // (Kept: Qt may load its cryptography anew for each one made, 70 us for a
+    // hash that takes 1.)
+    thread_local QCryptographicHash hash(QCryptographicHash::Sha1);
+    hash.reset();
+    hash.addData(source.toUtf8());
+    return QString::fromLatin1(hash.result().toHex().left(8));
 }
 
 QList<MarkdownSource::DocumentItem> MarkdownSource::documentItems(const QString &text, const Options &options)
@@ -2699,7 +2711,7 @@ void MarkdownSource::parse()
                                   .arg(++figures)
                                   .arg(sourceHash(QStringLiteral("picture\n%1\n%2").arg(address).arg(nth)));
                     earlier = QStringLiteral("figure-%1-%2").arg(figures).arg(hash);
-                    item.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
+                    item.name = fileNameOf(address);
                     item.documentCaption = plainOf(QString::fromUtf8(image.alt.data(), qsizetype(image.alt.size())));
                     if (item.name.isEmpty())
                         item.name = tr("Picture");
@@ -2730,7 +2742,7 @@ void MarkdownSource::parse()
                                    .arg(figures)
                                    .arg(i + 1)
                                    .arg(sourceHash(QStringLiteral("picture\n%1\n%2").arg(address).arg(nth)));
-                    other.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
+                    other.name = fileNameOf(address);
                     if (other.name.isEmpty())
                         other.name = tr("Picture");
                     other.documentCaption = plainOf(QString::fromUtf8(image.alt.data(), qsizetype(image.alt.size())));
