@@ -140,6 +140,8 @@ private Q_SLOTS:
     void hugeTablesArePicturedWithinBounds();
     void formulaMenu_data() { addWays(); }
     void formulaMenu();
+    void menuInSectionsAndNoteBoxes_data() { addWays(); }
+    void menuInSectionsAndNoteBoxes();
     void enlargedFormulasFollowTheDocument();
     void mathMlOfTheUsersMacros();
     void mathMlIsWholeXml();
@@ -504,6 +506,110 @@ void TestCopying::formulaMenu()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(!m_view->window()->findChild<ImageViewer *>());
     QCOMPARE(m_doc->toPlainText(), before);
+}
+
+// What is in an open foldable section is moved in, and what is in a note box
+// stands in its frame: the menu finds it where it is drawn, and not beside it.
+void TestCopying::menuInSectionsAndNoteBoxes()
+{
+    QFETCH(bool, editable);
+    QFETCH(bool, columns);
+    open(QStringLiteral("<details open>\n<summary>Outer</summary>\n\n<details open>\n<summary>Inner</summary>\n\n"
+                        "| Name | Count |\n|---|---|\n| pear | 3 |\n\n$$\nE = mc^2\n$$\n\nWords with $x^2$ in the line.\n\n"
+                        "```\nvalue = 1\n```\n\n</details>\n\n</details>\n\n"
+                        "> [!NOTE]\n> | Fruit | Size |\n> |---|---|\n> | plum | 5 |\n>\n> Boxed $y^3$ here.\n\nEnd.\n"),
+         editable, columns);
+    const auto at = [&](const QPoint &point) {
+        QMenu menu;
+        menuAt(point, &menu);
+        return textsOf(menu);
+    };
+    const QStringList table{QStringLiteral("Copy as CSV"), QStringLiteral("Copy as HTML"), QStringLiteral("Copy as Picture")};
+    const QStringList formula{QStringLiteral("Enlarge"), QStringLiteral("Copy LaTeX"), QStringLiteral("Copy for Word (MathML)")};
+    // The table: up to its edges (the block's place is where the view has the cell), and no further.
+    const int line = lineOf(QStringLiteral("| Name"));
+    const RenderedBlock *block = m_view->renderedBlockOfLine(line);
+    QVERIFY(block && block->indent() > 0 && block->tableGrid());
+    const QRect first = m_view->tableCellViewRect(line, 0, 0);
+    const QRect last = m_view->tableCellViewRect(line, 1, 1);
+    QCOMPARE(at(first.topLeft() + QPoint(2, 2)), table);
+    QCOMPARE(at(last.bottomRight() - QPoint(2, 2)), table);
+    QCOMPARE(at(QPoint(first.left() - 6, first.center().y())), QStringList());
+    QCOMPARE(at(QPoint(last.right() + 8, last.center().y())), QStringList());
+    QMenu menu;
+    menuAt(first.center(), &menu);
+    actionOf(menu, table.at(0))->trigger();
+    QCOMPARE(QGuiApplication::clipboard()->mimeData()->data(QStringLiteral("text/csv")), QByteArray("Name,Count\r\npear,3\r\n"));
+    // Its picture is the table alone, as wide as it, with ink at both ends.
+    actionOf(menu, table.at(2))->trigger();
+    const QImage picture = QGuiApplication::clipboard()->image();
+    const qreal wide = block->tableGrid()->xs.back() - block->tableGrid()->xs.front();
+    QVERIFY(qAbs(picture.width() - 2 * (wide + 16)) <= 2);
+    const auto ink = [&](int from) {
+        int count = 0;
+        for (int y = 0; y < picture.height(); ++y) {
+            for (int x = from; x < from + 40; ++x)
+                count += picture.pixel(x, y) != theme::color(theme::Role::editor).rgb();
+        }
+        return count;
+    };
+    QVERIFY(ink(0) > 60 && ink(picture.width() - 40) > 60);
+    // The formula of its own: in the middle of what the section has.
+    const int display = lineOf(QStringLiteral("$$"));
+    const RenderedBlock *own = m_view->renderedBlockOfLine(display);
+    QCOMPARE(own->indent(), block->indent());
+    const auto columnOf = [&](const QPoint &point) {
+        int column = 0;
+        while (columns && m_view->readColumnRect(column).right() < point.x())
+            ++column;
+        const QRect rect = m_view->readColumnRect(column);
+        // (In Scroll the column starts where the first line does.)
+        return columns ? QRectF(rect) : QRectF(m_view->caretViewRect(0).left(), 0, own->contentWidth(), 1);
+    };
+    // (It is right under the table, in the same column.)
+    const QPoint inside(int(columnOf(first.center()).left() + (own->indent() + own->contentWidth()) / 2), 0);
+    int found = 0;
+    QMenu enlarge;
+    for (int y = last.bottom() + 4; y < last.bottom() + 90 && !found; y += 3) {
+        if (at(QPoint(inside.x(), y)) == formula)
+            found = y;
+    }
+    QVERIFY(found > 0);
+    menuAt(QPoint(inside.x(), found), &enlarge);
+    ItemRequest opened;
+    m_view->setItemHandler([&](const ItemRequest &request) {
+        opened = request;
+        return true;
+    });
+    actionOf(enlarge, formula.at(0))->trigger();
+    QCOMPARE(opened.firstLine, display);
+    actionOf(enlarge, formula.at(1))->trigger();
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("E = mc^2"));
+    // Formulas in text, in the section and in the box, and the words beside them.
+    for (const auto &[tex, after] : {std::pair("$x^2$", "in the line"), std::pair("$y^3$", "here.")}) {
+        QMenu here;
+        menuAt(pointAt(QLatin1String(tex)), &here);
+        QCOMPARE(textsOf(here), formula);
+        actionOf(here, formula.at(1))->trigger();
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString(QLatin1String(tex)).remove(u'$'));
+        QCOMPARE(at(pointAt(QLatin1String(after))), QStringList());
+    }
+    QMenu boxed;
+    menuAt(pointAt(QStringLiteral("plum")), &boxed);
+    QCOMPARE(textsOf(boxed), table);
+    actionOf(boxed, table.at(0))->trigger();
+    QCOMPARE(QGuiApplication::clipboard()->mimeData()->data(QStringLiteral("text/csv")), QByteArray("Fruit,Size\r\nplum,5\r\n"));
+    // The code, by the menu and by the button, which stands in its corner.
+    const QPoint code = pointAt(QStringLiteral("value = 1"));
+    QCOMPARE(at(code), QStringList{QStringLiteral("Copy Code")});
+    QTest::mouseMove(m_view->viewport(), code);
+    QVERIFY(codeBarShows());
+    const QRectF column = columnOf(code);
+    const QRect bar = codeBar()->geometry();
+    QVERIFY2(bar.right() <= column.right() && bar.left() > column.center().x(),
+             qPrintable(QStringLiteral("%1-%2 in %3-%4").arg(bar.left()).arg(bar.right()).arg(column.left()).arg(column.right())));
+    QTest::mouseClick(codeButton(0), Qt::LeftButton);
+    QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("value = 1"));
 }
 
 void TestCopying::enlargedFormulasFollowTheDocument()
