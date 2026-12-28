@@ -116,6 +116,8 @@ add_library(vn_app STATIC
     src/editor/TextView.h
     src/layouts/LayoutFolder.cpp
     src/layouts/LayoutFolder.h
+    src/layouts/PrintRecords.cpp
+    src/layouts/PrintRecords.h
     src/markdown/BareAlgorithms.cpp
     src/markdown/BareAlgorithms.h
     src/markdown/BlockRenderer.cpp
