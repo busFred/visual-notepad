@@ -299,6 +299,7 @@ void TestPictureGroups::whichPicturesStandTogether_data()
     row("links", "[![a](a.png)](https://a.example) [![b](b.png)](https://b.example)\n", "2");
     row("html", "<p align=\"center\">\n  <img src=\"a.png\" alt=\"x > y\">\n  <img src='b.png'>\n</p>\n", "2");
     row("html line breaks", "<img src=\"a.png\"><br>\n<img src=\"b.png\">\n", "2");
+    row("html without a paragraph", "<span>\n<img src=\"a.png\">\n<img src=\"b.png\">\n</span>\n", "");
     row("html caption", "<p><img src=\"a.png\"><b>one</b><img src=\"b.png\"></p>\n", "");
     row("a diagram between", "![a](a.png)\n\n```mermaid\ngraph LR\n A-->B\n```\n\n![b](b.png)\n", "");
     row("diagrams", "```mermaid\ngraph LR\n A-->B\n```\n\n```mermaid\ngraph LR\n A-->C\n```\n", "");

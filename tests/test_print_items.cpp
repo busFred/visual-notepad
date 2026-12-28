@@ -203,6 +203,7 @@ private Q_SLOTS:
     void captionKeptInSettings();
     void describePicture();
     void captionToFile();
+    void captionToFileOfASecondPicture();
     void captionOnlyForPrinting();
     void captionDontAskAgain();
     void captionPictureGone();
@@ -945,6 +946,31 @@ void TestPrintItems::captionToFile()
     QCOMPARE(document.toPlainText(), text);
     QVERIFY(!document.isUndoAvailable());
     QVERIFY(!document.isModified());
+}
+
+// Two pictures in a paragraph, side by side: the caption goes to the one it is of.
+void TestPrintItems::captionToFileOfASecondPicture()
+{
+    folder();
+    const QString text = QStringLiteral("Before.\n\n![One](profile.png)\n![Two](wide.png)\n\nAfter.\n");
+    QTextDocument document;
+    setText(document, text);
+    PrintDialog *dialog = open(text, &document);
+    QVERIFY(settle(dialog));
+    QCOMPARE(dialog->items().size(), 2);
+    dialog->selectItem(dialog->items()[1].id);
+    answerBoxes(dialog, [&](QMessageBox *box) {
+        buttonNamed(box, QStringLiteral("Save to File"))->click();
+        return false;
+    });
+    auto *caption = child<QLineEdit>(dialog, "itemCaption");
+    QCOMPARE(caption->text(), QStringLiteral("Two"));
+    caption->setText(QStringLiteral("Second"));
+    Q_EMIT caption->editingFinished();
+    QCOMPARE(document.toPlainText(), QStringLiteral("Before.\n\n![One](profile.png)\n![Second](wide.png)\n\nAfter.\n"));
+    QVERIFY(settle(dialog));
+    QCOMPARE(dialog->items()[0].documentCaption, QStringLiteral("One"));
+    QCOMPARE(dialog->items()[1].documentCaption, QStringLiteral("Second"));
 }
 
 // Only for Printing: the document is left alone, the caption is the item's own.

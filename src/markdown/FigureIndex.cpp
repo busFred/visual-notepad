@@ -8,6 +8,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 namespace vn {
 
@@ -140,6 +141,7 @@ QList<GroupPicture> onlyPictures(const core::Block &block, int index)
         return {};
     const std::string_view html(block.html.data(), block.html.size());
     QList<GroupPicture> found;
+    bool first = true;
     for (size_t at = 0; at < html.size();) {
         if (isSpace(html[at])) {
             ++at;
@@ -158,6 +160,8 @@ QList<GroupPicture> onlyPictures(const core::Block &block, int index)
             name[length++] = lower(html[at++]);
         }
         const std::string_view tag(name, length);
+        if (std::exchange(first, false) && (tag == "br" || tag == "span"))
+            return {}; // (No figure's first tag there.)
         if (tag == "img") {
             const ImageTag image = readImageTag(html, at);
             if (image.source.starts_with("vn-math"))

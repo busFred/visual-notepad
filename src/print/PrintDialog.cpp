@@ -2431,7 +2431,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     const QString block = printed.mid(from, (next < 0 ? printed.size() : next - 1) - from);
     // (Read in the whole document: a reference's definition may be anywhere.)
     std::optional<MarkdownSource::Replacement> replacement
-        = MarkdownSource::describePicture(printed, caption, int(from), int(from + block.size()));
+        = MarkdownSource::describePicture(printed, caption, int(from), int(from + block.size()), item.part);
     if (block.isEmpty() || !replacement || replacement->to > from + block.size())
         return false;
     replacement->from -= int(from);
@@ -2450,7 +2450,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     // code block, a comment or a script by now, or a reference name another
     // picture): the same description in the same place, the same address.
     const std::optional<MarkdownSource::Replacement> live
-        = MarkdownSource::describePicture(now, caption, at, int(at + block.size()));
+        = MarkdownSource::describePicture(now, caption, at, int(at + block.size()), item.part);
     if (!live || live->from - at != replacement->from || live->to - at != replacement->to || live->text != replacement->text
         || live->address != replacement->address)
         return false;

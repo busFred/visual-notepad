@@ -385,7 +385,7 @@ public:
     // the picture is described as that (escaped as Markdown, or as HTML for
     // an <img> tag; a reference to a link definition by its description
     // keeps its reference). The rest of the text is kept as it is. Nullopt
-    // if no picture starts there.
+    // if no picture starts there. `nth`: the one after so many others there.
     struct Replacement
     {
         int from = 0;
@@ -396,7 +396,7 @@ public:
         QString address;
     };
     static std::optional<Replacement> describePicture(const QString &text, const QString &description, int from = 0,
-                                                      int to = -1);
+                                                      int to = -1, int nth = 0);
     // The choices applying to an item (its own, else the defaults), with
     // its id; the id they were found under goes to *foundId (empty: none).
     ItemChoices choicesFor(int item, QString *foundId = nullptr) const;
@@ -544,6 +544,7 @@ private:
     Note &note(int index);
     int noteRule() const; // The room for the rule over footnotes
     void numberItems();
+    void tellCells(const Row &row);
     // Groups: those of the blocks that are none for their pictures' sizes
     // left out; the choices of each (m_groupChoices); which of their
     // pictures print side by side, in order; and their rows made one.

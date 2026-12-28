@@ -104,6 +104,9 @@ private Q_SLOTS:
     void breaksBetweenRows();
     void ownPage();
     void choicesSurviveChanges();
+    void theSamePictureTwice();
+    void otherPageBreaksKeepThePlaces();
+    void picturesThatAreNoFigure();
     void settingsRoundTrip();
     void sets();
     void sketchIsWhereTheyGo();
@@ -763,6 +766,67 @@ void TestPrintGroups::choicesSurviveChanges()
     other.paginate(content);
     QCOMPARE(other.groupChoicesFor(0).perRow, 0);
     QCOMPARE(other.options().items.size(), 2);
+}
+
+void TestPrintGroups::theSamePictureTwice()
+{
+    // Second in its paragraph, and first in the next: told apart by where.
+    const QSizeF content = pageOf().contentRect().size();
+    MarkdownSource::Options o = options();
+    const QString text = QStringLiteral("![x](a.png) ![y](d.png)\n\n![z](d.png)\n\n");
+    MarkdownSource source(text, o);
+    source.paginate(content);
+    QCOMPARE(source.groups().constFirst().pictures, (QList<int>{0, 1, 2}));
+    ItemChoices c;
+    c.id = source.groups().constFirst().id;
+    for (const QList<int> &order : {QList<int>{1, 0, 2}, QList<int>{2, 0, 1}, QList<int>{0, 2, 1}}) {
+        c.order.clear();
+        for (const int item : order)
+            c.order.append(source.items().at(item).id);
+        o.items = {c};
+        MarkdownSource again(text, o);
+        again.paginate(content);
+        QCOMPARE(again.groups().constFirst().shown, order);
+        // And with the numbers of all of them changed.
+        MarkdownSource moved(QStringLiteral("![w](wide.png)\n\nText\n\n") + text, o);
+        moved.paginate(content);
+        QCOMPARE(moved.groups().constLast().shown.size(), 3);
+    }
+}
+
+void TestPrintGroups::otherPageBreaksKeepThePlaces()
+{
+    // The pages are laid out again, and the group's drawing kept.
+    const QSizeF content = pageOf().contentRect().size();
+    MarkdownSource::Options o = options();
+    MarkdownSource source(QStringLiteral("# One\n\n") + m_four + QStringLiteral("# Two\n\n") + paragraph(1), o);
+    source.paginate(content);
+    const QList<Item> before = source.items();
+    const QString summary = source.groups().constFirst().summary;
+    const qsizetype gaps = source.gapsOn(0).size();
+    QVERIFY(gaps > 0 && !summary.isEmpty());
+    const int rendered = source.renderCount();
+    o.breakBeforeTopHeading = true;
+    source.setOptions(o);
+    source.paginate(content);
+    QCOMPARE(source.pageCount(), 2);
+    QCOMPARE(source.renderCount(), rendered);
+    QCOMPARE(source.gapsOn(0).size(), gaps);
+    QCOMPARE(source.groups().constFirst().summary, summary);
+    for (qsizetype i = 0; i < before.size(); ++i) {
+        QCOMPARE(source.items().at(i).placeInGroup, before.at(i).placeInGroup);
+        QCOMPARE(source.items().at(i).groupRow, before.at(i).groupRow);
+        QCOMPARE(source.items().at(i).letter, before.at(i).letter);
+        QCOMPARE(source.items().at(i).rect, before.at(i).rect);
+    }
+}
+
+void TestPrintGroups::picturesThatAreNoFigure()
+{
+    // Raw HTML that is no figure of the list: no group of nothing either.
+    const auto dialog = open(QStringLiteral("<span>\n<img src=\"a.png\">\n<img src=\"d.png\">\n</span>\n\n") + paragraph(1));
+    QVERIFY(dialog->items().isEmpty());
+    QVERIFY(dialog->groups().isEmpty());
 }
 
 void TestPrintGroups::settingsRoundTrip()

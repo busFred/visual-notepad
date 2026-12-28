@@ -204,6 +204,8 @@ struct MarkdownSource::Row : Kept
         QRectF room;    // Of its text
         QString html;
         mutable std::shared_ptr<RenderedBlock> text; // As a caption (made in captionIn)
+        int row = 0;    // Which of the group's rows it is in, and its letter there
+        QString letter;
     };
     std::vector<Cell> cells;
     std::vector<std::pair<int, int>> bands; // Its rows: from, to
@@ -1135,7 +1137,7 @@ QString escapedDescription(const QString &text)
 } // namespace
 
 std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const QString &text, const QString &description,
-                                                                          int from, int to)
+                                                                          int from, int to, int nth)
 {
     if (to < 0)
         to = int(text.size());
@@ -1143,7 +1145,7 @@ std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const
     const rust::Vec<core::PictureSpan> spans
         = core::picture_spans(rust::Str(utf8.constData(), size_t(utf8.size())), MarkdownModel::options());
     const auto picture = std::find_if(spans.begin(), spans.end(), [&](const core::PictureSpan &s) {
-        return int(s.start) >= from && int(s.start) < to;
+        return int(s.start) >= from && int(s.start) < to && nth-- == 0;
     });
     if (picture == spans.end())
         return std::nullopt;
@@ -1323,11 +1325,22 @@ QList<int> MarkdownSource::shownIn(int group) const
     if (choices.order.isEmpty()) {
         order = pictures;
     } else {
-        QHash<QString, int> byKey;
+        // By its id; else by what it shows, if no other of the order is it
+        // (the same picture may stand in a group twice).
+        QHash<QString, int> byId;
         for (const int item : pictures)
-            byKey.insert(idKey(m_items.at(item).id), item);
+            byId.insert(m_items.at(item).id, item);
+        QMultiHash<QString, int> byKey;
+        const QSet<QString> named(choices.order.cbegin(), choices.order.cend());
+        for (auto it = pictures.crbegin(); it != pictures.crend(); ++it) { // (The last put in is found first.)
+            if (const QString &id = m_items.at(*it).id; !named.contains(id))
+                byKey.insert(idKey(id), *it);
+        }
         for (const QString &id : choices.order) {
-            if (const int item = byKey.value(idKey(id), -1); item >= 0 && !order.contains(item))
+            int item = byId.value(id, -1);
+            if (item < 0 && byKey.contains(idKey(id)))
+                item = byKey.take(idKey(id));
+            if (item >= 0 && !order.contains(item))
                 order.append(item);
         }
         for (qsizetype i = 0; i < pictures.size(); ++i) {
@@ -2099,10 +2112,9 @@ void MarkdownSource::renderGroup(Row &row, const RenderContext &ctx)
         most = qMax(most, band.last - band.first + 1);
         qreal room = layout.width - (band.last - band.first) * groupGaps[int(c.space)] * m_scale;
         for (int i = band.first; i <= band.last; ++i) {
+            row.cells[size_t(i)].row = int(r);
+            row.cells[size_t(i)].letter = c.letters && row.cells.size() > 1 ? letterOf(i) : QString();
             Item &item = m_items[row.cells[size_t(i)].item];
-            item.placeInGroup = i;
-            item.groupRow = int(r);
-            item.letter = c.letters && row.cells.size() > 1 ? letterOf(i) : QString();
             const ItemChoices own = choicesFor(row.cells[size_t(i)].item);
             item.caption = own.caption ? own.caption->trimmed() : m_options.captions ? item.documentCaption : QString();
             item.align = layout.align;
@@ -2129,7 +2141,7 @@ void MarkdownSource::renderGroup(Row &row, const RenderContext &ctx)
     group.widthPercent = qRound(100 * layout.width / qMax<qreal>(1, ctx.width));
     group.width = layout.width / m_scale;
     group.align = layout.align;
-    group.summary = most == 1 ? tr("one per row") : tr("%1 per row").arg(most);
+    tellCells(row);
     // Numbered, or placed at the top or bottom, it moves whole, as a picture
     // does, the text after it filling the room; else a page (or column) that
     // has no room for all of it ends after one of its rows. So does one
@@ -2895,6 +2907,19 @@ void MarkdownSource::parse()
     }
 }
 
+// Which place of its group each picture of a rendered row has.
+void MarkdownSource::tellCells(const Row &row)
+{
+    Group &group = m_groups[row.group];
+    group.summary = group.mostPerRow == 1 ? tr("one per row") : tr("%1 per row").arg(group.mostPerRow);
+    for (size_t i = 0; i < row.cells.size(); ++i) {
+        Item &item = m_items[row.cells[i].item];
+        item.placeInGroup = int(i);
+        item.groupRow = row.cells[i].row;
+        item.letter = row.cells[i].letter;
+    }
+}
+
 void MarkdownSource::numberItems()
 {
     int figures = 0;
@@ -2928,6 +2953,11 @@ void MarkdownSource::numberItems()
         item.page = -1;
         item.rect = {};
         item.moved = item.sideways = false;
+    }
+    // (Those not rendered again are as they were.)
+    for (const Row &row : m_rows) {
+        if (row.group >= 0 && !row.stale && !row.cells.empty())
+            tellCells(row);
     }
 }
 
