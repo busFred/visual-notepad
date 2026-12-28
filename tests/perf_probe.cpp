@@ -18,9 +18,13 @@
 // column, Enter at the bottom of the last column (the view moves on a column
 // each time) and Down from the first line on screen to past the last (into
 // each next column, then a column on), with the slowest key of those.
+// VN_PROBE_EDIT=1 types in the middle of a Markdown file in the Visual Editor,
+// in Scroll and then in Columns: in a paragraph, and new paragraphs (Enter
+// twice and a letter), with the slowest key; each key is painted.
 #include "DocumentTab.h"
 #include "TextFile.h"
 #include "editor/TextView.h"
+#include "markdown/MarkdownModel.h"
 #include "markdown/VisualView.h"
 #include <QApplication>
 #include <QElapsedTimer>
@@ -214,6 +218,56 @@ int main(int argc, char **argv)
             qInfo().noquote() << argv[i] << "to the end+paint ms" << lap.take();
             const auto [first, last] = visual->readLineRange();
             qInfo().noquote() << argv[i] << "last screen: lines" << first + 1 << "to" << last + 1;
+        }
+        if (qEnvironmentVariableIntValue("VN_PROBE_EDIT") != 0 && tab.isMarkdown()) {
+            tab.resize(1400, 900);
+            tab.setViewMode(vn::DocumentTab::ViewMode::Visual);
+            vn::VisualView *visual = tab.visualView();
+            // The first paragraph line past the middle.
+            const auto paragraph = [&tab] {
+                QTextBlock block = tab.document()->findBlockByNumber(tab.document()->blockCount() / 2);
+                while (block.isValid() && (block.length() < 60 || !block.text().at(0).isLetter()))
+                    block = block.next();
+                return block;
+            };
+            for (const bool columns : {false, true}) {
+                tab.setColumns(columns);
+                tab.setVisualLocked(false);
+                visual->grab();
+                QElapsedTimer waited;
+                waited.start();
+                while ((tab.file()->markdownModel()->isParsingInBackground() || (columns && !visual->showsReadColumns()))
+                       && waited.elapsed() < 60000) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    visual->grab();
+                }
+                visual->setFocus();
+                const QString name = QString::fromLocal8Bit(argv[i]) + (columns ? QStringLiteral(" (visual, columns)") : QStringLiteral(" (visual, scroll)"));
+                QTextCursor caret(paragraph());
+                caret.movePosition(QTextCursor::EndOfBlock);
+                visual->setTextCursor(caret);
+                visual->grab();
+                const auto keys = [&](const char *what, int count, const QList<Qt::Key> &sequence) {
+                    double slowest = 0;
+                    double slowestCpu = 0;
+                    lap.restart();
+                    for (int k = 0; k < count; ++k) {
+                        QElapsedTimer one;
+                        one.start();
+                        const double cpuBefore = cpuMs();
+                        QTest::keyClick(visual, sequence.at(k % sequence.size()));
+                        visual->grab();
+                        slowest = qMax(slowest, one.nsecsElapsed() / 1e6);
+                        slowestCpu = qMax(slowestCpu, cpuMs() - cpuBefore);
+                    }
+                    qInfo().noquote() << name << what << "ms" << lap.take(count) << "slowest"
+                                      << QStringLiteral("%1 (%2 cpu)").arg(slowest, 0, 'f', 1).arg(slowestCpu, 0, 'f', 1);
+                };
+                keys("typing+paint", 100, {Qt::Key_A, Qt::Key_B, Qt::Key_C, Qt::Key_D, Qt::Key_Space});
+                keys("new paragraphs+paint", 60, {Qt::Key_Return, Qt::Key_Return, Qt::Key_A});
+                keys("caret down+paint", 60, {Qt::Key_Down});
+            }
+            tab.setColumns(false);
         }
         if (qEnvironmentVariableIntValue("VN_PROBE_COLUMNS") != 0) {
             tab.setViewMode(vn::DocumentTab::ViewMode::Source);

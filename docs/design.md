@@ -138,7 +138,9 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   Columns, for the active group's tab: Source, Source / Visual, Visual
   Editor, View Only (the Visual Editor, read-only). The View menu has the
   same four. Beside the source the visual half is always a read-only
-  preview. The default mode is a setting.
+  preview. The default mode is a setting. Scroll | Columns changes only the
+  layout: Source and the Visual Editor edit in both, View Only is read-only
+  in both, and Source / Visual has no columns (the switch is greyed).
 - Find bar: VS Code style, docked top-right of the editor.
 - Tabs can be dragged out into a new window; also a tab menu item
   "Move to New Window" (Ctrl+K O).
@@ -171,6 +173,16 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   show. The slider ends at the widest setting that fits the shown count.
   Adding or removing columns, resizing, and zooming preserve the requested
   width. The slider and its − and + buttons change it.
+  Under them (not in View Only, where nothing is typed) is "When typing passes
+  the last column", for this tab, starting from Preferences > Markdown > Read
+  mode: "Move on by one column" (the default), "Flow line by line" (by as few
+  lines as show the caret) or "Turn the page" (to the page that starts with
+  the caret's line). The same, mirrored, goes for the caret before the first
+  column; a caret put far away (more than a column off the screen) always
+  brings the page that starts with its line. The three choices are its buttons
+  with a menu's check mark at the one in use. Plain-text files have it too.
+  In View Only the cells of the caret and the file (indentation, line ending,
+  encoding) hide in columns; an editable view has them all.
   Preferences > Markdown > Read mode also has "Start in" (Scroll or Columns:
   where a tab opened in View Only starts; the default is Scroll) and
   "Characters per line in Scroll" ("Full window", the default, or 50 to 140):
@@ -279,6 +291,20 @@ processor (`VisualView`, "Rendered editing").
   own source (only that block; its link definitions and footnotes elsewhere
   show after the document's reparse, 120 ms after typing stops). Undo and
   redo work as in source, the caret drawn where it renders.
+- In Columns all of this holds too (`VisualViewRead.cpp`). Every row is where
+  `md::ReadFlow` puts it: a block opened as source breaks between any two of
+  its lines, as code does; the caret, the cell box, the table toolbar and the
+  figure bar are in the column that shows their part of the row. The text
+  before the edited place stands still: the screen fills again from the same
+  place of the text (`ReadAnchor`), whatever the edit did to the rows, until
+  the caret goes past the last column. A picture leaves its column when the
+  text needs its room, and stays in the next. Keys: the arrows, Home, End
+  and typing are the caret's (Space types); Page Up and Page Down turn the page
+  and the carets go along, as in the source view's columns, with Alt they
+  stay; Ctrl+Up and Ctrl+Down move a line. A drag under the last column (over
+  the first) moves on by a column. View Only keeps the reading keys (Space,
+  Left and Right turn the page). A key costs what it costs in Scroll and the
+  layout of the screen: rows off it are not measured.
 - A long top-level list (16 items or 2 KB of HTML on) shows an item a row:
   each item renders on its own (`RenderedBlock::createItem`) and the view
   draws its bullet or number as Qt draws a list's (`drawListItem`), so
@@ -402,7 +428,9 @@ does), called through `vn::md::tableEdit`.
   table show; a click inserts a row or column there. Nothing is looked up
   while pointing but the table's cell edges, found once for each render
   (`RenderedBlock::tableGrid`); only the mark and the selection's rectangle
-  are painted again.
+  are painted again. In Columns a table may show in parts, with its header
+  over each: every part has the bands, the marks and its piece of the
+  selection's shade, and the toolbar is over the part in use.
 - A table is found by the same rules as the formatter (header and delimiter
   lines with as many cells, rows with a leading and closing pipe, quote and
   list prefixes, not inside fenced code). Rows with fewer cells get empty

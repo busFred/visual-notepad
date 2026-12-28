@@ -253,10 +253,10 @@ void TestPreferences::blocksStartRow()
 // Markdown → Read mode: where a tab in read mode starts.
 void TestPreferences::readModeRows()
 {
-    for (const char *k : {key::readColumns, key::readChars, key::readKeptLines})
+    for (const char *k : {key::readColumns, key::readChars, key::readKeptLines, key::caretMove})
         Settings::instance().reset(k);
     const auto restore = qScopeGuard([] {
-        for (const char *k : {key::readColumns, key::readChars, key::readKeptLines})
+        for (const char *k : {key::readColumns, key::readChars, key::readKeptLines, key::caretMove})
             Settings::instance().reset(k);
     });
     PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
@@ -306,6 +306,16 @@ void TestPreferences::readModeRows()
     QCOMPARE(kept->currentText(), QStringLiteral("2"));
     kept->setCurrentIndex(kept->findText(QStringLiteral("0")));
     QCOMPARE(Settings::instance().number(key::readKeptLines), 0);
+
+    // What typing past the last column does; a column at a time by default.
+    auto *moves = find<QComboBox>(key::caretMove);
+    QVERIFY(moves);
+    QCOMPARE(moves->count(), 3);
+    QCOMPARE(moves->currentText(), QStringLiteral("Move on by one column"));
+    moves->setCurrentIndex(moves->findText(QStringLiteral("Flow line by line")));
+    QCOMPARE(Settings::instance().text(key::caretMove), QStringLiteral("lines"));
+    moves->setCurrentIndex(moves->findText(QStringLiteral("Turn the page")));
+    QCOMPARE(Settings::instance().text(key::caretMove), QStringLiteral("page"));
 }
 
 // Read mode > Start in, and Characters per line in Scroll (a plain number: the

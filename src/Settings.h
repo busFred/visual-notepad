@@ -47,6 +47,8 @@ inline constexpr char readColumns[] = "markdown/readColumns";       // 0 = as ma
 inline constexpr char readChars[] = "markdown/readChars";           // characters per column, 50 to 100
 inline constexpr char readStart[] = "markdown/readStart";           // where a tab opened in View Only starts: "scroll" | "columns"
 inline constexpr char scrollChars[] = "markdown/scrollChars";       // View Only in Scroll: characters per line, 50 to 140; 0 = the whole window
+// What the view does when the caret passes the last column: "column" | "lines" | "page" (one tab's: its Columns popup).
+inline constexpr char caretMove[] = "markdown/caretMove";
 inline constexpr char readKeptLines[] = "markdown/readKeptLines";   // lines kept on a page turn, 0 to 5
 inline constexpr char breaks[] = "markdown/breaks";
 inline constexpr char linkify[] = "markdown/linkify";

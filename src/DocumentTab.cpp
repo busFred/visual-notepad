@@ -111,6 +111,10 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     m_sourceZoom = m_visualZoom = Settings::instance().number(key::zoom);
     m_readColumns = qBound(0, Settings::instance().number(key::readColumns), 99);
     setReadChars(Settings::instance().number(key::readChars));
+    for (const CaretMoveChoice &choice : caretMoveChoices()) {
+        if (choice.key == Settings::instance().text(key::caretMove))
+            setCaretMove(choice.move);
+    }
     applySettings();
     connect(&Settings::instance(), &Settings::changed, this, &DocumentTab::onSettingChanged);
 
@@ -198,6 +202,7 @@ DocumentTab *DocumentTab::openAnotherView(QWidget *parent) const
     tab->m_visualZoom = m_visualZoom;
     tab->setReadColumns(m_readColumns);
     tab->setReadChars(m_readChars);
+    tab->setCaretMove(m_caretMove);
     // A copy shows what this tab does (columns too, as read mode always was).
     tab->m_wantsColumns = m_wantsColumns;
     tab->updateColumns();
@@ -342,6 +347,7 @@ void DocumentTab::ensureVisualView()
     m_visual->setItemHandler(m_itemHandler);
     m_visual->setReadColumns(m_readColumns);
     m_visual->setReadChars(m_readChars);
+    m_visual->setCaretMove(m_caretMove);
     applyScrollChars();
     connect(m_visual, &VisualView::readChanged, this, [this] {
         if (m_columnsView != m_visual)
@@ -455,30 +461,12 @@ void DocumentTab::updateViews()
 
 bool DocumentTab::canShowColumns() const
 {
-    // Not beside the other half. In the Visual Editor, editing, choosing
-    // them locks it (see setColumns).
+    // Not beside the other half: each would have half the width.
     return !hasVisualView() || m_viewMode != ViewMode::SourceVisual;
-}
-
-bool DocumentTab::columnsShowNow() const
-{
-    if (!hasVisualView() || m_viewMode == ViewMode::Source)
-        return true;
-    // Not while editing in the Visual Editor (pictures and tables would have
-    // to move with every keystroke), and not beside the other half.
-    return m_viewMode == ViewMode::Visual && m_visualLocked;
 }
 
 void DocumentTab::setColumns(bool on)
 {
-    if (on && hasVisualView() && m_viewMode == ViewMode::Visual && !m_visualLocked) {
-        // Columns from the Visual Editor, editing: read mode, locked.
-        m_wantsColumns = true;
-        // (Locked to show them: the line at the top stays there, as when
-        // columns are switched on.)
-        setVisualLocked(true, true);
-        return;
-    }
     if (m_wantsColumns == on)
         return;
     m_wantsColumns = on;
@@ -543,6 +531,21 @@ void DocumentTab::setReadChars(int chars)
         m_visual->setReadChars(m_readChars);
 }
 
+void DocumentTab::setCaretMove(md::CaretMove move)
+{
+    m_caretMove = move;
+    m_editor->setCaretMove(move);
+    if (m_visual)
+        m_visual->setCaretMove(move);
+}
+
+QList<DocumentTab::CaretMoveChoice> DocumentTab::caretMoveChoices()
+{
+    return {{md::CaretMove::Column, QStringLiteral("column"), tr("Move on by one column")},
+            {md::CaretMove::Lines, QStringLiteral("lines"), tr("Flow line by line")},
+            {md::CaretMove::Page, QStringLiteral("page"), tr("Turn the page")}};
+}
+
 bool DocumentTab::startsInColumns()
 {
     return Settings::instance().text(key::readStart) == QLatin1String("columns");
@@ -562,7 +565,7 @@ void DocumentTab::updateColumns(bool switched)
 {
     const bool visual = hasVisualView() && m_viewMode == ViewMode::Visual;
     TextView *target = nullptr;
-    if (m_wantsColumns && columnsShowNow() && (!visual || m_visual))
+    if (m_wantsColumns && canShowColumns() && (!visual || m_visual))
         target = visual ? static_cast<TextView *>(m_visual) : m_editor;
     TextView *old = m_columnsView;
     if (target != old) {
@@ -600,8 +603,8 @@ void DocumentTab::updateColumns(bool switched)
     }
     applyScrollChars();
     placeOverlays();
-    if (target != old || columnsShowNow() != m_couldShowColumns) {
-        m_couldShowColumns = columnsShowNow();
+    if (target != old || canShowColumns() != m_couldShowColumns) {
+        m_couldShowColumns = canShowColumns();
         Q_EMIT readStateChanged();
     }
 }
@@ -705,17 +708,12 @@ void DocumentTab::setViewMode(ViewMode mode)
 
 void DocumentTab::setVisualLocked(bool locked)
 {
-    setVisualLocked(locked, false);
-}
-
-void DocumentTab::setVisualLocked(bool locked, bool switched)
-{
     if (m_visualLocked == locked)
         return;
     m_visualLocked = locked;
     if (m_visual)
         m_visual->setReadOnly(visualReadOnly());
-    updateColumns(switched);
+    updateColumns();
     Q_EMIT viewModeChanged();
 }
 

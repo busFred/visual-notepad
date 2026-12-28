@@ -2,6 +2,7 @@
 
 #include "Commands.h"
 #include "CustomizeColorsDialog.h"
+#include "DocumentTab.h"
 #include "Encodings.h"
 #include "PrefWidgets.h"
 #include "Settings.h"
@@ -826,6 +827,11 @@ void PreferencesDialog::addReadModeRows()
     addCombo(tr("Lines kept from the previous page"), key::readKeptLines,
              {{QStringLiteral("0"), 0}, {QStringLiteral("1"), 1}, {QStringLiteral("2"), 2}, {QStringLiteral("3"), 3},
               {QStringLiteral("4"), 4}, {QStringLiteral("5"), 5}});
+    // Where a new tab starts; the Columns popup of the status bar changes one tab.
+    QList<ComboItem> moves;
+    for (const DocumentTab::CaretMoveChoice &choice : DocumentTab::caretMoveChoices())
+        moves.append({choice.text, choice.key});
+    addCombo(tr("When typing passes the last column"), key::caretMove, moves);
 }
 
 void PreferencesDialog::addPictureCacheRow()

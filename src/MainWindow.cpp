@@ -347,6 +347,34 @@ public:
         m_value->setFixedWidth(m_value->fontMetrics().horizontalAdvance(QStringLiteral("100")));
         m_value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         layout->addWidget(m_value, 1, 4);
+        // What typing past the last column does, for this tab. (Not where
+        // there is no typing: View Only.)
+        if (!tab->isReadOnly()) {
+            auto *title = new QLabel(tr("When typing passes the last column"), this);
+            layout->addWidget(title, 2, 0, 1, 5);
+            auto *choices = new QVBoxLayout;
+            choices->setSpacing(2);
+            for (const DocumentTab::CaretMoveChoice &choice : DocumentTab::caretMoveChoices()) {
+                auto *b = new QToolButton(this);
+                b->setObjectName(QStringLiteral("ZoomStep"));
+                b->setProperty("readControl", QLatin1String("ReadCaretMove"));
+                b->setProperty("caretMove", choice.key);
+                b->setText(choice.text);
+                b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+                b->setIconSize({12, 12});
+                b->setAutoRaise(true);
+                b->setCheckable(true);
+                b->setFocusPolicy(Qt::NoFocus);
+                b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                choices->addWidget(b);
+                m_moves.append({b, choice.move});
+                connect(b, &QToolButton::clicked, this, [this, move = choice.move] {
+                    m_tab->setCaretMove(move);
+                    refresh();
+                });
+            }
+            layout->addLayout(choices, 3, 0, 1, 5);
+        }
         // One fewer than shown, not than asked for: with more asked than fit,
         // one fewer than asked would change nothing on screen. (Never 0,
         // which would mean "as many as fit" again.)
@@ -389,8 +417,20 @@ private:
         m_value->setText(QString::number(chars));
         m_narrower->setEnabled(chars > 50);
         m_wider->setEnabled(chars < maxChars);
+        // The chosen one has a check mark, as in a menu.
+        const QPixmap none = [] {
+            QPixmap pixmap(12, 12);
+            pixmap.fill(Qt::transparent);
+            return pixmap;
+        }();
+        for (const auto &[button, move] : std::as_const(m_moves)) {
+            const bool on = m_tab->caretMove() == move;
+            button->setChecked(on);
+            button->setIcon(on ? QIcon(QStringLiteral(":/vn/icons/check.svg")) : QIcon(none));
+        }
     }
     DocumentTab *m_tab;
+    QList<std::pair<QToolButton *, md::CaretMove>> m_moves;
     QToolButton *m_fewer, *m_more, *m_narrower, *m_wider;
     QLabel *m_count, *m_value;
     QSlider *m_slider;
@@ -1870,7 +1910,11 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
         if (tab == currentTab())
             updateStatus();
     });
-    connect(tab, &DocumentTab::viewModeChanged, this, [this] { updateModeControls(); });
+    connect(tab, &DocumentTab::viewModeChanged, this, [this, tab] {
+        updateModeControls();
+        if (tab == currentTab()) // (View Only has cells of its own, in columns too.)
+            updateStatus();
+    });
     connect(tab, &DocumentTab::indentationChanged, this, [this, tab] {
         if (tab == currentTab())
             updateStatus();
@@ -3325,14 +3369,14 @@ void MainWindow::updateStatus()
         position += u' ' + tr("(%1 selections)").arg(editor->cursorCount());
     else if (caret.hasSelection())
         position += u' ' + tr("(%1 selected)").arg(caret.end() - caret.start());
-    // In columns: the source lines on screen. Read mode shows them instead of
+    // In columns: the source lines on screen. View Only shows them instead of
     // the caret's place (which shows until a large document's first parse
     // makes the columns), and nothing about editing the file.
     const auto [first, last] = tab->readLineRange();
     const bool ranged = tab->showsColumns() && first >= 0;
     if (ranged)
         m_range->setText(tr("Lines %1–%2 of %3").arg(first + 1).arg(last + 1).arg(tab->document()->blockCount()));
-    const bool reading = tab->isReadMode();
+    const bool reading = tab->isReadMode() && tab->isReadOnly();
     m_statusCells = {m_zoom};
     if (ranged)
         m_statusCells << m_range;

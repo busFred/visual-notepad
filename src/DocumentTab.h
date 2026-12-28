@@ -6,6 +6,7 @@
 #include "TextFile.h"
 #include "editor/Indentation.h"
 #include "editor/TextView.h"
+#include "markdown/ReadFlow.h"
 
 #include <QByteArray>
 #include <QFont>
@@ -171,25 +172,24 @@ public:
 
     // Columns: the view switch (Scroll | Columns) of the status bar. A tab
     // chooses for itself: it opens in Scroll and nothing is saved. They show
-    // in Source (TextView::setColumnsShown) and, locked, in the Visual Editor:
-    // read mode (VisualView::setReadMode); choosing them in the Visual Editor
-    // while editing locks it (View Only). Where they cannot (the Visual Editor unlocked,
-    // Source / Visual) the tab shows Scroll, keeping the same
-    // line at the top and the caret at its start, and keeps the wish: columns
-    // come back, from the caret's line, where they can again. The Columns
-    // popup sets the number of columns and their width; those are this tab's,
-    // not saved; Preferences give where a new tab starts.
-    // The switch can be used (not in Source / Visual, where it is greyed).
+    // in Source (TextView::setColumnsShown) and in the Visual Editor
+    // (VisualView::setReadMode), and the text edits in them in both; locking
+    // the Visual Editor (View Only) is another matter, and neither changes the
+    // other. Where they cannot (Source / Visual) the tab shows Scroll, keeping
+    // the same line at the top and the caret at its start, and keeps the wish:
+    // columns come back, from the caret's line, where they can again. The
+    // Columns popup sets the number of columns, their width and what happens
+    // when the caret passes the last one; those are this tab's, not saved;
+    // Preferences give where a new tab starts.
+    // Columns show if wished (not in Source / Visual, where the switch is greyed).
     bool canShowColumns() const;
-    // Columns show if wished: Source, or the Visual Editor locked.
-    bool columnsShowNow() const;
     bool wantsColumns() const { return m_wantsColumns; }
     // Whether a tab opened in View Only starts in columns (Preferences > Read mode).
     static bool startsInColumns();
     void setColumns(bool on);
-    // Columns show (in Source, or read mode).
+    // Columns show (in Source or the Visual Editor).
     bool showsColumns() const { return m_columnsView != nullptr; }
-    // Read mode: columns in the Visual Editor, locked.
+    // Columns show in the Visual Editor, locked or not.
     bool isReadMode() const;
     // The source lines on screen in columns (0-based, both included), or
     // (-1, -1) (also before a large document's first parse).
@@ -203,6 +203,18 @@ public:
     std::pair<int, int> columnsChars() const;
     void setReadColumns(int columns);
     void setReadChars(int chars);
+    // What the view does when the caret goes past the last column.
+    md::CaretMove caretMove() const { return m_caretMove; }
+    void setCaretMove(md::CaretMove move);
+    // The choices as the popup and Preferences name them, with the value the
+    // preference has for each.
+    struct CaretMoveChoice
+    {
+        md::CaretMove move;
+        QString key;
+        QString text;
+    };
+    static QList<CaretMoveChoice> caretMoveChoices();
 
 Q_SIGNALS:
     void linkActivated(const QString &url);
@@ -232,8 +244,6 @@ private:
     void onDefinitionChanged();
     void updatePlainTextColor();
     void resetCarets();
-    // switched: locked to show columns asked for just now (see updateColumns).
-    void setVisualLocked(bool locked, bool switched);
     // The visual view's read-only state for the mode and the lock.
     bool visualReadOnly() const;
     void placeOverlays();
@@ -297,6 +307,7 @@ private:
     bool m_visualLocked = false;
     int m_readColumns = 0;
     int m_readChars = 75;
+    md::CaretMove m_caretMove = md::CaretMove::Column;
     bool m_wantsColumns = false;
     // The view showing columns, if any.
     TextView *m_columnsView = nullptr;

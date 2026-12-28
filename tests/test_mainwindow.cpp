@@ -164,6 +164,7 @@ private Q_SLOTS:
     void collapseCommands();
     void readModeStatusAndPages();
     void readPopupIsPerTabAndStartsFromPreferences();
+    void readPopupChoosesHowTheTextMovesOn();
     void readPopupNarrowsAndRestoresWidth();
     void readPopupFollowsColumnsButtonWhenStatusChanges();
     void columnsResolvePreferenceOnce_data();
@@ -185,7 +186,7 @@ private Q_SLOTS:
     void mermaidScreenshots();
     void columnsMenuItemMirrorsTheSwitch();
     void columnsArePerTabAndNotSaved();
-    void lockNoLongerForcesColumns();
+    void lockAndColumnsAreIndependent();
     void sourceColumnsLeaveForTheSplitAndComeBack();
     void sourceColumnsStatusBarAndEditing();
 
@@ -1485,11 +1486,12 @@ void TestMainWindow::readModeStatusAndPages()
     tab->visualView()->readPageForward();
     QCOMPARE(tab->readLineRange().first, after);
 
-    // Unlocked: editing again, and every cell back.
+    // Unlocked: editing, in the same columns, and every cell back.
     setLocked(tab, false);
-    QVERIFY(!tab->isReadMode());
-    QVERIFY(!visual->showsReadColumns());
-    QTRY_VERIFY(!position->isVisible());
+    QVERIFY(tab->isReadMode());
+    QVERIFY(visual->showsReadColumns());
+    QCOMPARE(tab->readLineRange().first, after);
+    QTRY_COMPARE(position->text(), lines()); // (As in the source view's columns.)
     QVERIFY(window.findChild<QLabel *>(QStringLiteral("PositionStatus"))->text().startsWith(QLatin1String("Ln ")));
     for (const char *name : {"IndentationStatus", "LineEndingStatus", "EncodingStatus"})
         QVERIFY2(window.findChild<QLabel *>(QLatin1String(name))->isVisible(), name);
@@ -1596,6 +1598,74 @@ void TestMainWindow::readPopupIsPerTabAndStartsFromPreferences()
 
 }
 
+// The Columns popup says what typing past the last column does: per tab, from
+// the preference and not saved; for plain text too, but not in View Only.
+void TestMainWindow::readPopupChoosesHowTheTextMovesOn()
+{
+    using vn::md::CaretMove;
+    vn::Settings &settings = vn::Settings::instance();
+    settings.reset(vn::key::caretMove);
+    const auto restore = qScopeGuard([&settings] { settings.reset(vn::key::caretMove); });
+    vn::MainWindow window;
+    window.resize(1400, 600);
+    vn::DocumentTab *tab = readingTab(window, QStringLiteral("moves.md"));
+    QVERIFY(tab);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    const auto open = [&window] {
+        if (auto *popup = window.findChild<QFrame *>(QStringLiteral("ReadPopup")))
+            delete popup;
+        viewButton(window, true)->click();
+        return window.findChild<QFrame *>(QStringLiteral("ReadPopup"));
+    };
+    const auto choices = [](QFrame *popup) {
+        QHash<QString, QToolButton *> found;
+        for (QToolButton *button : popup->findChildren<QToolButton *>()) {
+            if (button->property("caretMove").isValid())
+                found.insert(button->property("caretMove").toString(), button);
+        }
+        return found;
+    };
+    QFrame *popup = open();
+    QVERIFY(popup);
+    QVERIFY(choices(popup).isEmpty()); // View Only: no typing.
+    setLocked(tab, false);
+    popup = open();
+    auto buttons = choices(popup);
+    QCOMPARE(buttons.size(), 3);
+    QCOMPARE(buttons.value(QStringLiteral("column"))->text(), QStringLiteral("Move on by one column"));
+    QCOMPARE(buttons.value(QStringLiteral("lines"))->text(), QStringLiteral("Flow line by line"));
+    QCOMPARE(buttons.value(QStringLiteral("page"))->text(), QStringLiteral("Turn the page"));
+    QVERIFY(buttons.value(QStringLiteral("column"))->isChecked());
+    // Under the count and the width.
+    QVERIFY(buttons.value(QStringLiteral("column"))->mapTo(popup, QPoint()).y()
+            > popup->findChild<QSlider *>(QStringLiteral("ReadCharsSlider"))->geometry().bottom());
+    buttons.value(QStringLiteral("lines"))->click();
+    QVERIFY(popup->isVisible());
+    QVERIFY(buttons.value(QStringLiteral("lines"))->isChecked() && !buttons.value(QStringLiteral("column"))->isChecked());
+    QCOMPARE(tab->caretMove(), CaretMove::Lines);
+    QCOMPARE(tab->visualView()->caretMove(), CaretMove::Lines);
+    QCOMPARE(tab->sourceView()->caretMove(), CaretMove::Lines);
+    if (const QString file = qEnvironmentVariable("VN_SCREENSHOT"); !file.isEmpty())
+        popup->grab().save(QString(file).replace(QStringLiteral(".png"), QStringLiteral("-moves.png")));
+    QCOMPARE(settings.text(vn::key::caretMove), QStringLiteral("column"));
+    std::unique_ptr<vn::DocumentTab> copy(tab->openAnotherView());
+    QCOMPARE(copy->caretMove(), CaretMove::Lines);
+    popup->close();
+    // A new tab starts from the preference, an open one keeps its own.
+    settings.setValue(vn::key::caretMove, QStringLiteral("page"));
+    QCOMPARE(tab->caretMove(), CaretMove::Lines);
+    vn::DocumentTab *code = codeTab(window, QStringLiteral("moves.py"), 200);
+    QVERIFY(code);
+    QCOMPARE(code->caretMove(), CaretMove::Page);
+    code->setColumns(true);
+    popup = open();
+    buttons = choices(popup);
+    QCOMPARE(buttons.size(), 3);
+    QVERIFY(buttons.value(QStringLiteral("page"))->isChecked());
+    popup->close();
+}
+
 void TestMainWindow::readPopupNarrowsAndRestoresWidth()
 {
     vn::MainWindow window;
@@ -1688,7 +1758,8 @@ void TestMainWindow::readPopupFollowsColumnsButtonWhenStatusChanges()
     auto *tab = readingTab(window, QStringLiteral("placement.md"));
     QVERIFY(tab);
     tab->setColumns(false);
-    setLocked(tab, false);
+    // (View Only, where the popup is narrow enough not to be held back by the
+    // left edge of a small screen.)
     window.show();
     QVERIFY(QTest::qWaitForWindowExposed(&window));
     QCoreApplication::processEvents();
@@ -1910,7 +1981,7 @@ void TestMainWindow::viewSwitchComesFirstAndGreys()
     if (const QString file = qEnvironmentVariable("VN_SCREENSHOT"); !file.isEmpty())
         window.grab().save(QString(file).replace(QStringLiteral(".png"), QStringLiteral("-switch.png")));
 
-    // Markdown: the Visual Editor shows it, editing too: Columns there locks it.
+    // Markdown: the Visual Editor shows it, and edits in columns too.
     QVERIFY(window.openFile(write(QStringLiteral("switch.md"), "# Title\n\nText.\n")));
     vn::DocumentTab *md = window.currentTab();
     md->setViewMode(vn::DocumentTab::ViewMode::Visual);
@@ -1923,15 +1994,20 @@ void TestMainWindow::viewSwitchComesFirstAndGreys()
     QVERIFY(scroll->isChecked() && !md->showsColumns());
     columns->click();
     QTRY_VERIFY(md->isReadMode());
-    QVERIFY(md->isReadOnly());
+    QVERIFY(!md->isReadOnly() && !md->visualView()->isReadOnly());
     QVERIFY(columns->isChecked());
-    // Locking for columns shows on the mode buttons.
-    QVERIFY(modeButton(window, QStringLiteral("View Only"))->isChecked());
-    // Unlocked again: Scroll, editing.
+    QVERIFY(modeButton(window, QStringLiteral("Visual Editor"))->isChecked());
+    // Locked and unlocked: the columns stay. Scroll keeps the lock.
+    setLocked(md, true);
+    QVERIFY(md->showsColumns() && columns->isChecked());
     setLocked(md, false);
+    QVERIFY(md->showsColumns() && columns->isChecked());
+    setLocked(md, true);
+    scroll->click();
     QTRY_VERIFY(!md->showsColumns());
-    QVERIFY(scroll->isChecked());
-    md->setColumns(false);
+    QVERIFY(md->isReadOnly());
+    QVERIFY(modeButton(window, QStringLiteral("View Only"))->isChecked());
+    setLocked(md, false);
     // Source / Visual greys it, in its place.
     md->setViewMode(vn::DocumentTab::ViewMode::SourceVisual);
     QTRY_VERIFY(!scroll->isEnabled());
@@ -2262,15 +2338,15 @@ void TestMainWindow::modeButtonsAndMenuStayInSync()
     }
     QCOMPARE(tab->viewMode(), vn::DocumentTab::ViewMode::Visual);
     QVERIFY(!tab->isVisualLocked());
-    // From the buttons, and from the tab itself (columns lock it).
+    // From the buttons (and columns change no mode).
     buttons.at(3)->click();
     QVERIFY(actionFor(window, ids.at(3))->isChecked());
     buttons.at(2)->click();
     QVERIFY(actionFor(window, ids.at(2))->isChecked());
     tab->setColumns(true);
-    QVERIFY(tab->isVisualLocked());
-    QVERIFY(actionFor(window, ids.at(3))->isChecked());
-    QVERIFY(buttons.at(3)->isChecked());
+    QVERIFY(!tab->isVisualLocked());
+    QVERIFY(actionFor(window, ids.at(2))->isChecked());
+    QVERIFY(buttons.at(2)->isChecked());
 }
 
 // The status bar is shared: its mode buttons show the active group's tab.
@@ -2584,11 +2660,10 @@ void TestMainWindow::columnsArePerTabAndNotSaved()
     QVERIFY(!window.currentTab()->showsColumns());
 }
 
-// The lock is read-only only: a locked Visual Editor scrolls until Columns
-// is chosen. Unlocking drops to Scroll with the same line at the top and
-// the caret at its start; locking again shows columns from the caret's line
-// (from the top line, if the caret is off screen).
-void TestMainWindow::lockNoLongerForcesColumns()
+// The lock is read-only only, and columns are a layout only: a locked Visual
+// Editor scrolls until Columns is chosen, and unlocking it (or locking it
+// again) leaves the same columns, at the same place, the caret where it was.
+void TestMainWindow::lockAndColumnsAreIndependent()
 {
     vn::MainWindow window;
     window.resize(1000, 600);
@@ -2618,34 +2693,23 @@ void TestMainWindow::lockNoLongerForcesColumns()
     if (const QString file = qEnvironmentVariable("VN_SCREENSHOT"); !file.isEmpty())
         window.grab().save(QString(file).replace(QStringLiteral(".png"), QStringLiteral("-locked-columns.png")));
 
+    const int caret = visual->textCursor().position();
     setLocked(tab, false);
-    QVERIFY(!tab->isReadMode());
-    QVERIFY(tab->wantsColumns());
-    QCOMPARE(visual->topLine(), top);
-    QCOMPARE(visual->textCursor().blockNumber(), top);
-    QCOMPARE(visual->textCursor().positionInBlock(), 0);
-    // The switch stays, showing Scroll (Columns would lock it again).
-    QTRY_VERIFY(viewButton(window, false)->isChecked());
-
-    // Locked again: from the caret's line, which is on screen.
-    QTextCursor caret(tab->document()->findBlockByNumber(top + 4));
-    visual->setTextCursor(caret);
-    QVERIFY(visual->isLineShown(top + 4));
+    QVERIFY(tab->isReadMode() && !tab->isReadOnly() && !visual->isReadOnly());
+    QVERIFY(visual->showsReadColumns());
+    QCOMPARE(tab->readLineRange().first, top);
+    QCOMPARE(visual->textCursor().position(), caret);
+    QTRY_VERIFY(viewButton(window, true)->isChecked());
+    // Typed in, there.
+    visual->setTextCursor(QTextCursor(tab->document()->findBlockByNumber((top + 5) & ~1)));
+    QTest::keyClicks(visual, QStringLiteral("Typed "));
+    QVERIFY(tab->document()->findBlockByNumber((top + 5) & ~1).text().startsWith(QLatin1String("Typed Paragraph")));
+    QCOMPARE(tab->readLineRange().first, top);
     setLocked(tab, true);
-    QVERIFY(tab->isReadMode());
-    visual->grab();
-    QCOMPARE(tab->readLineRange().first, top + 4);
-
-    // The caret off screen: from the top line.
-    setLocked(tab, false);
-    visual->setTextCursor(QTextCursor(tab->document()->findBlockByNumber(230)));
-    visual->scrollToLine(100);
-    visual->grab();
-    QVERIFY(!visual->isLineShown(230));
-    const int shownTop = visual->topLine();
-    setLocked(tab, true);
-    visual->grab();
-    QCOMPARE(tab->readLineRange().first, shownTop);
+    QVERIFY(tab->isReadMode() && tab->isReadOnly());
+    QCOMPARE(tab->readLineRange().first, top);
+    QTest::keyClicks(visual, QStringLiteral("x"));
+    QVERIFY(tab->document()->findBlockByNumber((top + 5) & ~1).text().startsWith(QLatin1String("Typed Paragraph")));
 
     // Scroll chosen while locked: it stays read-only, and scrolls.
     viewButton(window, false)->click();
