@@ -963,6 +963,7 @@ private:
     QFont m_rendersFont, m_rendersCodeFont; // What they were made with (see reflowRenders).
     bool m_fontChanged = false;             // A new font: the renders are laid out again for it.
     bool m_rendersOverflow = false;
+    justify::Mode m_rendersJustify = justify::Mode::Off;
     qreal m_rendersDpr = -1;
     qreal m_rendersFigureHeight = -1;
     int m_rendersFigureRevision = -1;
@@ -1008,6 +1009,12 @@ private:
         int top = 0;
     };
     bool readActive() const { return m_readMode && !m_standIn; }
+    // How paragraphs reach the right edge, by the setting. The whole view the
+    // same way: nothing moves when the caret enters or leaves a paragraph.
+    justify::Mode justifyMode() const;
+    void readJustifySetting();
+    enum class Justify { Off, Columns, Everywhere }; // key::justifyText
+    Justify m_justify = Justify::Columns;
     // The average width of a character of body text (the text font, zoomed).
     qreal bodyCharWidth() const;
     // Sets the side margins that keep Scroll's column to m_scrollChars.

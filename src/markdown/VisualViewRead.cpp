@@ -1875,7 +1875,10 @@ void VisualView::updateReadControls()
 
 void VisualView::setReadOnly(bool on)
 {
+    const justify::Mode before = justifyMode();
     TextView::setReadOnly(on);
+    if (justifyMode() != before)
+        relayout(); // (Locked, justified paragraphs are broken into other lines.)
     hideReadNote();
     placeReadControls(); // (Their keys changed.)
 }

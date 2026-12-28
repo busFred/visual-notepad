@@ -50,6 +50,7 @@ inline constexpr char scrollChars[] = "markdown/scrollChars";       // View Only
 // What the view does when the caret passes the last column: "column" | "lines" | "page" (one tab's: its Columns popup).
 inline constexpr char caretMove[] = "markdown/caretMove";
 inline constexpr char readKeptLines[] = "markdown/readKeptLines";   // lines kept on a page turn, 0 to 5
+inline constexpr char justifyText[] = "markdown/justifyText"; // both edges of paragraphs straight: "off" | "columns" (where the view shows them) | "everywhere"
 inline constexpr char breaks[] = "markdown/breaks";
 inline constexpr char linkify[] = "markdown/linkify";
 inline constexpr char typographer[] = "markdown/typographer";

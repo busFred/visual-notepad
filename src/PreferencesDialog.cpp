@@ -685,6 +685,11 @@ void PreferencesDialog::buildMarkdownPage()
               {QStringLiteral("1.6"), 1.6},
               {QStringLiteral("1.8"), 1.8},
               {QStringLiteral("2.0"), 2.0}});
+    // Both edges straight, long words divided: where lines are short, or anywhere.
+    addCombo(tr("Justify text"), key::justifyText,
+             {{tr("Off"), QStringLiteral("off")},
+              {tr("In columns"), QStringLiteral("columns")},
+              {tr("Everywhere"), QStringLiteral("everywhere")}});
     addCombo(tr("Front matter"), key::frontMatter,
              {{tr("Hide"), QStringLiteral("hide")},
               {tr("Code block"), QStringLiteral("code")},

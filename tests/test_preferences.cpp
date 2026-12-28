@@ -71,6 +71,7 @@ private Q_SLOTS:
     void spaceTogglesSwitch();
     void comboWritesValue();
     void blocksStartRow();
+    void justifyTextRow();
     void readModeRows();
     void readModeStartAndScrollWidthRows();
     void diagramTextRow();
@@ -232,6 +233,20 @@ void TestPreferences::comboWritesValue()
     QVERIFY(zoom);
     zoom->setCurrentIndex(zoom->findData(125));
     QCOMPARE(Settings::instance().number(key::zoom), 125);
+}
+
+void TestPreferences::justifyTextRow()
+{
+    Settings::instance().reset(key::justifyText);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::justifyText); });
+    PreferencesDialog::showPage(nullptr, QStringLiteral("markdown"));
+    auto *combo = find<QComboBox>(key::justifyText);
+    QVERIFY(combo);
+    QCOMPARE(combo->currentText(), QStringLiteral("In columns"));
+    combo->setCurrentIndex(combo->findText(QStringLiteral("Everywhere")));
+    QCOMPARE(Settings::instance().text(key::justifyText), QStringLiteral("everywhere"));
+    combo->setCurrentIndex(combo->findText(QStringLiteral("Off")));
+    QCOMPARE(Settings::instance().text(key::justifyText), QStringLiteral("off"));
 }
 
 void TestPreferences::blocksStartRow()

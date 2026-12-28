@@ -956,6 +956,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     m_editLines = document()->blockCount();
     m_editsGeneration = model->parseGeneration();
     m_editsKnown = !model->hasPendingEdits();
+    readJustifySetting();
     connect(model, &MarkdownModel::reparsed, this, &VisualView::updateRemoteBanner);
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, &VisualView::asyncRenderReady);
     connect(&RemoteImages::instance(), &RemoteImages::ready, this, &VisualView::asyncRenderReady);
@@ -976,6 +977,13 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
         if (changedKey == QLatin1String(key::readKeptLines)) {
             if (m_readFlow)
                 m_readFlow->setKeptLines(Settings::instance().number(key::readKeptLines));
+            return;
+        }
+        if (changedKey == QLatin1String(key::justifyText)) {
+            const justify::Mode before = justifyMode();
+            readJustifySetting();
+            if (justifyMode() != before)
+                relayout();
             return;
         }
         if (changedKey == QLatin1String(key::rareImages))
@@ -3211,7 +3219,7 @@ const RenderContext &VisualView::renderContext()
     const qreal width = textWidth();
     const qreal figureHeight = figureBoxHeight();
     if (!m_contextValid || m_contextFrame != m_frame || m_contextRevision != m_model->revision()
-        || m_contextWidth != width || m_contextOverflow != readActive()
+        || m_contextWidth != width || m_contextOverflow != readActive() || m_context.justify != justifyMode()
         || m_context.devicePixelRatio != devicePixelRatioF()
         || m_contextFigureHeight != figureHeight || m_contextFigureRevision != m_figureRevision) {
         m_context = context();
@@ -3279,6 +3287,21 @@ static qreal pixelsPerPoint(QFont font)
     return QFontInfo(font).pixelSize() / 72.0 * theme::screenPointScale();
 }
 
+justify::Mode VisualView::justifyMode() const
+{
+    // (Asked for every row painted: the setting is read when it changes.)
+    if (m_justify == Justify::Off || (m_justify == Justify::Columns && !readActive()))
+        return justify::Mode::Off;
+    // Where text is edited, no line above the caret may change.
+    return isReadOnly() ? justify::Mode::Paragraph : justify::Mode::Lines;
+}
+
+void VisualView::readJustifySetting()
+{
+    const QString value = Settings::instance().text(key::justifyText);
+    m_justify = value == u"off" ? Justify::Off : value == u"everywhere" ? Justify::Everywhere : Justify::Columns;
+}
+
 RenderContext VisualView::context() const
 {
     RenderContext ctx;
@@ -3312,6 +3335,7 @@ RenderContext VisualView::context() const
     ctx.figureHeight = figureBoxHeight();
     ctx.figureScales = m_figureScales;
     ctx.overflow = readActive();
+    ctx.justify = justifyMode();
     ctx.picturesLater = true; // (The view renders pending blocks again.)
     return ctx;
 }
@@ -3648,14 +3672,16 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         m_blockRenderKeys.clear();
         m_blockKeysGeneration = m_model->parseGeneration();
     }
-    if (m_rendersRevision != m_model->revision() || m_rendersDpr != dpr || m_rendersOverflow != readActive()) {
-        if (m_rendersDpr != dpr || m_rendersOverflow != readActive())
+    const bool otherContext = m_rendersDpr != dpr || m_rendersOverflow != readActive() || m_rendersJustify != justifyMode();
+    if (m_rendersRevision != m_model->revision() || otherContext) {
+        if (otherContext)
             m_blockRenderKeys.clear();
         resetRenders();
         m_rendersRevision = m_model->revision();
         m_rendersWidth = width;
         m_rendersDpr = dpr;
         m_rendersOverflow = readActive();
+        m_rendersJustify = justifyMode();
         m_rendersFont = bodyFont();
         m_rendersCodeFont = font();
         m_fontChanged = false;
@@ -3912,7 +3938,7 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
 {
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key.
-    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11")
+    QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8|%9|%10|%11|%12")
                       .arg(int(ctx.width))
                       .arg(ctx.font.pointSizeF())
                       .arg(ctx.font.family())
@@ -3923,7 +3949,8 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
                       .arg(ctx.devicePixelRatio)
                       .arg(source.size())
                       .arg(qHash(source))
-                      .arg(ctx.overflow);
+                      .arg(ctx.overflow)
+                      .arg(int(ctx.justify));
     // Only blocks with figures depend on the box they fit (the height of the
     // view) and on what the user made of them.
     if (mayHaveFigure(source)) {
@@ -4031,7 +4058,7 @@ const RenderedBlock *VisualView::renderedForRow(const Row &r)
 const VisualView::Render *VisualView::memoized(const Row &r) const
 {
     if (m_rendersRevision != m_model->revision() || m_rendersDpr != devicePixelRatioF()
-        || m_rendersOverflow != readActive() || m_rendersFigureHeight != figureBoxHeight()
+        || m_rendersOverflow != readActive() || m_rendersJustify != justifyMode() || m_rendersFigureHeight != figureBoxHeight()
         || m_rendersFigureRevision != m_figureRevision)
         return nullptr;
     const auto it = m_renders.find(r.firstLine);
@@ -6179,7 +6206,11 @@ void VisualView::moveRendered(int key, bool select)
     case Qt::Key_End: {
         auto [start, end] = spot->block->lineAt(k);
         // A wrapped line ends with the space it wrapped at.
-        if (end > start && end < n && !isLineBreak(text.at(end)) && text.at(end - 1).isSpace())
+        // One that divides a word ends where the next line starts, and the
+        // caret is drawn there: to stay on the line it stops before the last
+        // letter, as in Qt's own editors. A selection takes that letter in.
+        if (end > start && end < n && !isLineBreak(text.at(end))
+            && (text.at(end - 1).isSpace() || (!select && end - start > 1)))
             --end;
         target = spot->positionOf(key == Qt::Key_Home ? start : end);
         break;
@@ -6191,12 +6222,16 @@ void VisualView::moveRendered(int key, bool select)
         if (!caret)
             return;
         const qreal x = m_verticalPosition == c.position() && m_verticalX >= 0 ? m_verticalX : caret->left();
-        const qreal y = direction < 0 ? caret->top() - 1 : caret->bottom() + 1;
-        if (y >= 0 && y < spot->block->height()) {
-            const int hit = spot->block->hitTest(QPointF(x, y));
+        // Just past this line; if that is the space between two lines, which
+        // belongs to neither, a line further.
+        for (const qreal step : {qreal(1), caret->height()}) {
+            const qreal y = direction < 0 ? caret->top() - step : caret->bottom() + step;
+            if (target >= 0 || (direction < 0 && caret->top() < 1) || y >= spot->block->height())
+                break;
+            const int hit = spot->block->hitTestInLine(QPointF(x, qMax<qreal>(0, y)));
             const std::optional<QRectF> to = hit >= 0 ? spot->block->caretRect(hit) : std::nullopt;
             if (to && (direction < 0 ? to->top() < caret->top() - 0.5 : to->top() > caret->top() + 0.5))
-                target = spot->positionOf(hit);
+                target = spot->positionOf(spot->block->hitTestInLine(QPointF(x, to->center().y())));
         }
         for (int i = spot->index + direction; target < 0 && i >= 0 && i < int(m_rows.size()); i += direction) {
             if (m_rows[i].span < 0)
@@ -6215,7 +6250,7 @@ void VisualView::moveRendered(int key, bool select)
                 const QString t = block->renderedText();
                 const std::optional<QRectF> edge = block->caretRect(direction < 0 ? int(t.size()) : 0);
                 const qreal ty = edge ? edge->center().y() : 0;
-                target = first.position() + caretSourceOffset(t, render->source, qMax(0, block->hitTest(QPointF(x, ty))));
+                target = first.position() + caretSourceOffset(t, render->source, qMax(0, block->hitTestInLine(QPointF(x, ty))));
             } else {
                 target = hitTestRenderedRow(r, QPointF(x, direction < 0 ? qMax<qreal>(0, block->height() - 1) : 0));
             }

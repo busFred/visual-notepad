@@ -44,6 +44,7 @@ const QHash<QString, QVariant> &defaults()
         {key::readChars, 75},
         {key::readKeptLines, 2},
         {key::caretMove, QStringLiteral("column")},
+        {key::justifyText, QStringLiteral("columns")},
         {key::readStart, QStringLiteral("scroll")},
         {key::scrollChars, 0},
         {key::breaks, false},
