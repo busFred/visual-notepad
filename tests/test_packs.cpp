@@ -380,7 +380,9 @@ QStringList TestPacks::packWith(DocumentTab *tab, const QStringList &answers)
     actionOf(window, QStringLiteral("file.pack"))->trigger();
     QThreadPool::globalInstance()->waitForDone();
     QCoreApplication::processEvents();
-    // (A message afterwards does not hold the program.)
+    // (A message afterwards does not hold the program: it is waited for, if
+    // an answer to it is left.)
+    (void)QTest::qWaitFor([&] { return with.left.isEmpty() && !QApplication::activeModalWidget(); }, 5000);
     QTest::qWait(50);
     return with.said;
 }
