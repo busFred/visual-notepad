@@ -6,7 +6,10 @@ use comrak::nodes::{AstNode, LineColumn, NodeValue};
 
 /// GFM plus math and front matter, matching what the VS Code Markdown editor
 /// accepted. Typographer is applied while rendering, not by the parser, so
-/// that heading anchors stay independent of that setting.
+/// that heading anchors stay independent of that setting. A LaTeX algorithm
+/// without a code fence is plain text here, as in other Markdown editors;
+/// what must leave its lines alone asks for `latex_algorithms` itself (see
+/// `format` and `algorithms`).
 pub fn options(math: bool, linkify: bool) -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = true;
@@ -15,7 +18,6 @@ pub fn options(math: bool, linkify: bool) -> Options<'static> {
     options.extension.tasklist = true;
     options.extension.footnotes = true;
     options.extension.math_dollars = math;
-    options.extension.latex_algorithms = true;
     options.extension.front_matter_delimiter = Some("---".to_string());
     options
 }

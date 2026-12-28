@@ -1,6 +1,7 @@
 //! Rust side of Visual Notepad: Markdown parsing and rendering (comrak)
 //! and Mermaid and Graphviz diagrams. Exposed to C++ through the cxx bridge below.
 
+mod algorithms;
 #[cfg(test)]
 mod cpu_time;
 mod format;
@@ -181,6 +182,15 @@ mod ffi {
         data: Vec<u8>,
         width: f32,
         height: f32,
+    }
+
+    /// A LaTeX algorithm without a code fence (see `bare_algorithms`).
+    struct BareAlgorithm {
+        /// 0-based lines of its `\begin{...}` and its `\end{...}`.
+        first_line: usize,
+        last_line: usize,
+        /// How many backticks a fence around it needs.
+        fence: usize,
     }
 
     /// A link, image or definition destination in the source text.
@@ -376,8 +386,11 @@ mod ffi {
         fn set_mermaid_renderer(name: &str);
         /// GitHub-style anchor for a heading's text.
         fn heading_slug(text: &str) -> String;
-        /// Why the algorithm `code` (the text of a fenced `pseudocode` or
-        /// `algorithm` block) cannot be typeset, for a block whose `html`
+        /// The LaTeX algorithms written straight in the text, in order: closed
+        /// and not inside a list, a quote or other code.
+        fn bare_algorithms(markdown: &str) -> Vec<BareAlgorithm>;
+        /// Why the algorithm `code` (the text of a fenced `pseudocode`,
+        /// `pseudo` or `algorithm` block) cannot be typeset, for a block whose `html`
         /// the parser left empty; empty if it can.
         fn pseudocode_error(code: &str) -> String;
         /// How the front matter of `markdown` has its algorithms look (see
@@ -510,6 +523,10 @@ fn format_markdown(markdown: &str) -> String {
 
 fn rebase_links(text: &str, from_dir: &str, to_dir: &str) -> String {
     guarded(|| links::rebase(text, from_dir, to_dir), || text.to_owned())
+}
+
+fn bare_algorithms(markdown: &str) -> Vec<ffi::BareAlgorithm> {
+    guarded(|| algorithms::bare(markdown), Vec::new)
 }
 
 fn link_targets(markdown: &str) -> Vec<ffi::LinkTarget> {

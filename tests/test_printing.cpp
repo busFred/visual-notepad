@@ -1867,8 +1867,8 @@ void TestPrinting::markdownPdf()
     dialog.reset();
 }
 
-// LaTeX's \begin{algorithm} without a fence is saved as the typeset algorithm:
-// the same page as with a fence.
+// LaTeX's \begin{algorithm} is saved as the typeset algorithm in a code block
+// only; straight in the text it is plain text, as in other editors.
 void TestPrinting::latexAlgorithmPdf()
 {
     const QString algorithm = QStringLiteral(
@@ -1899,14 +1899,29 @@ void TestPrinting::latexAlgorithmPdf()
         painter.end();
         pages.append(page);
     }
-    QCOMPARE(pages.at(0), pages.at(1));
+    QVERIFY(pages.at(0) != pages.at(1));
+    // The plain one is the page of the same text with nothing of LaTeX to
+    // see: its backslashes escaped.
+    PrintDocument escaped;
+    escaped.text = before + QString(algorithm).replace(QLatin1String("\\begin"), QLatin1String("\\\\begin")) + QStringLiteral("\nAfter\n");
+    escaped.info.name = QStringLiteral("algorithm.md");
+    escaped.markdown = true;
+    TestDialog dialog(openDialog(escaped));
+    QString error;
+    QVERIFY2(dialog->writePdf(m_dir.filePath(QStringLiteral("escaped.pdf")), &error), qPrintable(error));
+    QImage page(700, 900, QImage::Format_RGB32);
+    page.fill(Qt::white);
+    QPainter painter(&page);
+    dynamic_cast<const MarkdownSource &>(dialog->source()).paintPage(painter, 0);
+    painter.end();
+    QCOMPARE(pages.at(0), page);
 }
 
 // An algorithm printed as a selection looks as the document's front matter,
 // not in the selection, has it: with vlined, no end line.
 void TestPrinting::selectedAlgorithmKeepsItsStyle()
 {
-    const QString algorithm = QStringLiteral("\\begin{algorithm}\n\\If{a}{b\\;}\n\\end{algorithm}\n");
+    const QString algorithm = QStringLiteral("```algorithm\n\\begin{algorithm}\n\\If{a}{b\\;}\n\\end{algorithm}\n```\n");
     PrintDocument document;
     document.text = QStringLiteral("---\na: \\usepackage[vlined]{algorithm2e}\n---\n\nText\n\n") + algorithm;
     document.info.name = QStringLiteral("algorithm.md");

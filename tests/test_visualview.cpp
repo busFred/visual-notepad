@@ -535,7 +535,7 @@ private Q_SLOTS:
     void pseudocodeRendersAsAlgorithms();
     void longAlgorithmWithFormulasIsFast();
     void algorithm2eRendersAsAlgorithms();
-    void latexAlgorithmNeedsNoFence();
+    void latexAlgorithmNeedsAFence();
     void algorithmsLookAsInLatex();
     void diagramFileIsOneDiagram();
     void algorithmPaintsTheSameInStrips();
@@ -4425,12 +4425,19 @@ void TestVisualView::algorithm2eRendersAsAlgorithms()
     QCOMPARE(xOfLine(1), xOfLine(2));
 }
 
-// As in a document for pandoc (https://tex.stackexchange.com/a/452565).
-void TestVisualView::latexAlgorithmNeedsNoFence()
+// Straight in the text it is what CommonMark makes of the lines, as in other
+// editors; in a code block it is typeset.
+void TestVisualView::latexAlgorithmNeedsAFence()
 {
-    const QString text = QStringLiteral("---\nheader-includes:\n  - \\usepackage[ruled]{algorithm2e}\n---\nText\n"
-                                        "\\begin{algorithm}[H]\n\\SetKwInOut{Input}{Input}\n\\Input{n}\n\n"
-                                        "\\While{a}{\n    b\\;\n}\n\\caption{Loop}\n\\end{algorithm} \n\nEnd\n");
+    const QString before = QStringLiteral("---\nheader-includes:\n  - \\usepackage[ruled]{algorithm2e}\n---\nText\n");
+    const QString algorithm = QStringLiteral("\\begin{algorithm}[H]\n\\SetKwInOut{Input}{Input}\n\\Input{n}\n\n"
+                                             "\\While{a}{\n    b\\;\n}\n\\caption{Loop}\n\\end{algorithm} \n");
+    QString text = before + algorithm + QStringLiteral("\nEnd\n");
+    setDocument(text, int(text.size()));
+    QVERIFY(m_view->renderedTextAt(4).startsWith(QStringLiteral("Text")));
+    QVERIFY(m_view->renderedTextAt(4).contains(QStringLiteral("\\begin{algorithm}[H]")));
+    QVERIFY(m_view->renderedTextAt(9).startsWith(QStringLiteral("\\While{a}{")));
+    text = before + QStringLiteral("```pseudo\n") + algorithm + QStringLiteral("```\n\nEnd\n");
     setDocument(text, int(text.size()));
     const QString shown = QStringLiteral("Algorithm 1: Loop\nInput: n\nwhile a do\nb\nend");
     QCOMPARE(m_view->renderedTextAt(5), shown);
@@ -4452,7 +4459,7 @@ void TestVisualView::algorithmsLookAsInLatex()
 {
     const auto shownWith = [&](const QString &options) {
         const QString text = QStringLiteral("---\nheader-includes: \\usepackage[%1]{algorithm2e}\n---\n\n"
-                                            "\\begin{algorithm}\n\\While{a}{\nb\\;\nc\\;\n}\n\\end{algorithm}\n\nEnd\n")
+                                            "```algorithm\n\\begin{algorithm}\n\\While{a}{\nb\\;\nc\\;\n}\n\\end{algorithm}\n```\n\nEnd\n")
                                  .arg(options);
         setDocument(text, int(text.size()));
         return m_view->renderedBlockOfLine(4);
