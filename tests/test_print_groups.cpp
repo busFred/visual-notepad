@@ -4,23 +4,36 @@
 // ready-made sets, and dragging them on the page. Set VN_SCREENSHOT_DIR to
 // also save pages and the window.
 #include "Settings.h"
+#include "PrefWidgets.h"
 #include "Theme.h"
 #include "markdown/PictureLayout.h"
 #include "print/MarkdownPrint.h"
+#include "print/PagePreview.h"
+#include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
+#include "print/PrintSetCards.h"
 #include "print/PrintSettings.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
+#include <QJsonArray>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QTabWidget>
 #include <QTcpServer>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 
 using namespace vn;
 using namespace vn::print;
@@ -98,7 +111,38 @@ private Q_SLOTS:
     void remotePicturesAreNotLoaded();
     void aHundredPictures();
 
+    void cleanup();
+    void setCards();
+    void setsAreNotShownWithoutGroups();
+    void windowOpensBeforeTheCards();
+    void listOfAGroup();
+    void groupChoices();
+    void pictureChoices();
+    void resetGroup();
+    void undoShowsTheGroup();
+    void clickChooses();
+    void dragAGap();
+    void dragOntoAnother();
+    void dragOutAndBack();
+    void dragASide();
+    void dragToTopAndBottom();
+    void theResultIsShownWhileDragging();
+    void escapeCancels();
+    void pointerShowsWhatCanBeDragged();
+    void keysOnThePage();
+    void theDocumentStaysAsItIs();
+    void screenshots();
+
 private:
+    std::unique_ptr<PrintDialog> open(const QString &text, bool figures = true, const QString &path = {}) const;
+    static void settle(PrintDialog *dialog);
+    static void cardsReady(PrintDialog *dialog);
+    static PagePreview *page(PrintDialog *dialog) { return static_cast<PagePreview *>(dialog->previewWidget()); }
+    // A place on the content of the page shown, in points, in the widget.
+    static QPoint at(PrintDialog *dialog, const QPointF &content);
+    static void drag(PrintDialog *dialog, const QPointF &from, const QPointF &to, bool release = true);
+    static QStringList rows(PrintDialog *dialog);
+    void shoot(QWidget *widget, const QString &name) const;
     MarkdownSource::Options options(const PageSetup &page = pageOf(), int columns = 1) const
     {
         MarkdownSource::Options o;
@@ -133,7 +177,7 @@ private:
         painter.end();
         QVERIFY(sheet.save(QDir(dir).filePath(name + QStringLiteral(".png"))));
     }
-    // "a.png", ...: 640 x 480 but b (900 x 400), c (300 x 500) and wide (1600 x 1000).
+    // "a.png", ...: 640 x 480 but b (900 x 500), c (300 x 500) and wide (1600 x 1000).
     QTemporaryDir m_dir;
     const QString m_four = QStringLiteral("![First](a.png)\n\n![Second](d.png)\n\n![Third](e.png)\n\n![Fourth](f.png)\n\n");
 };
@@ -142,8 +186,10 @@ void TestPrintGroups::initTestCase()
 {
     QVERIFY(m_dir.isValid());
     const QDir dir(m_dir.path());
+    Settings::instance().useFile(m_dir.filePath(QStringLiteral("settings.ini")));
+    theme::apply(*qApp);
     makeChart(dir.filePath(QStringLiteral("a.png")), 640, 480, 210);
-    makeChart(dir.filePath(QStringLiteral("b.png")), 900, 400, 30);
+    makeChart(dir.filePath(QStringLiteral("b.png")), 900, 500, 30);
     makeChart(dir.filePath(QStringLiteral("c.png")), 300, 500, 120);
     makeChart(dir.filePath(QStringLiteral("d.png")), 640, 480, 0);
     makeChart(dir.filePath(QStringLiteral("e.png")), 640, 480, 280);
@@ -606,7 +652,7 @@ void TestPrintGroups::breaksBetweenRows_data()
     QTest::addColumn<int>("columns");
     QTest::addColumn<bool>("numbered");
     for (const bool numbered : {false, true}) {
-        for (int columns = 1; columns <= 3; ++columns) {
+        for (int columns = 1; columns <= 2; ++columns) { // (The Print window has no more.)
             for (const bool landscape : {false, true}) {
                 QTest::addRow("%s%d columns, Letter%s", numbered ? "numbered, " : "", columns, landscape ? " landscape" : "")
                     << int(QPageSize::Letter) << landscape << columns << numbered;
@@ -862,6 +908,691 @@ void TestPrintGroups::aHundredPictures()
     for (int p = 0; p < source.pageCount(); ++p)
         paint(source, p, content, 0.5);
     QVERIFY(laidOut < 10000);
+}
+
+// The window -------------------------------------------------------------------
+
+void TestPrintGroups::cleanup()
+{
+    // (Each test starts with the app's own choices.)
+    PrintSettings::builtInDefaults(true).remember(true);
+}
+
+std::unique_ptr<PrintDialog> TestPrintGroups::open(const QString &text, bool figures, const QString &path) const
+{
+    PrintDocument document;
+    document.text = text;
+    document.markdown = true;
+    document.baseDirectory = m_dir.path();
+    document.info.name = QStringLiteral("notes.md");
+    document.info.path = path;
+    auto dialog = std::make_unique<PrintDialog>(document);
+    PrintSettings s = dialog->settings();
+    s.paper = QStringLiteral("Letter");
+    dialog->applySettings(s);
+    dialog->endStep();
+    dialog->resize(1180, 860);
+    if (figures)
+        dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"))->setCurrentIndex(1);
+    dialog->show();
+    (void)QTest::qWaitForWindowExposed(dialog.get());
+    settle(dialog.get());
+    return dialog;
+}
+
+void TestPrintGroups::settle(PrintDialog *dialog)
+{
+    QTRY_VERIFY(dialog->source().isComplete());
+    QTest::qWait(1);
+    dialog->previewWidget()->grab(); // (Drawn: the sketch is made of it.)
+}
+
+void TestPrintGroups::cardsReady(PrintDialog *dialog)
+{
+    QTRY_VERIFY_WITH_TIMEOUT(dialog->setCardsReady(), 20000);
+}
+
+QPoint TestPrintGroups::at(PrintDialog *dialog, const QPointF &content)
+{
+    const QPointF paper = content + dialog->pageSetup().contentRect().topLeft();
+    return page(dialog)->toWidget(QRectF(paper, QSizeF())).topLeft().toPoint();
+}
+
+void TestPrintGroups::drag(PrintDialog *dialog, const QPointF &from, const QPointF &to, bool release)
+{
+    QWidget *preview = dialog->previewWidget();
+    const QPoint a = at(dialog, from);
+    const QPoint b = at(dialog, to);
+    QTest::mouseMove(preview, a);
+    QTest::mousePress(preview, Qt::LeftButton, {}, a);
+    settle(dialog);
+    for (int i = 1; i <= 6; ++i)
+        QTest::mouseMove(preview, a + (b - a) * i / 6);
+    if (release) {
+        QTest::mouseRelease(preview, Qt::LeftButton, {}, b);
+        settle(dialog);
+    }
+}
+
+// The list: "Group of 2 pictures|p. 1|2 per row", "  (a)  a.png|p. 1|row 1", ...
+QStringList TestPrintGroups::rows(PrintDialog *dialog)
+{
+    QStringList list;
+    auto *tree = dialog->findChild<QTreeWidget *>(QStringLiteral("PrintItems"));
+    for (QTreeWidgetItemIterator it(tree); *it; ++it)
+        list.append(((*it)->parent() ? QStringLiteral("  ") : QString()) + (*it)->text(0) + u'|' + (*it)->text(1) + u'|' + (*it)->text(2));
+    return list;
+}
+
+void TestPrintGroups::shoot(QWidget *widget, const QString &name) const
+{
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty()) {
+        QTest::qWait(60); // (Rows hidden or shown just now: laid out.)
+        QVERIFY(widget->grab().save(QDir(dir).filePath(name + QStringLiteral(".png"))));
+    }
+}
+
+void TestPrintGroups::setCards()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2), false);
+    const auto cards = [&] {
+        QList<PrintSetCard *> list;
+        for (const char *name : {"setLargePictures", "setBalanced", "setSavePaper"})
+            list.append(static_cast<PrintSetCard *>(dialog->findChild<QAbstractButton *>(QLatin1String(name))));
+        return list;
+    }();
+    QVERIFY(cards.at(0) && cards.at(1) && cards.at(2));
+    QVERIFY(cards.at(0)->isVisible());
+    QVERIFY(cards.at(0)->isChecked() && !cards.at(1)->isChecked() && !cards.at(2)->isChecked());
+    cardsReady(dialog.get());
+    QCOMPARE(cards.at(0)->countText(), QStringLiteral("%1 pages").arg(dialog->source().pageCount()));
+    QCOMPARE(cards.at(0)->pages().size(), qMin(4, dialog->source().pageCount()));
+    QCOMPARE(cards.at(2)->countText(), QStringLiteral("1 page"));
+    // Choosing one sets the choices below it, as one step.
+    auto *together = dialog->findChild<QComboBox *>(QStringLiteral("picturesTogether"));
+    auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
+    auto *margins = dialog->findChild<QComboBox *>(QStringLiteral("margins"));
+    const QString before = cards.at(0)->countText();
+    cards.at(2)->click();
+    settle(dialog.get());
+    QCOMPARE(together->currentText(), QStringLiteral("Side by side"));
+    QCOMPARE(columns->currentData().toInt(), 2);
+    QCOMPARE(margins->currentData().toString(), QStringLiteral("narrow"));
+    QCOMPARE(dialog->source().pageCount(), 1);
+    QVERIFY(cards.at(2)->isChecked() && !cards.at(0)->isChecked());
+    // They show the same as before: nothing else changed.
+    QVERIFY(dialog->setCardsReady());
+    QCOMPARE(cards.at(0)->countText(), before);
+    // Clicked again it stays chosen, and that is no step.
+    cards.at(2)->click();
+    QVERIFY(cards.at(2)->isChecked());
+    dialog->undo();
+    settle(dialog.get());
+    QVERIFY(cards.at(0)->isChecked() && !cards.at(2)->isChecked());
+    QVERIFY(!dialog->canUndo() || !cards.at(2)->isChecked());
+    // A choice below changed: none is marked, or the one it now matches.
+    columns->setCurrentIndex(columns->findData(2));
+    for (const PrintSetCard *card : cards)
+        QVERIFY(!card->isChecked());
+    columns->setCurrentIndex(columns->findData(1));
+    together->setCurrentIndex(1);
+    QVERIFY(cards.at(1)->isChecked());
+    // Another paper: the cards are made again.
+    QVERIFY(dialog->setCardsReady());
+    dialog->findChild<QComboBox *>(QStringLiteral("orientation"))->setCurrentIndex(1);
+    settle(dialog.get());
+    QVERIFY(!dialog->setCardsReady());
+    cardsReady(dialog.get());
+}
+
+void TestPrintGroups::setsAreNotShownWithoutGroups()
+{
+    const auto dialog = open(paragraph(1) + QStringLiteral("![One](a.png)\n\n") + paragraph(2), false);
+    QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("setsSection"))->isVisible());
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("picturesTogether"))->isVisible());
+}
+
+void TestPrintGroups::windowOpensBeforeTheCards()
+{
+    QString text = QStringLiteral("# Long\n\n") + m_four;
+    for (int i = 0; i < 1500; ++i)
+        text += paragraph(i);
+    PrintDocument document;
+    document.text = text;
+    document.markdown = true;
+    document.baseDirectory = m_dir.path();
+    QElapsedTimer timer;
+    timer.start();
+    PrintDialog dialog(document);
+    dialog.resize(1180, 860);
+    dialog.show();
+    dialog.previewWidget()->grab();
+    const qint64 opened = timer.elapsed();
+    QVERIFY(!dialog.setCardsReady());
+    // Then in short steps, the window answering between them.
+    qint64 longest = 0;
+    QElapsedTimer all;
+    all.start();
+    while (!dialog.setCardsReady() && all.elapsed() < 60000) {
+        QElapsedTimer step;
+        step.start();
+        QCoreApplication::processEvents();
+        longest = qMax(longest, step.elapsed());
+    }
+    QVERIFY(dialog.setCardsReady());
+    qInfo("%d pages: shown after %lld ms, the cards %lld ms later, the longest step %lld ms", dialog.source().pageCount(), opened,
+          all.elapsed(), longest);
+}
+
+void TestPrintGroups::listOfAGroup()
+{
+    const auto dialog = open(QStringLiteral("![Alone](b.png)\n\n") + paragraph(1) + m_four + paragraph(2) + QStringLiteral("| a | b |\n|--|--|\n| 1 | 2 |\n"));
+    QStringList list = rows(dialog.get());
+    QCOMPARE(list.size(), 7);
+    QVERIFY(list.at(0).startsWith(QStringLiteral("Picture  b.png|p. 1|")));
+    QVERIFY(list.at(1).startsWith(QStringLiteral("Group of 4 pictures|p. ")) && list.at(1).endsWith(QStringLiteral("|full size")));
+    QVERIFY(list.at(2).startsWith(QStringLiteral("  Picture  a.png|")));
+    QVERIFY(list.at(6).startsWith(QStringLiteral("Table  a|")));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::LargeEnough;
+    s.numberFigures = true;
+    dialog->applySettings(s);
+    settle(dialog.get());
+    list = rows(dialog.get());
+    QVERIFY(list.at(0).startsWith(QStringLiteral("Figure 1  b.png|")));
+    QVERIFY(list.at(1).startsWith(QStringLiteral("Figure 2  4 pictures|")) && list.at(1).endsWith(QStringLiteral("|2 per row")));
+    QVERIFY(list.at(2).startsWith(QStringLiteral("  (a)  a.png|")) && list.at(2).endsWith(QStringLiteral("|row 1")));
+    QVERIFY(list.at(5).startsWith(QStringLiteral("  (d)  f.png|")) && list.at(5).endsWith(QStringLiteral("|row 2")));
+    // Taken out: under it still, after the others.
+    ItemChoices out = dialog->itemChoices(dialog->items().at(1).id);
+    out.outOfGroup = true;
+    dialog->setItemChoices(out);
+    settle(dialog.get());
+    list = rows(dialog.get());
+    QVERIFY(list.at(2).startsWith(QStringLiteral("  (a)  d.png|")));
+    QVERIFY(list.at(5).startsWith(QStringLiteral("  Figure 2  a.png|")) && list.at(5).endsWith(QStringLiteral("|on its own")));
+}
+
+void TestPrintGroups::groupChoices()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    const QString id = dialog->groups().constFirst().id;
+    dialog->selectItem(id);
+    QCOMPARE(dialog->selectedItem(), id);
+    const auto combo = [&](const char *name) { return dialog->findChild<QComboBox *>(QLatin1String(name)); };
+    const auto toggle = [&](const char *name) { return dialog->findChild<QAbstractButton *>(QLatin1String(name)); };
+    QVERIFY(combo("groupLayout")->isVisible());
+    QVERIFY(!combo("groupPerRow")->isVisible()); // Full size: nothing to choose
+    QVERIFY(!combo("itemWhere")->isVisible());
+    combo("groupLayout")->setCurrentIndex(2);
+    settle(dialog.get());
+    QVERIFY(dialog->groups().constFirst().sideBySide);
+    QCOMPARE(dialog->settings().picturesTogether, PicturesOnPaper::FullSize); // For this one alone
+    QVERIFY(combo("groupPerRow")->isVisible() && combo("itemWhere")->isVisible() && !combo("itemAround")->isVisible());
+    QCOMPARE(combo("groupPerRow")->currentText(), QStringLiteral("Automatic (%1)").arg(dialog->groups().constFirst().mostPerRow));
+    combo("groupPerRow")->setCurrentIndex(2);
+    QCOMPARE(dialog->groups().constFirst().mostPerRow, 2);
+    toggle("groupSameHeight")->click();
+    combo("groupSpace")->setCurrentIndex(2);
+    toggle("groupLetters")->click();
+    combo("itemWidth")->setCurrentIndex(combo("itemWidth")->findData(75));
+    combo("itemAlign")->setCurrentIndex(1);
+    combo("itemWhere")->setCurrentIndex(1);
+    auto *caption = dialog->findChild<QLineEdit *>(QStringLiteral("itemCaption"));
+    caption->setFocus();
+    caption->setText(QStringLiteral("All the runs"));
+    dialog->previewWidget()->setFocus(); // (Left: that is when it counts.)
+    settle(dialog.get());
+    const ItemChoices c = dialog->itemChoices(id);
+    QVERIFY(c.together == PicturesOnPaper::SideBySide && c.perRow == 2 && !c.sameHeight && c.space == GroupSpace::Wide && !c.letters);
+    QVERIFY(c.width == FigureWidth::Percent && c.widthPercent == 75 && c.align == ItemAlign::Centre && c.where == FigurePlace::Top);
+    QCOMPARE(c.caption, std::optional<QString>(QStringLiteral("All the runs")));
+    const Group group = dialog->groups().constFirst();
+    QCOMPARE(group.widthPercent, 75);
+    QCOMPARE(group.align, ItemAlign::Centre);
+    QCOMPARE(group.caption, QStringLiteral("All the runs"));
+    // Its outline is around all of it.
+    const std::optional<QRectF> outline = dialog->itemOutline();
+    QVERIFY(outline);
+    QVERIFY(qAbs(outline->width() - group.parts.constFirst().rect.width()) < 1);
+    // The same as for all is no choice of its own.
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    combo("groupLayout")->setCurrentIndex(0);
+    combo("groupLayout")->setCurrentIndex(2);
+    QVERIFY(!dialog->itemChoices(id).together);
+}
+
+void TestPrintGroups::pictureChoices()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    settle(dialog.get());
+    const QString id = dialog->items().at(1).id;
+    dialog->selectItem(id);
+    auto *place = dialog->findChild<QComboBox *>(QStringLiteral("picturePlace"));
+    auto *in = dialog->findChild<QAbstractButton *>(QStringLiteral("pictureInGroup"));
+    auto *width = dialog->findChild<QComboBox *>(QStringLiteral("itemWidth"));
+    QVERIFY(place->isVisible() && in->isVisible() && width->isVisible());
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("itemWhere"))->isVisible());
+    QCOMPARE(place->count(), 4);
+    QCOMPARE(place->currentText(), QStringLiteral("2 (b)"));
+    place->setCurrentIndex(3);
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 2, 3, 1}));
+    QCOMPARE(dialog->selectedItem(), id);
+    QCOMPARE(dialog->items().at(1).letter, QStringLiteral("d"));
+    width->setCurrentIndex(width->findData(40));
+    settle(dialog.get());
+    QCOMPARE(dialog->items().at(1).widthPercent, 40);
+    in->click();
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 2, 3}));
+    QVERIFY(!place->isVisible() && !in->isChecked());
+    QVERIFY(dialog->findChild<QComboBox *>(QStringLiteral("itemWhere"))->isVisible());
+    QCOMPARE(dialog->itemChoices(id).width, FigureWidth::Automatic);
+    in->click(); // Back, where it was.
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 2, 3, 1}));
+}
+
+void TestPrintGroups::resetGroup()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::LargeEnough;
+    dialog->applySettings(s);
+    settle(dialog.get());
+    const QString id = dialog->groups().constFirst().id;
+    const QList<int> shown = dialog->groups().constFirst().shown;
+    dialog->selectItem(id);
+    auto *reset = dialog->findChild<QPushButton *>(QStringLiteral("resetGroup"));
+    QVERIFY(reset->isVisible() && !reset->isEnabled());
+    ItemChoices c = dialog->itemChoices(id);
+    c.perRow = 1;
+    c.caption = QStringLiteral("Kept");
+    c.order = {dialog->items().at(3).id, dialog->items().at(0).id};
+    ItemChoices out = dialog->itemChoices(dialog->items().at(2).id);
+    out.outOfGroup = true;
+    ItemChoices wide = dialog->itemChoices(dialog->items().at(0).id);
+    wide.width = FigureWidth::Percent;
+    dialog->setItemsChoices({c, out, wide});
+    settle(dialog.get());
+    QVERIFY(reset->isEnabled());
+    reset->click();
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, shown);
+    QCOMPARE(dialog->groups().constFirst().mostPerRow, 2);
+    QCOMPARE(dialog->groups().constFirst().caption, QStringLiteral("Kept"));
+    QVERIFY(!reset->isEnabled());
+    QCOMPARE(dialog->settings().picturesTogether, PicturesOnPaper::LargeEnough); // The set chosen
+    dialog->undo(); // One step.
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown.size(), 3);
+    QCOMPARE(dialog->itemChoices(id).perRow, 1);
+    // Restore all defaults: this too, and can be undone.
+    dialog->findChild<QPushButton *>(QStringLiteral("restoreDefaults"))->click();
+    settle(dialog.get());
+    QVERIFY(!dialog->groups().constFirst().sideBySide);
+    QVERIFY(dialog->itemChoices(id).isDefault());
+    dialog->undo();
+    settle(dialog.get());
+    QCOMPARE(dialog->itemChoices(id).perRow, 1);
+}
+
+void TestPrintGroups::undoShowsTheGroup()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2) + QStringLiteral("![Other](b.png)\n\n"));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    const Item first = dialog->items().at(0);
+    drag(dialog.get(), QPointF(dialog->items().at(1).rect.left() - 5, first.rect.center().y()),
+         QPointF(dialog->items().at(1).rect.left() + 25, first.rect.center().y()));
+    QVERIFY(dialog->items().at(0).widthPercent > first.widthPercent);
+    dialog->selectItem(dialog->items().at(4).id);
+    dialog->undo();
+    settle(dialog.get());
+    QCOMPARE(dialog->selectedItem(), dialog->groups().constFirst().id);
+    QCOMPARE(dialog->items().at(0).widthPercent, first.widthPercent);
+    dialog->redo();
+    settle(dialog.get());
+    QVERIFY(dialog->items().at(0).widthPercent > first.widthPercent);
+}
+
+void TestPrintGroups::clickChooses()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2), false);
+    auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"));
+    const Item first = dialog->items().at(0);
+    QCOMPARE(dialog->previewPage(), first.page);
+    // On the text: nothing.
+    QTest::mouseClick(dialog->previewWidget(), Qt::LeftButton, {}, at(dialog.get(), QPointF(50, 5)));
+    QCOMPARE(tabs->currentIndex(), 0);
+    QTest::mouseClick(dialog->previewWidget(), Qt::LeftButton, {}, at(dialog.get(), first.rect.center()));
+    QCOMPARE(tabs->currentIndex(), 1);
+    QCOMPARE(dialog->selectedItem(), first.id);
+    QVERIFY(!dialog->canUndo() || dialog->settings().items.isEmpty());
+}
+
+void TestPrintGroups::dragAGap()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::LargeEnough;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    const Item a = dialog->items().at(0);
+    const Item b = dialog->items().at(1);
+    QCOMPARE(a.groupRow, b.groupRow);
+    const QPointF gap((a.rect.right() + b.rect.left()) / 2, a.rect.center().y());
+    drag(dialog.get(), gap, gap + QPointF(60, 0));
+    const Item a2 = dialog->items().at(0);
+    const Item b2 = dialog->items().at(1);
+    QVERIFY2(qAbs(a2.rect.width() - a.rect.width() - 60) < 5, qPrintable(QString::number(a2.rect.width() - a.rect.width())));
+    QVERIFY(qAbs(b.rect.width() - b2.rect.width() - 60) < 5);
+    QVERIFY(qAbs(b2.rect.right() - b.rect.right()) < 3); // The row stays full.
+    QCOMPARE(dialog->items().at(2).widthPercent, dialog->items().at(3).widthPercent); // The other row as it was.
+    // The same choices as the list's.
+    QCOMPARE(dialog->itemChoices(a.id).width, FigureWidth::Percent);
+    QCOMPARE(dialog->itemChoices(a.id).widthPercent, a2.widthPercent);
+    // Not further than leaves the other a tenth of the row.
+    drag(dialog.get(), QPointF((a2.rect.right() + b2.rect.left()) / 2, a2.rect.bottom() - 5), QPointF(460, a2.rect.bottom() - 5));
+    QCOMPARE(dialog->items().at(1).widthPercent, 10);
+    dialog->undo();
+    dialog->undo(); // Each drag a step.
+    settle(dialog.get());
+    QCOMPARE(dialog->items().at(0).rect, a.rect);
+}
+
+void TestPrintGroups::dragOntoAnother()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::LargeEnough;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    const QRectF last = dialog->items().at(3).rect;
+    drag(dialog.get(), dialog->items().at(0).rect.center(), last.center());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{1, 2, 3, 0}));
+    QCOMPARE(dialog->items().at(0).letter, QStringLiteral("d"));
+    QCOMPARE(dialog->selectedItem(), dialog->items().at(0).id);
+    // Dropped on itself: nothing.
+    const QJsonArray before = dialog->settings().items;
+    drag(dialog.get(), dialog->items().at(0).rect.center(), dialog->items().at(0).rect.center() + QPointF(20, 10));
+    QCOMPARE(dialog->settings().items, before);
+    dialog->undo();
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 1, 2, 3}));
+}
+
+void TestPrintGroups::dragOutAndBack()
+{
+    const auto dialog = open(m_four + paragraph(1));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    const Group group = dialog->groups().constFirst();
+    drag(dialog.get(), dialog->items().at(1).rect.center(), QPointF(200, group.parts.constFirst().rect.bottom() + 80));
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 2, 3}));
+    const Item out = dialog->items().at(1);
+    QVERIFY(out.placeInGroup < 0 && out.page == 0 && out.rect.width() > 300);
+    // Back onto the last: it takes that place.
+    drag(dialog.get(), out.rect.center(), dialog->items().at(3).rect.center());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 2, 1, 3}));
+    dialog->undo();
+    dialog->undo();
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 1, 2, 3}));
+}
+
+void TestPrintGroups::dragASide()
+{
+    const auto dialog = open(paragraph(1) + QStringLiteral("![Alone](a.png)\n\n") + paragraph(2));
+    const Item before = dialog->items().at(0);
+    QCOMPARE(before.widthPercent, 100);
+    const QPointF side(before.rect.right(), before.rect.center().y());
+    drag(dialog.get(), side, side - QPointF(before.rect.width() * 0.3, 0));
+    const Item after = dialog->items().at(0);
+    QVERIFY2(qAbs(after.widthPercent - 70) <= 1, qPrintable(QString::number(after.widthPercent)));
+    QCOMPARE(dialog->itemChoices(before.id).widthPercent, after.widthPercent);
+    QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("itemWidth"))->currentData().toInt(), after.widthPercent);
+    // Pulled all the way out: the full line.
+    const QPointF now(after.rect.right(), after.rect.center().y());
+    drag(dialog.get(), now, now + QPointF(200, 0));
+    QCOMPARE(dialog->itemChoices(before.id).width, FigureWidth::Full);
+    dialog->undo();
+    dialog->undo();
+    QCOMPARE(dialog->itemChoices(before.id).width, FigureWidth::Automatic);
+}
+
+void TestPrintGroups::dragToTopAndBottom()
+{
+    const auto dialog = open(paragraph(1) + QStringLiteral("![Alone](c.png)\n\n") + paragraph(2));
+    const QString id = dialog->items().at(0).id;
+    const qreal height = dialog->pageSetup().contentRect().height();
+    drag(dialog.get(), dialog->items().at(0).rect.center(), QPointF(200, height - 20));
+    QCOMPARE(dialog->itemChoices(id).where, FigurePlace::Bottom);
+    drag(dialog.get(), dialog->items().at(0).rect.center(), QPointF(200, 15));
+    QCOMPARE(dialog->itemChoices(id).where, FigurePlace::Top);
+    QVERIFY(dialog->items().at(0).rect.top() < 12);
+    drag(dialog.get(), dialog->items().at(0).rect.center(), QPointF(200, height / 2));
+    QCOMPARE(dialog->itemChoices(id).where, FigurePlace::InText);
+    dialog->undo();
+    QCOMPARE(dialog->itemChoices(id).where, FigurePlace::Top);
+}
+
+void TestPrintGroups::theResultIsShownWhileDragging()
+{
+    // A short document: the page as it will be, the text below too. A long
+    // one: a sketch of the group, quickly.
+    for (const bool longer : {false, true}) {
+        QString text = paragraph(1) + m_four + paragraph(2);
+        for (int i = 0; longer && i < 700; ++i)
+            text += paragraph(i);
+        const auto dialog = open(text);
+        PrintSettings s = dialog->settings();
+        s.picturesTogether = PicturesOnPaper::LargeEnough;
+        dialog->applySettings(s);
+        dialog->endStep();
+        settle(dialog.get());
+        QVERIFY((dialog->source().pageCount() > 40) == longer);
+        QWidget *preview = dialog->previewWidget();
+        const QImage before = preview->grab().toImage();
+        const Item a = dialog->items().at(0);
+        const Item b = dialog->items().at(1);
+        const QPointF gap((a.rect.right() + b.rect.left()) / 2, a.rect.center().y());
+        drag(dialog.get(), gap, gap + QPointF(70, 0), false);
+        QElapsedTimer timer;
+        timer.start();
+        QTest::mouseMove(preview, at(dialog.get(), gap + QPointF(72, 0)));
+        const QImage during = preview->grab().toImage();
+        qInfo("%d pages: a move of the pointer took %lld ms", dialog->source().pageCount(), timer.elapsed());
+        QVERIFY(during != before);
+        QVERIFY(!dialog->itemChoices(a.id).widthPercent || dialog->itemChoices(a.id).width == FigureWidth::Automatic); // Not yet
+        QTest::mouseRelease(preview, Qt::LeftButton, {}, at(dialog.get(), gap + QPointF(72, 0)));
+        settle(dialog.get());
+        const QImage after = preview->grab().toImage();
+        // Under the group, where only the text is.
+        const qreal bottom = dialog->groups().constFirst().parts.constFirst().rect.bottom() + 12;
+        const QRect below(at(dialog.get(), QPointF(0, bottom)), at(dialog.get(), QPointF(468, 640)));
+        QVERIFY(after.copy(below) != before.copy(below));
+        QCOMPARE(during.copy(below) == after.copy(below), !longer);
+    }
+}
+
+void TestPrintGroups::escapeCancels()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    const QJsonArray before = dialog->settings().items;
+    const QImage page = dialog->previewWidget()->grab().toImage();
+    drag(dialog.get(), dialog->items().at(0).rect.center(), dialog->items().at(3).rect.center(), false);
+    QVERIFY(dialog->previewWidget()->grab().toImage() != page); // The sketch.
+    QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape);
+    QVERIFY(dialog->isVisible()); // (The window stays.)
+    QTest::mouseMove(dialog->previewWidget(), at(dialog.get(), dialog->items().at(2).rect.center()));
+    QTest::mouseRelease(dialog->previewWidget(), Qt::LeftButton, {}, at(dialog.get(), dialog->items().at(3).rect.center()));
+    settle(dialog.get());
+    QCOMPARE(dialog->settings().items, before);
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 1, 2, 3}));
+    dialog->undo(); // The step before: the choice for all.
+    QCOMPARE(dialog->settings().picturesTogether, PicturesOnPaper::FullSize);
+}
+
+void TestPrintGroups::pointerShowsWhatCanBeDragged()
+{
+    const auto dialog = open(paragraph(1, 20) + QStringLiteral("![A](a.png)\n\n![B](d.png)\n\n") + paragraph(2, 20) + QStringLiteral("<img src=\"c.png\" width=\"150\">\n\n| a |\n|--|\n| 1 |\n"));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::SideBySide;
+    dialog->applySettings(s);
+    settle(dialog.get());
+    QWidget *preview = dialog->previewWidget();
+    const auto over = [&](const QPointF &content) {
+        QTest::mouseMove(preview, at(dialog.get(), content));
+        return preview->cursor().shape();
+    };
+    const QList<Item> items = dialog->items();
+    QCOMPARE(over(items.at(0).rect.center()), Qt::OpenHandCursor);
+    QCOMPARE(over(QPointF((items.at(0).rect.right() + items.at(1).rect.left()) / 2, items.at(0).rect.center().y())), Qt::SplitHCursor);
+    QCOMPARE(over(QPointF(items.at(2).rect.right(), items.at(2).rect.center().y())), Qt::SizeHorCursor);
+    QCOMPARE(over(items.at(2).rect.center()), Qt::OpenHandCursor);
+    QCOMPARE(over(items.at(3).rect.center()), Qt::PointingHandCursor); // A table: a click chooses it.
+    QCOMPARE(over(QPointF(10, 5)), Qt::ArrowCursor);
+}
+
+void TestPrintGroups::keysOnThePage()
+{
+    const auto dialog = open(paragraph(1) + m_four + paragraph(2) + QStringLiteral("![Alone](c.png)\n\n"));
+    PrintSettings s = dialog->settings();
+    s.picturesTogether = PicturesOnPaper::LargeEnough;
+    dialog->applySettings(s);
+    dialog->endStep();
+    settle(dialog.get());
+    QWidget *preview = dialog->previewWidget();
+    dialog->selectItem(dialog->items().at(0).id);
+    preview->setFocus();
+    const int before = dialog->items().at(0).widthPercent;
+    // Held down: one step.
+    for (int i = 0; i < 5; ++i)
+        QTest::keyPress(preview, Qt::Key_Right);
+    QTest::keyRelease(preview, Qt::Key_Right);
+    settle(dialog.get());
+    QVERIFY(qAbs(dialog->items().at(0).widthPercent - before - 5) <= 1);
+    QTest::keyClick(preview, Qt::Key_Right, Qt::AltModifier);
+    settle(dialog.get());
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{1, 0, 2, 3}));
+    dialog->undo();
+    QCOMPARE(dialog->groups().constFirst().shown, (QList<int>{0, 1, 2, 3}));
+    dialog->undo();
+    QCOMPARE(dialog->items().at(0).widthPercent, before);
+    // A picture alone.
+    dialog->selectItem(dialog->items().at(4).id);
+    settle(dialog.get());
+    const int alone = dialog->items().at(4).widthPercent;
+    QTest::keyClick(preview, Qt::Key_Left);
+    settle(dialog.get());
+    QCOMPARE(dialog->itemChoices(dialog->items().at(4).id).widthPercent, alone - 1);
+}
+
+void TestPrintGroups::theDocumentStaysAsItIs()
+{
+    const QString text = paragraph(1) + m_four + paragraph(2);
+    const QString path = m_dir.filePath(QStringLiteral("kept.md"));
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(text.toUtf8());
+    }
+    QJsonArray items;
+    {
+        const auto dialog = open(text, true, path);
+        PrintSettings s = dialog->settings();
+        s.picturesTogether = PicturesOnPaper::LargeEnough;
+        dialog->applySettings(s);
+        settle(dialog.get());
+        drag(dialog.get(), dialog->items().at(0).rect.center(), dialog->items().at(3).rect.center());
+        const QRectF first = dialog->items().at(1).rect;
+        const QPointF gap(dialog->items().at(2).rect.left() - 5, first.center().y());
+        drag(dialog.get(), gap, gap + QPointF(40, 0));
+        items = dialog->settings().items;
+        QVERIFY(!items.isEmpty());
+        QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("kept.pdf"))));
+    }
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(QString::fromUtf8(file.readAll()), text);
+    // The next print starts with them.
+    const auto again = open(text, true, path);
+    QCOMPARE(again->settings().items, items);
+    QCOMPARE(again->groups().constFirst().shown, (QList<int>{1, 2, 3, 0}));
+}
+
+void TestPrintGroups::screenshots()
+{
+    if (qEnvironmentVariable("VN_SCREENSHOT_DIR").isEmpty())
+        QSKIP("VN_SCREENSHOT_DIR is not set");
+    const QString text = QStringLiteral("# Watching a small satellite\n\n") + paragraph(1, 40)
+                         + QStringLiteral("![The antenna on the hill](a.png)\n\n![A pass at night](b.png)\n\n![First picture of the ground](wide.png)\n\n"
+                                          "![Contacts per day](c.png)\n\n")
+                         + paragraph(2) + QStringLiteral("## What we learned\n\n") + paragraph(3) + QStringLiteral("![The team](d.png)\n\n") + paragraph(4);
+    const QList<theme::ThemeInfo> themes = theme::themes();
+    for (const QString &theme : {themes.constFirst().id, themes.constLast().id}) {
+        const QString suffix = theme == themes.constFirst().id ? QString() : u'-' + theme;
+        Settings::instance().setValue(key::theme, theme);
+        theme::apply(*qApp);
+        const auto dialog = open(text, false);
+        cardsReady(dialog.get());
+        dialog->findChild<QAbstractButton *>(QStringLiteral("setBalanced"))->click();
+        settle(dialog.get());
+        cardsReady(dialog.get());
+        shoot(dialog.get(), QStringLiteral("window-sets") + suffix);
+        auto *together = dialog->findChild<QComboBox *>(QStringLiteral("picturesTogether"));
+        for (QWidget *w = together; w; w = w->parentWidget()) {
+            if (auto *area = qobject_cast<QScrollArea *>(w))
+                area->ensureWidgetVisible(together, 0, 120);
+        }
+        shoot(dialog.get(), QStringLiteral("window-choice-for-all") + suffix);
+        auto *tabs = dialog->findChild<QTabWidget *>(QStringLiteral("PrintTabs"));
+        tabs->setCurrentIndex(1);
+        dialog->selectItem(dialog->groups().constFirst().id);
+        settle(dialog.get());
+        shoot(dialog.get(), QStringLiteral("window-group") + suffix);
+        const QPointF gap(dialog->items().at(1).rect.left() - 5, dialog->items().at(1).rect.center().y());
+        drag(dialog.get(), gap, gap + QPointF(60, 0), false);
+        shoot(dialog.get(), QStringLiteral("window-drag-gap") + suffix);
+        QTest::keyClick(dialog->previewWidget(), Qt::Key_Escape);
+        QTest::mouseRelease(dialog->previewWidget(), Qt::LeftButton);
+        drag(dialog.get(), dialog->items().at(0).rect.center(), dialog->items().at(3).rect.center(), false);
+        shoot(dialog.get(), QStringLiteral("window-drag-onto") + suffix);
+        QTest::keyClick(dialog->previewWidget(), Qt::Key_Escape);
+        QTest::mouseRelease(dialog->previewWidget(), Qt::LeftButton);
+        drag(dialog.get(), dialog->items().at(0).rect.center(), QPointF(230, dialog->groups().constFirst().parts.constFirst().rect.bottom() + 90), false);
+        shoot(dialog.get(), QStringLiteral("window-drag-out") + suffix);
+        QTest::mouseRelease(dialog->previewWidget(), Qt::LeftButton, {},
+                            at(dialog.get(), QPointF(230, dialog->groups().constFirst().parts.constFirst().rect.bottom() + 90)));
+        settle(dialog.get());
+        shoot(dialog.get(), QStringLiteral("window-picture-out") + suffix);
+        dialog->undo();
+        dialog->selectItem(dialog->items().at(2).id);
+        settle(dialog.get());
+        shoot(dialog.get(), QStringLiteral("window-picture-in-group") + suffix);
+    }
+    Settings::instance().setValue(key::theme, themes.constFirst().id);
+    theme::apply(*qApp);
 }
 
 QTEST_MAIN(TestPrintGroups)
