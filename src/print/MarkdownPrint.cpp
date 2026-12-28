@@ -2126,6 +2126,7 @@ void MarkdownSource::renderGroup(Row &row, const RenderContext &ctx)
     group.caption = c.caption ? c.caption->trimmed() : QString();
     group.mostPerRow = most;
     group.widthPercent = qRound(100 * layout.width / qMax<qreal>(1, ctx.width));
+    group.width = layout.width / m_scale;
     group.align = layout.align;
     group.summary = most == 1 ? tr("one per row") : tr("%1 per row").arg(most);
     // Numbered, or placed at the top or bottom, it moves whole, as a picture

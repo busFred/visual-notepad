@@ -174,12 +174,14 @@ public:
     // Between two columns, in points (a quarter of an inch).
     static constexpr qreal columnGap = 18;
     // Pictures side by side "while large enough" are no smaller than a
-    // square of this side (points), by area: a picture 3 to 2 is then at
-    // least 208 points (7.3 cm) wide, and the usual 10 point labels of a
-    // chart made 6.4 inches wide print at 4 points or more. How many pixels
-    // a picture has does not count: it does not tell how large its text is
-    // (a chart saved for print has four times those of one for the screen).
-    static constexpr qreal largeEnough = 170;
+    // square of this side (points), by area: a picture 4 to 3 is then at
+    // least 180 points (6.3 cm) wide, and the usual 10 point labels of a
+    // chart made 6.4 inches wide print at about 4 points, which can still be
+    // read. Two pictures of any usual shapes fit beside each other on
+    // Letter and A4, three do not. How many pixels a picture has does not
+    // count: it does not tell how large its text is (a chart saved for
+    // print has four times those of one for the screen).
+    static constexpr qreal largeEnough = 156;
     // And side by side whatever that does to the text in them, this.
     static constexpr qreal leastBeside = 85;
     // Between the pictures of a group, by GroupSpace.
@@ -334,6 +336,7 @@ public:
         int page = -1;       // From 0, of its first row (or picture); -1: not laid out yet
         int mostPerRow = 0;
         int widthPercent = 100; // Of the column
+        qreal width = 0;        // In points
         ItemAlign align = ItemAlign::Left;
         QString summary;
         // Where its rows are: on each page it is on, in points as Item::rect
