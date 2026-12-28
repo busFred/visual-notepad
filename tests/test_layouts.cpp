@@ -163,6 +163,8 @@ private Q_SLOTS:
 
     void printsAreRecorded();
     void anEqualPrintIsTheSameRecord();
+    void recordsKnowTheirPages();
+    void theOldestUnnamedRecordsGo();
     void recordsAreRenamedAndRemoved();
     void oldSettingsFilesAreListedAndLeftAlone();
     void aPrintRecordSaysNothingOfTheComputer();
@@ -1839,6 +1841,58 @@ void TestLayouts::anEqualPrintIsTheSameRecord()
     QCOMPARE(list.first().alias, QStringLiteral("Handout"));
     QCOMPARE(list.first().printed, first);
     QCOMPARE(list.first().lastPrinted, first.addDays(2));
+}
+
+void TestLayouts::recordsKnowTheirPages()
+{
+    const QString path = document(QStringLiteral("notes.md"), "# a\n");
+    const print::PrintRecords records(path);
+    const QDateTime first(QDate(2026, 12, 28), QTime(3, 15));
+    const QString file = records.add(settingsWith(11), first, nullptr, 4);
+    QCOMPARE(records.read(file)->pages, 4);
+    // The same again, of a longer document; and not known.
+    QCOMPARE(records.add(settingsWith(11), first.addDays(1), nullptr, 5), file);
+    QCOMPARE(records.read(file)->pages, 5);
+    QCOMPARE(records.add(settingsWith(11), first.addDays(2)), file);
+    QCOMPARE(records.read(file)->pages, 0);
+}
+
+// Only the newest records without a name stay. Named ones, old files, a newer
+// version's and what is not a record are never taken away.
+void TestLayouts::theOldestUnnamedRecordsGo()
+{
+    const QString path = document(QStringLiteral("notes.md"), "# a\n");
+    const QString part = layouts::partPath(layouts::folderFor(path), Part::Printing);
+    const print::PrintRecords records(path);
+    const QString old = path + QStringLiteral(".v0.vnprint");
+    QVERIFY(print::writeSettingsFile(old, settingsWith(5)));
+    const QDateTime first(QDate(2026, 1, 1), QTime(12, 0));
+    const QString named = records.rename(records.add(settingsWith(20), first), QStringLiteral("Handout"));
+    const QString newer = records.add(settingsWith(21), first.addSecs(60));
+    QJsonObject json = jsonOf(part + u'/' + newer);
+    json.insert(QStringLiteral("version"), print::PrintRecords::version + 1);
+    QVERIFY(put(part + u'/' + newer, QJsonDocument(json).toJson()));
+    QVERIFY(put(part + QStringLiteral("/theirs.json"), "{\"format\": \"another\"}"));
+    const int most = int(print::PrintRecords::mostUnnamed);
+    QStringList files;
+    for (int i = 0; i < most; ++i)
+        files.append(records.add(settingsWith(30 + i), first.addDays(1 + i)));
+    QCOMPARE(records.list().size(), most + 3);
+    // The first printed again: it is the newest now, and nothing goes.
+    QCOMPARE(records.add(settingsWith(30), first.addDays(200)), files.at(0));
+    QCOMPARE(records.list().size(), most + 3);
+    // One more: the oldest without a name goes.
+    QVERIFY(!records.add(settingsWith(10), first.addDays(201)).isEmpty());
+    QCOMPARE(records.list().size(), most + 3);
+    QVERIFY(!records.read(files.at(1)));
+    for (const QString &file : {files.at(0), files.at(2), named, newer})
+        QVERIFY2(records.read(file), qPrintable(file));
+    QVERIFY(QFileInfo::exists(old));
+    QVERIFY(QFileInfo::exists(part + QStringLiteral("/theirs.json")));
+    // A clock set back: the one just printed stays all the same.
+    const QString back = records.add(settingsWith(12), first.addYears(-1));
+    QVERIFY(records.read(back));
+    QCOMPARE(records.list().size(), most + 3);
 }
 
 void TestLayouts::recordsAreRenamedAndRemoved()

@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QObject>
+#include <QTimeZone>
 
 #include <algorithm>
 
@@ -19,6 +20,8 @@ const QString aliasKey = QStringLiteral("alias");
 const QString printedKey = QStringLiteral("printed");
 const QString lastPrintedKey = QStringLiteral("lastPrinted");
 const QString settingsKey = QStringLiteral("settings");
+const QString pagesKey = QStringLiteral("pages");
+const QString versionKey = QStringLiteral("version");
 
 std::optional<QJsonObject> readJson(const QString &folder, const QString &file)
 {
@@ -40,6 +43,7 @@ std::optional<PrintRecord> recordOf(const QString &file, const QJsonObject &json
     record.lastPrinted = layouts::timeFrom(json.value(lastPrintedKey));
     if (!record.lastPrinted.isValid())
         record.lastPrinted = record.printed;
+    record.pages = qMax(0, json.value(pagesKey).toInt());
     record.settings = *settings;
     return record;
 }
@@ -94,7 +98,8 @@ std::optional<PrintRecord> PrintRecords::read(const QString &file) const
         PrintRecord record;
         record.file = file;
         record.name = info.completeBaseName();
-        record.printed = record.lastPrinted = info.lastModified().toUTC();
+        // (In whole seconds, as the records are: of one second, they come first.)
+        record.printed = record.lastPrinted = QDateTime::fromSecsSinceEpoch(info.lastModified().toSecsSinceEpoch(), QTimeZone::UTC);
         record.old = true;
         record.settings = *settings;
         return record;
@@ -107,7 +112,7 @@ QString PrintRecords::add(const PrintSettings &settings, QString *error) const
     return add(settings, QDateTime::currentDateTime(), error);
 }
 
-QString PrintRecords::add(const PrintSettings &settings, const QDateTime &now, QString *error) const
+QString PrintRecords::add(const PrintSettings &settings, const QDateTime &now, QString *error, int pages) const
 {
     // As it would be read again (a value out of its range is moved into it).
     const std::optional<PrintSettings> kept = PrintSettings::fromJson(settings.toJson(), error);
@@ -120,6 +125,10 @@ QString PrintRecords::add(const PrintSettings &settings, const QDateTime &now, Q
         if (!record || !(record->settings == *kept))
             continue;
         json->insert(lastPrintedKey, layouts::timeText(now));
+        if (pages > 0)
+            json->insert(pagesKey, pages);
+        else
+            json->remove(pagesKey);
         return layouts::write(m_folder, Part::Printing, file.name, *json, error) ? file.name : QString();
     }
     // To the minute; with the seconds if that name is taken, then with a number.
@@ -131,13 +140,39 @@ QString PrintRecords::add(const PrintSettings &settings, const QDateTime &now, Q
                return record && record->name == name;
            }))
         name = local.toString(QStringLiteral("yyyy-MM-dd HH.mm.ss"));
-    const QJsonObject json{{QStringLiteral("format"), QLatin1String(formatName)},
-                           {QStringLiteral("version"), version},
-                           {nameKey, name},
-                           {printedKey, layouts::timeText(now)},
-                           {lastPrintedKey, layouts::timeText(now)},
-                           {settingsKey, kept->toJson()}};
-    return layouts::writeNew(m_folder, Part::Printing, name, json, error);
+    QJsonObject json{{QStringLiteral("format"), QLatin1String(formatName)},
+                     {versionKey, version},
+                     {nameKey, name},
+                     {printedKey, layouts::timeText(now)},
+                     {lastPrintedKey, layouts::timeText(now)},
+                     {settingsKey, kept->toJson()}};
+    if (pages > 0)
+        json.insert(pagesKey, pages);
+    const QString file = layouts::writeNew(m_folder, Part::Printing, name, json, error);
+    if (!file.isEmpty() && files.size() >= mostUnnamed)
+        removeOldest(file);
+    return file;
+}
+
+void PrintRecords::removeOldest(const QString &keep) const
+{
+    const auto mayGo = [](const std::optional<QJsonObject> &json) {
+        return json && json->value(versionKey).toInt() <= version
+               && layouts::cleanName(json->value(aliasKey).toString()).isEmpty();
+    };
+    QList<std::pair<QDateTime, QString>> unnamed;
+    for (const layouts::Entry &file : layouts::entries(m_folder, Part::Printing)) {
+        const std::optional<QJsonObject> json = readJson(m_folder, file.name);
+        const std::optional<PrintRecord> record = mayGo(json) ? recordOf(file.name, *json) : std::nullopt;
+        if (record && file.name != keep)
+            unnamed.append({record->lastPrinted.isValid() ? record->lastPrinted : file.modified.toUTC(), file.name});
+    }
+    std::stable_sort(unnamed.begin(), unnamed.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    for (qsizetype i = mostUnnamed - 1; i < unnamed.size(); ++i) {
+        // (Looked at again: named meanwhile in another window, it stays.)
+        if (mayGo(readJson(m_folder, unnamed.at(i).second)))
+            layouts::remove(m_folder, Part::Printing, unnamed.at(i).second);
+    }
 }
 
 QString PrintRecords::rename(const QString &file, const QString &alias, QString *error) const

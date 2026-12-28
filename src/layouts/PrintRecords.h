@@ -23,6 +23,7 @@ struct PrintRecord
     QString alias; // As the user named it; empty: not named
     QDateTime printed;     // UTC; the first time...
     QDateTime lastPrinted; // ... and the last (old ones: when the file was written)
+    int pages = 0;         // How many were printed the last time; 0: not known
     bool old = false;      // A .vnprint file: it can only be read
     PrintSettings settings;
     QString shownName() const { return alias.isEmpty() ? name : alias; }
@@ -41,10 +42,14 @@ public:
     std::optional<PrintRecord> read(const QString &file) const;
 
     // The document was printed with these settings, now: a new record, or, if
-    // one has the same settings, only the time in it. Returns its file; empty
-    // (and why in *error) if it could not be written.
+    // one has the same settings, only the time in it (and the number of
+    // `pages`, if known). Returns its file; empty (and why in *error) if it
+    // could not be written. Then only the newest mostUnnamed of those without
+    // a name of the user's stay: never fewer named ones, old ones or ones of
+    // a newer version of the app.
     QString add(const PrintSettings &settings, QString *error = nullptr) const;
-    QString add(const PrintSettings &settings, const QDateTime &now, QString *error = nullptr) const;
+    QString add(const PrintSettings &settings, const QDateTime &now, QString *error = nullptr, int pages = 0) const;
+    static constexpr qsizetype mostUnnamed = 50;
     // Names it (empty: by its date and time again); its file is named so too.
     // Returns its file; empty if that failed. Not for old ones.
     QString rename(const QString &file, const QString &alias, QString *error = nullptr) const;
@@ -58,6 +63,8 @@ public:
     static constexpr int version = 1;
 
 private:
+    void removeOldest(const QString &keep) const;
+
     QString m_document;
     QString m_folder;
 };
