@@ -205,6 +205,11 @@ public:
         switch (fold) {
         case FoldKind::Heading:
             return md::RowKind::Heading;
+        case FoldKind::Details:
+            // A summary stays with what is under it.
+            return !info.closed && m_view->isSummaryRow(row) && m_view->m_model->parsedBlock(blockIndex).rest.empty()
+                       ? md::RowKind::Heading
+                       : md::RowKind::Normal;
         case FoldKind::Table: // (One without a grid: merged cells.)
         case FoldKind::Figure:
         case FoldKind::Equation:

@@ -68,6 +68,12 @@ constexpr qreal chipExtraHeight = 8;
 constexpr qreal chipPadX = 10;
 constexpr qreal chipChevronGap = 7;
 constexpr qreal chevronSize = 8;
+// The text of a summary starts this far right of its chevron's left edge.
+constexpr qreal summaryIndent = chevronSize + 7;
+// A note box: the line at its left, and the space between that and the text.
+constexpr qreal noteBar = 3;
+constexpr qreal notePadX = 11;
+constexpr qreal notePadY = 6;
 constexpr qreal stripExtraHeight = 4;
 // The scrollbar under a block wider than its column: as high as the style's
 // (QScrollBar:horizontal in Theme.cpp), a line above its thumb included.
@@ -3678,7 +3684,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::createFrom(const core::Block &bloc
 {
     auto result = build(block, source, context, false);
     RenderedBlock &r = *result;
-    if (r.m_kind != Kind::Rich || !r.m_doc || r.m_fitsTable || r.m_ownGrid)
+    if (r.m_kind != Kind::Rich || !r.m_doc || r.m_fitsTable || r.m_ownGrid || r.m_note)
         return nullptr;
     r.m_justified.undo(*r.m_doc);
     QTextCursor cursor(r.m_doc.get());
@@ -3917,7 +3923,20 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             return codeBox(std::move(result), source, context);
         }
         r.m_kind = Kind::Rich;
-        auto doc = std::make_unique<ResourceDocument>(block, context);
+        r.m_arrow = context.arrow;
+        r.m_note = item ? 0 : block.note;
+        r.m_onPaper = context.diagramsOnPaper;
+        if (r.m_note)
+            r.m_noteLabel = r.noteLabelHeight();
+        // A note box and a summary are laid out in what their frame and
+        // chevron leave of the width.
+        std::optional<RenderContext> inner;
+        if (r.textWidthIn(context.width) != context.width) {
+            inner = context;
+            inner->width = r.textWidthIn(context.width);
+        }
+        const RenderContext &in = inner ? *inner : context;
+        auto doc = std::make_unique<ResourceDocument>(block, in);
         doc->setDocumentMargin(0);
         doc->setDefaultFont(algorithm ? theme::algorithmFont(context.font) : context.font);
         QString sheet = styleSheet(context);
@@ -3926,7 +3945,12 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                                     "tt { font-family: \"Latin Modern Mono\", \"LM Mono 10\", \"%1\"; }\n")
                          .arg(context.codeFont.family());
         doc->setDefaultStyleSheet(sheet);
-        const QString html = QString::fromUtf8(block.html.data(), block.html.size());
+        QString html = QString::fromUtf8(block.html.data(), block.html.size());
+        if (r.m_note) {
+            // (Its tags are the core's own; the text is not a quote's grey.)
+            html = html.mid(html.indexOf(u'>') + 1);
+            html.truncate(qMax<qsizetype>(0, html.lastIndexOf(QLatin1String("</blockquote>"))));
+        }
         doc->setHtml(html);
         if (item && !doc->begin().textList() && doc->blockCount() == 1 && doc->begin().text().isEmpty()) {
             // An empty item, which Qt drops: an empty line of the list as one
@@ -3945,7 +3969,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         doc->dropNetworkImages();
         doc->placeMath();
         doc->sizeFigures(context.figureScales);
-        doc->fitImages(context.width);
+        doc->fitImages(in.width);
         if (algorithm)
             r.layOutAlgorithm(doc.get(), html, context);
         if (item) {
@@ -3968,7 +3992,7 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             r.m_item.topMargin = first.blockFormat().topMargin();
             r.m_item.bottomMargin = doc->lastBlock().blockFormat().bottomMargin();
         }
-        QTextTable *single = item ? nullptr : onlyTable(*doc);
+        QTextTable *single = item || inner ? nullptr : onlyTable(*doc);
         if (single)
             r.m_ownGrid = OwnGrid::take(*doc, *single);
         // A table of plain text keeps its cells' layouts from one width to
@@ -3995,10 +4019,12 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             }
         } else {
             r.m_justify = algorithm || single ? justify::Mode::Off : context.justify;
-            r.m_justified.layOut(*doc, context.width, r.m_justify, context.codeFont.family());
+            r.m_justified.layOut(*doc, in.width, r.m_justify, context.codeFont.family());
         }
         // An item ends where the next starts (see itemAdvance).
         r.m_height = doc->size().height() + (item ? 0 : blockGap) + r.m_scrollRoom;
+        if (r.m_note)
+            r.m_height += 2 * notePadY + r.m_noteLabel;
         // Backgrounds are asked for when painted: start their downloads now.
         if (context.allowRemoteImages && mayLoadPictures(QByteArrayView(block.html.data(), qsizetype(block.html.size()))))
             doc->loadPaintedPictures();
@@ -4122,13 +4148,136 @@ bool RenderedBlock::reflow(const RenderContext &context)
         layOutText();
     }
     m_height = m_doc->size().height() + (m_item.made ? 0 : blockGap) + m_scrollRoom;
+    if (m_note) {
+        m_noteLabel = noteLabelHeight();
+        m_height += 2 * notePadY + m_noteLabel;
+    }
     collectLineAnchors(0);
     return true;
 }
 
 void RenderedBlock::layOutText()
 {
-    m_justified.layOut(*m_doc, m_width, m_justify, m_codeFont.family());
+    m_justified.layOut(*m_doc, textWidthIn(m_width), m_justify, m_codeFont.family());
+}
+
+qreal RenderedBlock::textWidthIn(qreal width) const
+{
+    if (m_note)
+        return qMax<qreal>(1, width - noteBar - 2 * notePadX);
+    return m_arrow != RenderContext::Arrow::None ? qMax<qreal>(1, width - summaryIndent) : width;
+}
+
+QFont RenderedBlock::noteFont() const
+{
+    QFont font = m_font;
+    font.setBold(true);
+    return font;
+}
+
+qreal RenderedBlock::noteLabelHeight() const
+{
+    return qCeil(QFontMetricsF(noteFont()).height() * 1.35);
+}
+
+qreal RenderedBlock::summaryHeight() const
+{
+    if (m_arrow == RenderContext::Arrow::None || !m_doc)
+        return 0;
+    // Its own lines (see folding::detailsBlock), or the first paragraph of
+    // a summary that is a heading or the like.
+    QTextBlock last = m_doc->begin();
+    while (last.next().isValid() && last.next().userState() == folding::summaryState)
+        last = last.next();
+    return qMin(m_height, contentOffset().y() + m_doc->documentLayout()->blockBoundingRect(last).bottom() + blockGap);
+}
+
+void RenderedBlock::paintNote(QPainter &painter, const QPointF &topLeft, qreal width, bool selected) const
+{
+    const QRectF box(topLeft.x(), topLeft.y(), width, m_height - blockGap);
+    const QColor ink = theme::noteColor(m_note);
+    painter.save();
+    painter.fillRect(box, theme::noteBackground(m_note));
+    painter.fillRect(QRectF(box.left(), box.top(), noteBar, box.height()), ink);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setBrush(Qt::NoBrush);
+    if (m_onPaper) {
+        // The tint may not show on paper: a line around it does.
+        painter.setPen(QPen(ink, 0.75));
+        painter.drawRect(box.adjusted(0.375, 0.375, -0.375, -0.375));
+    }
+    // The icon: the shapes of the app's message icons (resources/icons,
+    // dialog-*.svg) as lines, in units of a 32 px square.
+    const QFont font = noteFont();
+    const QFontMetricsF metrics(font);
+    const QRectF line(box.left() + noteBar + notePadX, box.top() + notePadY, box.width() - noteBar - 2 * notePadX,
+                      m_noteLabel);
+    const qreal size = qRound(QFontInfo(font).pixelSize() * 1.1);
+    const qreal textTop = line.top() + (line.height() - metrics.height()) / 2 - line.height() * 0.08;
+    static const char *const labels[] = {QT_TRANSLATE_NOOP("QObject", "Note"), QT_TRANSLATE_NOOP("QObject", "Tip"),
+                                         QT_TRANSLATE_NOOP("QObject", "Important"),
+                                         QT_TRANSLATE_NOOP("QObject", "Warning"),
+                                         QT_TRANSLATE_NOOP("QObject", "Caution")};
+    const QString label = QObject::tr(labels[qBound(1, m_note, 5) - 1]);
+    const qreal textLeft = line.left() + size + qRound(size * 0.45);
+    // Laid out as the text of the document is, for the same letters.
+    QTextLayout name(label, font, m_doc->documentLayout()->paintDevice());
+    name.beginLayout();
+    const QTextLine nameLine = name.createLine();
+    name.endLayout();
+    if (selected)
+        painter.fillRect(QRectF(line.left(), textTop, textLeft - line.left() + nameLine.naturalTextWidth(),
+                                metrics.height()),
+                         theme::color(theme::Role::selection));
+    const QColor text = selected && theme::color(theme::Role::selectionText) != theme::color(theme::Role::text)
+                            ? theme::color(theme::Role::selectionText)
+                            : ink;
+    painter.save();
+    painter.translate(line.left(), textTop + (metrics.height() - size) / 2);
+    painter.scale(size / 32, size / 32);
+    painter.setPen(QPen(text, 2.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    QPainterPath frame;
+    if (m_note == 4) {
+        frame.moveTo(16, 3);
+        frame.lineTo(30, 29);
+        frame.lineTo(2, 29);
+        frame.closeSubpath();
+    } else {
+        frame.addEllipse(QPointF(16, 16), 14, 14);
+    }
+    painter.drawPath(frame);
+    const auto dot = [&](qreal y) {
+        painter.save();
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(text);
+        painter.drawEllipse(QPointF(16, y), 2, 2);
+        painter.restore();
+    };
+    switch (m_note) {
+    case 2: // A check mark.
+        painter.drawPolyline(QPolygonF{QPointF(9.5, 16.5), QPointF(14, 21), QPointF(22.5, 11.5)});
+        break;
+    case 3: // The information sign upside down.
+        painter.drawLine(QPointF(16, 8.5), QPointF(16, 17.5));
+        dot(22.5);
+        break;
+    case 4:
+        painter.drawLine(QPointF(16, 12), QPointF(16, 19));
+        dot(24);
+        break;
+    case 5:
+        painter.drawLine(QPointF(11, 11), QPointF(21, 21));
+        painter.drawLine(QPointF(21, 11), QPointF(11, 21));
+        break;
+    default:
+        dot(9.5);
+        painter.drawLine(QPointF(16, 14.5), QPointF(16, 23.5));
+        break;
+    }
+    painter.restore();
+    painter.setPen(text);
+    name.draw(&painter, QPointF(textLeft, textTop));
+    painter.restore();
 }
 
 void RenderedBlock::collectLineAnchors(int sourceLines)
@@ -4177,6 +4326,10 @@ QSizeF RenderedBlock::pictureSize() const
 
 QPointF RenderedBlock::contentOffset() const
 {
+    if (m_note)
+        return QPointF(noteBar + notePadX, notePadY + m_noteLabel);
+    if (m_arrow != RenderContext::Arrow::None)
+        return QPointF(summaryIndent, 0);
     return m_kind == Kind::Code ? QPointF(codePadX + m_gutter, m_part.first ? codePadY : 0) : QPointF();
 }
 
@@ -4424,6 +4577,13 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         [[fallthrough]];
     }
     case Kind::Rich: {
+        if (m_note)
+            paintNote(painter, topLeft, width, selection.label);
+        if (m_arrow != RenderContext::Arrow::None) {
+            const std::optional<QRectF> first = caretRect(0);
+            paintChevron(painter, topLeft + QPointF(chevronSize / 2, first ? first->center().y() : m_height / 2),
+                         m_arrow == RenderContext::Arrow::Open, theme::color(theme::Role::text));
+        }
         painter.save();
         if (m_cutLines) // Long lines end at the box's edge.
             painter.setClipRect(QRectF(topLeft.x(), topLeft.y(), width - codePadX / 2, m_height), Qt::IntersectClip);
@@ -4621,7 +4781,7 @@ int RenderedBlock::hitTestInLine(const QPointF &point) const
 
 QTextTable *RenderedBlock::theTable() const
 {
-    if (m_kind != Kind::Rich || !m_doc)
+    if (m_kind != Kind::Rich || !m_doc || m_note || m_arrow != RenderContext::Arrow::None)
         return nullptr;
     return onlyTable(*m_doc);
 }

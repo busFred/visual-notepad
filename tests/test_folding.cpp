@@ -305,6 +305,56 @@ private Q_SLOTS:
         QCOMPARE(end, 4);
         QCOMPARE(sectionHintLine(span.subspan(1, end - 1)), QStringLiteral("· 3 paragraphs hidden"));
     }
+
+    void detailsSectionsPairTheirTags()
+    {
+        // 0 opens, 1 p, 2 opens, 3 p, 4 closes, 5 closes, 6 whole
+        const QString text = QStringLiteral("<details open>\n<summary>A</summary>\n\none\n\n<details>\n<summary>B</summary>\n\n"
+                                            "two\n\n</details>\n\n</details>\n\n<details><summary>C</summary>x</details>\n");
+        const auto blocks = parse(text);
+        QCOMPARE(int(blocks.size()), 7);
+        const std::vector<DetailsSection> expected{{0, 5, true}, {2, 4, false}, {6, 6, false}};
+        QVERIFY(detailsSections(all(blocks)) == expected);
+        // One end tag too many, or too few: those have no part in any.
+        QVERIFY(detailsSections(all(parse(QStringLiteral("</details>\n\nx\n")))).empty());
+        QVERIFY(detailsSections(all(parse(QStringLiteral("<details><summary>A</summary>\n\nx\n")))).empty());
+        const auto unclosed = parse(QStringLiteral("<details><summary>A</summary>\n\n<details><summary>B</summary>\n\nx\n\n</details>\n"));
+        QVERIFY(detailsSections(all(unclosed)) == (std::vector<DetailsSection>{{1, 3, false}}));
+    }
+
+    void detailsBlocksShowTheSummaryOnly()
+    {
+        const auto html = [](const core::Block &b) { return QString::fromUtf8(b.html.data(), qsizetype(b.html.size())); };
+        const auto blocks = parse(QStringLiteral("<details><summary>A <i>b</i></summary>rest\n\nx\n\n</details>\n"));
+        const core::Block closed = detailsBlock(blocks[0], false);
+        QVERIFY2(html(closed).contains(QStringLiteral("<b>A <i>b</i></b>")), qPrintable(html(closed)));
+        QVERIFY(!html(closed).contains(QStringLiteral("rest")));
+        QVERIFY(html(detailsBlock(blocks[0], true)).contains(QStringLiteral("rest")));
+        // The end tag shows as nothing.
+        QVERIFY(detailsBlock(blocks[int(blocks.size()) - 1], true).kind == core::BlockKind::Hidden);
+        // A heading as the summary keeps its size.
+        const auto heading = parse(QStringLiteral("<details>\n<summary><h3>A</h3></summary>\n\nx\n\n</details>\n"));
+        QVERIFY(html(detailsBlock(heading[0], false)).contains(QStringLiteral("<h3>A</h3>")));
+    }
+
+    void sectionEndTakesDetailsWhole()
+    {
+        // 0 H2, 1 opens, 2 H1, 3 p, 4 H2, 5 closes, 6 p, 7 H2
+        const auto blocks = parse(QStringLiteral("## A\n\n<details><summary>S</summary>\n\n# In\n\np\n\n## In 2\n\n</details>\n\np\n\n## B\n"));
+        QCOMPARE(int(blocks.size()), 8);
+        const std::vector<DetailsSection> sections = detailsSections(all(blocks));
+        // A heading in the section does not end the one it is under ...
+        QCOMPARE(sectionEnd(all(blocks), 0, sections), 7);
+        // ... and has none past its end.
+        QCOMPARE(sectionEnd(all(blocks), 2, sections), 5);
+        QCOMPARE(sectionEnd(all(blocks), 4, sections), 5);
+    }
+
+    void hintsNameNotesAndSections()
+    {
+        const auto blocks = parse(QStringLiteral("> [!NOTE]\n> x\n\n<details><summary>S</summary>x</details>\n\n> q\n"));
+        QCOMPARE(sectionHintLine(all(blocks)), QStringLiteral("· 1 note, 1 foldable section, 1 quote hidden"));
+    }
 };
 
 QTEST_MAIN(TestFolding)

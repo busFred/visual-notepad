@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace vn::theme {
 
@@ -790,6 +791,58 @@ KSyntaxHighlighting::Theme syntaxTheme()
 {
     const auto theme = syntaxRepository().theme(QStringLiteral("Light Grey Warm"));
     return theme.isValid() ? theme : syntaxRepository().defaultTheme(KSyntaxHighlighting::Repository::LightTheme);
+}
+
+namespace {
+
+// WCAG's contrast ratio of two colours: 4.5 and more is readable text.
+qreal contrast(const QColor &a, const QColor &b)
+{
+    const auto luminance = [](const QColor &c) {
+        const auto part = [](qreal v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+    };
+    const qreal x = luminance(a) + 0.05;
+    const qreal y = luminance(b) + 0.05;
+    return qMax(x, y) / qMin(x, y);
+}
+
+QColor mixed(const QColor &a, const QColor &b, qreal share)
+{
+    return QColor::fromRgbF(float(a.redF() * (1 - share) + b.redF() * share),
+                            float(a.greenF() * (1 - share) + b.greenF() * share),
+                            float(a.blueF() * (1 - share) + b.blueF() * share));
+}
+
+QColor noteHue(int kind)
+{
+    using Style = KSyntaxHighlighting::Theme;
+    if (kind <= 1)
+        return color(Role::accent);
+    const Style::TextStyle style = kind == 2   ? Style::Comment
+                                   : kind == 3 ? Style::SpecialString
+                                   : kind == 4 ? Style::Annotation
+                                               : Style::Alert;
+    return QColor::fromRgba(syntaxTheme().textColor(style));
+}
+
+} // namespace
+
+QColor noteBackground(int kind)
+{
+    return mixed(color(Role::editor), noteHue(kind), 0.07);
+}
+
+QColor noteColor(int kind)
+{
+    const QColor background = noteBackground(kind);
+    const QColor hue = noteHue(kind);
+    const QColor away = contrast(Qt::black, background) >= contrast(Qt::white, background) ? QColor(Qt::black)
+                                                                                           : QColor(Qt::white);
+    QColor result = hue;
+    for (int step = 1; step <= 10 && contrast(result, background) < 4.5; ++step)
+        result = mixed(hue, away, step / 10.0);
+    return result;
 }
 
 } // namespace vn::theme

@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace vn::print {
 
@@ -129,6 +131,7 @@ struct MarkdownSource::Row : Kept
     bool tasks = false;     // Has task list boxes
     bool topHeading = false; // A heading of level 1
     bool heading = false;    // A heading of any level
+    bool summary = false;    // The summary of a foldable section, with nothing after it
     // A gap row: between what and what (its glue, Options::fitPages), the
     // blocks either side of the gap rows it is one of.
     bool beforeHeading = false;
@@ -1418,7 +1421,7 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
         row.kind = md::RowKind::Picture;
     else if (b.kind() == RenderedBlock::Kind::Image)
         row.kind = md::RowKind::Unbreakable;
-    else if (fold == folding::FoldKind::Heading)
+    else if (fold == folding::FoldKind::Heading || row.summary) // (Stays with what is under it.)
         row.kind = md::RowKind::Heading;
     else if (fold == folding::FoldKind::Table || fold == folding::FoldKind::Figure
              || fold == folding::FoldKind::Equation)
@@ -1998,7 +2001,19 @@ void MarkdownSource::parse()
     int tables = 0;
     QHash<QString, int> addresses; // How many pictures so far show each
     m_rows.reserve(blocks.size() * 2);
-    for (const core::Block &block : blocks) {
+    // Foldable sections are printed open, whether the source or the user has
+    // them closed: paper cannot be opened. The summary stands over its text.
+    std::unordered_map<size_t, core::Block> tags;
+    std::unordered_set<size_t> summaries;
+    for (const folding::DetailsSection &section : folding::detailsSections({blocks.data(), blocks.size()})) {
+        if (blocks[section.first].rest.empty())
+            summaries.insert(size_t(section.first));
+        tags.emplace(section.first, folding::detailsBlock(blocks[section.first], true));
+        tags.emplace(section.last, folding::detailsBlock(blocks[section.last], true)); // (Not again if it is one block.)
+    }
+    for (size_t index = 0; index < blocks.size(); ++index) {
+        const auto tag = tags.find(index);
+        const core::Block &block = tag != tags.end() ? tag->second : blocks[index];
         const int first = qBound(0, int(block.first_line), lines - 1);
         const int last = qBound(first, int(block.last_line), lines - 1);
         if (first < line)
@@ -2029,7 +2044,8 @@ void MarkdownSource::parse()
         row.firstLine = first;
         row.lastLine = last;
         row.block = block;
-        row.blockIndex = int(&block - blocks.data());
+        row.blockIndex = int(index);
+        row.summary = summaries.contains(index);
         if (block.kind != core::BlockKind::Hidden) {
             row.figures = m_options.diagram != folding::DiagramLanguage::None || RenderedBlock::mayHaveFigure(sourceOf(row));
             const std::string_view html(block.html.data(), block.html.size());

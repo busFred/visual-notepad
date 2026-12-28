@@ -9,6 +9,7 @@
 #include <QString>
 
 #include <span>
+#include <vector>
 
 namespace vn::folding {
 
@@ -18,6 +19,7 @@ enum class FoldKind {
     Equation, // Display math.
     Code,     // Fenced or indented code (algorithms too), except diagrams.
     Heading,  // Folds the section under it; see Fold::level.
+    Details,  // A foldable section of the document's own (see DetailsSection).
     Other,    // Not collapsible by itself.
 };
 
@@ -28,6 +30,7 @@ struct Fold
     bool operator==(const Fold &) const = default;
 };
 
+// (Never Details: a block alone does not tell; see detailsSections.)
 Fold classify(const core::Block &block);
 
 // A fenced `pseudocode`, `pseudo` or `algorithm` block: shown as the algorithm the
@@ -72,11 +75,37 @@ QString sectionHint(std::span<const core::Block> hidden);
 // The hint as it shows after a folded heading: "· 3 paragraphs hidden".
 QString sectionHintLine(std::span<const core::Block> hidden);
 
+// A foldable section written in the document: <details> with a <summary>.
+// The block `first` has its summary, the block `last` its end tag (the same
+// block for a section that is all in one).
+struct DetailsSection
+{
+    int first = 0;
+    int last = 0;
+    bool open = false; // How it starts: the `open` attribute.
+    bool operator==(const DetailsSection &) const = default;
+};
+
+// The sections of a document, by their first block. Tags without a partner
+// (never closed, closed twice) make none: their blocks show as they are.
+std::vector<DetailsSection> detailsSections(std::span<const core::Block> blocks);
+
+// The first or last block of a section as it is shown: the summary, bold,
+// with what follows it in the block if the section is open; of the last block
+// what is before the end tag, or Hidden if that is nothing. `block` must be
+// one of a section found by detailsSections().
+core::Block detailsBlock(const core::Block &block, bool open);
+
+// The user state (QTextBlock) of the summary's lines in that HTML.
+inline constexpr int summaryState = 7;
+
 // One past the last block of the section under the heading at `heading`:
 // the blocks up to the next heading of the same or a higher level (a lower
 // number), or the end. The section's blocks are [heading + 1, result), none
 // when the next block is already such a heading. A block that is not a
-// heading has no section: heading + 1.
-int sectionEnd(std::span<const core::Block> blocks, int heading);
+// heading has no section: heading + 1. With the document's foldable sections
+// (`details`), one after the heading counts as one block, whatever headings
+// are in it, and a heading in one has a section no longer than that.
+int sectionEnd(std::span<const core::Block> blocks, int heading, std::span<const DetailsSection> details = {});
 
 } // namespace vn::folding

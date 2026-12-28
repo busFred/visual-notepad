@@ -184,6 +184,11 @@ target_link_libraries(test_folding PRIVATE vn_app Qt6::Test)
 add_test(NAME folding COMMAND test_folding)
 set_tests_properties(folding PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 
+qt_add_executable(test_note_boxes test_note_boxes.cpp)
+target_link_libraries(test_note_boxes PRIVATE vn_app Qt6::Test)
+add_test(NAME note_boxes COMMAND test_note_boxes)
+set_tests_properties(note_boxes PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+
 qt_add_executable(test_print_figures test_print_figures.cpp)
 target_link_libraries(test_print_figures PRIVATE vn_app Qt6::Test)
 add_test(NAME print_figures COMMAND test_print_figures)

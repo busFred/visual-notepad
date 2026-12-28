@@ -221,7 +221,7 @@ DocumentTab *DocumentTab::openAnotherView(QWidget *parent) const
     // further: the state is not saved).
     if (m_visual) {
         tab->ensureVisualView();
-        tab->m_visual->setFoldState(m_visual->foldState());
+        tab->m_visual->setFoldState(m_visual->foldState(), m_visual->knowsSections());
     }
     return tab;
 }

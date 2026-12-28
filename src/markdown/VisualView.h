@@ -198,7 +198,12 @@ public:
     // (First line, kind) of every fold, to give another view of the document.
     using FoldState = std::vector<std::pair<int, FoldKind>>;
     FoldState foldState() const;
-    void setFoldState(const FoldState &state);
+    // (`sections`: it says of foldable sections too which are closed, see
+    // knowsSections; else they start as the source says.)
+    void setFoldState(const FoldState &state, bool sections = true);
+    // Whether the document's foldable sections were met: they start open or
+    // closed as the source says when the view first shows them.
+    bool knowsSections() const { return m_sectionsGeneration >= 0; }
     // Collapses every table, figure, equation and code block (not sections).
     void collapseAllBlocks();
     // Opens every collapsed block and section.
@@ -371,7 +376,8 @@ private:
         int span = -1; // Index into the model's spans, -1 for gaps.
         int item = -1; // Index into m_itemRows: a row of a long list's item.
         bool chip = false;   // A collapsed block: the row shows its chip.
-        bool folded = false; // A heading whose section is folded: the row runs on over it.
+        bool folded = false; // A heading or summary whose section is folded: the row runs on over it.
+        bool closed = false; // The summary of a closed section (one all in one block hides no rows).
         QString hint;        // ... "· 3 paragraphs hidden", shown after the heading.
     };
     // Long lists show an item a row (see itemRows): each item renders on its
@@ -461,6 +467,27 @@ private:
         QString hint;
     };
     const Section &sectionOf(int blockIndex);
+    // The foldable sections written in the document (<details>), of the last
+    // parse: by their first block, and the blocks that end one.
+    struct Sections
+    {
+        std::vector<folding::DetailsSection> list;
+        std::unordered_map<int, int> byFirst;
+        QSet<int> ends;
+    };
+    const Sections &sections() const;
+    const folding::DetailsSection *sectionAt(int blockIndex) const;
+    // Rows by what they show of one: its summary, or nothing (its end tag).
+    bool isSummaryRow(int index) const;
+    bool isSectionEnd(int index) const;
+    int summaryEnd(int line, int last) const;
+    // Whether a caret is after the summary in the block that has it.
+    bool caretInSectionStart(int line, int last, const std::vector<int> &carets) const;
+    // Closes the sections new in this parse that the source has closed.
+    void syncSections();
+    void toggleSection(int index);
+    bool toggleSectionAtCaret();
+    void collapseBlocks(bool sections);
     // The fold on a line, or -1.
     int foldIndexAt(int line) const;
     void addFold(int line, FoldKind kind);
@@ -471,7 +498,7 @@ private:
     void toggleFoldAt(int line, FoldKind kind);
     struct FoldSpot
     {
-        enum Where { None, Chevron, Chip, Strip, Open } where = None;
+        enum Where { None, Chevron, Chip, Strip, Open, Summary } where = None;
         int line = -1;
         qreal top = 0; // Of the row, in the viewport.
     };
@@ -907,6 +934,18 @@ private:
     int m_hoverLine = -1; // First line of the row the pointer is over.
     bool m_hoverFold = false; // ... and it is on something that folds.
     void updateHover(const QPoint &point);
+    // The sections met so far, to tell new ones: whether the source had them
+    // open. Closed ones are in m_folds.
+    struct KnownSection
+    {
+        QTextCursor anchor;
+        bool open = false;
+    };
+    std::vector<KnownSection> m_knownSections;
+    int m_sectionsGeneration = -1; // The parse they are of.
+    bool m_sectionsGiven = false;  // setFoldState() said which are closed.
+    mutable Sections m_foldable;
+    mutable int m_foldableGeneration = -1;
     std::unordered_map<int, folding::Fold> m_classes;
     std::unordered_map<int, Section> m_sections;
     int m_classesGeneration = -1;

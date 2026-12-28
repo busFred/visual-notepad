@@ -307,7 +307,7 @@ QString firstNonBlankLine(const QString &text)
 }
 
 // What the hint calls a block; the order is the enum's.
-enum Noun { Paragraph, List, Table, Figure, Equation, CodeBlock, Heading, Quote, Rule, Other, nounCount };
+enum Noun { Paragraph, List, Table, Figure, Equation, CodeBlock, Heading, Quote, Note, Details, Rule, Other, nounCount };
 
 struct NounText
 {
@@ -324,6 +324,8 @@ constexpr std::array<NounText, nounCount> nounTexts{{
     {QT_TRANSLATE_NOOP("vn::folding", "1 code block"), QT_TRANSLATE_NOOP("vn::folding", "%1 code blocks")},
     {QT_TRANSLATE_NOOP("vn::folding", "1 heading"), QT_TRANSLATE_NOOP("vn::folding", "%1 headings")},
     {QT_TRANSLATE_NOOP("vn::folding", "1 quote"), QT_TRANSLATE_NOOP("vn::folding", "%1 quotes")},
+    {QT_TRANSLATE_NOOP("vn::folding", "1 note"), QT_TRANSLATE_NOOP("vn::folding", "%1 notes")},
+    {QT_TRANSLATE_NOOP("vn::folding", "1 foldable section"), QT_TRANSLATE_NOOP("vn::folding", "%1 foldable sections")},
     {QT_TRANSLATE_NOOP("vn::folding", "1 rule"), QT_TRANSLATE_NOOP("vn::folding", "%1 rules")},
     {QT_TRANSLATE_NOOP("vn::folding", "1 other block"), QT_TRANSLATE_NOOP("vn::folding", "%1 other blocks")},
 }};
@@ -331,8 +333,12 @@ constexpr std::array<NounText, nounCount> nounTexts{{
 // The noun of a block, or -1 for one that shows nothing (link definitions).
 int nounOf(const core::Block &block)
 {
-    if (block.kind == core::BlockKind::Hidden)
+    if (block.kind == core::BlockKind::Hidden || (block.details == 2 && block.rest.empty()))
         return -1;
+    if (block.details == 1 || block.details == 3)
+        return Details;
+    if (block.note != 0)
+        return Note;
     switch (classify(block).kind) {
     case FoldKind::Table:
         return Table;
@@ -344,6 +350,7 @@ int nounOf(const core::Block &block)
         return CodeBlock;
     case FoldKind::Heading:
         return Heading;
+    case FoldKind::Details:
     case FoldKind::Other:
         break;
     }
@@ -453,6 +460,7 @@ Chip chipText(const core::Block &block)
         return chip;
     }
     case FoldKind::Heading:
+    case FoldKind::Details:
     case FoldKind::Other:
         break;
     }
@@ -484,15 +492,90 @@ QString sectionHintLine(std::span<const core::Block> hidden)
     return hint.isEmpty() ? QString() : translate("· %1 hidden").arg(hint);
 }
 
-int sectionEnd(std::span<const core::Block> blocks, int heading)
+std::vector<DetailsSection> detailsSections(std::span<const core::Block> blocks)
 {
-    const int count = int(blocks.size());
+    std::vector<DetailsSection> sections;
+    std::vector<int> open;
+    for (int i = 0; i < int(blocks.size()); ++i) {
+        const core::Block &block = blocks[i];
+        switch (block.details) {
+        case 1:
+            open.push_back(i);
+            break;
+        case 2:
+            for (int n = block.closes; n > 0 && !open.empty(); --n) {
+                sections.push_back({open.back(), i, blocks[open.back()].starts_open});
+                open.pop_back();
+            }
+            break;
+        case 3:
+            sections.push_back({i, i, block.starts_open});
+            break;
+        default:
+            break;
+        }
+    }
+    std::sort(sections.begin(), sections.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    return sections;
+}
+
+core::Block detailsBlock(const core::Block &block, bool open)
+{
+    core::Block shown = block;
+    shown.details = 0;
+    shown.text = {};
+    shown.rest = {};
+    if (block.details == 2) {
+        if (block.rest.empty())
+            shown.kind = core::BlockKind::Hidden;
+        shown.html = block.rest;
+        return shown;
+    }
+    const QString summary = fromRust(block.text);
+    // A heading or another block in the summary keeps its own look.
+    bool blocks = false;
+    Tag tag;
+    for (qsizetype at = 0; !blocks && nextTag(summary, at, &tag); at = tag.end) {
+        static const QStringList inlineTags{
+            QStringLiteral("a"),    QStringLiteral("b"),    QStringLiteral("strong"), QStringLiteral("i"),
+            QStringLiteral("em"),   QStringLiteral("code"), QStringLiteral("span"),   QStringLiteral("sup"),
+            QStringLiteral("sub"),  QStringLiteral("br"),   QStringLiteral("img"),    QStringLiteral("kbd"),
+            QStringLiteral("u"),    QStringLiteral("s"),    QStringLiteral("del"),    QStringLiteral("ins"),
+            QStringLiteral("mark"), QStringLiteral("small"), QStringLiteral("font"),  QStringLiteral("tt")};
+        blocks = !inlineTags.contains(tag.name);
+    }
+    QString html = blocks ? QStringLiteral("<div>%1</div>").arg(summary)
+                          : QStringLiteral("<p style=\"-qt-user-state:%1;\"><b>%2</b></p>").arg(summaryState).arg(summary.trimmed());
+    if (open)
+        html += fromRust(block.rest);
+    const QByteArray utf8 = html.toUtf8();
+    shown.html = rust::String(utf8.constData(), utf8.size());
+    return shown;
+}
+
+int sectionEnd(std::span<const core::Block> blocks, int heading, std::span<const DetailsSection> details)
+{
+    int count = int(blocks.size());
     if (heading < 0 || heading >= count)
         return std::clamp(heading + 1, 0, count);
     const Fold start = classify(blocks[heading]);
     if (start.kind != FoldKind::Heading)
         return heading + 1;
+    // Up to the end of the foldable section it is in (the innermost).
+    const auto after = std::upper_bound(details.begin(), details.end(), heading,
+                                        [](int block, const DetailsSection &d) { return block < d.first; });
+    for (auto d = details.begin(); d != after; ++d) {
+        if (d->last > heading)
+            count = std::min(count, d->last);
+    }
+    auto next = after;
     for (int i = heading + 1; i < count; ++i) {
+        while (next != details.end() && next->first < i)
+            ++next;
+        if (next != details.end() && next->first == i) {
+            i = next->last; // All of it is under this heading.
+            continue;
+        }
         const Fold fold = classify(blocks[i]);
         if (fold.kind == FoldKind::Heading && fold.level <= start.level)
             return i;

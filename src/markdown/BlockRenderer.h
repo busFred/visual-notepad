@@ -177,6 +177,10 @@ struct RenderContext
     // Pictures and diagrams fill the box (figureWidth, else the width),
     // enlarged if they are smaller.
     bool figureFill = false;
+    // The block is the summary of a foldable section (folding::detailsBlock):
+    // its text stands to the right of a chevron. Printing has None.
+    enum class Arrow { None, Open, Closed };
+    Arrow arrow = Arrow::None;
 };
 
 // What to highlight in a block: ranges of rendered-text characters (for code,
@@ -195,7 +199,9 @@ struct RenderedSelection
     // caret is on it.
     bool hot = false;
     bool caretOn = false;
-    bool isEmpty() const { return ranges.isEmpty() && !whole && !runsOn && !markerSelected; }
+    // A note box: the selection takes in the line its label stands for.
+    bool label = false;
+    bool isEmpty() const { return ranges.isEmpty() && !whole && !runsOn && !markerSelected && !label; }
 };
 
 // Diagrams render on a worker thread (they can take a while);
@@ -304,6 +310,9 @@ public:
     // blocks are spaced as paragraphs are, and nothing moves when it shows.
     qreal stripHeight() const { return m_strip; }
     static qreal stripHeight(const RenderContext &context);
+    // A summary (RenderContext::arrow): how far down from the block's top a
+    // click opens or closes the section; 0 for other blocks.
+    qreal summaryHeight() const;
     // How wide the block is when it is wider than the column it was made for
     // (a formula, or a table that cannot be narrower, with
     // RenderContext::overflow; a diagram kept from shrinking by
@@ -607,6 +616,12 @@ private:
     // Of a picture block (Kind::Image), in logical pixels.
     QSizeF pictureSize() const;
     QTextTable *theTable() const;
+    // A note box (core::Block::note): its tint, line, icon and label.
+    void paintNote(QPainter &painter, const QPointF &topLeft, qreal width, bool selected) const;
+    QFont noteFont() const;
+    qreal noteLabelHeight() const;
+    // The width the text of the block is laid out in, for a block this wide.
+    qreal textWidthIn(qreal width) const;
     // The lines and backgrounds of a table's cells, drawn here instead of by
     // Qt (see the source); null for other blocks.
     struct OwnGrid;
@@ -685,6 +700,10 @@ private:
         bool bars = true; // Vertical lines down the blocks.
         std::set<std::pair<int, int>> feet; // Of those lines: under which line, for which level.
     } m_algorithm;
+    int m_note = 0;         // core::Block::note
+    qreal m_noteLabel = 0;  // The height of its label's line.
+    bool m_onPaper = false; // Printed: with a line all around.
+    RenderContext::Arrow m_arrow = RenderContext::Arrow::None;
     QRectF m_chipRect;
     QFont m_chipFont;
     QString m_chipLabel;

@@ -359,13 +359,36 @@ int skipHidden(QChar c, const QString &source, int at)
     return at;
 }
 
+// How much of a note box's source (core::Block::note) its label stands for:
+// up to the end of its `> [!NOTE]` line, which is not in its rendered text;
+// 0 for any other block. (As note_of in core/src/render.rs takes them.)
+int noteLead(const QString &rendered, const QString &source)
+{
+    int i = 0;
+    while (i < source.size() && source.at(i) == u' ')
+        ++i;
+    if (i >= source.size() || source.at(i) != u'>')
+        return 0;
+    static const QRegularExpression label(
+        QStringLiteral("^(?: {0,3}>[ \\t]*\\n)* {0,3}>[ \\t]*\\\\?\\[!(?:note|tip|important|warning|caution)\\\\?\\]"
+                       "[ \\t]*\\\\?\\n(?=[\\s>]*[^\\s>])"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch match = label.match(source);
+    if (!match.hasMatch())
+        return 0;
+    // A quote with only a comment after the line shows the line itself.
+    static const QRegularExpression shown(QStringLiteral("^\\[!(?:note|tip|important|warning|caution)\\]\\s*$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    return shown.match(rendered).hasMatch() ? 0 : int(match.capturedLength());
+}
+
 // The source span [start, end) rendered character `index` was matched with
 // (as sourceOffsetFor matches them), or {-1, -1}.
 std::pair<int, int> spanOf(const QString &rendered, const QString &source, int index)
 {
     const ScanBudget budget(source);
     int r = 0;
-    for (int s = 0; s < source.size() && r <= index; ++s) {
+    for (int s = noteLead(rendered, source); s < source.size() && r <= index; ++s) {
         const int end = matchEnd(rendered.at(r), source, s);
         if (end < 0) {
             s = skipHidden(rendered.at(r), source, s);
@@ -854,7 +877,7 @@ int sourceOffsetFor(const QString &renderedPrefix, const QString &source)
 {
     const ScanBudget budget(source);
     int r = 0;
-    for (int s = 0; s < source.size(); ++s) {
+    for (int s = noteLead(renderedPrefix, source); s < source.size(); ++s) {
         if (r >= renderedPrefix.size())
             return s;
         const int end = matchEnd(renderedPrefix.at(r), source, s);
@@ -873,7 +896,7 @@ int renderedOffsetFor(const QString &rendered, const QString &source, int source
     const ScanBudget budget(source);
     int r = 0;
     const int end = qMin(sourceOffset, int(source.size()));
-    for (int s = 0; s < end && r < rendered.size(); ++s) {
+    for (int s = noteLead(rendered, source); s < end && r < rendered.size(); ++s) {
         const int matched = matchEnd(rendered.at(r), source, s);
         if (matched < 0) {
             s = skipHidden(rendered.at(r), source, s);
@@ -2013,8 +2036,9 @@ void VisualView::rebuildRows()
     if (m_startFoldsDue && !m_model->hasPendingEdits()) {
         m_startFoldsDue = false;
         if (Settings::instance().flag(key::blocksStartCollapsed))
-            collapseAllBlocks(); // (Marks the rows stale.)
+            collapseBlocks(false); // (Marks the rows stale.)
     }
+    syncSections();
 
     // Blocks open for editing only while this view has focus, so a document
     // opens (and stays, when you look elsewhere) fully rendered.
@@ -2141,6 +2165,8 @@ void VisualView::rebuildRows()
                 int hiddenLast = -1;
                 QString hint;
                 size_t after = s + 1;
+                bool closed = false; // It is the summary of a closed section.
+                const size_t firstRow = m_rows.size();
                 if (const auto fold = foldAt.find(line); fold != foldAt.end()) {
                     const int blockIndex = span.block >= 0 ? span.block : span.previous;
                     // Edited with nothing parsed to say what it is: nothing
@@ -2148,7 +2174,33 @@ void VisualView::rebuildRows()
                     if (blockIndex < 0) {
                         keepFold[fold->second] = true;
                     } else if (blockClass(blockIndex).kind == m_folds[fold->second].kind) {
-                        if (m_folds[fold->second].kind != FoldKind::Heading) {
+                        if (m_folds[fold->second].kind == FoldKind::Details) {
+                            // The spans after the summary's, up to that of the end tag.
+                            const int lastBlock = sectionOf(blockIndex).end - 1;
+                            size_t t = s + 1;
+                            for (bool ends = lastBlock == blockIndex; !ends && t < spans.size(); ++t) {
+                                const int under = spans[t].block >= 0 ? spans[t].block : spans[t].previous;
+                                if (under > lastBlock)
+                                    break;
+                                ends = under == lastBlock;
+                                hiddenLast = qMin(spans[t].last, lines - 1);
+                            }
+                            if (open) {
+                                // Its tags are being edited: all of it shows meanwhile.
+                                keepFold[fold->second] = true;
+                                hiddenLast = -1;
+                            } else if (!caretIn(last + 1, hiddenLast) && !caretInSectionStart(line, last, foldCarets)) {
+                                keepFold[fold->second] = true;
+                                closed = true;
+                                after = t;
+                                for (size_t u = s + 1; u < t; ++u) {
+                                    if (const auto inner = foldAt.find(spans[u].first); inner != foldAt.end())
+                                        keepFold[inner->second] = true;
+                                }
+                            } else {
+                                hiddenLast = -1; // A caret opens it.
+                            }
+                        } else if (m_folds[fold->second].kind != FoldKind::Heading) {
                             if (!caretIn(line, last)) {
                                 keepFold[fold->second] = true;
                                 for (int l = line; l <= last; ++l)
@@ -2229,6 +2281,8 @@ void VisualView::rebuildRows()
                     m_rows.push_back({{line, last, true}, int(s)});
                 }
                 line = last + 1;
+                if (closed && firstRow < m_rows.size())
+                    m_rows[firstRow].closed = m_rows[firstRow].row.rendered;
                 if (hiddenLast >= 0) {
                     // The heading's last row runs on over what is hidden; the
                     // hint shows after the heading.
@@ -2284,11 +2338,19 @@ void VisualView::rebuildRows()
     // Folds whose block is gone, or is not what it was, are dropped.
     if (std::count(keepFold.begin(), keepFold.end(), false) > 0) {
         std::vector<Fold> kept;
+        bool sections = false;
         for (size_t i = 0; i < m_folds.size(); ++i) {
             if (keepFold[i])
                 kept.push_back(std::move(m_folds[i]));
+            else
+                sections = sections || m_folds[i].kind == FoldKind::Details;
         }
         m_folds = std::move(kept);
+        if (sections) {
+            // The summary has another arrow now (and what follows it in its block).
+            m_blockRenderKeys.clear();
+            resetRenders();
+        }
     }
     m_rowsFoldCaretLines.clear();
     for (const int position : foldCarets)
@@ -2410,6 +2472,9 @@ bool VisualView::patchRows(const std::vector<std::pair<int, int>> &expanded, con
         const int l = m_folds[i].anchor.blockNumber();
         if (m_folds[i].kind == FoldKind::Heading && l <= to)
             return false;
+        // (One closed before it ends before it: its row is not in the window.)
+        if (m_folds[i].kind == FoldKind::Details && l >= from && l <= to)
+            return false;
         if (l >= from && l <= to) {
             keepFold[i] = false;
             foldAt.emplace(l, i);
@@ -2486,7 +2551,7 @@ QString VisualView::rowsDigest()
     for (size_t i = 0; i < m_rows.size(); ++i) {
         const RowInfo &r = m_rows[i];
         out << "row " << i << ": " << r.row.firstLine << '-' << r.row.lastLine << ' ' << r.row.rendered << " span "
-            << r.span << " item " << (r.item >= 0) << " chip " << r.chip << " folded " << r.folded << " hint " << r.hint;
+            << r.span << " item " << (r.item >= 0) << " chip " << r.chip << " folded " << r.folded << " closed " << r.closed << " hint " << r.hint;
         if (r.item >= 0) {
             const ItemRow &item = m_itemRows[r.item];
             const ItemList &list = m_itemLists[item.list];
@@ -2594,7 +2659,107 @@ folding::Fold VisualView::blockClass(int blockIndex)
     const auto found = m_classes.find(blockIndex);
     if (found != m_classes.end())
         return found->second;
-    return m_classes.emplace(blockIndex, folding::classify(m_model->parsedBlock(blockIndex))).first->second;
+    const folding::Fold fold = sectionAt(blockIndex) ? folding::Fold{FoldKind::Details, 0}
+                                                     : folding::classify(m_model->parsedBlock(blockIndex));
+    return m_classes.emplace(blockIndex, fold).first->second;
+}
+
+const VisualView::Sections &VisualView::sections() const
+{
+    if (m_foldableGeneration != m_model->parseGeneration()) {
+        m_foldableGeneration = m_model->parseGeneration();
+        m_foldable = {};
+        m_foldable.list = folding::detailsSections(m_model->parsedBlocks());
+        for (size_t i = 0; i < m_foldable.list.size(); ++i) {
+            m_foldable.byFirst.emplace(m_foldable.list[i].first, int(i));
+            if (m_foldable.list[i].last != m_foldable.list[i].first)
+                m_foldable.ends.insert(m_foldable.list[i].last);
+        }
+    }
+    return m_foldable;
+}
+
+const folding::DetailsSection *VisualView::sectionAt(int blockIndex) const
+{
+    const Sections &all = sections();
+    const auto found = all.byFirst.find(blockIndex);
+    return found != all.byFirst.end() ? &all.list[found->second] : nullptr;
+}
+
+bool VisualView::isSummaryRow(int index) const
+{
+    if (index < 0 || index >= int(m_rows.size()) || !m_rows[index].row.rendered || m_rows[index].chip)
+        return false;
+    const MarkdownModel::Span *span = spanOf(*m_model, m_rows[index].span);
+    return span && m_rows[index].row.firstLine == span->first && sectionAt(span->block >= 0 ? span->block : span->previous);
+}
+
+bool VisualView::isSectionEnd(int index) const
+{
+    if (index < 0 || index >= int(m_rows.size()) || !m_rows[index].row.rendered)
+        return false;
+    const MarkdownModel::Span *span = spanOf(*m_model, m_rows[index].span);
+    return span && span->block >= 0 && span->block < m_model->parsedBlockCount() && sections().ends.contains(span->block)
+           && m_model->parsedBlock(span->block).rest.empty();
+}
+
+// Where the `</summary>` of the section that starts on `line` is.
+int VisualView::summaryEnd(int line, int last) const
+{
+    const QString source = m_model->sourceText(line, last);
+    const qsizetype at = source.indexOf(QLatin1String("</summary"), 0, Qt::CaseInsensitive);
+    const int start = document()->findBlockByNumber(line).position();
+    return start + int(at < 0 ? source.size() : at);
+}
+
+bool VisualView::caretInSectionStart(int line, int last, const std::vector<int> &carets) const
+{
+    const QTextBlock end = document()->findBlockByNumber(last);
+    const auto first = std::lower_bound(carets.begin(), carets.end(), document()->findBlockByNumber(line).position());
+    if (first == carets.end() || *first >= end.position() + end.length())
+        return false;
+    const int after = summaryEnd(line, last) + int(qstrlen("</summary>"));
+    return std::any_of(first, carets.end(), [&](int p) { return p > after && p < end.position() + end.length(); });
+}
+
+void VisualView::syncSections()
+{
+    // (The text as it was parsed: the blocks' lines are the document's.)
+    if (m_sectionsGeneration == m_model->parseGeneration() || m_model->hasPendingEdits())
+        return;
+    m_sectionsGeneration = m_model->parseGeneration();
+    const bool given = std::exchange(m_sectionsGiven, false);
+    const std::vector<folding::DetailsSection> &list = sections().list;
+    if (list.empty()) {
+        m_knownSections.clear();
+        return;
+    }
+    // Those known by where they start now; the others are new, and start as
+    // the source says, as does one whose `open` was written or taken out.
+    std::unordered_map<int, bool> known;
+    for (const KnownSection &section : m_knownSections)
+        known.emplace(section.anchor.blockNumber(), section.open);
+    m_knownSections.clear();
+    bool changed = false;
+    for (const folding::DetailsSection &section : list) {
+        const int line = int(m_model->parsedBlock(section.first).first_line);
+        m_knownSections.push_back({QTextCursor(document()->findBlockByNumber(line)), section.open});
+        const auto found = known.find(line);
+        if (given || (found != known.end() && found->second == section.open))
+            continue;
+        if (section.open == (foldIndexAt(line) >= 0)) {
+            if (section.open)
+                removeFold(line);
+            else
+                addFold(line, FoldKind::Details);
+            changed = true;
+        }
+    }
+    if (changed) {
+        m_rowsStale = true;
+        m_blockRenderKeys.clear();
+        resetRenders();
+    }
 }
 
 const VisualView::Section &VisualView::sectionOf(int blockIndex)
@@ -2605,7 +2770,11 @@ const VisualView::Section &VisualView::sectionOf(int blockIndex)
         return found->second;
     const std::span<const core::Block> blocks = m_model->parsedBlocks();
     Section section;
-    section.end = folding::sectionEnd(blocks, blockIndex);
+    if (const folding::DetailsSection *own = sectionAt(blockIndex)) {
+        section.end = own->last + 1;
+        return m_sections.emplace(blockIndex, std::move(section)).first->second;
+    }
+    section.end = folding::sectionEnd(blocks, blockIndex, sections().list);
     section.hint = folding::sectionHintLine(blocks.subspan(blockIndex + 1, section.end - blockIndex - 1));
     return m_sections.emplace(blockIndex, std::move(section)).first->second;
 }
@@ -2657,10 +2826,13 @@ VisualView::FoldState VisualView::foldState() const
     return state;
 }
 
-void VisualView::setFoldState(const FoldState &state)
+void VisualView::setFoldState(const FoldState &state, bool sections)
 {
     m_folds.clear();
     m_startFoldsDue = false;
+    // Sections not closed in it are open.
+    m_sectionsGiven = sections;
+    m_sectionsGeneration = -1;
     for (const auto &[line, kind] : state) {
         if (line >= 0 && line < document()->blockCount())
             addFold(line, kind);
@@ -2669,6 +2841,11 @@ void VisualView::setFoldState(const FoldState &state)
 }
 
 void VisualView::collapseAllBlocks()
+{
+    collapseBlocks(true);
+}
+
+void VisualView::collapseBlocks(bool sections)
 {
     QSet<int> folded;
     for (const Fold &fold : m_folds) {
@@ -2681,7 +2858,7 @@ void VisualView::collapseAllBlocks()
         if (blockIndex < 0 || folded.contains(span.first))
             continue;
         const FoldKind kind = blockClass(blockIndex).kind;
-        if (isCollapsible(kind)) {
+        if (isCollapsible(kind) || (sections && kind == FoldKind::Details)) {
             addFold(span.first, kind);
             changed = true;
         }
@@ -2709,7 +2886,7 @@ bool VisualView::setFolded(int line, bool folded)
         return false;
     const MarkdownModel::Span &span = m_model->spans()[s];
     const FoldKind kind = blockClass(span.block >= 0 ? span.block : span.previous).kind;
-    if (!isCollapsible(kind) && kind != FoldKind::Heading)
+    if (!isCollapsible(kind) && kind != FoldKind::Heading && kind != FoldKind::Details)
         return false;
     if (folded == (foldIndexAt(line) >= 0))
         return true;
@@ -2737,7 +2914,8 @@ void VisualView::toggleFoldAt(int line, FoldKind kind)
 
 void VisualView::revealCaret()
 {
-    if (m_folds.empty())
+    // (A section may be about to start closed, see syncSections.)
+    if (m_folds.empty() && m_sectionsGeneration == m_model->parseGeneration())
         return;
     m_revealPending = true;
     if (isVisible())
@@ -2750,7 +2928,39 @@ void VisualView::documentReset()
 {
     m_folds.clear();
     m_startFoldsDue = true;
+    m_knownSections.clear();
+    m_sectionsGiven = false;
+    m_sectionsGeneration = -1;
     m_rowsStale = true;
+}
+
+void VisualView::toggleSection(int index)
+{
+    const Row r = m_rows[index].row;
+    const Render *render = rendered(r);
+    if (!render)
+        return;
+    // The caret goes to the summary: a section it is in would open again.
+    QTextCursor at(document());
+    at.setPosition(document()->findBlockByNumber(r.firstLine).position()
+                   + caretSourceOffset(render->block->renderedText(), render->source, 0));
+    setTextCursor(at);
+    toggleFoldAt(r.firstLine, FoldKind::Details);
+}
+
+bool VisualView::toggleSectionAtCaret()
+{
+    if (cursorCount() > 1 || textCursor().hasSelection() || m_tableSel.active || m_cellEditor)
+        return false;
+    const int position = textCursor().position();
+    const int index = rowOfLine(document()->findBlock(position).blockNumber());
+    if (!isSummaryRow(index))
+        return false;
+    const MarkdownModel::Span &span = m_model->spans()[m_rows[index].span];
+    if (position > summaryEnd(span.first, span.last))
+        return false;
+    toggleSection(index);
+    return true;
 }
 
 QString VisualView::foldHintAt(int line)
@@ -2823,6 +3033,13 @@ VisualView::FoldSpot VisualView::foldSpotAt(const QPointF &point)
             spot.where = FoldSpot::Chip;
         return spot.where == FoldSpot::None ? FoldSpot() : spot;
     }
+    if (isSummaryRow(index)) {
+        // All of the summary's lines, but for its links.
+        if (QRectF(left, top, textWidth(), block->summaryHeight()).contains(point)
+            && block->anchorAt(point - QPointF(left, top)).isEmpty())
+            spot.where = FoldSpot::Summary;
+        return spot.where == FoldSpot::None ? FoldSpot() : spot;
+    }
     if (blockClass(blockIndex).kind == FoldKind::Heading) {
         // The margin left of the heading's first line.
         const std::optional<QRectF> first = block->caretRect(0);
@@ -2852,6 +3069,8 @@ QRect VisualView::foldSpotRect(int line)
     const RenderedBlock *block = render->block.get();
     if (info.chip)
         return block->chipRect().translated(left, top).toAlignedRect();
+    if (isSummaryRow(index))
+        return QRectF(left, top, textWidth(), block->summaryHeight()).toAlignedRect();
     if (block->stripHeight() > 0) {
         const QRectF strip = stripRect(index, QPointF(left, top), block);
         return QRectF(strip.left(), strip.top(), 2 * stripLabelPad, strip.height()).toAlignedRect();
@@ -2864,6 +3083,9 @@ bool VisualView::foldPressed(QMouseEvent *event)
     const FoldSpot spot = foldSpotAt(event->position());
     if (spot.where == FoldSpot::None)
         return false;
+    // (Shift and a click select up to there.)
+    if (spot.where == FoldSpot::Summary && (event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier)))
+        return false;
     closeCellEditor(TableCellEditor::Exit::Commit);
     clearTableSelection();
     setFocus(Qt::MouseFocusReason);
@@ -2873,6 +3095,10 @@ bool VisualView::foldPressed(QMouseEvent *event)
         return true;
     if (spot.where == FoldSpot::Open) {
         openWideBlock(m_rows[index].row);
+        return true;
+    }
+    if (spot.where == FoldSpot::Summary) {
+        toggleSection(index);
         return true;
     }
     const MarkdownModel::Span *span = spanOf(*m_model, m_rows[index].span);
@@ -3792,7 +4018,14 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         std::erase(m_renderOrder, r.firstLine);
     }
 
-    const RenderContext &ctx = renderContext();
+    // The summary of a foldable section has an arrow.
+    const bool summary = isSummaryRow(rowOfLine(r.firstLine));
+    std::optional<RenderContext> withArrow;
+    if (summary) {
+        withArrow = renderContext();
+        withArrow->arrow = m_rows[rowOfLine(r.firstLine)].closed ? RenderContext::Arrow::Closed : RenderContext::Arrow::Open;
+    }
+    const RenderContext &ctx = withArrow ? *withArrow : renderContext();
     Render memo;
     if (item) {
         const int listBlock = m_itemLists[item->list].block;
@@ -3825,10 +4058,14 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                                      [&](const core::Block &b) { return int(b.first_line) == r.firstLine - span.first; });
         if (it == blocks.end())
             return nullptr;
-        memo = liveRender(*it, m_model->sourceText(r.firstLine, r.lastLine), r.firstLine,
+        memo = liveRender(*it, m_model->sourceText(r.firstLine, summary ? qMin(r.lastLine, span.last) : r.lastLine), r.firstLine,
                           m_figureScales.isEmpty() ? ctx : contextWith(ctx, figures::find(*it), figurePlace(r)));
     } else {
-    const core::Block &block = m_model->parsedBlock(blockIndex);
+    // The tags of a foldable section show as its summary, and as nothing.
+    std::optional<core::Block> tags;
+    if (summary || sections().ends.contains(blockIndex))
+        tags = folding::detailsBlock(m_model->parsedBlock(blockIndex), ctx.arrow == RenderContext::Arrow::Open);
+    const core::Block &block = tags ? *tags : m_model->parsedBlock(blockIndex);
     // A part of a long code box: the lines of the row, and where it sits in the box.
     const bool inParts = !chip && m_partSpans.contains(index);
     // Rendered before in this revision and context, and let go since (see
@@ -3889,6 +4126,8 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     else if (inParts)
         key += QStringLiteral("|part:%1%2%3").arg(int(part.first)).arg(int(part.last)).arg(int(part.wrapAnywhere))
                + part.error;
+    if (tags)
+        key += QStringLiteral("|section:%1").arg(int(ctx.arrow));
     if (!inParts && span.block < 0)
         key += QStringLiteral("|stale:%1:%2").arg(m_model->parseGeneration()).arg(blockIndex);
     // A reference link is made from a definition elsewhere in the document:
@@ -4036,10 +4275,13 @@ VisualView::Render VisualView::liveRender(const core::Block &parsed, const QStri
     const bool tasks = html.find("vn-task:") != std::string_view::npos;
     if (tasks)
         key += QStringLiteral("|at:%1").arg(firstLine);
+    const bool arrow = ctx.arrow != RenderContext::Arrow::None && parsed.details != 0;
+    if (arrow)
+        key += QStringLiteral("|section:%1").arg(int(ctx.arrow));
     const Render *hit = m_cache.object(key);
     if (hit && hit->source == source)
         return *hit;
-    core::Block block = parsed;
+    core::Block block = arrow && parsed.details != 2 ? folding::detailsBlock(parsed, ctx.arrow == RenderContext::Arrow::Open) : parsed;
     if (tasks) {
         static const QRegularExpression task(QStringLiteral("vn-task:(\\d+)"));
         QString text = QString::fromUtf8(parsed.html.data(), qsizetype(parsed.html.size()));
@@ -4131,7 +4373,7 @@ bool VisualView::isSpacerRow(int index) const
         return false;
     const int block = span->block;
     return block >= 0 && block < m_model->parsedBlockCount()
-           && m_model->parsedBlock(block).kind == core::BlockKind::Hidden;
+           && (m_model->parsedBlock(block).kind == core::BlockKind::Hidden || isSectionEnd(index));
 }
 
 bool VisualView::sameBlock(int a, int b) const
@@ -4426,6 +4668,7 @@ RenderedSelection VisualView::selectionForRow(const Row &r, const RenderedBlock 
             const int to = b >= rowEnd ? int(text.size()) : renderedOffsetFor(text, source, b - rowStart);
             if (to > from)
                 result.ranges.append({from, to});
+            result.label = result.label || a - rowStart < noteLead(text, source);
             const int index = rowOfLine(r.firstLine);
             if (!itemOfRow(index))
                 break;
@@ -5288,10 +5531,17 @@ void VisualView::mouseDoubleClickEvent(QMouseEvent *event)
     if (readChipPressed(event))
         return;
     // The second click of a click on a fold is a click on it too: the first
-    // changed what is under the pointer, and this one opens no source.
-    if (event->button() == Qt::LeftButton && foldSpotAt(event->position()).where != FoldSpot::None) {
-        event->accept();
-        return;
+    // changed what is under the pointer, and this one opens no source. But a
+    // summary's text has no other way to be edited: it opens as source, the
+    // section as it was before the first click.
+    if (event->button() == Qt::LeftButton) {
+        const FoldSpot spot = foldSpotAt(event->position());
+        if (spot.where == FoldSpot::Summary && !isReadOnly())
+            toggleSection(rowOfLine(spot.line));
+        else if (spot.where != FoldSpot::None) {
+            event->accept();
+            return;
+        }
     }
     // A quick second click on an edge is another click on it, not a word.
     if (event->button() == Qt::LeftButton && !isReadOnly() && markdownEditing()) {
@@ -5607,6 +5857,12 @@ void VisualView::contextMenuEvent(QContextMenuEvent *event)
 
 void VisualView::keyPressEvent(QKeyEvent *event)
 {
+    // Enter opens and closes the section whose summary the caret is on.
+    if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)
+        && (event->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && toggleSectionAtCaret()) {
+        event->accept();
+        return;
+    }
     if (readActive() && readKey(event))
         return;
     if (m_tableSel.active) {
@@ -6308,7 +6564,7 @@ void VisualView::moveRendered(int key, bool select)
         // The nearest block in that direction (blank lines skipped): its
         // end going back, its start going on.
         for (int i = spot->index + direction; i >= 0 && i < int(m_rows.size()); i += direction) {
-            if (m_rows[i].span < 0)
+            if (m_rows[i].span < 0 || isSectionEnd(i))
                 continue;
             const Row r = m_rows[i].row;
             QTextDocument *doc = document();
@@ -6400,7 +6656,7 @@ void VisualView::moveRendered(int key, bool select)
                 target = spot->positionOf(spot->block->hitTestInLine(QPointF(x, to->center().y())));
         }
         for (int i = spot->index + direction; target < 0 && i >= 0 && i < int(m_rows.size()); i += direction) {
-            if (m_rows[i].span < 0)
+            if (m_rows[i].span < 0 || isSectionEnd(i))
                 continue;
             const Row r = m_rows[i].row;
             const QTextBlock first = document()->findBlockByNumber(r.firstLine);
@@ -6594,6 +6850,17 @@ void VisualView::typingKeyPress(QKeyEvent *event)
     if (renderedKey(event))
         return;
     TextView::keyPressEvent(event);
+    // (From lines of source, a code box: past the end tags of foldable
+    // sections, which show as nothing.)
+    if (event->key() != Qt::Key_Up && event->key() != Qt::Key_Down)
+        return;
+    for (int last = -1; !m_sourceOpen && !isReadOnly() && cursorCount() == 1;) {
+        const int position = textCursor().position();
+        if (position == last || !isSectionEnd(rowOfLine(textCursor().blockNumber())))
+            break;
+        last = position;
+        TextView::keyPressEvent(event);
+    }
 }
 
 void VisualView::inputMethodEvent(QInputMethodEvent *event)

@@ -65,6 +65,13 @@ QString themeLabel(const QString &themeId);
 QString roleName(Role role);
 // Colour of the current theme, including the user's overrides.
 QColor color(Role role);
+// The colour of a note box in Markdown (core::Block::note: 1 note, 2 tip, 3
+// important, 4 warning, 5 caution), for its label, icon and line: the accent
+// or a colour of the code highlighting, made lighter or darker where it would
+// not be readable on noteBackground().
+QColor noteColor(int kind);
+// The tint behind the box: the editor's colour with a little of that one.
+QColor noteBackground(int kind);
 // Built-in colour of a theme, ignoring overrides.
 QColor defaultColor(const QString &themeId, Role role);
 
