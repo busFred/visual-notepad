@@ -147,6 +147,7 @@ private Q_SLOTS:
     void sizesComeBackInEachView();
     void theBarSizesThePictureInItsView();
     void sizesFollowPicturesInTheText();
+    void aSizedPictureInJustifiedText();
     void aDiagramFileKeepsItsSize();
     void twoTabsAndWindowsShareTheLayouts();
     void untitledIsKeptWithTheFirstSave();
@@ -1200,6 +1201,71 @@ void TestLayouts::sizesFollowPicturesInTheText()
     QCOMPARE(factorAt(tab, 0), 1.0);
     QCOMPARE(factorAt(tab, 2), 0.5);
     QCOMPARE(factorAt(tab, 4), 0.7);
+}
+
+// Text around a picture of another size is still set to both edges, and a new
+// size or a new setting makes the block again.
+void TestLayouts::aSizedPictureInJustifiedText()
+{
+    picture(QStringLiteral("a.png"));
+    QByteArray words;
+    const QList<QByteArray> some{"several", "ordinary", "words", "of", "quite", "different", "lengths", "a", "measurement"};
+    for (int i = 0; i < 400; ++i) // (No two lines alike.)
+        words += some.at((i * i + i / 9) % some.size()) + ' ';
+    Settings::instance().setValue(key::justifyText, QStringLiteral("everywhere"));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, document(QStringLiteral("notes.md"), words + "![a](a.png) " + words + "\n"));
+    QVERIFY(tab);
+    tab->setVisualLocked(true);
+    auto *view = static_cast<ProbeView *>(tab->visualView());
+    view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); // (Its coming changes the width.)
+    // How many of the lines with text only end in one place, where most do,
+    // read off the picture: 1 is a straight edge.
+    const auto straight = [&] {
+        const QImage image = view->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const QRgb paper = image.pixel(2, image.height() / 2);
+        QHash<int, int> ends;
+        int lines = 0;
+        int end = -1;
+        for (int y = 0; y < image.height(); ++y) {
+            int last = -1;
+            for (int x = image.width() - 1; x >= 0 && last < 0; --x) {
+                if (qAbs(qGray(image.pixel(x, y)) - qGray(paper)) > 60)
+                    last = x;
+            }
+            if (last < 0 && end >= 0) {
+                ++ends[end / 6];
+                ++lines;
+                end = -1;
+            }
+            end = qMax(end, last);
+        }
+        int most = 0;
+        for (auto it = ends.cbegin(); it != ends.cend(); ++it)
+            most = qMax(most, it.value() + ends.value(it.key() + 1));
+        return lines > 5 ? double(most) / lines : -1.0;
+    };
+    // (factorAt() is for a picture alone in its row.)
+    const auto drawn = [&] {
+        view->grab();
+        const auto figures = view->figuresAtLine(0);
+        return figures.empty() || figures[0].rect.width() <= 1 ? -1.0 : double(figures[0].factor);
+    };
+    ReadingLayouts *layouts = tab->file()->readingLayouts();
+    for (const qreal scale : {0.6, 0.2, 0.4}) {
+        layouts->setFigureScale(scrollView, pictureA, 1, scale);
+        QTRY_COMPARE(drawn(), scale);
+        QVERIFY2(straight() > 0.8, qPrintable(QString::number(straight())));
+        const qreal justified = view->figuresAtLine(0).at(0).rect.width();
+        // The same size without: another render, not the one kept.
+        Settings::instance().setValue(key::justifyText, QStringLiteral("off"));
+        QTRY_COMPARE(drawn(), scale);
+        QCOMPARE(view->figuresAtLine(0).at(0).rect.width(), justified);
+        QVERIFY2(straight() < 0.6, qPrintable(QString::number(straight())));
+        Settings::instance().setValue(key::justifyText, QStringLiteral("everywhere"));
+        QTRY_COMPARE(drawn(), scale);
+        QVERIFY2(straight() > 0.8, qPrintable(QString::number(straight())));
+    }
 }
 
 // The one diagram of a diagram file is the same however it is edited.
