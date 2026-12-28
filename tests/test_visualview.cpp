@@ -3307,13 +3307,15 @@ void TestVisualView::queuedGraphvizRendersCalledOffDoNotRun()
     ctx.diagramFontSize = 15;
     // Every worker busy.
     pool->setMaxThreadCount(1);
-    QSemaphore busy;
-    pool->start([&busy] { busy.acquire(); });
+    // (Shared with the task: it may still be inside acquire() when this
+    // function has returned.)
+    const auto busy = std::make_shared<QSemaphore>();
+    pool->start([busy] { busy->acquire(); });
     const int cancels = DiagramNotifier::cancelledCount();
     QVERIFY(RenderedBlock::create(blocks[0], source, ctx)->isPending()); // (And gone at once.)
     QTest::qWait(100); // (Called off by a timer.)
     start = processCpuMs();
-    busy.release();
+    busy->release();
     QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
     const double calledOff = processCpuMs() - start;
     qInfo("whole: %.0f ms; called off while waiting: %.0f ms", whole, calledOff);
@@ -3351,14 +3353,16 @@ void TestVisualView::aRetryCalledOffLeavesTheNextOneItsRetry()
     QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
     // Its retry waits for a worker, and is called off as its block goes.
     pool->setMaxThreadCount(1);
-    QSemaphore busy;
-    pool->start([&busy] { busy.acquire(); });
+    // (Shared with the task: it may still be inside acquire() when this
+    // function has returned.)
+    const auto busy = std::make_shared<QSemaphore>();
+    pool->start([busy] { busy->acquire(); });
     const int cancels = DiagramNotifier::cancelledCount();
     DiagramNotifier::setAbandonedRenderGraceMs(0);
     QVERIFY(make()->isPending());
     QTest::qWait(100); // (Called off by a timer.)
     DiagramNotifier::setAbandonedRenderGraceMs(300);
-    busy.release();
+    busy->release();
     QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::cancelledCount(), cancels + 1, 30000);
     QTRY_COMPARE_WITH_TIMEOUT(DiagramNotifier::pendingCount(), 0, 30000);
     pool->setMaxThreadCount(threads);
