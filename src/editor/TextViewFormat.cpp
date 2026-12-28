@@ -8,6 +8,7 @@
 #include <QTextDocument>
 
 #include <algorithm>
+#include <climits>
 
 namespace vn {
 
@@ -102,6 +103,9 @@ void TextView::formatMarkdown(MarkdownFormat format)
     case MarkdownFormat::BulletList:
     case MarkdownFormat::TaskList:
         toggleLinePrefix(format);
+        break;
+    case MarkdownFormat::Note:
+        toggleNote();
         break;
     case MarkdownFormat::Link:
         insertLink();
@@ -400,6 +404,57 @@ void TextView::toggleLinePrefix(MarkdownFormat kind)
                 break;
             }
         }
+    }
+    endEdit();
+    caretsChanged();
+}
+
+void TextView::toggleNote()
+{
+    static const QRegularExpression quoted(QStringLiteral("^ {0,3}>[ ]?"));
+    static const QRegularExpression label(QStringLiteral("^ {0,3}>[ \\t]*\\[!(?:note|tip|important|warning|caution)\\][ \\t]*$"),
+                                          QRegularExpression::CaseInsensitiveOption);
+    const auto isQuoted = [&](int line) {
+        const QTextBlock b = m_doc->findBlockByNumber(line);
+        return b.isValid() && quoted.match(b.text()).hasMatch();
+    };
+    const auto ranges = caretLineRanges();
+    beginEdit();
+    // Back to front keeps the line numbers of earlier ranges.
+    int above = INT_MAX; // The first line changed so far.
+    for (auto it = ranges.crbegin(); it != ranges.crend(); ++it) {
+        int first = it->first;
+        int last = qMin(it->second, above - 1);
+        if (last < first)
+            continue; // (In the quote of the range after it.)
+        bool quote = true;
+        for (int line = first; quote && line <= last; ++line)
+            quote = isQuoted(line);
+        if (quote) {
+            // All of the quote it is in.
+            while (first > 0 && isQuoted(first - 1))
+                --first;
+            while (last + 1 < above && isQuoted(last + 1))
+                ++last;
+        }
+        above = first;
+        if (quote && label.match(m_doc->findBlockByNumber(first).text()).hasMatch()) {
+            // A note already: its text without the box.
+            for (int line = last; line > first; --line) {
+                const QTextBlock b = m_doc->findBlockByNumber(line);
+                replaceRange(b.position(), b.position() + int(quoted.match(b.text()).capturedLength()), QString());
+            }
+            const QTextBlock b = m_doc->findBlockByNumber(first);
+            replaceRange(b.position(), b.position() + (last > first ? b.length() : b.length() - 1), QString());
+            continue;
+        }
+        for (int line = last; !quote && line >= first; --line) {
+            const QTextBlock b = m_doc->findBlockByNumber(line);
+            const bool blank = b.text().trimmed().isEmpty() && last > first;
+            replaceRange(b.position(), b.position(), blank ? QStringLiteral(">") : QStringLiteral("> "));
+        }
+        const int start = m_doc->findBlockByNumber(first).position();
+        replaceRange(start, start, QStringLiteral("> [!NOTE]\n"));
     }
     endEdit();
     caretsChanged();

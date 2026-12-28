@@ -124,6 +124,7 @@ QList<Command> build()
         {QStringLiteral("format.headingUp"), format, tr("&Promote Heading"), {}},
         {QStringLiteral("format.headingDown"), format, tr("&Demote Heading"), {}},
         {QStringLiteral("format.quote"), format, tr("&Quote"), {k("Ctrl+Shift+Q")}},
+        {QStringLiteral("format.note"), format, tr("Not&e"), {}},
         {QStringLiteral("format.orderedList"), format, tr("&Numbered List"), {k("Ctrl+Shift+[")}},
         {QStringLiteral("format.bulletList"), format, tr("Bulleted &List"), {k("Ctrl+Shift+]")}},
         {QStringLiteral("format.taskList"), format, tr("&Task List"), {k("Alt+C")}},

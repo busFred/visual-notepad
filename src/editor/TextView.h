@@ -276,7 +276,7 @@ public:
         Bold, Italic, Underline, Strikethrough, InlineCode,
         Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
         HeadingUp, HeadingDown,
-        Quote, OrderedList, BulletList, TaskList,
+        Quote, Note, OrderedList, BulletList, TaskList,
         Link, CodeBlock
     };
     void formatMarkdown(MarkdownFormat format);
@@ -701,6 +701,8 @@ private:
     void setHeading(int level);
     void shiftHeading(int direction);
     void toggleLinePrefix(MarkdownFormat kind);
+    // A note box (GitHub's `> [!NOTE]`) around the lines, or away again.
+    void toggleNote();
     void insertLink();
     void wrapInCodeBlock();
     // The document's text for the table functions; made once per revision.

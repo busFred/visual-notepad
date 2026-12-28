@@ -54,6 +54,7 @@ private Q_SLOTS:
     void headingUpDown();
     void headingsOverLines();
     void quoteToggle();
+    void noteToggle();
     void bulletToggle();
     void orderedToggle();
     void taskToggle();
@@ -305,6 +306,35 @@ void TestFormatting::quoteToggle()
     QCOMPARE(tab->text(), QStringLiteral("> a\n> b\nc"));
 }
 
+void TestFormatting::noteToggle()
+{
+    DocumentTab *tab = makeTab(QStringLiteral("a\n\nb\nc"));
+    TextView *v = tab->editor();
+    select(v, 0, 4); // a to b, with the blank line between them.
+    v->formatMarkdown(F::Note);
+    QCOMPARE(tab->text(), QStringLiteral("> [!NOTE]\n> a\n>\n> b\nc"));
+    // With the caret anywhere in it: the text without the box.
+    select(v, int(tab->text().indexOf(u'b')), int(tab->text().indexOf(u'b')));
+    v->formatMarkdown(F::Note);
+    QCOMPARE(tab->text(), QStringLiteral("a\n\nb\nc"));
+    v->undo();
+    QCOMPARE(tab->text(), QStringLiteral("> [!NOTE]\n> a\n>\n> b\nc"));
+    // A quote becomes one, all of it; another kind of box goes too.
+    tab->document()->setPlainText(QStringLiteral("x\n\n> a\n> b"));
+    select(v, int(tab->text().size()), int(tab->text().size()));
+    v->formatMarkdown(F::Note);
+    QCOMPARE(tab->text(), QStringLiteral("x\n\n> [!NOTE]\n> a\n> b"));
+    tab->document()->setPlainText(QStringLiteral("> [!Warning]\n> a"));
+    select(v, 0, 0);
+    v->formatMarkdown(F::Note);
+    QCOMPARE(tab->text(), QStringLiteral("a"));
+    // On a blank line: one to type in.
+    tab->document()->setPlainText(QString());
+    v->formatMarkdown(F::Note);
+    QCOMPARE(tab->text(), QStringLiteral("> [!NOTE]\n> "));
+    QCOMPARE(v->textCursor().position(), int(tab->text().size()));
+}
+
 void TestFormatting::bulletToggle()
 {
     DocumentTab *tab = makeTab(QStringLiteral("a\nb\n  c"));
@@ -386,7 +416,7 @@ void TestFormatting::oneUndoStep()
     DocumentTab *tab = makeTab(QStringLiteral("a\nb\nc"));
     TextView *v = tab->editor();
     v->selectAll();
-    const F formats[] = {F::Bold, F::Heading3, F::Quote, F::BulletList, F::OrderedList, F::TaskList, F::CodeBlock};
+    const F formats[] = {F::Bold, F::Heading3, F::Quote, F::Note, F::BulletList, F::OrderedList, F::TaskList, F::CodeBlock};
     for (F f : formats) {
         tab->document()->setPlainText(QStringLiteral("a\nb\nc"));
         v->selectAll();
@@ -403,7 +433,7 @@ void TestFormatting::readOnlyIsNoOp()
     TextView *v = tab->editor();
     v->setReadOnly(true);
     v->selectAll();
-    for (F f : {F::Bold, F::Italic, F::Heading1, F::HeadingUp, F::Quote, F::BulletList, F::OrderedList,
+    for (F f : {F::Bold, F::Italic, F::Heading1, F::HeadingUp, F::Quote, F::Note, F::BulletList, F::OrderedList,
                 F::TaskList, F::Link, F::CodeBlock})
         v->formatMarkdown(f);
     QCOMPARE(tab->text(), QStringLiteral("a\nb"));

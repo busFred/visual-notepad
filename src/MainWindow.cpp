@@ -860,6 +860,7 @@ void MainWindow::createActions()
         {"format.heading4", Format::Heading4}, {"format.heading5", Format::Heading5},
         {"format.heading6", Format::Heading6}, {"format.headingUp", Format::HeadingUp},
         {"format.headingDown", Format::HeadingDown}, {"format.quote", Format::Quote},
+        {"format.note", Format::Note},
         {"format.orderedList", Format::OrderedList}, {"format.bulletList", Format::BulletList},
         {"format.taskList", Format::TaskList}, {"format.link", Format::Link},
         {"format.codeBlock", Format::CodeBlock}};
@@ -960,7 +961,7 @@ void MainWindow::createMenus()
     QMenu *format = menuBar()->addMenu(menus.at(3));
     add(format, {"format.bold", "format.italic", "format.underline", "format.strikethrough", "format.inlineCode", "-",
                  "format.heading1", "format.heading2", "format.heading3", "format.heading4", "format.heading5",
-                 "format.heading6", "format.headingUp", "format.headingDown", "-", "format.quote",
+                 "format.heading6", "format.headingUp", "format.headingDown", "-", "format.quote", "format.note",
                  "format.orderedList", "format.bulletList", "format.taskList", "-", "format.link",
                  "format.codeBlock"});
     format->addSeparator();
