@@ -368,6 +368,34 @@ processor (`VisualView`, "Rendered editing").
   it does in the list: raw HTML other than the core's tags or out of
   balance in an item, an item opening with a list or a code block of
   several lines, a table.
+- What is shown can be copied as more than its source (`VisualViewCopy.cpp`),
+  from the end of the context menu, by the mouse or its key (then for what
+  the caret is in or beside), in every view, also locked. Ctrl+C on a
+  selection copies the source, as ever.
+  - A table: Copy as CSV, as HTML, as Picture (`TableText`). Cells are read
+    from the rendered table: a formula as its LaTeX, a link as its text. CSV
+    is RFC 4180, as `text/csv` and as text; the same table is beside it as
+    plain HTML, as spreadsheets take that first and put it in cells, where
+    commas alone would end in one column or in an import dialog. A cell that
+    starts with `=`, `+`, `-` or `@` is not changed. The picture is drawn
+    from the shapes at twice the size or the screen's scale, whole, on the
+    page's background; of a very large table it is less sharp (at most 32
+    million pixels, 32000 a side), and none is made below the size on
+    screen; the status bar says so.
+  - A formula: Enlarge (the picture viewer, drawn as shapes), Copy LaTeX, and
+    Copy for Word (MathML). `core/src/mathml.rs` writes the MathML from what
+    the RaTeX parser reads, in the forms Microsoft documents for Word: no
+    CSS, no `mspace`, aligned lines as one column with alignment marks. What
+    has no such form (lines in a table, raised boxes, commutative diagrams)
+    is an error, and the entry is greyed out with the reason. A `\tag` is
+    left out, and the status bar says so. On the clipboard it is text and, on
+    Windows, the `MathML` format as well.
+  - Code: a Copy button (`CodeBar`) in the top right corner of the box, or
+    of what shows of it in the view or the column, while the pointer is on
+    it; over the box's top edge where it would cover code. It takes no
+    focus and moves no caret. Copy Code in the menu does the same. Not on
+    diagrams and algorithms that show as pictures, nor yet on code inside a
+    list or a quote, which is part of that block.
 
 ## Pseudocode
 
