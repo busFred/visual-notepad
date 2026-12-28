@@ -191,6 +191,10 @@ public:
             return md::RowKind::Table;
         if (m_view->itemOfRow(row))
             return b->kind() == RenderedBlock::Kind::Image ? md::RowKind::Unbreakable : md::RowKind::Normal;
+        // Pictures that stand together move on as one does, if a column holds
+        // them (with a note over and under them); more break between rows.
+        if (b->isPictureGroup())
+            return height(row) + 2 * noteHeight() <= m_view->readLayout().height ? md::RowKind::Picture : md::RowKind::Normal;
         const MarkdownModel::Span &span = m_view->m_model->spans()[info.span];
         const int blockIndex = span.block >= 0 ? span.block : span.previous;
         if (blockIndex < 0)
@@ -252,7 +256,11 @@ public:
     // header repeated over each part says what it is.
     int minPieceLines(int row) override
     {
-        return !m_view->m_rows[row].row.rendered || kind(row) == md::RowKind::Table ? 1 : 2;
+        if (!m_view->m_rows[row].row.rendered || kind(row) == md::RowKind::Table)
+            return 1;
+        // (A row of pictures is as good as many lines.)
+        const RenderedBlock *b = block(row);
+        return b && b->isPictureGroup() ? 1 : 2;
     }
 
     int lineStep(int row) override { return m_view->m_rows[row].row.rendered ? 0 : m_view->lineHeight(); }
@@ -1524,6 +1532,15 @@ QString VisualView::readPictureName(int row)
     return block && block->kind() == RenderedBlock::Kind::Image ? tr("Diagram") : tr("Image");
 }
 
+int VisualView::readPictureCount(int row)
+{
+    if (m_readRows->kind(row) != md::RowKind::Picture)
+        return 0;
+    // (Pictures that stand together are one row.)
+    const RenderedBlock *block = renderedForRow(m_rows[row].row);
+    return block ? block->groupCount() : 1;
+}
+
 // What a chip says, and the notes over and under moved pictures.
 QString VisualView::readPartText(const std::vector<md::Segment> &segments, int index)
 {
@@ -1532,19 +1549,16 @@ QString VisualView::readPartText(const std::vector<md::Segment> &segments, int i
     int total = 0;
     int k = 0; // The picture's place in its group, from 1.
     for (int r = first; r <= last; ++r) {
-        if (m_readRows->kind(r) != md::RowKind::Picture)
-            continue;
-        ++total;
         if (r == s.row)
-            k = total;
+            k = total + 1;
+        total += readPictureCount(r);
     }
     switch (s.part) {
     case md::Segment::Part::FromNote: {
         const QString from = s.page ? tr("from the previous page") : tr("from the previous column");
         int shown = 0;
         for (int i = index + 1; i < int(segments.size()) && segments[i].part == md::Segment::Part::Row; ++i) {
-            if (m_readRows->kind(segments[i].row) == md::RowKind::Picture)
-                ++shown;
+            shown += readPictureCount(segments[i].row);
         }
         if (k == 1 && shown == total)
             return total == 1 ? tr("%1 %2").arg(readPictureName(s.row), from) : tr("%1 images %2").arg(total).arg(from);
@@ -1589,10 +1603,8 @@ std::unique_ptr<RenderedBlock> VisualView::makeReadChip(int row, int column, int
 {
     *lastRow = m_readFlow->pictureGroup(row).second;
     int count = 0;
-    for (int r = row; r <= *lastRow; ++r) {
-        if (m_readRows->kind(r) == md::RowKind::Picture)
-            ++count;
-    }
+    for (int r = row; r <= *lastRow; ++r)
+        count += readPictureCount(r);
     const QString text = count == 1 ? readPictureName(row) : tr("%1 images").arg(count);
     const bool lastColumn = column + 1 == int(m_readFlow->screen().columns.size());
     const QString where = lastColumn ? tr("\u00B7 on the next page") : tr("\u00B7 in the next column");
@@ -1842,7 +1854,20 @@ void VisualView::openMovedPictures(int row)
                 firstLine = m_model->spans()[span].first;
             lastLine = m_model->spans()[span].last;
         }
-        const RenderedBlock *block = m_rows[r].row.rendered ? renderedForRow(m_rows[r].row) : nullptr;
+        const Render *render = m_rows[r].row.rendered ? rendered(m_rows[r].row) : nullptr;
+        const std::shared_ptr<const RenderedBlock> block = render ? render->block : nullptr;
+        if (block && block->isPictureGroup()) {
+            if (const int last = m_rows[r].lastSpan; last >= 0 && last < int(m_model->spans().size()))
+                lastLine = m_model->spans()[last].last;
+            if (r == row)
+                index = int(pictures.size());
+            for (int i = 0; i < block->groupCount(); ++i) {
+                const auto one = block->groupPicture(i);
+                if (one && !block->pictureOwnSize(*one).isEmpty())
+                    pictures.push_back(pictureEntry(block, *one, true));
+            }
+            continue;
+        }
         const auto picture = block ? block->firstPicture() : std::nullopt;
         if (!picture)
             continue;

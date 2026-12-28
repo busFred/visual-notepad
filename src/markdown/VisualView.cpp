@@ -914,6 +914,7 @@ int renderedOffsetFor(const QString &rendered, const QString &source, int source
 // closed, kept them for the rest of the session.
 VisualView::~VisualView()
 {
+    delete m_peek;
     if (m_showsPictures && --picturedViews == 0)
         RenderedBlock::releasePictureCaches();
 }
@@ -937,6 +938,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     // (The mark of the quick insert is kept in viewport coordinates.)
     connect(this, &TextView::scrolled, this, &VisualView::clearTableHover);
     connect(this, &TextView::scrolled, this, &VisualView::hideFigureBar);
+    connect(this, &TextView::scrolled, this, &VisualView::hidePeek);
     // What is under a pointer that did not move.
     connect(this, &TextView::scrolled, this, [this] {
         const QPoint point = underMouse() ? viewport()->mapFromGlobal(QCursor::pos()) : QPoint(-1, -1);
@@ -985,6 +987,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
     m_editsGeneration = model->parseGeneration();
     m_editsKnown = !model->hasPendingEdits();
     readJustifySetting();
+    m_together = togetherFrom(Settings::instance().value(key::picturesTogether).toString()).value_or(PicturesTogether::SideBySide);
     connect(model, &MarkdownModel::reparsed, this, &VisualView::updateRemoteBanner);
     connect(&DiagramNotifier::instance(), &DiagramNotifier::ready, this, &VisualView::asyncRenderReady);
     connect(&RemoteImages::instance(), &RemoteImages::ready, this, &VisualView::asyncRenderReady);
@@ -1014,6 +1017,10 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
                 relayout();
             return;
         }
+        if (changedKey == QLatin1String(key::picturesTogether))
+            return togetherChanged();
+        if (changedKey == QLatin1String(key::enlargePictures))
+            return hidePeek();
         if (changedKey == QLatin1String(key::rareImages))
             resetRareBanner();
         else if (changedKey != QLatin1String(key::remoteImages))
@@ -1087,8 +1094,10 @@ void VisualView::reflowRenders()
             if (const Render *made = m_cache.object(key); made && made->source == memo.source && made->html == memo.html) {
                 const quint64 used = memo.used;
                 m_renderKiB += made->cost - memo.cost;
+                const int joinedLines = memo.joinedLines;
                 memo = *made;
                 memo.used = used;
+                memo.joinedLines = joinedLines;
             } else if (memo.block->reflow(ctx)) {
                 if (const Render *old = m_cache.object(memo.key); old && old->block == memo.block)
                     m_cache.remove(memo.key);
@@ -1156,6 +1165,10 @@ bool VisualView::renderOrderIsSound() const
 
 void VisualView::asyncRenderReady()
 {
+    // (The pictures of a group are read when they are drawn.)
+    if (std::exchange(m_awaitsPictures, false))
+        viewport()->update();
+    pictureReady();
     // Drop the source stand-ins of diagrams and the blocks with pictures on
     // their way so they render again, now with the results.
     if (m_pendingKeys.isEmpty())
@@ -1272,6 +1285,7 @@ void VisualView::noteEdit(int from, int removed, int added)
 {
     trackReadAnchor(from, removed, added);
     hideCodeBar();
+    hidePeek();
     // As MarkdownModel::documentChanged: lines [first, oldLast] became
     // [first, lastNew].
     QTextDocument *doc = document();
@@ -1381,6 +1395,7 @@ void VisualView::showEvent(QShowEvent *event)
 void VisualView::hideEvent(QHideEvent *event)
 {
     TextView::hideEvent(event);
+    hidePeek();
     invalidateReadChips();
     scheduleToolbarUpdate();
     m_showsParse = false;
@@ -2178,6 +2193,30 @@ void VisualView::rebuildRows()
         }
         return false;
     };
+    // Whether nothing open for editing, and no caret, is in lines [from, to].
+    const auto quiet = [&](int from, int to) {
+        const auto gap = std::lower_bound(caretGaps.begin(), caretGaps.end(), from);
+        return (gap == caretGaps.end() || *gap > to)
+               && std::none_of(expanded.begin(), expanded.end(),
+                               [&](const auto &range) { return range.first <= to && range.second >= from; });
+    };
+    // Pictures that stand together in paragraphs of their own are one row:
+    // the last span of the one that starts with span s. A caret between them
+    // divides it, and so does one that is collapsed among some that are not
+    // (`shut`: s is; up to span `opened` they all count as open).
+    const auto joinedEnd = [&](size_t s, bool shut, size_t opened) {
+        const int block = spans[s].block;
+        const figures::PictureGroup *group = block >= 0 ? groupOfBlock(block) : nullptr;
+        if (!group || group->lastBlock <= block
+            || howShown(groupChoice(group->pictures)) == PicturesTogether::OneBelowTheOther)
+            return s;
+        size_t t = s;
+        while (t + 1 < spans.size() && spans[t + 1].block == spans[t].block + 1 && spans[t + 1].block <= group->lastBlock
+               && quiet(spans[t].last + 1, qMin(spans[t + 1].last, lines - 1))
+               && (t + 1 <= opened || foldAt.contains(spans[t + 1].first) == shut))
+            ++t;
+        return t;
+    };
     const auto gapRow = [&](int l) {
         m_lineToRow[l] = int(m_rows.size());
         m_rows.push_back({{l, l, !touched(l, l) && !std::binary_search(caretGaps.begin(), caretGaps.end(), l)}, -1});
@@ -2190,10 +2229,13 @@ void VisualView::rebuildRows()
                 ++s;
             if (s < spans.size() && spans[s].first == line) {
                 const MarkdownModel::Span &span = spans[s];
-                const int last = qMin(span.last, lines - 1);
+                int last = qMin(span.last, lines - 1);
                 const bool open = touched(line, last);
                 if (open)
                     m_expandedBlocks.insert(int(s));
+                size_t end = open ? s : joinedEnd(s, foldAt.contains(line), s);
+                if (end > s)
+                    last = qMin(spans[end].last, lines - 1);
                 // A fold on this block: a chip instead of it, or the section under
                 // a heading hidden (the heading's rows below run on over it).
                 int hiddenLast = -1;
@@ -2236,15 +2278,26 @@ void VisualView::rebuildRows()
                             }
                         } else if (m_folds[fold->second].kind != FoldKind::Heading) {
                             if (!caretIn(line, last)) {
-                                keepFold[fold->second] = true;
+                                for (size_t u = s; u <= end; ++u) {
+                                    if (const auto inner = foldAt.find(spans[u].first); inner != foldAt.end())
+                                        keepFold[inner->second] = true;
+                                }
                                 for (int l = line; l <= last; ++l)
                                     m_lineToRow[l] = int(m_rows.size());
                                 RowInfo chip{{line, last, true}, int(s)};
                                 chip.chip = true;
+                                if (end > s) {
+                                    chip.lastSpan = int(end);
+                                    chip.joined = true;
+                                }
                                 m_rows.push_back(chip);
                                 line = last + 1;
-                                ++s;
+                                s = end + 1;
                                 continue;
+                            }
+                            if (!open) {
+                                end = joinedEnd(s, false, end);
+                                last = qMin(spans[end].last, lines - 1);
                             }
                         } else {
                             // The spans of the blocks under the heading.
@@ -2279,17 +2332,36 @@ void VisualView::rebuildRows()
                     // Lines edited in rendered text show the blocks a parse of
                     // their own source makes, with blank lines between them.
                     const rust::Vec<core::Block> &blocks = liveBlocks(m_model->sourceText(line, last));
+                    const QList<figures::PictureGroup> groups
+                        = blocks.size() > 1 ? figures::pictureGroups({blocks.data(), blocks.size()})
+                                            : QList<figures::PictureGroup>();
                     int l = line;
-                    for (const core::Block &b : blocks) {
-                        const int first = line + int(b.first_line);
-                        const int end = qMin(last, line + int(b.last_line));
+                    for (size_t i = 0; i < blocks.size(); ++i) {
+                        const int first = line + int(blocks[i].first_line);
+                        int end = qMin(last, line + int(blocks[i].last_line));
                         if (first < l || end < first)
                             continue;
                         while (l < first)
                             gapRow(l++);
+                        // Pictures that stand together: one row, as above.
+                        const auto group = std::find_if(groups.begin(), groups.end(), [i](const auto &g) {
+                            return g.firstBlock <= int(i) && int(i) < g.lastBlock;
+                        });
+                        bool joined = false;
+                        if (group != groups.end()
+                            && howShown(groupChoice(group->pictures, placeOfSpan(int(s)))) != PicturesTogether::OneBelowTheOther) {
+                            for (; int(i) < group->lastBlock; ++i) {
+                                const int to = line + int(blocks[i + 1].last_line);
+                                if (to > last || !quiet(end + 1, to))
+                                    break;
+                                end = to;
+                                joined = true;
+                            }
+                        }
                         for (; l <= end; ++l)
                             m_lineToRow[l] = int(m_rows.size());
                         m_rows.push_back({{first, end, true}, int(s)});
+                        m_rows.back().joined = joined;
                     }
                     while (l <= last)
                         gapRow(l++);
@@ -2313,6 +2385,11 @@ void VisualView::rebuildRows()
                     for (int l = line; l <= last; ++l)
                         m_lineToRow[l] = int(m_rows.size());
                     m_rows.push_back({{line, last, true}, int(s)});
+                    if (end > s) {
+                        m_rows.back().lastSpan = int(end);
+                        m_rows.back().joined = true;
+                        after = end + 1;
+                    }
                 }
                 line = last + 1;
                 if (closed && firstRow < m_rows.size())
@@ -2572,6 +2649,8 @@ bool VisualView::patchRows(const std::vector<std::pair<int, int>> &expanded, con
             info.row.lastLine += delta;
             if (info.span >= 0)
                 info.span += spanDelta;
+            if (info.lastSpan >= 0)
+                info.lastSpan += spanDelta;
         }
     }
     m_itemGarbage += garbage;
@@ -2586,6 +2665,8 @@ QString VisualView::rowsDigest()
         const RowInfo &r = m_rows[i];
         out << "row " << i << ": " << r.row.firstLine << '-' << r.row.lastLine << ' ' << r.row.rendered << " span "
             << r.span << " item " << (r.item >= 0) << " chip " << r.chip << " folded " << r.folded << " closed " << r.closed << " hint " << r.hint;
+        if (r.joined)
+            out << " joined to span " << r.lastSpan;
         if (r.item >= 0) {
             const ItemRow &item = m_itemRows[r.item];
             const ItemList &list = m_itemLists[item.list];
@@ -2868,6 +2949,23 @@ void VisualView::removeFold(int line)
         m_folds.erase(m_folds.begin() + i);
 }
 
+void VisualView::foldRow(int line, FoldKind kind, bool folded)
+{
+    QList<int> starts{line};
+    const int index = rowOfLine(line);
+    if (index < int(m_rows.size()) && m_rows[index].row.firstLine == line && m_rows[index].lastSpan >= 0
+        && rowsMatchModel()) {
+        const auto &spans = m_model->spans();
+        for (int s = m_rows[index].span + 1; s <= m_rows[index].lastSpan && s < int(spans.size()); ++s)
+            starts.append(spans[s].first);
+    }
+    for (const int start : std::as_const(starts)) {
+        removeFold(start);
+        if (folded)
+            addFold(start, kind);
+    }
+}
+
 void VisualView::foldsChanged()
 {
     // The renders are keyed by first line: a chip and its block share one.
@@ -2957,10 +3055,7 @@ bool VisualView::setFolded(int line, bool folded)
         return false;
     if (folded == (foldIndexAt(line) >= 0))
         return true;
-    if (folded)
-        addFold(line, kind);
-    else
-        removeFold(line);
+    foldRow(line, kind, folded);
     foldsChanged();
     return true;
 }
@@ -2972,10 +3067,7 @@ bool VisualView::isFolded(int line) const
 
 void VisualView::toggleFoldAt(int line, FoldKind kind)
 {
-    if (foldIndexAt(line) >= 0)
-        removeFold(line);
-    else
-        addFold(line, kind);
+    foldRow(line, kind, foldIndexAt(line) < 0);
     foldsChanged();
 }
 
@@ -3182,7 +3274,8 @@ void VisualView::paintStrip(QPainter &painter, const RenderedBlock *block, const
     // Over the space above the block, and over its top edge where that
     // space is lower than the strip: the view's background under the label
     // keeps it readable there.
-    painter.fillRect(stripLabelRect(rect, render), theme::color(theme::Role::editor));
+    m_paintedStrip = stripLabelRect(rect, render);
+    painter.fillRect(m_paintedStrip, theme::color(theme::Role::editor));
     RenderedBlock::paintChevron(painter, QPointF(rect.left() + stripLabelPad / 2 + 1, rect.top() + height / 2), true,
                                 theme::color(theme::Role::text));
     painter.save();
@@ -3410,7 +3503,7 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
             return formulaEntry(*formula);
         const QString version = RenderedBlock::pictureVersion(p);
         const auto same = std::find_if(shown.begin(), shown.end(), [&version](const ImageViewer::Entry &e) {
-            return !version.isEmpty() && e.version == version;
+            return !version.isEmpty() && e.version == version && !e.image.isNull();
         });
         return ImageViewer::Entry{same != shown.end() ? same->image : block.pictureImage(p), p.title,
                                   drawInto(block.pictureDrawing()), block.pictureDrawingSize(), version};
@@ -3425,7 +3518,7 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
     QString onlyKey;
     int candidates = 0;
     for (int s = from; s <= to; ++s) {
-        const std::unique_ptr<RenderedBlock> block = render(spans[s]);
+        const std::shared_ptr<const RenderedBlock> block = render(spans[s]);
         if (!block)
             continue;
         // Only what the item is made of holds it up: a diagram or remote
@@ -3455,7 +3548,14 @@ ItemRefresh VisualView::refreshItem(QDialog *viewer, ItemRequest::Kind kind, con
             return shown;
         }
         if (set) {
-            for (const RenderedBlock::Picture &p : block->pictures()) {
+            const std::vector<RenderedBlock::Picture> pictures = block->pictures();
+            for (const RenderedBlock::Picture &p : pictures) {
+                // (Of several, each is read when it is shown.)
+                if (pictures.size() > 1 || groupOfBlock(spans[s].block)) {
+                    if (!block->pictureOwnSize(p).isEmpty())
+                        entries.push_back(pictureEntry(block, p, true));
+                    continue;
+                }
                 if (ImageViewer::Entry entry = entryOf(*block, p); !entry.image.isNull())
                     entries.push_back(std::move(entry));
             }
@@ -3975,7 +4075,11 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     // edited in rendered text (see rebuildRows).
     const int blockIndex = span.block >= 0 ? span.block : span.previous;
     const ItemRow *item = itemOfRow(rowOfLine(r.firstLine));
-    const bool chip = m_rows[rowOfLine(r.firstLine)].chip;
+    const RowInfo &info = m_rows[rowOfLine(r.firstLine)];
+    const bool chip = info.chip;
+    const int joinedLines = info.joined ? r.lastLine - r.firstLine + 1 : 0;
+    // The parsed blocks of a joined row.
+    const int blocksHere = info.lastSpan > index && info.lastSpan < int(spans.size()) ? info.lastSpan - index + 1 : 1;
     int liveFirst = -1;
     int liveLast = -2;
     // (A chip is made from the block as it was parsed, edited or not.)
@@ -4020,6 +4124,12 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         m_rendersFigureRevision = m_figureRevision;
     }
     const qreal indent = sectionIndent(rowOfLine(r.firstLine));
+    // (Pictures joined to those after them, or no longer: made again.)
+    if (const auto it = m_renders.find(r.firstLine); it != m_renders.end() && it->second.joinedLines != joinedLines) {
+        m_renderKiB -= it->second.cost;
+        m_renders.erase(it);
+        std::erase(m_renderOrder, r.firstLine);
+    }
     if (const auto it = m_renders.find(r.firstLine); it != m_renders.end()) {
         Render &memo = it->second;
         const bool sameLayout = memo.block->indent() == indent && (memo.laidWidth < 0 || memo.laidWidth == width)
@@ -4047,6 +4157,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                 m_renderKiB += made->cost - memo.cost;
                 memo = *made;
                 memo.used = used;
+                memo.joinedLines = joinedLines;
             } else if (memo.block->reflow(ctx)) {
                 ++m_reflowCount;
                 if (const Render *old = m_cache.object(memo.key); old && old->block == memo.block)
@@ -4130,14 +4241,18 @@ const VisualView::Render *VisualView::rendered(const Row &r)
                                      [&](const core::Block &b) { return int(b.first_line) == r.firstLine - span.first; });
         if (it == blocks.end())
             return nullptr;
-        memo = liveRender(*it, m_model->sourceText(r.firstLine, summary ? qMin(r.lastLine, span.last) : r.lastLine), r.firstLine,
-                          m_figureScales.isEmpty() ? ctx : contextWith(ctx, figures::find(*it), figurePlace(r)));
+        std::optional<core::Block> joined;
+        if (joinedLines > 0) {
+            const auto after = std::find_if(it, blocks.end(), [&](const core::Block &b) {
+                return int(b.first_line) > r.lastLine - span.first;
+            });
+            joined = joinedBlock({&*it, size_t(after - it)});
+        }
+        const core::Block &block = joined ? *joined : *it;
+        memo = liveRender(block, m_model->sourceText(r.firstLine, summary ? qMin(r.lastLine, span.last) : r.lastLine),
+                          r.firstLine, blockContext(ctx, block, r));
     } else {
-    // The tags of a foldable section show as its summary, and as nothing.
-    std::optional<core::Block> tags;
-    if (summary || sections().ends.contains(blockIndex))
-        tags = folding::detailsBlock(m_model->parsedBlock(blockIndex), ctx.arrow == RenderContext::Arrow::Open);
-    const core::Block &block = tags ? *tags : m_model->parsedBlock(blockIndex);
+    const bool joined = blocksHere > 1 && blockIndex + blocksHere <= m_model->parsedBlockCount();
     // A part of a long code box: the lines of the row, and where it sits in the box.
     const bool inParts = !chip && m_partSpans.contains(index);
     // Rendered before in this revision and context, and let go since (see
@@ -4151,7 +4266,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         it != m_renderKeys.end() && span.block >= 0 && it->second.lastLine == r.lastLine
         && it->second.blockIndex == blockIndex && it->second.chip == chip && it->second.inParts == inParts)
         known = m_cache.object(it->second.key);
-    else if (!chip && !inParts && m_blockKeysGeneration == m_model->parseGeneration()) {
+    else if (!chip && !inParts && !joined && m_blockKeysGeneration == m_model->parseGeneration()) {
         if (const auto bk = m_blockRenderKeys.find(blockIndex); bk != m_blockRenderKeys.end()) {
             if (const Render *cached = m_cache.object(bk->second);
                 cached && (span.block < 0 || cached->source == m_model->sourceText(span.first, span.last)))
@@ -4161,6 +4276,15 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     if (known && known->block->indent() == indent) {
         memo = *known;
     } else {
+    // Paragraphs of pictures that stand together are one; the tags of a
+    // foldable section show as its summary, and as nothing.
+    std::optional<core::Block> made;
+    const bool tags = summary || sections().ends.contains(blockIndex);
+    if (joined)
+        made = joinedBlock(m_model->parsedBlocks().subspan(blockIndex, blocksHere));
+    else if (tags)
+        made = folding::detailsBlock(m_model->parsedBlock(blockIndex), ctx.arrow == RenderContext::Arrow::Open);
+    const core::Block &block = made ? *made : m_model->parsedBlock(blockIndex);
     RenderedBlock::Part part;
     QString source;
     if (inParts) {
@@ -4184,14 +4308,12 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         if (part.last)
             part.error = RenderedBlock::partsError(block);
     } else {
-        source = m_model->sourceText(span.first, span.last);
+        source = joined ? m_model->sourceText(r.firstLine, r.lastLine) : m_model->sourceText(span.first, span.last);
     }
     // Identical blocks render identically, so the source (by hash, checked
     // on a hit) is the key. A stand-in pairs an old parse with new source:
     // never mistake it for the real render of that source.
-    const RenderContext &sized = m_figureScales.isEmpty() || chip || inParts
-                                     ? ctx
-                                     : contextWith(ctx, figures::find(block), figurePlace(r));
+    const RenderContext &sized = chip || inParts ? ctx : blockContext(ctx, block, r);
     QString key = renderKey(sized, block.kind, source) + algorithmKey(block);
     if (chip)
         key += QStringLiteral("|chip");
@@ -4214,6 +4336,10 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         folding::Chip text;
         if (chip || (isCollapsible(blockClass(blockIndex).kind) && (!inParts || part.strip)))
             text = folding::chipText(block);
+        if (joined && !text.label.isEmpty()) {
+            if (const auto run = pictureRun(r))
+                text.label = tr("%1 images").arg(run->count);
+        }
         const std::shared_ptr<RenderedBlock> created(
             chip ? RenderedBlock::createChip({text.label, text.detail}, ctx)
                  : inParts ? RenderedBlock::createPart(source, part, ctx) : RenderedBlock::create(block, source, sized));
@@ -4231,7 +4357,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
     }
     if (span.block >= 0) {
         m_renderKeys[r.firstLine] = {key, r.lastLine, blockIndex, chip, inParts};
-        if (!chip && !inParts)
+        if (!chip && !inParts && !joined)
             m_blockRenderKeys[blockIndex] = key;
     }
     }
@@ -4242,6 +4368,7 @@ const VisualView::Render *VisualView::rendered(const Row &r)
         memo.laidCodeFont = ctx.codeFont;
     }
     memo.used = m_frame;
+    memo.joinedLines = joinedLines;
     if (m_inPaint && memo.block->hasPendingMath())
         math::prioritize(memo.block->pendingMathKeys());
     Render &kept = m_renders[r.firstLine] = std::move(memo);
@@ -4304,6 +4431,8 @@ QString VisualView::renderKey(const RenderContext &ctx, core::BlockKind kind, co
             for (auto it = sizes.cbegin(); it != sizes.cend(); ++it)
                 key += QStringLiteral(":%1=%2").arg(it.key()).arg(it.value());
         }
+        if (ctx.together)
+            key += QStringLiteral("|together:%1:%2:%3").arg(int(ctx.together->how)).arg(ctx.together->size).arg(ctx.together->large);
     }
     return key;
 }
@@ -4412,7 +4541,11 @@ const VisualView::Render *VisualView::memoized(const Row &r) const
         || m_rendersFigureRevision != m_figureRevision)
         return nullptr;
     const auto it = m_renders.find(r.firstLine);
-    return it != m_renders.end() ? &it->second : nullptr;
+    if (it == m_renders.end())
+        return nullptr;
+    const int index = rowOfLine(r.firstLine);
+    const bool joined = index < int(m_rows.size()) && m_rows[index].joined;
+    return it->second.joinedLines == (joined ? r.lastLine - r.firstLine + 1 : 0) ? &it->second : nullptr;
 }
 
 qreal VisualView::renderedRowHeight(const Row &r, qreal)
@@ -4616,6 +4749,7 @@ void VisualView::paintRenderedRow(QPainter &painter, const Row &r, const QRectF 
         painter.setClipRect(rect, Qt::IntersectClip);
     }
     block->paint(painter, origin, rect.width(), selection);
+    m_awaitsPictures = m_awaitsPictures || block->awaitsPictures();
     if (slides) {
         painter.restore();
         RenderedBlock::paintScrollBar(painter, block->scrollTrack(rect.width()).translated(rect.topLeft()),
@@ -4685,6 +4819,7 @@ void VisualView::paintEvent(QPaintEvent *event)
     }
     ++m_frame;
     m_inPaint = true;
+    m_paintedStrip = {};
     const auto endPaint = qScopeGuard([this] { m_inPaint = false; });
     // The carets drawn in rendered text (TextView draws those in source rows).
     m_paintCarets.clear();
@@ -4700,6 +4835,7 @@ void VisualView::paintEvent(QPaintEvent *event)
         TextView::paintEvent(event);
     m_paintCarets.clear();
     paintTableOverlay(event);
+    paintPeekMark();
 }
 
 RenderedSelection VisualView::selectionForRow(const Row &r, const RenderedBlock *block, const QString &source) const
@@ -4910,6 +5046,8 @@ bool VisualView::renderedRowPressed(const Row &r, const QPointF &point, QMouseEv
     if (anchor.isEmpty() && readActive() && block->contentWidth() > textWidth() && !block->pictureDrawing() && zoomClick(event)
         && (block->kind() == RenderedBlock::Kind::Image || !block->textAt(point)) && openWideBlock(r))
         return true;
+    if (anchor.isEmpty() && smallPicturePressed(r, block, point, event))
+        return isReadOnly(); // (Editable, the caret goes to it too.)
     if (anchor.isEmpty())
         return openPicture(r, block, point, event) || tableCellPressed(r, point, event);
     if (anchor.startsWith(QLatin1String("vn-task:"))) {
@@ -4938,6 +5076,8 @@ bool VisualView::openPicture(const Row &r, const RenderedBlock *block, const QPo
     const auto picture = block->pictureAt(point);
     if (!picture)
         return false;
+    if (block->isPictureGroup())
+        return openGroup(r, block->groupPictureAt(point));
     QApplication::setOverrideCursor(Qt::WaitCursor);
     // A diagram or a formula is drawn as shapes, sharp at any zoom (one still
     // being drawn: as the picture that stands in for it).
@@ -5053,6 +5193,7 @@ void VisualView::mouseMoveEvent(QMouseEvent *event)
         updateHover(event->position().toPoint());
         updateFigureBar(event->position().toPoint());
         updateCodeBar(event->position().toPoint());
+        updatePeek(event);
         // The edges of a table: arrows to select a column or a row, and the
         // marks to insert one.
         const TableSpot spot = tableSpotAt(event->position());
@@ -5096,7 +5237,9 @@ void VisualView::mouseMoveEvent(QMouseEvent *event)
             if (const RenderedBlock *block = renderedForRow(row(index))) {
                 const QPointF point = event->position() - origin;
                 anchor = block->anchorAt(point);
-                zoomable = anchor.isEmpty() && zoomClick(event) && block->pictureAt(point);
+                bool small = false;
+                block->groupPictureAt(point, &small);
+                zoomable = anchor.isEmpty() && (small || (zoomClick(event) && block->pictureAt(point)));
             }
         }
         viewport()->setCursor(anchor.isEmpty() && !zoomable ? Qt::IBeamCursor : Qt::PointingHandCursor);
@@ -5136,6 +5279,7 @@ bool VisualView::viewportEvent(QEvent *event)
             clearReadChipPreview();
         updateHover(QPoint(-1, -1));
         clearTableHover();
+        hidePeek();
         // (Not left when the pointer went on to the bar.)
         updateFigureBar(viewport()->mapFromGlobal(QCursor::pos()));
         updateCodeBar(viewport()->mapFromGlobal(QCursor::pos()));
@@ -5193,11 +5337,20 @@ LayoutView VisualView::layoutView() const
 void VisualView::figureScalesChanged()
 {
     // (A hidden view takes them when it is shown.)
-    if (!isVisible() || !takeFigureScales())
+    if (!isVisible())
         return;
+    // Pictures shown together in another way: the top of the view stays.
+    std::optional<Place> kept;
+    if (groupsRegroup())
+        kept = place();
+    if (!takeFigureScales())
+        return;
+    hidePeek();
     if (!m_sizingFigure) // (Whose bar stays.)
         hideFigureBar();
     relayout();
+    if (kept)
+        restorePlace(*kept);
 }
 
 bool VisualView::takeFigureScales()
@@ -5207,11 +5360,15 @@ bool VisualView::takeFigureScales()
         return false;
     // (The serial after: it reads the folder the first time.)
     FigureScales scales = m_layouts->figureScales(view);
+    GroupChoices choices = m_layouts->groupChoices(view);
+    if (groupsRegroup())
+        m_rowsStale = true;
     m_figureScalesSerial = m_layouts->serial();
     m_figureScalesOf = view;
-    if (scales == m_figureScales)
+    if (scales == m_figureScales && choices == m_groupChoices)
         return false;
     m_figureScales = std::move(scales);
+    m_groupChoices = std::move(choices);
     ++m_figureRevision;
     return true;
 }
@@ -5254,11 +5411,16 @@ FigureIndex::Place VisualView::figurePlace(const Row &r)
         }
         return {block, 0};
     }
+    return placeOfSpan(spanForRow(r));
+}
+
+FigureIndex::Place VisualView::placeOfSpan(int span) const
+{
     const auto &spans = m_model->spans();
-    for (int i = spanForRow(r); i >= 0 && i < int(spans.size()); --i) {
+    for (int i = span; i >= 0 && i < int(spans.size()); --i) {
         const int block = spans[i].block >= 0 ? spans[i].block : spans[i].previous;
         if (block >= 0)
-            return {i == spanForRow(r) ? block : block + 1, 0};
+            return {i == span ? block : block + 1, 0};
     }
     return {};
 }
@@ -5319,8 +5481,14 @@ void VisualView::updateFigureBar(const QPoint &point)
         return hideFigureBar();
     const QPointF local = point - origin;
     for (const RenderedBlock::Figure &figure : render->block->figures()) {
-        if (figure.rect.contains(local) && figure.fittedWidth >= minFigureBarWidth)
-            return placeFigureBar(r.firstLine, figure, origin);
+        if (!figure.rect.contains(local) || figure.fittedWidth < minFigureBarWidth)
+            continue;
+        // (Which sizes a group can have takes laying it out at them: not at
+        // every move of the pointer.)
+        if (render->block->isPictureGroup() && m_figureBar && m_figureBar->isVisible() && m_figureHover.line == r.firstLine
+            && m_figureHover.index == figure.index && m_figureHover.rect == figure.rect.translated(origin))
+            return;
+        return placeFigureBar(r.firstLine, figure, origin);
     }
     hideFigureBar();
 }
@@ -5334,10 +5502,16 @@ void VisualView::placeFigureBar(int line, const RenderedBlock::Figure &figure, c
         connect(m_figureBar, &FigureBar::pointerLeft, this,
                 [this] { updateFigureBar(viewport()->mapFromGlobal(QCursor::pos())); });
     }
-    m_figureHover = {line, figure.index};
+    m_figureHover = {line, figure.index, figure.rect.translated(rowOrigin)};
     const qreal eps = 1e-6;
-    m_figureBar->setFigure(int(figure.percent), figure.factor > RenderedBlock::minFigureFactor + eps,
-                           figure.factor < figure.maxFactor - eps, qAbs(figure.factor - 1) < eps);
+    bool smaller = figure.factor > RenderedBlock::minFigureFactor + eps;
+    bool larger = figure.factor < figure.maxFactor - eps;
+    if (const Render *render = memoized(row(rowOfLine(line))); render && render->block->isPictureGroup()) {
+        // The whole group is made smaller or larger, its rows with it.
+        smaller = render->block->nextGroupSize(-1).has_value();
+        larger = render->block->nextGroupSize(1).has_value();
+    }
+    m_figureBar->setFigure(int(figure.percent), smaller, larger, qAbs(figure.factor - 1) < eps);
     m_figureBar->adjustSize();
     const QSize size = m_figureBar->size();
     // At the figure's top right corner, within the view (a wide diagram's
@@ -5373,11 +5547,23 @@ void VisualView::figureAction(int action)
         factor = qMax(RenderedBlock::minFigureFactor, hundredths(found->factor - RenderedBlock::figureStep));
     else if (action == int(FigureBar::Action::Larger))
         factor = qMin(found->maxFactor, hundredths(found->factor + RenderedBlock::figureStep));
-    // Kept as the one of the document it is: that lays this view out again,
-    // and the others showing the layout (figureScalesChanged).
-    const int nth = figureIndex().before(found->id, figurePlace(r)) + found->nth;
     const QScopedValueRollback<bool> sizing(m_sizingFigure, true);
-    m_layouts->setFigureScale(layoutView(), layoutFigureId(m_model, found->id), nth, factor);
+    if (render->block->isPictureGroup()) {
+        const std::optional<PictureRun> run = pictureRun(r);
+        const std::optional<qreal> next = action == int(FigureBar::Action::Smaller)  ? render->block->nextGroupSize(-1)
+                                          : action == int(FigureBar::Action::Larger) ? render->block->nextGroupSize(1)
+                                                                                     : 1;
+        if (!run || !next)
+            return;
+        GroupChoice choice = run->choice;
+        choice.size = *next;
+        setGroupChoice(*run, choice);
+    } else {
+        // Kept as the one of the document it is: that lays this view out
+        // again, and the others showing the layout (figureScalesChanged).
+        const int nth = figureIndex().before(found->id, figurePlace(r)) + found->nth;
+        m_layouts->setFigureScale(layoutView(), layoutFigureId(m_model, found->id), nth, factor);
+    }
     // The figure changed size; the bar follows its corner.
     const Row again = row(rowOfLine(line));
     const RenderedBlock *block = renderedForRow(again);

@@ -695,6 +695,13 @@ void PreferencesDialog::buildMarkdownPage()
               {tr("Code block"), QStringLiteral("code")},
               {tr("Table"), QStringLiteral("table")}});
     addHeading(tr("Images"));
+    // (Any one group: a right click on it.)
+    addCombo(tr("Pictures together"), key::picturesTogether,
+             {{tr("Side by Side"), QStringLiteral("side")},
+              {tr("One Large, the Rest Small"), QStringLiteral("large")},
+              {tr("Equal Tiles"), QStringLiteral("tiles")},
+              {tr("One Below the Other"), QStringLiteral("below")}});
+    addSwitch(tr("Enlarge pictures when pointing at them"), key::enlargePictures);
     addPictureCacheRow();
     addHeading(tr("Math"));
     addSwitch(tr("Render math"), key::renderMath);

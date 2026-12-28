@@ -51,6 +51,9 @@ inline constexpr char scrollChars[] = "markdown/scrollChars";       // View Only
 inline constexpr char caretMove[] = "markdown/caretMove";
 inline constexpr char readKeptLines[] = "markdown/readKeptLines";   // lines kept on a page turn, 0 to 5
 inline constexpr char justifyText[] = "markdown/justifyText"; // both edges of paragraphs straight: "off" | "columns" (where the view shows them) | "everywhere"
+// Two or more pictures with nothing between them: "side" | "large" | "tiles" | "below" (togetherName)
+inline constexpr char picturesTogether[] = "markdown/picturesTogether";
+inline constexpr char enlargePictures[] = "markdown/enlargePictures"; // a picture shown small grows when pointed at
 inline constexpr char breaks[] = "markdown/breaks";
 inline constexpr char linkify[] = "markdown/linkify";
 inline constexpr char typographer[] = "markdown/typographer";

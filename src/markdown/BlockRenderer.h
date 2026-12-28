@@ -148,6 +148,23 @@ struct RenderContext
     bool picturesLater = false;
     // Downloads kept for making the block again (printing); null: none.
     std::shared_ptr<KeptDownloads> keptDownloads;
+    // The block is a group of pictures (figures::pictureGroups; of several
+    // paragraphs, their HTML in one block): they are laid out together, as
+    // this says, instead of as text. Not if all of them are lower than two
+    // lines of text (a line of badges): then as any other block. The box of
+    // figures and the user's sizes of them (figureScales) do not count then.
+    struct Together
+    {
+        PicturesTogether how = PicturesTogether::SideBySide;
+        qreal size = 1; // GroupChoice::size
+        int large = 0;  // OneLarge: the one shown large, from 0.
+        // Of each picture: the text under it, and its line in the block.
+        QStringList descriptions;
+        std::vector<int> lines;
+        // Between two paragraphs, where they are shown as text after all.
+        qreal paragraphGap = 0;
+    };
+    std::optional<Together> together;
 
     // Printing's choices (the views keep these defaults). Code boxes: long
     // lines wrap; or keep their lines whole, the box as wide as the longest
@@ -537,6 +554,34 @@ public:
         qreal fittedWidth = 0; // What it measures when fitted.
     };
     std::vector<Figure> figures() const;
+
+    // A group laid out as RenderContext::together says (its figures() have
+    // the size of the whole group as their factor, and in "One Large" only
+    // the large one has a fitted width).
+    bool isPictureGroup() const { return m_group != nullptr; }
+    // The picture of the group at a point, from 0, or -1; `small`: it is one
+    // of the small ones of "One Large".
+    int groupPictureAt(const QPointF &point, bool *small = nullptr) const;
+    // How many pictures the group has (another block: 1), and one of them
+    // (none: it cannot be opened, see pictures()).
+    int groupCount() const;
+    std::optional<Picture> groupPicture(int index) const;
+    // The next size of the group in that direction (-1, 1) that shows; none
+    // if there is none.
+    std::optional<qreal> nextGroupSize(int direction) const;
+    // A picture of the group is still read from its file, seen by paint():
+    // DiagramNotifier::ready says when to paint again.
+    bool awaitsPictures() const;
+
+    // The size a picture (of pictureAt) has in its file, as far as it is
+    // known without reading it whole; empty for others. And that picture
+    // `width` wide (no wider than it is); null, with *waiting set, if it is
+    // read on a worker first (DiagramNotifier::ready).
+    QSize pictureOwnSize(const Picture &picture) const;
+    QImage pictureFitted(const Picture &picture, qreal width, qreal devicePixelRatio, bool *waiting) const;
+    // Where the picture at a point is, relative to the block's top-left.
+    QRectF pictureRectAt(const QPointF &point) const;
+
     // False if the Markdown source is sure to have no picture or diagram.
     static bool mayHaveFigure(const QString &source);
     // The text size of a diagram that does not tell its own (and the
@@ -648,6 +693,9 @@ private:
     // Qt (see the source); null for other blocks.
     struct OwnGrid;
     void collectLineAnchors(int sourceLines);
+    // A group of pictures (RenderContext::together); see the source.
+    struct Group;
+    void paintGroup(QPainter &painter, const QPointF &topLeft, const RenderedSelection &selection) const;
     // Rich text: lays m_doc out m_width wide, justified if m_justify says so.
     void layOutText();
 
@@ -747,6 +795,7 @@ private:
     mutable std::optional<std::optional<TableGrid>> m_tableGrid; // Empty until asked for.
     mutable std::optional<Breaks> m_breaks; // Empty until asked for.
     std::shared_ptr<OwnGrid> m_ownGrid;
+    std::shared_ptr<Group> m_group;
 };
 
 // The picture in downloaded bytes, or null: also for an SVG that names a

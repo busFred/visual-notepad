@@ -142,6 +142,8 @@ add_library(vn_app STATIC
     src/markdown/FigureBar.h
     src/markdown/FigureIndex.cpp
     src/markdown/FigureIndex.h
+    src/markdown/PictureLayout.cpp
+    src/markdown/PictureLayout.h
     src/markdown/Folding.cpp
     src/markdown/Folding.h
     src/markdown/ImageViewer.cpp
@@ -178,6 +180,7 @@ add_library(vn_app STATIC
     src/markdown/ZoomBar.h
     src/markdown/VisualView.cpp
     src/markdown/VisualViewCopy.cpp
+    src/markdown/VisualViewPictures.cpp
     src/markdown/VisualViewRead.cpp
     src/markdown/VisualView.h
     src/print/MarkdownPrint.cpp

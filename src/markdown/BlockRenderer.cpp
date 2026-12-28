@@ -9,6 +9,7 @@
 #include "MathObject.h"
 #include "MathRenderer.h"
 #include "MathTag.h"
+#include "PictureLayout.h"
 #include "ReadFlow.h"
 #include "RemoteImages.h"
 #include "TableLayout.h"
@@ -1100,6 +1101,31 @@ QCache<QString, QImage> &scaledRemoteImages()
     return cache;
 }
 
+// The size of a local picture for a place in a group, from its file's header
+// where that says it: a group can have many, most of them off the screen.
+QSize quickPictureSize(const QString &path, const PicturePolicy &policy)
+{
+    if (const QSize *known = pictureSizes().object(fileVersion(path, policy.allowRare)))
+        return *known;
+    if (const QSize header = headerSize(path, policy.allowRare); header.isValid() && !header.isEmpty())
+        return header;
+    QImage decoded;
+    return localPictureSize(path, policy, &decoded, true);
+}
+
+// A downloaded picture's size, kept: its decoded form may have gone.
+QSize remotePictureSize(const QUrl &url, const PicturePolicy &policy)
+{
+    static QCache<QString, QSize> sizes(4096);
+    const QString key = QStringLiteral("%1|").arg(RemoteImages::instance().generation()) + url.toString(QUrl::FullyEncoded);
+    if (const QSize *known = sizes.object(key))
+        return *known;
+    const QSize size = RemoteImages::instance().fullImage(url, policy).size();
+    if (!size.isEmpty())
+        sizes.insert(key, new QSize(size));
+    return size;
+}
+
 QImage cachedRemoteImage(const QUrl &url, const PicturePolicy &policy, qreal width, qreal dpr)
 {
     QCache<QString, QImage> &cache = scaledRemoteImages();
@@ -1794,6 +1820,91 @@ public:
             cursor.setPosition(block.position());
             cursor.setBlockFormat(format);
         }
+    }
+
+    // A picture of a group of them (RenderContext::together).
+    struct GroupPicture
+    {
+        int position = 0; // In the text.
+        QString name;     // Its address.
+        QString path;     // Of a file...
+        QUrl url;         // ... or downloaded; both empty: carried in the text, or not there.
+        QSize natural;    // Empty: not known, or not there.
+        QSizeF own;       // What counts as its own size (the HTML can set it).
+    };
+    // The pictures of a text of nothing else, each with its size; downloads
+    // start here, as when a text is laid out.
+    std::vector<GroupPicture> groupPictures()
+    {
+        std::vector<GroupPicture> pictures;
+        for (QTextBlock block = begin(); block.isValid(); block = block.next()) {
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment fragment = it.fragment();
+                if (!fragment.charFormat().isImageFormat())
+                    continue;
+                const QTextImageFormat format = fragment.charFormat().toImageFormat();
+                GroupPicture picture;
+                picture.name = format.name();
+                const QUrl url(picture.name);
+                if (picture.name.startsWith(QLatin1String("vn-data:"))) {
+                    picture.natural = dataPicture(m_dataNames.value(picture.name.mid(8).toInt())).size();
+                } else if (picture.name.startsWith(QLatin1String("vn-"))) {
+                    // (Blocked.)
+                } else if (RemoteImages::isWebUrl(url)) {
+                    remoteImage(QTextDocument::ImageResource, url); // (Asks for it, if it may.)
+                    if (m_context.allowRemoteImages
+                        && RemoteImages::instance().state(url, m_context.pictures) == RemoteImages::State::Loaded) {
+                        picture.url = url;
+                        picture.natural = remotePictureSize(url, m_context.pictures);
+                    }
+                } else if (picture.path = localPath(url); !picture.path.isEmpty()) {
+                    picture.natural = quickPictureSize(picture.path, m_context.pictures);
+                }
+                picture.own = picture.natural;
+                if (!picture.natural.isEmpty()) {
+                    const qreal aspect = picture.own.height() / picture.own.width();
+                    if (format.width() > 0 && format.height() > 0)
+                        picture.own = QSizeF(format.width(), format.height());
+                    else if (format.width() > 0)
+                        picture.own = QSizeF(format.width(), format.width() * aspect);
+                    else if (format.height() > 0)
+                        picture.own = QSizeF(format.height() / aspect, format.height());
+                }
+                // (Alike ones side by side are one fragment.)
+                for (int i = 0; i < fragment.length(); ++i) {
+                    picture.position = fragment.position() + i;
+                    pictures.push_back(picture);
+                }
+            }
+        }
+        return pictures;
+    }
+
+    // It for a place `width` wide; null if it cannot be read, or, with
+    // *waiting set, not yet.
+    QImage groupImage(const GroupPicture &picture, qreal width, bool *waiting) const
+    {
+        const qreal dpr = m_context.devicePixelRatio;
+        bool later = false;
+        QImage image;
+        if (!picture.path.isEmpty())
+            image = cachedLocalImage(picture.path, m_context.pictures, width, dpr, {}, m_context.picturesLater,
+                                     picture.natural, &later);
+        else if (!picture.url.isEmpty())
+            image = cachedRemoteImage(picture.url, m_context.pictures, width, dpr);
+        else if (picture.name.startsWith(QLatin1String("vn-data:")) && !picture.natural.isEmpty())
+            image = dataPicture(m_dataNames.value(picture.name.mid(8).toInt()));
+        *waiting = later;
+        return later ? QImage() : image;
+    }
+
+    QImage fittedPicture(const RenderedBlock::Picture &picture, qreal width, qreal dpr, bool *waiting) const
+    {
+        if (picture.path.isEmpty())
+            return cachedRemoteImage(QUrl(picture.url), m_context.pictures, width, dpr);
+        const QImage image = cachedLocalImage(picture.path, m_context.pictures, width, dpr, {}, m_context.picturesLater,
+                                              quickPictureSize(picture.path, m_context.pictures), waiting);
+        return *waiting ? QImage() : image;
     }
 
     // The figures sizeFigures() sized, with where each is in the text.
@@ -3679,12 +3790,6 @@ RenderContext RenderedBlock::indented(const RenderContext &context)
     return inside;
 }
 
-void RenderedBlock::setIndent(qreal indent)
-{
-    m_indent = indent;
-    m_chipRect.translate(indent, 0);
-}
-
 std::unique_ptr<RenderedBlock> RenderedBlock::create(const core::Block &block, const QString &source,
                                                      const RenderContext &context)
 {
@@ -3716,6 +3821,260 @@ std::unique_ptr<RenderedBlock> RenderedBlock::create(const core::Block &block, c
         break;
     }
     return result;
+}
+
+// ---------------------------------------------------------------------------
+// Pictures that stand together
+
+// A group is drawn by the app, not by Qt's text layout: the text (a picture
+// is a character of it) stays for the caret, selections and the source, and
+// where each picture is comes from together::layOut(). A picture is read when
+// it is first drawn, so that of a long group only those on the screen are.
+struct RenderedBlock::Group
+{
+    std::vector<ResourceDocument::GroupPicture> pictures;
+    std::vector<QSizeF> sizes; // Empty: not known.
+    std::vector<QString> ids;
+    std::vector<int> nths;
+    QStringList descriptions;
+    together::Options options;
+    together::Layout layout;
+    QFont font; // Of the text under them.
+    // As drawn so far: one a picture, and the large one last.
+    mutable std::vector<QImage> images;
+    mutable bool waiting = false;
+
+    bool oneLarge() const { return options.together == PicturesTogether::OneLarge; }
+    // The picture whose character is at or before a position of the text.
+    int at(int position) const
+    {
+        const auto after = std::upper_bound(pictures.begin(), pictures.end(), position,
+                                            [](int p, const auto &picture) { return p < picture.position; });
+        return after == pictures.begin() ? 0 : int(after - pictures.begin()) - 1;
+    }
+    // The lines of the text under picture `index`: at most two, and the end
+    // of a longer one left out.
+    QStringList captionLines(int index, qreal width) const
+    {
+        const QString text = descriptions.value(index);
+        if (text.isEmpty())
+            return {};
+        const QFontMetricsF metrics(font);
+        if (oneLarge()) {
+            const QString place = captionPlace(index);
+            return {metrics.elidedText(text, Qt::ElideRight, width - metrics.horizontalAdvance(place)) + place};
+        }
+        QTextLayout lines(text, font);
+        QTextOption option;
+        option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        lines.setTextOption(option);
+        lines.beginLayout();
+        QTextLine line = lines.createLine();
+        line.setLineWidth(width);
+        const int end = line.textLength();
+        lines.endLayout();
+        if (end >= text.size())
+            return {text};
+        return {text.left(end).trimmed(), metrics.elidedText(text.mid(end), Qt::ElideRight, width)};
+    }
+    QString captionPlace(int index) const
+    {
+        return QStringLiteral(" \u00B7 ") + QObject::tr("%1 of %2").arg(index + 1).arg(pictures.size());
+    }
+    qreal captionHeight(int index, qreal width) const
+    {
+        // (Tiles have none, as drawn.)
+        if (options.together == PicturesTogether::EqualTiles)
+            return 0;
+        const qsizetype lines = oneLarge() ? 1 : captionLines(index, width).size();
+        return lines > 0 ? captionGap + lines * lineHeight() : 0;
+    }
+    qreal lineHeight() const { return std::ceil(QFontMetricsF(font).height()); }
+    void layOut()
+    {
+        options.captionHeight = [this](int index, qreal width) { return captionHeight(index, width); };
+        layout = together::layOut(sizes, options);
+        options.captionHeight = nullptr; // (It would keep this one's address.)
+    }
+    static constexpr qreal captionGap = 2;
+};
+
+void RenderedBlock::setIndent(qreal indent)
+{
+    m_indent = indent;
+    m_chipRect.translate(indent, 0);
+    if (m_group) {
+        together::Layout &layout = m_group->layout;
+        layout.large.translate(indent, 0);
+        layout.largeCaption.translate(indent, 0);
+        for (together::Cell &cell : layout.cells) {
+            cell.box.translate(indent, 0);
+            cell.picture.translate(indent, 0);
+            cell.caption.translate(indent, 0);
+        }
+    }
+}
+
+// A light tint and an outline keep the picture readable on themes whose
+// selection colour is dark.
+static void paintPictureSelection(QPainter &painter, const QRectF &rect)
+{
+    QColor tint = theme::color(theme::Role::selection);
+    const QColor outline = tint;
+    tint.setAlpha(56);
+    painter.fillRect(rect, tint);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setPen(QPen(outline, 1));
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(rect.toAlignedRect().adjusted(0, 0, -1, -1));
+    painter.restore();
+}
+
+int RenderedBlock::groupPictureAt(const QPointF &point, bool *small) const
+{
+    if (small)
+        *small = false;
+    if (!m_group)
+        return -1;
+    if (m_group->oneLarge() && m_group->layout.large.contains(point))
+        return m_group->options.large;
+    for (size_t i = 0; i < m_group->layout.cells.size(); ++i) {
+        if (m_group->layout.cells[i].box.contains(point)) {
+            if (small)
+                *small = m_group->oneLarge();
+            return int(i);
+        }
+    }
+    return -1;
+}
+
+int RenderedBlock::groupCount() const
+{
+    return m_group ? int(m_group->pictures.size()) : 1;
+}
+
+std::optional<RenderedBlock::Picture> RenderedBlock::groupPicture(int index) const
+{
+    return m_group && index >= 0 && index < groupCount() ? pictureOfSource(m_group->pictures[index].name) : std::nullopt;
+}
+
+std::optional<qreal> RenderedBlock::nextGroupSize(int direction) const
+{
+    return m_group ? together::nextSize(m_group->sizes, m_group->options, direction) : std::nullopt;
+}
+
+bool RenderedBlock::awaitsPictures() const
+{
+    return m_group && m_group->waiting;
+}
+
+QSize RenderedBlock::pictureOwnSize(const Picture &picture) const
+{
+    const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
+    if (!doc)
+        return {};
+    return !picture.path.isEmpty()  ? quickPictureSize(picture.path, doc->policy())
+           : !picture.url.isEmpty() ? remotePictureSize(QUrl(picture.url), doc->policy())
+                                    : QSize();
+}
+
+QImage RenderedBlock::pictureFitted(const Picture &picture, qreal width, qreal devicePixelRatio, bool *waiting) const
+{
+    const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
+    return doc && !(picture.path.isEmpty() && picture.url.isEmpty())
+               ? doc->fittedPicture(picture, width, devicePixelRatio, waiting)
+               : QImage();
+}
+
+QRectF RenderedBlock::pictureRectAt(const QPointF &point) const
+{
+    if (m_kind != Kind::Rich)
+        return {};
+    for (const Figure &figure : figures()) {
+        if (figure.rect.contains(point))
+            return figure.rect;
+    }
+    return {};
+}
+
+void RenderedBlock::paintGroup(QPainter &painter, const QPointF &topLeft, const RenderedSelection &selection) const
+{
+    const Group &g = *m_group;
+    const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
+    // What of it is on the screen: only those pictures are read.
+    QRectF clip = painter.worldTransform().inverted().mapRect(QRectF(painter.viewport()));
+    if (painter.hasClipping())
+        clip &= painter.clipBoundingRect();
+    clip.translate(-topLeft);
+    painter.save();
+    painter.translate(topLeft);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    g.images.resize(g.pictures.size() + 1);
+    bool waiting = false;
+    // Picture `index` drawn over `picture`, what shows of it cut to `box`.
+    const auto draw = [&](int index, const QRectF &picture, const QRectF &box, QImage &image) {
+        if (!box.intersects(clip))
+            return;
+        bool later = false;
+        if (image.isNull())
+            image = doc->groupImage(g.pictures[index], picture.width(), &later);
+        waiting = waiting || later;
+        if (!image.isNull()) {
+            const qreal x = image.width() / picture.width();
+            const qreal y = image.height() / picture.height();
+            painter.drawImage(box, image, QRectF((box.left() - picture.left()) * x, (box.top() - picture.top()) * y,
+                                                 box.width() * x, box.height() * y));
+        } else if (!later) {
+            // Not there: Qt's mark for it, in the place it would have.
+            painter.setPen(theme::color(theme::Role::divider));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(box.adjusted(0.5, 0.5, -0.5, -0.5));
+            const QImage mark = brokenPicture();
+            painter.drawImage(box.center() - QPointF(mark.width(), mark.height()) / 2, mark);
+        }
+    };
+    const auto write = [&](int index, const QRectF &rect) {
+        if (rect.isEmpty() || !rect.intersects(clip))
+            return;
+        QStringList lines = g.captionLines(index, rect.width());
+        if (lines.isEmpty() && g.oneLarge())
+            lines = {g.captionPlace(index).mid(3)}; // (Without the dot before it.)
+        qreal y = rect.top() + Group::captionGap;
+        for (const QString &line : std::as_const(lines)) {
+            painter.drawText(QRectF(rect.left(), y, rect.width(), g.lineHeight()),
+                             Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextDontClip, line);
+            y += g.lineHeight();
+        }
+    };
+    if (g.oneLarge()) {
+        draw(g.options.large, g.layout.large, g.layout.large, g.images.back());
+        painter.setFont(g.font);
+        painter.setPen(theme::color(theme::Role::mutedText));
+        write(g.options.large, g.layout.largeCaption);
+    }
+    for (size_t i = 0; i < g.layout.cells.size(); ++i) {
+        const together::Cell &cell = g.layout.cells[i];
+        draw(int(i), cell.picture, cell.box.intersected(cell.picture), g.images[i]);
+        painter.setFont(g.font);
+        painter.setPen(theme::color(theme::Role::mutedText));
+        write(int(i), cell.caption);
+        if (g.oneLarge() && int(i) == g.options.large) {
+            // The one shown above.
+            painter.setPen(QPen(theme::color(theme::Role::accent), 2));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRect(cell.box.adjusted(-1, -1, 1, 1));
+        }
+        const int position = g.pictures[i].position;
+        const bool selected = selection.whole
+                              || std::any_of(selection.ranges.begin(), selection.ranges.end(), [position](const auto &range) {
+                                     return range.first <= position && range.second > position;
+                                 });
+        if (selected)
+            paintPictureSelection(painter, cell.box);
+    }
+    painter.restore();
+    g.waiting = waiting;
 }
 
 std::unique_ptr<RenderedBlock> RenderedBlock::createFrom(const core::Block &block, const QString &source,
@@ -3841,6 +4200,13 @@ void RenderedBlock::drawSecondaryText(QPainter &painter, const QRectF &rect, int
     // The style draws disabled text (with the etch the theme asks for).
     QApplication::style()->drawItemText(&painter, rect.toRect(), flags, QApplication::palette(), false, text,
                                         QPalette::Text);
+}
+
+// The height of a line of body text.
+static qreal lineOf(const RenderContext &context)
+{
+    const QFontMetricsF metrics(context.font);
+    return qCeil(metrics.ascent() + metrics.descent() + metrics.leading()) * context.lineHeight;
 }
 
 std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, const QString &source,
@@ -4016,6 +4382,65 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
         sizeHeadings(doc.get(), context);
         doc->nameDataPictures();
         doc->dropNetworkImages();
+        if (context.together && !item) {
+            std::vector<ResourceDocument::GroupPicture> pictures = doc->groupPictures();
+            const qreal line = lineOf(context);
+            const bool low = std::all_of(pictures.begin(), pictures.end(), [line](const auto &p) {
+                return p.own.height() < 2 * line; // (Those not known yet too: they show as a small mark.)
+            });
+            if (pictures.size() > 1 && !low) {
+                auto group = std::make_shared<Group>();
+                QHash<QString, int> counts;
+                qreal pixels = 0;
+                for (const auto &picture : pictures) {
+                    group->sizes.push_back(picture.own);
+                    group->ids.push_back(figures::pictureId(picture.name));
+                    group->nths.push_back(++counts[group->ids.back()]);
+                }
+                group->pictures = std::move(pictures);
+                if (context.together->descriptions.size() == qsizetype(group->pictures.size()))
+                    group->descriptions = context.together->descriptions;
+                group->font = context.font;
+                group->font.setPointSizeF(context.font.pointSizeF() * 0.9);
+                together::Options &options = group->options;
+                options.together = context.together->how;
+                options.size = context.together->size;
+                options.large = qBound(0, context.together->large, int(group->pictures.size()) - 1);
+                options.width = context.width;
+                options.lineHeight = line;
+                options.mostHeight = context.figureHeight;
+                const Qt::Alignment align = doc->findBlock(group->pictures.front().position).blockFormat().alignment();
+                options.align = align & Qt::AlignHCenter ? 0.5 : align & Qt::AlignRight ? 1 : 0;
+                group->layOut();
+                for (const together::Cell &cell : group->layout.cells)
+                    pixels += cell.box.width() * cell.box.height();
+                pixels += group->layout.large.width() * group->layout.large.height();
+                r.m_height = group->layout.height + blockGap;
+                r.m_pictureBytes = qsizetype(pixels * context.devicePixelRatio * context.devicePixelRatio * 4);
+                r.m_pending = doc->hasPendingDownload();
+                r.m_pendingOther = doc->hasPendingOther();
+                // Where the source lines are: the row with a line's first picture.
+                const std::vector<int> &lines = context.together->lines;
+                qreal last = 0;
+                for (size_t i = 0; i < group->layout.cells.size() && lines.size() == group->layout.cells.size(); ++i) {
+                    const qreal top = group->layout.rows[group->layout.cells[i].row].top;
+                    if (lines[i] > (r.m_lineAnchors.empty() ? 0 : r.m_lineAnchors.back().first) && top > last) {
+                        r.m_lineAnchors.push_back({lines[i], top});
+                        last = top;
+                    }
+                }
+                r.m_group = std::move(group);
+                r.m_doc = std::move(doc);
+                return result;
+            }
+            // As their paragraphs would show one after the other.
+            for (QTextBlock b = doc->begin(); b.isValid() && b.next().isValid(); b = b.next()) {
+                QTextCursor cursor(b);
+                QTextBlockFormat format = b.blockFormat();
+                format.setBottomMargin(context.together->paragraphGap);
+                cursor.setBlockFormat(format);
+            }
+        }
         doc->placeMath();
         doc->sizeFigures(context.figureScales);
         doc->fitImages(in.width);
@@ -4590,18 +5015,7 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &at, qreal width, con
             m_diagram->draw(painter, imageRect);
         }
         if (selection.whole) {
-            // A light tint and an outline keep the picture readable on
-            // themes whose selection colour is dark.
-            QColor tint = theme::color(theme::Role::selection);
-            const QColor outline = tint;
-            tint.setAlpha(56);
-            painter.fillRect(imageRect, tint);
-            painter.save();
-            painter.setRenderHint(QPainter::Antialiasing, false);
-            painter.setPen(QPen(outline, 1));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRect(imageRect.toAlignedRect().adjusted(0, 0, -1, -1));
-            painter.restore();
+            paintPictureSelection(painter, imageRect);
         }
         return;
     }
@@ -4630,6 +5044,8 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &at, qreal width, con
         [[fallthrough]];
     }
     case Kind::Rich: {
+        if (m_group)
+            return paintGroup(painter, at, selection); // (Its places have the indent.)
         if (m_note)
             paintNote(painter, topLeft, width, selection.label);
         if (m_arrow != RenderContext::Arrow::None) {
@@ -4821,12 +5237,34 @@ int RenderedBlock::hitTest(const QPointF &point) const
 {
     if (!m_doc)
         return -1;
+    if (m_group) {
+        // The nearest row, the nearest picture in it: before or after it.
+        const auto &rows = m_group->layout.rows;
+        auto row = rows.begin();
+        while (std::next(row) != rows.end() && point.y() >= (row->bottom + std::next(row)->top) / 2)
+            ++row;
+        // (The large picture is above the small ones.)
+        if (m_group->oneLarge() && point.y() < rows.front().top - 1 && m_group->layout.large.bottom() > point.y()) {
+            const int large = m_group->pictures[m_group->options.large].position;
+            return point.x() < m_group->layout.large.center().x() ? large : large + 1;
+        }
+        for (int i = row->first; i <= row->last; ++i) {
+            const QRectF box = m_group->layout.cells[i].box;
+            if (point.x() < box.center().x())
+                return m_group->pictures[i].position;
+            if (i == row->last || point.x() < (box.right() + m_group->layout.cells[i + 1].box.left()) / 2)
+                return m_group->pictures[i].position + 1;
+        }
+        return m_group->pictures[row->last].position + 1;
+    }
     return m_justified.toText(m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::FuzzyHit));
 }
 
 int RenderedBlock::hitTestInLine(const QPointF &point) const
 {
     const int position = hitTest(point);
+    if (m_group)
+        return position;
     const std::optional<QRectF> caret = position > 0 ? caretRect(position) : std::nullopt;
     const std::optional<QRectF> before = caret && caret->top() > point.y() ? caretRect(position - 1) : std::nullopt;
     return before && before->top() < caret->top() ? position - 1 : position;
@@ -4940,6 +5378,12 @@ const RenderedBlock::Breaks &RenderedBlock::breaks() const
     Breaks &b = m_breaks.emplace();
     if (!m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
         return b;
+    if (m_group) {
+        for (const together::Row &row : m_group->layout.rows)
+            b.lineTops.push_back(b.lineTops.isEmpty() ? 0 : int(std::floor(row.top)));
+        b.cuts = b.lineTops.mid(1);
+        return b;
+    }
     QAbstractTextDocumentLayout *layout = m_doc->documentLayout();
     const qreal top = contentOffset().y();
     // The tops of a paragraph's lines, as collectLineAnchors reads them.
@@ -5078,6 +5522,16 @@ QString RenderedBlock::anchorAt(const QPointF &point) const
 {
     if (m_kind != Kind::Rich)
         return {};
+    if (m_group) {
+        // (A small one of "One Large" shows large; that one is the link.)
+        bool small = false;
+        const int index = groupPictureAt(point, &small);
+        if (index < 0 || small)
+            return {};
+        QTextCursor cursor(m_doc.get());
+        cursor.setPosition(m_group->pictures[index].position + 1); // (Its format: of the character before.)
+        return cursor.charFormat().anchorHref();
+    }
     return m_doc->documentLayout()->anchorAt(point - contentOffset());
 }
 
@@ -5093,6 +5547,10 @@ std::optional<RenderedBlock::Picture> RenderedBlock::pictureAt(const QPointF &po
     }
     if (m_kind != Kind::Rich)
         return std::nullopt;
+    if (m_group) {
+        const int index = groupPictureAt(point);
+        return index >= 0 ? pictureOfSource(m_group->pictures[index].name) : std::nullopt;
+    }
     return pictureOfSource(m_doc->documentLayout()->imageAt(point - contentOffset()));
 }
 
@@ -5123,6 +5581,13 @@ std::vector<RenderedBlock::Picture> RenderedBlock::pictures() const
     }
     if (m_kind != Kind::Rich || !m_doc)
         return result;
+    if (m_group) {
+        for (const auto &picture : m_group->pictures) {
+            if (auto shown = pictureOfSource(picture.name))
+                result.push_back(std::move(*shown));
+        }
+        return result;
+    }
     for (QTextBlock block = m_doc->begin(); block.isValid(); block = block.next()) {
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const QTextCharFormat format = it.fragment().charFormat();
@@ -5168,6 +5633,21 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
         Figure figure = m_diagramFigure;
         figure.rect = QRectF(QPointF(x, codePadY), size);
         result.push_back(figure);
+    } else if (m_group) {
+        const Group &g = *m_group;
+        for (size_t i = 0; i < g.pictures.size(); ++i) {
+            const bool large = g.oneLarge() && int(i) == g.options.large;
+            const QRectF whole = large ? g.layout.large : g.layout.cells[i].picture;
+            Figure figure;
+            figure.index = int(i);
+            figure.id = g.ids[i];
+            figure.nth = g.nths[i];
+            figure.rect = large ? whole : g.layout.cells[i].box.intersected(whole);
+            figure.percent = g.sizes[i].width() > 0 ? qRound(100 * whole.width() / g.sizes[i].width()) : 100;
+            figure.factor = figure.maxFactor = g.options.size;
+            figure.fittedWidth = g.oneLarge() && !large ? 0 : figure.rect.width() / qMin<qreal>(1, g.options.size);
+            result.push_back(figure);
+        }
     } else if (m_kind == Kind::Rich) {
         const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
         for (const auto &[inText, found] : doc->figures()) {
@@ -5199,6 +5679,17 @@ QList<QImage> RenderedBlock::picturePreviews() const
         const qreal longer = qMax(m_diagram->size().width(), m_diagram->size().height()) * m_diagramScale * m_diagramRatio;
         const qreal scale = longer > diagramPreviewSide ? m_diagramScale * diagramPreviewSide / longer : m_diagramScale;
         return {m_diagram->toImage(scale, m_diagramRatio)};
+    }
+    if (m_group) {
+        QList<QImage> images;
+        const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
+        for (size_t i = 0; i < m_group->pictures.size(); ++i) {
+            bool waiting = false;
+            if (const QImage image = doc->groupImage(m_group->pictures[i], m_group->layout.cells[i].picture.width(), &waiting);
+                !image.isNull())
+                images.append(image);
+        }
+        return images;
     }
     if (m_kind == Kind::Rich)
         return static_cast<const ResourceDocument *>(m_doc.get())->figureImages();
@@ -5306,7 +5797,7 @@ std::optional<RenderedBlock::Formula> RenderedBlock::formulaAt(const QPointF &po
 
 std::optional<RenderedBlock::CopiedTable> RenderedBlock::tableAt(const QPointF &point) const
 {
-    if (m_kind != Kind::Rich || !m_doc)
+    if (m_kind != Kind::Rich || !m_doc || m_group)
         return std::nullopt;
     const QTextTable *table = theTable();
     CopiedTable found;
@@ -5428,6 +5919,8 @@ bool RenderedBlock::textAt(const QPointF &point) const
 {
     if (!m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
         return false;
+    if (m_group)
+        return groupPictureAt(point) >= 0;
     return m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::ExactHit) >= 0;
 }
 
@@ -5435,6 +5928,11 @@ std::optional<QRectF> RenderedBlock::caretRect(int position) const
 {
     if (!m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
         return std::nullopt;
+    if (m_group) {
+        const int index = m_group->at(position);
+        const QRectF box = m_group->layout.cells[index].box;
+        return QRectF(position <= m_group->pictures[index].position ? box.left() - 2 : box.right(), box.top(), 2, box.height());
+    }
     position = qBound(0, m_justified.toDocument(position), m_doc->characterCount() - 1);
     const QTextBlock block = m_doc->findBlock(position);
     const QTextLayout *layout = block.isValid() ? block.layout() : nullptr;
@@ -5454,6 +5952,8 @@ std::optional<QRectF> RenderedBlock::lastLineRect() const
 {
     if (!m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
         return std::nullopt;
+    if (m_group)
+        return m_group->layout.cells.back().box;
     const QTextLayout *layout = m_doc->lastBlock().layout();
     if (!layout || layout->lineCount() == 0)
         return std::nullopt;
@@ -5469,6 +5969,10 @@ std::pair<int, int> RenderedBlock::lineAt(int position) const
 {
     if (!m_doc)
         return {0, 0};
+    if (m_group) {
+        const together::Row &row = m_group->layout.rows[m_group->layout.cells[m_group->at(position)].row];
+        return {m_group->pictures[row.first].position, m_group->pictures[row.last].position + 1};
+    }
     position = qBound(0, m_justified.toDocument(position), m_doc->characterCount() - 1);
     const QTextBlock block = m_doc->findBlock(position);
     const QTextLayout *layout = block.isValid() ? block.layout() : nullptr;
@@ -5539,12 +6043,23 @@ QImage KeptDownloads::fitted(const QUrl &url, qreal width, qreal dpr, const Pict
 
 qsizetype RenderedBlock::heldPictureBytes() const
 {
+    if (m_group) {
+        qsizetype bytes = 0;
+        for (const QImage &image : m_group->images)
+            bytes += image.sizeInBytes();
+        return bytes;
+    }
     const auto *doc = dynamic_cast<const ResourceDocument *>(m_doc.get());
     return (doc ? doc->heldPictureBytes() : 0) + (m_diagram ? m_diagram->bytes() : 0);
 }
 
 qsizetype RenderedBlock::releasePictures()
 {
+    if (m_group) {
+        const qsizetype bytes = heldPictureBytes();
+        m_group->images.clear();
+        return bytes;
+    }
     auto *doc = dynamic_cast<ResourceDocument *>(m_doc.get());
     return doc ? doc->releasePictures() : 0;
 }
@@ -5568,7 +6083,8 @@ int RenderedBlock::cost() const
         kib += m_kind == Kind::Code ? 20 + characters / 10 : 40 + characters / 16;
         // A table that keeps its cells' shaped text (see TableLayout), and
         // justified text its own: some 40 bytes a character more.
-        if (m_justify != justify::Mode::Off || qobject_cast<const TableLayout *>(m_doc->documentLayout()))
+        // (A group's text is never laid out: that would read all its pictures.)
+        if (!m_group && (m_justify != justify::Mode::Off || qobject_cast<const TableLayout *>(m_doc->documentLayout())))
             kib += characters / 25;
     }
     return kib;

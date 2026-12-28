@@ -45,6 +45,8 @@ const QHash<QString, QVariant> &defaults()
         {key::readKeptLines, 2},
         {key::caretMove, QStringLiteral("column")},
         {key::justifyText, QStringLiteral("columns")},
+        {key::picturesTogether, QStringLiteral("side")},
+        {key::enlargePictures, true},
         {key::readStart, QStringLiteral("scroll")},
         {key::scrollChars, 0},
         {key::breaks, false},

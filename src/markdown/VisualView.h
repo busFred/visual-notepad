@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -391,6 +392,10 @@ private:
         bool folded = false; // A heading or summary whose section is folded: the row runs on over it.
         bool closed = false; // The summary of a closed section (one all in one block hides no rows).
         QString hint;        // ... "· 3 paragraphs hidden", shown after the heading.
+        // Pictures that stand together in paragraphs of their own are one
+        // row: the last of its spans (see rebuildRows); -1: just the one.
+        int lastSpan = -1;
+        bool joined = false; // ... and so are those of lines being edited.
     };
     // Long lists show an item a row (see itemRows): each item renders on its
     // own (RenderedBlock::createItem) and the view draws its marker, so that
@@ -439,6 +444,7 @@ private:
         // folding::chipText), for its strip and chip.
         QString chipLabel;
         QString chipDetail;
+        int joinedLines = 0; // In m_renders, of a joined row (RowInfo::joined): its lines.
         // Width and fonts this block's layout was made for (for lazy reflow on resize/zoom).
         qreal laidWidth = -1;
         QFont laidFont;
@@ -509,6 +515,9 @@ private:
     int foldIndexAt(int line) const;
     void addFold(int line, FoldKind kind);
     void removeFold(int line);
+    // Folds what starts on `line`, or opens it: all the blocks of its row,
+    // of pictures that stand together.
+    void foldRow(int line, FoldKind kind, bool folded);
     // The rows were laid out with other folds: forget what they showed.
     void foldsChanged();
     // The fold at `line` was clicked (the chevron, the chip, the strip).
@@ -676,6 +685,61 @@ private:
     // renderContext() with the sizes of a block's (an item's) figures.
     const RenderContext &contextWith(const RenderContext &ctx, const QList<figures::Found> &found,
                                      FigureIndex::Place place);
+    FigureIndex::Place placeOfSpan(int span) const;
+
+    // Pictures that stand together (VisualViewPictures.cpp). Which they are,
+    // figures::pictureGroups() says; how they are shown, key::picturesTogether
+    // and what the user chose for the group (m_groupChoices).
+    //
+    // The group a block of the last parse is in, or null.
+    const figures::PictureGroup *groupOfBlock(int block);
+    // How the document knows the pictures of a group: their ids, and which of
+    // that id each is. Of blocks parsed on their own (edited lines), from
+    // `edited` on.
+    using PictureKeys = QList<std::pair<QString, int>>;
+    PictureKeys pictureKeys(const QList<figures::GroupPicture> &pictures,
+                            std::optional<FigureIndex::Place> edited = std::nullopt);
+    // What the user chose for a group (nothing: the default), and how it is shown.
+    GroupChoice groupChoice(const QList<figures::GroupPicture> &pictures,
+                            std::optional<FigureIndex::Place> edited = std::nullopt);
+    PicturesTogether howShown(const GroupChoice &choice) const { return choice.together.value_or(m_together); }
+    // The pictures a row shows, of the group they are in.
+    struct PictureRun
+    {
+        QList<figures::GroupPicture> pictures; // All of the group.
+        std::optional<FigureIndex::Place> edited; // See pictureKeys().
+        int first = 0; // Those of the row...
+        int count = 0;
+        std::vector<int> lines; // ... with the line of each in the row.
+        GroupChoice choice;
+    };
+    std::optional<PictureRun> pictureRun(const Row &r);
+    // Blocks one after the other as one, with the HTML of all.
+    static core::Block joinedBlock(std::span<const core::Block> blocks);
+    // renderContext() with what the user made of a row's figures.
+    const RenderContext &blockContext(const RenderContext &ctx, const core::Block &block, const Row &r);
+    void setGroupChoice(const PictureRun &run, const GroupChoice &choice);
+    // The layout in use, and the setting, show some group in another way
+    // than the rows have it.
+    bool groupsRegroup() const;
+    void togetherChanged(); // key::picturesTogether
+    // A click on a small picture of "One Large": it is shown large.
+    bool smallPicturePressed(const Row &r, const RenderedBlock *block, const QPointF &point, const QMouseEvent *event);
+    // The viewer with the pictures of a group, at picture `index` of it.
+    bool openGroup(const Row &r, int index);
+    // A picture in the viewer; `later`: read when it is shown.
+    static ImageViewer::Entry pictureEntry(const std::shared_ptr<const RenderedBlock> &block,
+                                           const RenderedBlock::Picture &picture, bool later);
+    // "Pictures Together", for the group of row `index` at `point` (as addCopyMenu).
+    void addPicturesMenu(QMenu *menu, int index, const QPointF &point, bool atCaret);
+    // A picture shown smaller than it is, shown large while the pointer
+    // rests on it (key::enlargePictures).
+    void updatePeek(const QMouseEvent *event);
+    void showPeek();
+    void hidePeek();
+    void pictureReady(); // Some picture was read or came: the one waited for?
+    void paintPeekMark(); // The outline of the picture shown large.
+    QRectF m_paintedStrip; // The label over a block's top, as painted last.
 
     // Copying (VisualViewCopy.cpp): the menu's entries for the table,
     // formula or code of row `index` at `point`, relative to the row's
@@ -919,7 +983,17 @@ private:
     {
         int line = -1;
         int index = -1;
+        QRectF rect; // In the viewport.
     } m_figureHover;
+    // The choices for groups of pictures, of the layout shown.
+    GroupChoices m_groupChoices;
+    PicturesTogether m_together = PicturesTogether::SideBySide; // key::picturesTogether
+    QList<figures::PictureGroup> m_pictureGroups; // Of the last parse...
+    std::vector<int> m_groupOfBlock;              // ... by block, -1: in none; empty: no groups.
+    int m_pictureGroupsGeneration = -1;
+    bool m_awaitsPictures = false; // Some picture of a group drawn is still read from its file.
+    class PicturePeek;
+    QPointer<QWidget> m_peek; // A PicturePeek, of the window.
     // How large the user made figures, in the document (takeFigureScales).
     QPointer<ReadingLayouts> m_layouts;
     QString m_layoutName;
@@ -1211,6 +1285,7 @@ private:
     // Pictures that moved to the next column: their chip and notes.
     QFont readNoteFont();
     QString readPictureName(int row);
+    int readPictureCount(int row); // 0: not a row of pictures.
     QString readPartText(const std::vector<md::Segment> &segments, int index);
     void paintReadPart(QPainter &painter, const std::vector<md::Segment> &segments, int index, int column,
                        const QRectF &rect);

@@ -42,13 +42,16 @@ void VisualView::addToContextMenu(QMenu *menu, const QContextMenuEvent *event)
     if (event->reason() == QContextMenuEvent::Keyboard) {
         // What the caret is in or beside.
         const std::optional<CaretPlace> place = caretPlace(textCursor().position());
-        if (place)
+        if (place) {
             addCopyMenu(menu, place->row, place->rect.center(), true);
+            addPicturesMenu(menu, place->row, place->rect.center(), true);
+        }
         return;
     }
     QPointF origin;
     const int index = rowAtPoint(event->pos(), &origin);
     addCopyMenu(menu, index, QPointF(event->pos()) - origin, false);
+    addPicturesMenu(menu, index, QPointF(event->pos()) - origin, false);
 }
 
 void VisualView::addCopyMenu(QMenu *menu, int index, const QPointF &point, bool atCaret)
