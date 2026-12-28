@@ -41,7 +41,7 @@ cmake --build "$build" --target visnotepad microtex_res
 rm -rf "$stage"
 mkdir -p "$opt/bin" "$opt/lib" "$opt/plugins" "$opt/share/visnotepad" \
     "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/scalable/apps" \
-    "$stage/DEBIAN"
+    "$stage/usr/share/mime/packages" "$stage/DEBIAN"
 
 install -m 755 "$build/visnotepad" "$opt/bin/visnotepad"
 cp -r "$build/microtex" "$opt/share/visnotepad/microtex"
@@ -139,6 +139,7 @@ EOF
 chmod 755 "$stage/usr/bin/visnotepad"
 
 install -m 644 resources/app/visnotepad.svg "$stage/usr/share/icons/hicolor/scalable/apps/visnotepad.svg"
+install -m 644 packaging/linux/visnotepad-mime.xml "$stage/usr/share/mime/packages/visnotepad.xml"
 cat >"$stage/usr/share/applications/visnotepad.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -150,7 +151,7 @@ Icon=visnotepad
 Terminal=false
 StartupWMClass=visnotepad
 Categories=Utility;TextEditor;
-MimeType=text/plain;text/markdown;text/x-markdown;
+MimeType=text/plain;text/markdown;text/x-markdown;application/x-textpack;
 Keywords=Text;Editor;Markdown;Notepad;
 EOF
 

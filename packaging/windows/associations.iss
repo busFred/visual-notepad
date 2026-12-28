@@ -8,6 +8,7 @@ Name: "assoc\markdown\markdown"; Description: ".markdown"
 Name: "assoc\markdown\mdown"; Description: ".mdown"
 Name: "assoc\markdown\mkd"; Description: ".mkd"
 Name: "assoc\markdown\mkdn"; Description: ".mkdn"
+Name: "assoc\markdown\textpack"; Description: ".textpack"
 Name: "assoc\text"; Description: "Plain text"
 Name: "assoc\text\txt"; Description: ".txt"
 Name: "assoc\text\text"; Description: ".text"
@@ -139,6 +140,18 @@ Root: HKA; Subkey: "Software\Classes\VisualNotepad.mkdn"; ValueType: none; Flags
 Root: HKA; Subkey: "Software\Classes\.mkdn\OpenWithProgids"; ValueType: none; ValueName: "VisualNotepad.mkdn"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\mkdn')
 Root: HKA; Subkey: "Software\Classes\Applications\visnotepad.exe\SupportedTypes"; ValueType: none; ValueName: ".mkdn"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\mkdn')
 Root: HKA; Subkey: "Software\Visual Notepad\Capabilities\FileAssociations"; ValueType: none; ValueName: ".mkdn"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\mkdn')
+; .textpack
+Root: HKA; Subkey: "Software\Classes\VisualNotepad.textpack"; ValueType: string; ValueName: ""; ValueData: "Packed document"; Flags: uninsdeletekey; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\VisualNotepad.textpack\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\visnotepad.exe,0"; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\VisualNotepad.textpack\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\visnotepad.exe"" ""%1"""; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\.textpack"; Flags: uninsdeletekeyifempty; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\.textpack\OpenWithProgids"; ValueType: string; ValueName: "VisualNotepad.textpack"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\Applications\visnotepad.exe\SupportedTypes"; ValueType: string; ValueName: ".textpack"; ValueData: ""; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Visual Notepad\Capabilities\FileAssociations"; ValueType: string; ValueName: ".textpack"; ValueData: "VisualNotepad.textpack"; Tasks: assoc\markdown\textpack
+Root: HKA; Subkey: "Software\Classes\VisualNotepad.textpack"; ValueType: none; Flags: deletekey dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\textpack')
+Root: HKA; Subkey: "Software\Classes\.textpack\OpenWithProgids"; ValueType: none; ValueName: "VisualNotepad.textpack"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\textpack')
+Root: HKA; Subkey: "Software\Classes\Applications\visnotepad.exe\SupportedTypes"; ValueType: none; ValueName: ".textpack"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\textpack')
+Root: HKA; Subkey: "Software\Visual Notepad\Capabilities\FileAssociations"; ValueType: none; ValueName: ".textpack"; Flags: deletevalue dontcreatekey; Check: not WizardIsTaskSelected('assoc\markdown\textpack')
 ; .txt
 Root: HKA; Subkey: "Software\Classes\VisualNotepad.txt"; ValueType: string; ValueName: ""; ValueData: "Text document"; Flags: uninsdeletekey; Tasks: assoc\text\txt
 Root: HKA; Subkey: "Software\Classes\VisualNotepad.txt\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\visnotepad.exe,0"; Tasks: assoc\text\txt
@@ -892,7 +905,7 @@ Root: HKA; Subkey: "Software\Visual Notepad\Capabilities\FileAssociations"; Valu
 // (A default the user set, UserChoice, is Windows' to keep: with the
 // ProgID gone, Windows asks again.)
 const
-  AssociatedTypes = 'md,markdown,mdown,mkd,mkdn,txt,text,log,ini,cfg,conf,json,jsonc,yaml,yml,toml,xml,csv,tsv,properties,gitignore,gitattributes,editorconfig,c,h,cpp,cc,cxx,hpp,hh,hxx,cmake,py,pyw,pyi,html,htm,css,scss,js,mjs,cjs,ts,tsx,jsx,rs,go,java,kt,cs,rb,php,lua,swift,sql,r,tex,bib,sh,bash,zsh,ps1,psm1,bat,cmd,diff,patch';
+  AssociatedTypes = 'md,markdown,mdown,mkd,mkdn,textpack,txt,text,log,ini,cfg,conf,json,jsonc,yaml,yml,toml,xml,csv,tsv,properties,gitignore,gitattributes,editorconfig,c,h,cpp,cc,cxx,hpp,hh,hxx,cmake,py,pyw,pyi,html,htm,css,scss,js,mjs,cjs,ts,tsx,jsx,rs,go,java,kt,cs,rb,php,lua,swift,sql,r,tex,bib,sh,bash,zsh,ps1,psm1,bat,cmd,diff,patch';
   FileExts = 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.';
   MuiCache = 'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache';
   Letters = 'abcdefghijklmnopqrstuvwxyz';

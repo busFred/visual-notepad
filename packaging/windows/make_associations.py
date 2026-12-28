@@ -27,7 +27,7 @@ TYPES = [
     ("markdown", "Markdown", True, [
         ("md", "Markdown document"), ("markdown", "Markdown document"),
         ("mdown", "Markdown document"), ("mkd", "Markdown document"),
-        ("mkdn", "Markdown document"),
+        ("mkdn", "Markdown document"), ("textpack", "Packed document"),
     ]),
     ("text", "Plain text", True, [
         ("txt", "Text document"), ("text", "Text document"), ("log", "Log file"),

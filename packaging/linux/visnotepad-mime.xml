@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- TextPack (https://textbundle.org/spec/), which shared-mime-info does not
+     know: its files would open as any zip file. No name is registered for it;
+     this one is what other Linux apps that open TextPacks declare. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-textpack">
+    <comment>Packed document</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.textpack"/>
+  </mime-type>
+</mime-info>

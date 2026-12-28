@@ -878,6 +878,13 @@ ZIP of a TextBundle folder:
         assets/a.png
         reading/, printing/    as in "notes.md.layout"
 
+The packages tell the system of the file type, with Visual Notepad as one of
+the apps for it (never the default by itself, as for Markdown): on macOS the
+type the TextBundle specification names (`org.textbundle.compressed`,
+imported), on Windows the ending beside Markdown's, on Linux
+`application/x-textpack` (packaging/linux/visnotepad-mime.xml; not a
+registered name, but what other Linux apps declare).
+
 **Making one** (`src/pack/PackDocument`). Only File > Pack into One File makes
 a pack of a document. The document and its files stay as they are; the pack is
 of the text on the screen. As it is made to be sent:
