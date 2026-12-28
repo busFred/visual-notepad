@@ -1,7 +1,13 @@
-// Read mode of the visual view (see VisualView::setReadMode). Which part of
+// Columns of the visual view (see VisualView::setReadMode). Which part of
 // which row each column shows, and how the moves go, is md::ReadFlow's; here
 // are the rows it reads, where the columns go, the painting, and the keys,
 // wheel and buttons that move it.
+//
+// The view edits in columns as it does scrolling, unless it is locked. An
+// edit, or a block opened as source, renumbers the rows: the screen is filled
+// again from the same place in the text (ReadAnchor), so what is before the
+// edit stands still, and what is after it moves over the column breaks. The
+// caret going past the last column moves the view on as setCaretMove says.
 #include "VisualView.h"
 
 #include "../Settings.h"
@@ -30,6 +36,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace vn {
 
@@ -154,7 +161,8 @@ public:
     int height(int row) override
     {
         const Row r = m_view->m_rows[row].row;
-        return qCeil(r.rendered ? m_view->renderedRowHeight(r, m_view->textWidth()) : m_view->lineHeight());
+        return r.rendered ? qCeil(m_view->renderedRowHeight(r, m_view->textWidth()))
+                          : m_view->sourceLineCount(r.firstLine) * m_view->lineHeight();
     }
 
     int firstLine(int row) override { return m_view->m_rows[row].row.firstLine; }
@@ -167,10 +175,11 @@ public:
     md::RowKind kind(int row) override
     {
         const RowInfo &info = m_view->m_rows[row];
-        if (info.span < 0)
-            return md::RowKind::Gap;
+        // (A line of a block open as source, or a blank line the caret is on.)
         if (!info.row.rendered)
             return md::RowKind::Normal;
+        if (info.span < 0)
+            return md::RowKind::Gap;
         if (info.chip)
             return md::RowKind::Unbreakable;
         const RenderedBlock *b = block(row);
@@ -207,6 +216,9 @@ public:
 
     QList<int> cuts(int row) override
     {
+        // (Source breaks between any two lines, as code in columns does.)
+        if (!m_view->m_rows[row].row.rendered)
+            return lineTops(row).mid(1);
         const RenderedBlock *b = block(row);
         return b ? b->breaks().cuts : QList<int>();
     }
@@ -216,6 +228,13 @@ public:
     // table is its first line (repeated only over the parts after it).
     QList<int> lineTops(int row) override
     {
+        if (const Row r = m_view->m_rows[row].row; !r.rendered) {
+            const int lines = m_view->sourceLineCount(r.firstLine);
+            QList<int> tops(lines);
+            for (int i = 0; i < lines; ++i)
+                tops[i] = i * m_view->lineHeight();
+            return tops;
+        }
         const RenderedBlock *b = block(row);
         if (!b || b->breaks().lineTops.isEmpty())
             return {0};
@@ -226,7 +245,12 @@ public:
 
     // A table's parts may be one row (or a few lines of a tall one): the
     // header repeated over each part says what it is.
-    int minPieceLines(int row) override { return kind(row) == md::RowKind::Table ? 1 : 2; }
+    int minPieceLines(int row) override
+    {
+        return !m_view->m_rows[row].row.rendered || kind(row) == md::RowKind::Table ? 1 : 2;
+    }
+
+    int lineStep(int row) override { return m_view->m_rows[row].row.rendered ? 0 : m_view->lineHeight(); }
 
     // A chip as a collapsed block's, and a line of small text.
     int chipHeight() override
@@ -448,10 +472,16 @@ const md::Screen &VisualView::ensureReadScreen()
             top = t;
         }
         m_readFlow->goTo({row, top});
-    } else if (!(m_readFlow->geometry().key() == geometry.key())) {
+    } else if (const md::Geometry was = m_readFlow->geometry(); !(was.key() == geometry.key())) {
         m_readDirty = false;
-        m_readFlow->setGeometry(geometry);
-        m_wideOffsets.clear(); // (The layout changed: so did what is wide.)
+        if (was.columns == geometry.columns && was.width == geometry.width && was.height == geometry.height) {
+            // Other rows (an edit, a block opened or closed): the text shown
+            // stays where it is.
+            m_readFlow->setGeometry(geometry, anchoredStart());
+        } else {
+            m_readFlow->setGeometry(geometry);
+            m_wideOffsets.clear(); // (The layout changed: so did what is wide.)
+        }
     } else if (m_readDirty) {
         m_readDirty = false;
         m_readFlow->reflow();
@@ -464,6 +494,7 @@ const md::Screen &VisualView::ensureReadScreen()
         m_readLinePosition = linePositionAt(screen.start.floatRow, 0);
     else if (screen.start.row < int(m_rows.size()))
         m_readLinePosition = linePositionAt(screen.start.row, screen.start.y);
+    keepReadAnchor();
     noteReadScreen();
     return screen;
 }
@@ -480,10 +511,133 @@ void VisualView::readMoved()
     if (screen.start.row < int(m_rows.size()))
         m_readLinePosition = linePositionAt(screen.start.row, screen.start.y);
     m_readDirty = false;
+    keepReadAnchor();
+    hideReadNote(); // (Its column shows other lines now.)
     updateReadControls();
     viewport()->update();
     Q_EMIT scrolled();
     noteReadScreen();
+}
+
+int VisualView::sourceLineCount(int line)
+{
+    LineLayout *layout = layoutForLine(line);
+    if (!layout)
+        return 1;
+    // A very long line is measured in pieces, some by estimate: all of them
+    // now, so that its height is not found to be another one later, while
+    // the columns are filled. (An edit measures only the piece it is in.)
+    while (layout->inPieces() && layout->unmeasuredCount() > 0 && layout->settleOne(0)) { }
+    return qMax(1, layout->lineCount());
+}
+
+int VisualView::lineTopAt(int rowIndex, qreal y)
+{
+    const QList<int> tops = m_readRows->lineTops(rowIndex);
+    int top = 0;
+    for (const int t : tops) {
+        if (t > y + 0.5)
+            break;
+        top = t;
+    }
+    return top;
+}
+
+// Remembers where the screen starts in terms an edit does not change: the
+// text there (see trackReadAnchor).
+void VisualView::keepReadAnchor()
+{
+    const md::Position start = m_readFlow->screen().start;
+    ReadAnchor anchor;
+    if (start.row < int(m_rows.size())) {
+        const Row r = m_rows[start.row].row;
+        const QTextBlock block = document()->findBlockByNumber(r.firstLine);
+        anchor.position = block.position();
+        anchor.line = r.firstLine;
+        anchor.y = start.y;
+        anchor.rendered = r.rendered;
+        if (start.y > 0 && r.rendered) {
+            // The first character shown, for when the block opens as source.
+            // (The same place of the same rendering is not looked up again.)
+            const RenderedBlock *rendered = renderedForRow(r);
+            if (rendered && rendered == m_readAnchorBlock.lock().get() && m_readAnchor.y == start.y
+                && m_readAnchor.position >= 0 && m_readAnchor.text >= 0)
+                anchor.text = anchor.position + m_readAnchor.text - m_readAnchor.position;
+            else
+                anchor.text = hitTestRenderedRow(r, QPointF(0, start.y + 1));
+            const Render *render = memoized(r);
+            m_readAnchorBlock = render ? render->block : std::shared_ptr<RenderedBlock>();
+        } else if (start.y > 0) {
+            if (LineLayout *layout = layoutForLine(r.firstLine))
+                anchor.text = anchor.position + layout->lineAt(qBound(0, start.y / lineHeight(), layout->lineCount() - 1)).textStart();
+        }
+    }
+    if (start.floatRow >= 0 && start.floatRow < int(m_rows.size()))
+        anchor.floatPosition = document()->findBlockByNumber(m_rows[start.floatRow].row.firstLine).position();
+    m_readAnchor = anchor;
+}
+
+// An edit replaced `removed` characters at `from` by `added`: the anchor
+// moves as a cursor kept in place on an insertion does.
+void VisualView::trackReadAnchor(int from, int removed, int added)
+{
+    ReadAnchor &a = m_readAnchor;
+    if (a.position < 0)
+        return;
+    const auto moved = [&](int position) {
+        return position <= from ? position : position >= from + removed ? position + added - removed : from;
+    };
+    if (a.floatPosition >= 0)
+        a.floatPosition = moved(a.floatPosition);
+    if (from < a.position && from + removed > a.position) {
+        // The text around it was replaced (a file read again, a format, an
+        // undo of several edits at once): the same line.
+        const QTextBlock block = document()->findBlockByNumber(qMin(a.line, document()->blockCount() - 1));
+        a.position = block.position();
+        a.text = -1;
+        a.floatPosition = -1;
+    } else if (removed > 0 && from < a.position && from + removed == a.position) {
+        // Its line was joined to the one before.
+        a.position = a.text = from + added;
+        a.joined = true;
+    } else {
+        a.position = moved(a.position);
+        if (a.text >= 0)
+            a.text = moved(a.text);
+    }
+    a.line = document()->findBlock(a.position).blockNumber();
+}
+
+// Where the screen starts in the rows as they are now: the same place of the
+// same row, or, when the text is in another kind of row (a block opened as
+// source, or closed), the line that has the first character shown.
+std::optional<md::Position> VisualView::anchoredStart()
+{
+    const ReadAnchor &a = m_readAnchor;
+    if (a.position < 0)
+        return std::nullopt;
+    const QTextBlock block = document()->findBlock(a.position);
+    const int index = rowOfLine(block.blockNumber());
+    if (!block.isValid() || index >= int(m_rows.size()))
+        return std::nullopt;
+    const Row r = m_rows[index].row;
+    md::Position start{index, 0};
+    const bool sameRow = !a.joined && r.firstLine == block.blockNumber() && (a.y == 0 || r.rendered == a.rendered);
+    if (sameRow) {
+        if (a.y >= m_readRows->height(index) && a.y > 0)
+            start = {index + 1, 0};
+        else if (a.y > 0)
+            start.y = lineTopAt(index, a.y);
+    } else if (const std::optional<CaretPlace> place = caretPlace(a.text >= 0 ? a.text : a.position)) {
+        start = {place->row, lineTopAt(place->row, place->rect.center().y())};
+    }
+    if (a.floatPosition >= 0) {
+        // Pictures that moved to the first column still lead it.
+        const int picture = rowOfLine(document()->findBlock(a.floatPosition).blockNumber());
+        if (picture < start.row && m_readRows->kind(picture) == md::RowKind::Picture)
+            start.floatRow = picture;
+    }
+    return start;
 }
 
 void VisualView::readPageForward()
@@ -500,6 +654,80 @@ void VisualView::readPageBack()
         return;
     m_readFlow->pageBack();
     readMoved();
+}
+
+// Page Up and Page Down in a view that can be edited: the carets on the
+// screen go along, each to where it was on the screen before.
+void VisualView::readPageWithCarets(bool forward, bool select)
+{
+    if (!readActive() || ensureReadScreen().empty())
+        return;
+    const md::Position before = m_readFlow->screen().start;
+    const QList<CaretRange> carets = caretRanges();
+    const CaretRange primary = primaryCaret();
+    QList<QRectF> places;
+    for (const CaretRange &caret : carets)
+        places.append(caretRect(caret.position));
+    forward ? readPageForward() : readPageBack();
+    if (m_readFlow->screen().start == before) {
+        // Nowhere to turn to: to the end (the start), as in a scrolling view.
+        moveCarets(forward ? QTextCursor::End : QTextCursor::Start, select);
+        return;
+    }
+    const int index = int(qMax<qsizetype>(0, carets.indexOf(primary)));
+    if (places.at(index).isNull())
+        return; // A caret elsewhere stays there.
+    QList<CaretRange> moved;
+    for (qsizetype i = 0; i < carets.size(); ++i) {
+        CaretRange caret = carets.at(i);
+        if (!places.at(i).isNull()) {
+            caret.position = positionAt(places.at(i).center());
+            if (!select)
+                caret.anchor = caret.position;
+        }
+        moved.append(caret);
+    }
+    setCaretRanges(moved, index);
+}
+
+// The view moves on (1) or back (-1) by a column.
+bool VisualView::readShift(int direction)
+{
+    if (!readActive() || ensureReadScreen().empty() || !m_readFlow->shift(direction))
+        return false;
+    readMoved();
+    return true;
+}
+
+int VisualView::dragDirection(const QPointF &point)
+{
+    if (!readActive())
+        return TextView::dragDirection(point);
+    if (isReadOnly())
+        return 0;
+    const ReadLayout &l = readLayout();
+    const int column = readColumnOf(QRectF(point, QSizeF(0, 0)));
+    if (point.y() >= l.top + l.height && column == l.count - 1)
+        return 1;
+    if (point.y() < l.top && column == 0)
+        return -1;
+    return 0;
+}
+
+// Selecting past the last column, as in the source view's columns: a column
+// at a time, slowly enough to read what comes in (one column: a line a tick).
+void VisualView::dragTick(const QPointF &point)
+{
+    if (!readActive())
+        return TextView::dragTick(point);
+    const int direction = dragDirection(point);
+    if (direction == 0)
+        return;
+    const int interval = readLayout().count > 1 ? columns::dragShiftInterval : 0;
+    if (m_readDragShift.isValid() && m_readDragShift.elapsed() < interval)
+        return;
+    if (readShift(direction))
+        m_readDragShift.start();
 }
 
 void VisualView::readNudge(int lines)
@@ -566,17 +794,128 @@ void VisualView::noteReadScreen()
     });
 }
 
+std::optional<VisualView::CaretPlace> VisualView::caretPlace(int position)
+{
+    const QTextBlock block = document()->findBlock(position);
+    const int index = rowOfLine(block.blockNumber());
+    if (!block.isValid() || index >= int(m_rows.size()))
+        return std::nullopt;
+    const Row r = m_rows[index].row;
+    if (!r.rendered) {
+        LineLayout *layout = layoutForLine(r.firstLine);
+        const int at = position - block.position();
+        const LineLayout::Line line = layout ? layout->lineForTextPosition(at) : LineLayout::Line();
+        if (!line.isValid())
+            return CaretPlace{index, QRectF(0, 0, 2, lineHeight())};
+        return CaretPlace{index, QRectF(line.cursorToX(at), line.lineNumber() * lineHeight(), 2, lineHeight())};
+    }
+    if (m_rows[index].span < 0) // A blank line not open (no focus): it shows nothing.
+        return CaretPlace{index, QRectF(0, 0, 2, bodyLineHeight())};
+    const Render *render = rendered(r);
+    if (!render)
+        return std::nullopt;
+    return CaretPlace{index, renderedCaretRect(*render, position - document()->findBlockByNumber(r.firstLine).position())};
+}
+
+std::vector<VisualView::RowPart> VisualView::rowParts(int index)
+{
+    std::vector<RowPart> parts;
+    if (index < 0 || index >= int(m_rows.size()))
+        return parts;
+    if (!readActive()) {
+        qreal top = 0;
+        qreal bottom = 0;
+        if (lineBounds(m_rows[index].row.firstLine, &top, &bottom))
+            parts.push_back({QPointF(textLeft() - wideOffset(index), top),
+                             QRectF(textLeft(), top, textWidth(), bottom - top), 0, false});
+        return parts;
+    }
+    const md::Screen &screen = ensureReadScreen();
+    const ReadLayout &l = readLayout();
+    for (int c = 0; c < int(screen.columns.size()); ++c) {
+        qreal y = l.top;
+        const qreal left = l.left + c * (l.width + l.gap);
+        const auto &segments = screen.columns[c].segments;
+        for (int i = 0; i < int(segments.size()); ++i) {
+            const md::Segment &s = segments[i];
+            const qreal h = m_readFlow->drawnHeight(s);
+            if (s.row == index && s.part == md::Segment::Part::Row) {
+                const qreal header = s.repeatHeader ? m_readRows->headerHeight(s.row) : 0;
+                if (header > 0)
+                    parts.push_back({readOrigin({c, i, y, true}), QRectF(left, y, l.width, header), c, true});
+                parts.push_back({readOrigin({c, i, y, false}), QRectF(left, y + header, l.width, h - header), c, false});
+            }
+            y += h;
+        }
+    }
+    return parts;
+}
+
+QRectF VisualView::caretRect(int position)
+{
+    if (!readActive())
+        return TextView::caretRect(position);
+    if (ensureReadScreen().empty())
+        return {};
+    const std::optional<CaretPlace> place = caretPlace(position);
+    if (!place)
+        return {};
+    for (const RowPart &part : rowParts(place->row)) {
+        const QRectF rect = place->rect.translated(part.origin);
+        // (A caret in a table's header is in the header, not where it is repeated.)
+        if (!part.header && rect.center().y() >= part.rect.top() && rect.center().y() < part.rect.bottom())
+            return rect;
+    }
+    return {};
+}
+
+int VisualView::readColumnOf(const QRectF &rect)
+{
+    const ReadLayout &l = readLayout();
+    int c = 0;
+    while (c + 1 < l.count && rect.center().x() >= l.left + (c + 1) * (l.width + l.gap) - l.gap / 2.0)
+        ++c;
+    return c;
+}
+
+// Moves the screen, if it must, so that a line of a row shows.
+void VisualView::showReadLine(int rowIndex, qreal y)
+{
+    // (A blank line that is not open shows nothing: what follows it does.)
+    while (rowIndex + 1 < int(m_rows.size()) && m_readRows->kind(rowIndex) == md::RowKind::Gap) {
+        ++rowIndex;
+        y = 0;
+    }
+    const md::Position place{rowIndex, lineTopAt(rowIndex, y)};
+    if (m_readFlow->shows(place))
+        return;
+    m_readFlow->showCaret(place, caretMove());
+    readMoved();
+}
+
 void VisualView::ensureCursorVisible()
 {
     if (!readActive())
         return TextView::ensureCursorVisible();
-    // The screen that starts with the caret's line, if neither it nor its
-    // selection is on this one (find, go to line, the outline put it there;
-    // Select All does not turn to the end).
-    if (m_readPointing) {
+    // (What the pointer points at is on this screen: no page turns to it.)
+    if (m_readPointing || ensureReadScreen().empty()) {
         viewport()->update();
         return;
     }
+    if (!isReadOnly()) {
+        // The caret's line, as in the source view's columns.
+        const int position = primaryCaret().position;
+        if (const std::optional<CaretPlace> place = caretPlace(position)) {
+            showReadLine(place->row, place->rect.center().y());
+            // A wide table or equation slides to it.
+            showReadAcross(place->row, place->rect.left(), place->rect.right());
+        }
+        viewport()->update();
+        return;
+    }
+    // Locked: the screen that starts with the caret's line, if neither it nor
+    // its selection is on this one (find, go to line, the outline put it
+    // there; Select All does not turn to the end).
     const QTextCursor caret = textCursor();
     const int from = document()->findBlock(caret.selectionStart()).blockNumber();
     const int to = document()->findBlock(caret.selectionEnd()).blockNumber();
@@ -587,6 +926,19 @@ void VisualView::ensureCursorVisible()
     }
     m_readFlow->goToLine(caret.blockNumber());
     readMoved();
+}
+
+// Slides a block wider than its column so that from `left` to `right` of it
+// shows (its left, if both cannot).
+void VisualView::showReadAcross(int rowIndex, qreal left, qreal right)
+{
+    const qreal offset = wideOffset(rowIndex);
+    const qreal width = readLayout().width;
+    const qreal margin = 2 * bodyCharWidth();
+    if (right > offset + width)
+        setWideOffset(rowIndex, qMin(right + margin - width, left));
+    else if (left < offset)
+        setWideOffset(rowIndex, left - margin);
 }
 
 void VisualView::centerCursor()
@@ -922,8 +1274,8 @@ int VisualView::positionAt(const QPointF &point)
     if (!readActive())
         return TextView::positionAt(point);
     const ReadHit hit = readHitAt(point, false);
-    if (hit.index < 0)
-        return 0;
+    if (hit.index < 0) // A column past the end of the text.
+        return isReadOnly() ? 0 : document()->characterCount() - 1;
     const md::Segment &s = m_readFlow->screen().columns[hit.column].segments[hit.index];
     const QPointF origin = readOrigin(hit);
     QPointF local = point - origin;
@@ -932,7 +1284,14 @@ int VisualView::positionAt(const QPointF &point)
     if (!hit.header)
         local.setY(qBound<qreal>(s.yFrom, local.y(), qMax(s.yFrom, s.yTo - 1)));
     const Row r = m_rows[s.row].row;
-    return r.rendered ? hitTestRenderedRow(r, local) : document()->findBlockByNumber(r.firstLine).position();
+    if (r.rendered)
+        return hitTestRenderedRow(r, local);
+    const QTextBlock block = document()->findBlockByNumber(r.firstLine);
+    LineLayout *layout = layoutForLine(r.firstLine);
+    if (!layout)
+        return block.position();
+    const LineLayout::Line line = layout->lineAt(qBound(0, int(local.y() / lineHeight()), layout->lineCount() - 1));
+    return block.position() + line.xToCursor(local.x());
 }
 
 std::optional<QPointF> VisualView::rowOrigin(int line)
@@ -970,6 +1329,7 @@ void VisualView::paintRead(QPaintEvent *event)
     painter.fillRect(event->rect(), background);
     const md::Screen &screen = ensureReadScreen();
     const ReadLayout &l = readLayout();
+    const LinePaintState lineState = linePaintState();
     m_readChips.resize(screen.columns.size());
     std::pair<int, QPointF> hoverStrip{-1, {}}; // The row and top-left of the strip to draw.
     // A thin line down the middle of each gap.
@@ -1005,6 +1365,7 @@ void VisualView::paintRead(QPaintEvent *event)
                 if (block && block->contentWidth() > l.width)
                     painter.setClipRect(QRectF(left, y, l.width, header), Qt::IntersectClip);
                 const QScopedValueRollback<qreal> slide(m_wideSlide, wideOffset(s.row));
+                const QScopedValueRollback part(m_paintPart, std::pair(0, 0)); // (The caret shows in the header itself.)
                 paintRenderedRow(painter, r, QRectF(left, y - (block ? block->breaks().headerTop : 0), l.width, rowHeight));
                 painter.restore();
                 y += header;
@@ -1013,6 +1374,7 @@ void VisualView::paintRead(QPaintEvent *event)
             if (h > 0 && QRectF(band.left(), y, band.width(), h).intersects(event->rect())) {
                 painter.save();
                 painter.setClipRect(QRectF(left - readMargin, y, l.width + readMargin + 2, h));
+                const QScopedValueRollback part(m_paintPart, std::pair(s.yFrom, s.yTo));
                 if (r.rendered) {
                     const RenderedBlock *block = renderedForRow(r);
                     const QRectF rowRect(left, y - s.yFrom, l.width, rowHeight);
@@ -1034,10 +1396,14 @@ void VisualView::paintRead(QPaintEvent *event)
                         paintRenderedRow(painter, r, rowRect);
                     }
                 } else {
-                    // Source standing in for a block not parsed yet.
-                    painter.setPen(theme::color(theme::Role::text));
-                    painter.drawText(QRectF(left, y - s.yFrom, l.width, rowHeight), Qt::AlignLeft | Qt::AlignTop,
-                                     document()->findBlockByNumber(r.firstLine).text());
+                    // A line of a block open as source (its shade reaches out
+                    // of the text at both sides, as in the scrolling view).
+                    painter.setClipRect(QRectF(left - readMargin, y, l.width + 2 * readMargin, h));
+                    painter.setFont(this->font());
+                    paintSourceLine(painter, r.firstLine, QPointF(left, y - s.yFrom),
+                                    QRectF(left, y - s.yFrom, l.width, rowHeight),
+                                    QRectF(left - readMargin, y, l.width + 2 * readMargin, h).intersected(event->rect()),
+                                    lineState);
                 }
                 painter.restore();
             }
@@ -1455,26 +1821,28 @@ void VisualView::placeReadControls()
         return;
     if (!m_readBack) {
         const auto make = [this](ReadButton::Direction direction, bool round, const QString &name,
-                                 const QString &tip, void (VisualView::*move)()) {
+                                 void (VisualView::*move)()) {
             auto *button = new ReadButton(direction, round, viewport());
             button->setObjectName(name);
-            button->setToolTip(tip);
             connect(button, &QAbstractButton::clicked, this, move);
             return button;
         };
-        m_readBack = make(ReadButton::Direction::Left, true, QStringLiteral("ReadPageBack"),
-                          tr("Previous page (Page Up, Left, Shift+Space)"), &VisualView::readPageBack);
+        m_readBack = make(ReadButton::Direction::Left, true, QStringLiteral("ReadPageBack"), &VisualView::readPageBack);
         m_readForward = make(ReadButton::Direction::Right, true, QStringLiteral("ReadPageForward"),
-                             tr("Next page (Page Down, Right, Space)"), &VisualView::readPageForward);
+                             &VisualView::readPageForward);
         m_readUp = new ReadButton(ReadButton::Direction::Up, false, viewport());
         m_readUp->setObjectName(QStringLiteral("ReadLineUp"));
-        m_readUp->setToolTip(tr("Up one line (Up, Ctrl+Up)"));
         connect(m_readUp, &QAbstractButton::clicked, this, [this] { readNudge(-1); });
         m_readDown = new ReadButton(ReadButton::Direction::Down, false, viewport());
         m_readDown->setObjectName(QStringLiteral("ReadLineDown"));
-        m_readDown->setToolTip(tr("Down one line (Down, Ctrl+Down)"));
         connect(m_readDown, &QAbstractButton::clicked, this, [this] { readNudge(1); });
     }
+    // (Editing, the arrows and Space are the caret's.)
+    const bool editing = !isReadOnly();
+    m_readBack->setToolTip(editing ? tr("Previous page (Page Up)") : tr("Previous page (Page Up, Left, Shift+Space)"));
+    m_readForward->setToolTip(editing ? tr("Next page (Page Down)") : tr("Next page (Page Down, Right, Space)"));
+    m_readUp->setToolTip(editing ? tr("Up one line (Ctrl+Up)") : tr("Up one line (Up, Ctrl+Up)"));
+    m_readDown->setToolTip(editing ? tr("Down one line (Ctrl+Down)") : tr("Down one line (Down, Ctrl+Down)"));
     for (QAbstractButton *button : {m_readBack, m_readForward, m_readUp, m_readDown})
         button->setVisible(shown);
     if (!shown)
@@ -1505,6 +1873,47 @@ void VisualView::updateReadControls()
     m_readDown->setEnabled(!screen.empty() && !screen.atEnd);
 }
 
+void VisualView::setReadOnly(bool on)
+{
+    TextView::setReadOnly(on);
+    hideReadNote();
+    placeReadControls(); // (Their keys changed.)
+}
+
+void VisualView::readKeyStarting(QKeyEvent *event)
+{
+    if (!event->isAutoRepeat())
+        m_readCaretKey.noted = false;
+    const QRectF caret = isReadOnly() ? QRectF() : caretRect(primaryCaret().position);
+    m_readCaretKey.column = caret.isNull() ? -1 : readColumnOf(caret);
+    if (m_readFlow)
+        m_readCaretKey.start = m_readFlow->screen().start;
+}
+
+// As in the source view's columns: a key held down that takes the caret to
+// another column, the view staying, says so once.
+void VisualView::readKeyDone()
+{
+    const int before = std::exchange(m_readCaretKey.column, -1);
+    if (!readActive() || before < 0 || m_readCaretKey.noted)
+        return;
+    const QRectF caret = caretRect(primaryCaret().position);
+    const int column = caret.isNull() ? before : readColumnOf(caret);
+    if (column == before || m_readFlow->screen().start != m_readCaretKey.start)
+        return;
+    m_readCaretKey.noted = true;
+    if (!m_readNote)
+        m_readNote = new columns::CaretNote(viewport());
+    const QRect left = readColumnRect(before);
+    m_readNote->showUnder(left.left(), left.top() + left.height() + 2, column > before);
+}
+
+void VisualView::hideReadNote()
+{
+    if (m_readNote)
+        m_readNote->hide();
+}
+
 // ---------------------------------------------------------------------------
 // Keys and wheel
 
@@ -1512,6 +1921,26 @@ bool VisualView::readKey(QKeyEvent *event)
 {
     const auto mods = event->modifiers() & ~Qt::KeypadModifier;
     const bool plain = mods == Qt::NoModifier;
+    if (!isReadOnly()) {
+        // The other keys are the caret's and the text's; these are as in the
+        // source view's columns (TextView::columnsKey).
+        const int key = event->key();
+        if (key == Qt::Key_PageDown || key == Qt::Key_PageUp) {
+            const bool forward = key == Qt::Key_PageDown;
+            if (plain || mods == Qt::ShiftModifier)
+                readPageWithCarets(forward, !plain);
+            else if (mods == Qt::AltModifier)
+                forward ? readPageForward() : readPageBack();
+            else
+                return false;
+            return true;
+        }
+        if ((key == Qt::Key_Down || key == Qt::Key_Up) && mods == Qt::ControlModifier) {
+            readNudge(key == Qt::Key_Down ? 1 : -1);
+            return true;
+        }
+        return false;
+    }
     switch (event->key()) {
     case Qt::Key_PageDown:
         if (!plain && mods != Qt::AltModifier)

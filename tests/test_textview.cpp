@@ -6,6 +6,7 @@
 #include "editor/LineLayout.h"
 #include "editor/TableSizePicker.h"
 #include "editor/TextView.h"
+#include "markdown/ReadFlow.h"
 
 #include <QApplication>
 #include <QLabel>
@@ -101,6 +102,7 @@ private Q_SLOTS:
     void columnsCaretBringsItsLine();
     void columnsDownGoesToTheNextColumnWithANote();
     void columnsMoveOnOneColumnAtTheLastColumn();
+    void columnsMoveOnAsChosen();
     void columnsTypingReflowsOverTheBreaks();
     void columnsMouseSelectsAcrossColumns();
     void columnsOffsetsTravelWithTheText();
@@ -2913,6 +2915,49 @@ void TestTextView::columnsMoveOnOneColumnAtTheLastColumn()
     const int to = m_view->columnLineRange().second;
     QTest::keyClick(m_view, Qt::Key_PageDown);
     QCOMPARE(m_view->columnLineRange().first, to + 1 - 2);
+}
+
+// What the caret going past the last column does is a choice: a line at a
+// time, the text moves up by as few as show the caret; or a page, that starts
+// with the caret's line. And mirrored past the first column.
+void TestTextView::columnsMoveOnAsChosen()
+{
+    using vn::md::CaretMove;
+    showColumns(300);
+    const int per = perColumn();
+    const int bottom = m_view->columnLineRange().second;
+    m_view->setCaretMove(CaretMove::Lines);
+    place(bottom, 0);
+    QTest::keyClick(m_view, Qt::Key_Down);
+    QCOMPARE(m_view->columnLineRange(), std::make_pair(1, bottom + 1));
+    QTest::keyClick(m_view, Qt::Key_End);
+    QTest::keyClick(m_view, Qt::Key_Return);
+    QCOMPARE(m_view->columnLineRange(), std::make_pair(2, bottom + 2));
+    QCOMPARE(caretLine(), bottom + 2);
+    // Text typed on until its line wraps: one more.
+    type(QStringLiteral("abcd ").repeated(13));
+    QCOMPARE(m_view->columnLineRange().first, 3);
+    // Up past the first line: a line back.
+    place(3, 0);
+    QTest::keyClick(m_view, Qt::Key_Up);
+    QCOMPARE(m_view->columnLineRange().first, 2);
+
+    showColumns(300);
+    m_view->setCaretMove(CaretMove::Page);
+    m_view->scrollToLine(0);
+    m_view->grab();
+    place(bottom, 0);
+    QTest::keyClick(m_view, Qt::Key_Down);
+    QCOMPARE(m_view->columnLineRange().first, bottom + 1);
+    QCOMPARE(lineAtPoint(columnPoint(0, 0)), caretLine());
+    // Up: the page that ends with the caret's line.
+    QTest::keyClick(m_view, Qt::Key_Up);
+    QCOMPARE(m_view->columnLineRange(), std::make_pair(0, bottom));
+    QCOMPARE(caretLine(), bottom);
+    // Back to a column at a time.
+    m_view->setCaretMove(CaretMove::Column);
+    QTest::keyClick(m_view, Qt::Key_Down);
+    QCOMPARE(m_view->columnLineRange().first, per);
 }
 
 // A new or deleted line moves text over the column breaks: the last line of

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "../markdown/ReadFlow.h"
+#include "ReadControls.h"
 #include "TextView.h"
 
 #include <QElapsedTimer>
@@ -11,8 +12,6 @@
 #include <vector>
 
 class QAbstractButton;
-class QLabel;
-class QTimer;
 
 namespace vn {
 
@@ -110,8 +109,7 @@ struct TextView::Columns
         bool noted = false;
     } key;
     // "Caret moved to the next column", under the column it left.
-    QPointer<QLabel> note;
-    QPointer<QTimer> noteTimer;
+    QPointer<columns::CaretNote> note;
     // When a drag past the last column last moved the view.
     QElapsedTimer dragShift;
     QPointer<QAbstractButton> back;

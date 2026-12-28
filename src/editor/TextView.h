@@ -45,6 +45,7 @@ namespace vn {
 
 namespace md {
 struct Screen;
+enum class CaretMove;
 }
 
 class TextView : public QAbstractScrollArea
@@ -76,7 +77,7 @@ public:
     // load a syntax definition).
     void setCommentMarkerSource(std::function<QString()> source);
     bool isReadOnly() const { return m_readOnly; }
-    void setReadOnly(bool on);
+    virtual void setReadOnly(bool on);
     // Modifier that adds a caret on click: Alt (default) or Ctrl.
     void setMultiCursorModifier(Qt::KeyboardModifier modifier) { m_multiCursorModifier = modifier; }
 
@@ -199,13 +200,18 @@ public:
     // starts at startLine (-1: the line at the top); turned off, the view
     // scrolls so the first column's first line is at the top. The text edits
     // in columns as anywhere; the caret going past the last column (or before
-    // the first) moves the view on (back) by one column, not a page.
+    // the first) moves the view on (back) as setCaretMove says.
     void setColumnsShown(bool on, int startLine = -1);
     bool columnsShown() const { return m_columnsOn; }
     // 0: as many as fit at the requested width.
     void setColumnCount(int columns);
     // Characters of text per column, in the editor font's character width.
     void setColumnChars(int chars);
+    // What the view does when the caret goes past the last column (or before
+    // the first): on by one column (the default), by lines, or by a page.
+    // For the visual view's columns too.
+    void setCaretMove(md::CaretMove move) { m_caretMove = move; }
+    md::CaretMove caretMove() const { return m_caretMove; }
     int shownColumnCount();
     int maxColumnCount();
     // Shown and maximum characters per column at the shown count.
@@ -407,10 +413,48 @@ protected:
     void setScrollBarsHidden(bool hidden);
     // Whether the blinking carets are drawn at the moment.
     bool caretBlinkOn() const { return m_caretOn; }
-    // Whether the rows are laid out as in the scrolling view (or in columns),
-    // so that a blink can repaint just where the carets are; a view that
-    // draws its carets by other rules says no, and the blink repaints it all.
-    virtual bool caretRectsKnown() const { return true; }
+    // Whether the view shows columns: its rows are not one under another, and
+    // rowAtPoint(), positionAt() and caretRect() say where things are.
+    virtual bool inColumns() const { return m_columnsOn; }
+    // Where a caret is drawn, in the viewport (in columns, in the one that
+    // shows it); null if it is not on the screen.
+    virtual QRectF caretRect(int position);
+    // A drag past the last column (1) or before the first (-1) moves the view
+    // under it, at each dragTick(); 0 elsewhere.
+    virtual int dragDirection(const QPointF &point) { return columnsDragDirection(point); }
+    virtual void dragTick(const QPointF &point) { columnsDragTick(point); }
+    // The layout of a line shown as source, wrapped at textWidth().
+    LineLayout *layoutForLine(int line);
+    // Moves every caret as QTextCursor::movePosition() does.
+    void moveCarets(QTextCursor::MoveOperation op, bool select);
+    // Paints a source line's layout at origin: what is behind it (shade is
+    // the strip the current line gets), find results, selections, the text,
+    // diagnostics and carets. The state is the same for every line of a paint.
+    struct LinePaintState
+    {
+        // Lines that hold a caret with no selection, asked of the carets
+        // (sorted) a line at a time: not collected from every caret.
+        struct CurrentLines
+        {
+            const TextView *view = nullptr;
+            bool contains(int line) const { return view->hasCaretWithoutSelectionOn(line); }
+        } currentLines;
+        struct DiagnosticSpan
+        {
+            int start;
+            int end;
+            int index;
+        };
+        std::vector<DiagnosticSpan> diagnosticSpans;
+        std::vector<int> diagnosticMaxEnd;
+        QColor selectionText;
+        bool recolorSelection = false;
+    };
+    LinePaintState linePaintState() const;
+    // `visible` is the part of the view being painted: rows of a long line
+    // outside it are skipped.
+    void paintSourceLine(QPainter &painter, int lineNo, const QPointF &origin, const QRectF &shade,
+                         const QRectF &visible, const LinePaintState &state);
     // Called when an edit made through this view starts (once per undo step,
     // also for undo and redo), before the document changes.
     virtual void editStarting() {}
@@ -522,10 +566,11 @@ private:
     void columnsPage(bool forward, bool moveCarets, bool select);
     // Moves the view on (1) or back (-1) by one column; false if it cannot.
     bool columnsShift(int direction);
+    bool keepColumnOffsets(const md::Screen &before);
     // A drag past the last column (1) or before the first (-1) moves the view
     // under it; 0 elsewhere.
     int columnsDragDirection(const QPointF &point);
-    void columnsDragTick();
+    void columnsDragTick(const QPointF &point);
     // Around a key press: the note under a column the caret left.
     void columnsKeyStarting(QKeyEvent *event);
     void columnsKeyDone();
@@ -583,7 +628,6 @@ private:
     // Lines laid out in pieces before an edit (old[i] was line first + i)
     // pass the pieces it did not reach on to the lines now there.
     void keepPieces(int first, int newAffected, std::vector<std::unique_ptr<LineLayout>> old);
-    LineLayout *layoutForLine(int line);
     LineLayout::Setup layoutSetup(qreal wrapWidth) const;
     QTextOption textOption() const;
     qreal rowHeight(int row);
@@ -603,7 +647,6 @@ private:
 
     // Geometry. Returns false if the position is not in a visible row.
     bool rowTop(int row, qreal *top);
-    QRectF caretRect(int position);
     qreal cursorX(int position);
 
     // Editing helpers.
@@ -705,7 +748,6 @@ private:
     void addTableMenu(QMenu *menu);
 
     // Caret helpers.
-    void moveCarets(QTextCursor::MoveOperation op, bool select);
     // QTextCursor::movePosition(); a character or word move in a very long
     // line looks only at the text around the cursor (Qt works out the
     // whole line's character attributes first: a tenth of a second on a
@@ -717,35 +759,7 @@ private:
     void normalizeCarets();
     void undoRedo(bool undo);
     void caretsChanged();
-    // Paints a source line's layout at origin: what is behind it (shade is
-    // the strip the current line gets), find results, selections, the text,
-    // diagnostics and carets. The state is the same for every line of a paint.
-    struct LinePaintState
-    {
-        // Lines that hold a caret with no selection, asked of the carets
-        // (sorted) a line at a time: not collected from every caret.
-        struct CurrentLines
-        {
-            const TextView *view = nullptr;
-            bool contains(int line) const { return view->hasCaretWithoutSelectionOn(line); }
-        } currentLines;
-        struct DiagnosticSpan
-        {
-            int start;
-            int end;
-            int index;
-        };
-        std::vector<DiagnosticSpan> diagnosticSpans;
-        std::vector<int> diagnosticMaxEnd;
-        QColor selectionText;
-        bool recolorSelection = false;
-    };
-    LinePaintState linePaintState() const;
     bool hasCaretWithoutSelectionOn(int line) const;
-    // `visible` is the part of the view being painted: rows of a long line
-    // outside it are skipped.
-    void paintSourceLine(QPainter &painter, int lineNo, const QPointF &origin, const QRectF &shade,
-                         const QRectF &visible, const LinePaintState &state);
     // The word at a position (selected), or the character after it.
     CaretRange wordAt(int position) const;
     // The next match of text (case-sensitive) from `from`, around the end;
@@ -858,6 +872,7 @@ private:
     int m_searchCurrent = -1;
 
     // Options.
+    md::CaretMove m_caretMove{}; // Column.
     bool m_wordWrap = true;
     bool m_settingsUpdate = false;
     bool m_relayoutPending = false;

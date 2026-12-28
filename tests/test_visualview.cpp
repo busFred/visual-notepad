@@ -607,6 +607,20 @@ private Q_SLOTS:
     void tableLayoutBreaksOnlyChangedColumns();
     void equationViewerIsDrawnAsShapes();
     void readModeWaitsForTheFirstParse();
+    void columnsAreTypedIn();
+    void columnsKeysAreTheCarets();
+    void columnsMoveOnAsChosen();
+    void columnsSelectAcrossTheBreaks();
+    void columnsOpenABlockAsSource();
+    void columnsOpenBlankLines();
+    void columnsStandStillWhileTyping();
+    void columnsKeepAStartInsideAParagraph();
+    void columnsEditTables();
+    void columnsEditATableOverTheBreak();
+    void columnsKeepWhatIsClicked();
+    void columnsNoteTheCaretsNewColumn();
+    void columnsTakeTouch();
+    void columnsTypingMeasuresOnlyTheScreen();
     void figureBarKeepsClicksAndPictureClickStillZooms();
     void networkPaths();
     void plainToolTipText();
@@ -674,6 +688,10 @@ private:
     void useSelectionTable();
     // Text in a view of the given size, locked, in read mode.
     void startReading(const QString &text, int width, int height);
+    // Text in columns of 50 characters, two or more, to edit; the caret at 0.
+    void startEditingColumns(const QString &text, int width, int height);
+    int caretColumn(); // The column the caret shows in, or -1.
+    int firstLineOfColumn(int column); // The first source line shown in it.
     // Where segment `index` of column `column` (or the first of the row
     // showing `line`) is in the viewport.
     QRect segmentOfLine(int line, int *column = nullptr, int *index = nullptr);
@@ -2087,11 +2105,11 @@ const char *selectionTable = "Intro\n\n"
 
 // The cells of the table on line 2, read back from the source: one list of
 // texts a row, without the delimiter line.
-QList<QStringList> tableCells(QTextDocument *doc)
+QList<QStringList> tableCells(QTextDocument *doc, int line = 2)
 {
     QList<QStringList> rows;
-    for (QTextBlock b = doc->findBlockByNumber(2); b.isValid() && b.text().contains(u'|'); b = b.next()) {
-        if (b.blockNumber() == 3)
+    for (QTextBlock b = doc->findBlockByNumber(line); b.isValid() && b.text().contains(u'|'); b = b.next()) {
+        if (b.blockNumber() == line + 1)
             continue;
         QStringList cells;
         for (const QString &cell : b.text().split(u'|'))
@@ -10285,6 +10303,699 @@ void TestVisualView::pictureNeverUpscaledAndLowerThreshold()
     QVERIFY(!figures.empty());
     QCOMPARE(qRound(figures.front().rect.width()), 450);
     QCOMPARE(done->heldPictureBytes(), qsizetype(600) * 400 * 4);
+}
+
+// ---------------------------------------------------------------------------
+// Editing in columns
+
+void TestVisualView::startEditingColumns(const QString &text, int width, int height)
+{
+    m_view->setReadOnly(false);
+    m_view->setMarkdownEditing(true);
+    m_view->resize(width, height);
+    m_view->setReadChars(50);
+    m_view->setReadMode(true);
+    setDocument(text, 0);
+    m_view->grab();
+    QVERIFY(m_view->showsReadColumns());
+    QVERIFY(m_view->readColumnCount() >= 2);
+}
+
+int TestVisualView::caretColumn()
+{
+    const QRectF caret = m_view->caretViewRect(m_view->textCursor().position());
+    for (int c = 0; !caret.isNull() && c < m_view->readColumnCount(); ++c) {
+        if (QRectF(m_view->readColumnRect(c)).adjusted(-3, -1, 3, 1).contains(caret.center()))
+            return c;
+    }
+    return -1;
+}
+
+int TestVisualView::firstLineOfColumn(int column)
+{
+    for (const md::Segment &s : m_view->readScreen().columns[column].segments) {
+        if (s.part == md::Segment::Part::Row && s.yTo > s.yFrom)
+            return static_cast<ProbeView *>(m_view)->firstLineOfRow(s.row);
+    }
+    return -1;
+}
+
+namespace {
+
+// Short paragraphs, "Item 1 of the text." and on.
+QString shortParagraphs(int count)
+{
+    QString text;
+    for (int i = 1; i <= count; ++i)
+        text += QStringLiteral("Item %1 of the text.\n\n").arg(i);
+    return text;
+}
+
+} // namespace
+
+// A click in the second column puts the caret there, drawn there and nowhere
+// else, and typing goes into the rendered text; Enter, Backspace, undo and
+// redo as scrolling.
+void TestVisualView::columnsAreTypedIn()
+{
+    const SteadyCaret steady;
+    startEditingColumns(shortParagraphs(80), 1100, 500);
+    const int line = firstLineOfColumn(1) + 4;
+    const QString was = m_doc->findBlockByNumber(line).text();
+    const QRect paragraph = segmentOfLine(line);
+    QVERIFY(m_view->readColumnRect(1).contains(paragraph.center()));
+    const md::Position start = m_view->readScreen().start;
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(0)));
+    m_view->grab();
+    const QImage before = m_view->grab().toImage();
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, QPoint(paragraph.right() - 4, paragraph.center().y()));
+    QCOMPARE(m_view->textCursor().block().text(), was);
+    QVERIFY(m_view->textCursor().atBlockEnd());
+    QCOMPARE(caretColumn(), 1);
+    QVERIFY(!m_view->isBlockOpen());
+    const QImage after = m_view->grab().toImage();
+    const QRect caret = m_view->caretViewRect(m_view->textCursor().position()).toAlignedRect();
+    QVERIFY(before.copy(caret) != after.copy(caret));
+    // Typing.
+    QTest::keyClicks(m_view, QStringLiteral(" And more"));
+    QCOMPARE(m_doc->findBlockByNumber(line).text(), was + QStringLiteral(" And more"));
+    QVERIFY(!m_view->isBlockOpen());
+    QCOMPARE(m_view->renderedTextAt(line), was + QStringLiteral(" And more"));
+    QCOMPARE(caretColumn(), 1);
+    // Enter: a paragraph of its own; Backspace joins it again.
+    QTest::keyClick(m_view, Qt::Key_Return);
+    QTest::keyClicks(m_view, QStringLiteral("New"));
+    QCOMPARE(m_doc->findBlockByNumber(line + 2).text(), QStringLiteral("New"));
+    QCOMPARE(m_view->renderedTextAt(line + 2), QStringLiteral("New"));
+    QCOMPARE(caretColumn(), 1);
+    const QString typed = m_doc->toPlainText();
+    for (int i = 0; i < 3; ++i)
+        QTest::keyClick(m_view, Qt::Key_Backspace);
+    for (int i = 0; i < 3 && m_doc->toPlainText() != typed; ++i)
+        m_view->undo();
+    QCOMPARE(m_doc->toPlainText(), typed);
+    while (m_doc->isUndoAvailable())
+        m_view->undo();
+    QCOMPARE(m_doc->findBlockByNumber(line).text(), was);
+    while (m_doc->isRedoAvailable())
+        m_view->redo();
+    QVERIFY(!m_doc->toPlainText().contains(QStringLiteral("New")));
+    QCOMPARE(m_view->readScreen().start, start);
+    // A list: the next item has its marker.
+    startEditingColumns(shortParagraphs(20) + QStringLiteral("- one\n- two\n\n") + shortParagraphs(20), 1100, 500);
+    QTextCursor item(m_doc->findBlockByNumber(41));
+    item.movePosition(QTextCursor::EndOfBlock);
+    m_view->setTextCursor(item);
+    QTest::keyClick(m_view, Qt::Key_Return);
+    QTest::keyClicks(m_view, QStringLiteral("three"));
+    QCOMPARE(m_doc->findBlockByNumber(42).text(), QStringLiteral("- three"));
+    QVERIFY(caretColumn() >= 0);
+}
+
+// Space types and the arrows, Home and End are the caret's; Page Down turns
+// the page with it, Alt+Page Down without, Ctrl+Down moves a line. Locked,
+// the reading keys are as ever.
+void TestVisualView::columnsKeysAreTheCarets()
+{
+    startEditingColumns(shortParagraphs(200), 1100, 500);
+    const md::Position top = m_view->readScreen().start;
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(4)));
+    QTest::keyClick(m_view, Qt::Key_Right);
+    QCOMPARE(m_view->textCursor().positionInBlock(), 1);
+    QTest::keyClick(m_view, Qt::Key_End);
+    QVERIFY(m_view->textCursor().atBlockEnd());
+    QTest::keyClick(m_view, Qt::Key_Home);
+    QVERIFY(m_view->textCursor().atBlockStart());
+    QTest::keyClick(m_view, Qt::Key_Down);
+    QCOMPARE(m_view->textCursor().blockNumber(), 6);
+    QTest::keyClick(m_view, Qt::Key_Left);
+    QCOMPARE(m_view->textCursor().blockNumber(), 4);
+    QTest::keyClick(m_view, Qt::Key_Space);
+    QTest::keyClicks(m_view, QStringLiteral("x"));
+    QCOMPARE(m_doc->findBlockByNumber(4).text(), QStringLiteral("Item 3 of the text. x"));
+    QCOMPARE(m_view->readScreen().start, top);
+    m_view->undo();
+    m_view->undo();
+    m_view->grab();
+    // The page keys.
+    const QPointF at = m_view->caretViewRect(m_view->textCursor().position()).center();
+    QTest::keyClick(m_view, Qt::Key_PageDown);
+    QVERIFY(m_view->readScreen().start.row > top.row);
+    const int below = m_view->textCursor().position();
+    QVERIFY(m_view->textCursor().blockNumber() > 4);
+    QVERIFY(qAbs(m_view->caretViewRect(below).center().y() - at.y()) < 20);
+    QCOMPARE(caretColumn(), 0);
+    QTest::keyClick(m_view, Qt::Key_PageUp);
+    QCOMPARE(m_view->readScreen().start, top);
+    QCOMPARE(m_view->textCursor().blockNumber(), 4);
+    QTest::keyClick(m_view, Qt::Key_PageDown, Qt::ShiftModifier);
+    QVERIFY(m_view->hasSelection());
+    QTest::keyClick(m_view, Qt::Key_PageUp);
+    const int caret = m_view->textCursor().position();
+    QTest::keyClick(m_view, Qt::Key_PageDown, Qt::AltModifier);
+    QVERIFY(m_view->readScreen().start.row > top.row);
+    QCOMPARE(m_view->textCursor().position(), caret);
+    QTest::keyClick(m_view, Qt::Key_PageUp, Qt::AltModifier);
+    QCOMPARE(m_view->readScreen().start, top);
+    QTest::keyClick(m_view, Qt::Key_Down, Qt::ControlModifier);
+    QVERIFY(m_view->readScreen().start != top);
+    QCOMPARE(m_view->textCursor().position(), caret);
+    QTest::keyClick(m_view, Qt::Key_Up, Qt::ControlModifier);
+    QCOMPARE(m_view->readScreen().start, top);
+    auto *forward = m_view->viewport()->findChild<QAbstractButton *>(QStringLiteral("ReadPageForward"));
+    QVERIFY(forward && forward->isVisible());
+    QCOMPARE(forward->toolTip(), QStringLiteral("Next page (Page Down)"));
+    forward->click();
+    QVERIFY(m_view->readScreen().start.row > top.row);
+    QCOMPARE(m_view->textCursor().position(), caret);
+    QTest::keyClick(m_view, Qt::Key_End, Qt::ControlModifier);
+    QVERIFY(m_view->readScreen().atEnd);
+    QVERIFY(caretColumn() >= 0);
+    QTest::keyClick(m_view, Qt::Key_Home, Qt::ControlModifier);
+    QVERIFY(m_view->readScreen().atStart);
+    // Locked.
+    m_view->setReadOnly(true);
+    QCOMPARE(forward->toolTip(), QStringLiteral("Next page (Page Down, Right, Space)"));
+    QTest::keyClick(m_view, Qt::Key_Space);
+    const md::Position second = m_view->readScreen().start;
+    QVERIFY(second.row > top.row);
+    QTest::keyClick(m_view, Qt::Key_Left);
+    QCOMPARE(m_view->readScreen().start, top);
+    QTest::keyClick(m_view, Qt::Key_Right);
+    QCOMPARE(m_view->readScreen().start, second);
+}
+
+// The caret past the last column, and before the first: the view moves as
+// chosen.
+void TestVisualView::columnsMoveOnAsChosen()
+{
+    using md::CaretMove;
+    const QString text = shortParagraphs(200);
+    const auto lastLine = [this] { return m_view->readLineRange().second; };
+    for (const CaretMove how : {CaretMove::Column, CaretMove::Lines, CaretMove::Page}) {
+        startEditingColumns(text, 1100, 500);
+        m_view->setCaretMove(how);
+        m_view->readToStart();
+        const int count = m_view->readColumnCount();
+        const int second = firstLineOfColumn(1);
+        int last = lastLine();
+        while (m_doc->findBlockByNumber(last).length() == 1)
+            --last; // (Lines with text: between them are blank ones.)
+        m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(last)));
+        QCOMPARE(m_view->readScreen().start.row, 0);
+        QCOMPARE(caretColumn(), count - 1);
+        QTest::keyClick(m_view, Qt::Key_Down);
+        QCOMPARE(m_view->textCursor().blockNumber(), last + 2);
+        const int first = firstLineOfColumn(0);
+        if (how == CaretMove::Column) {
+            QCOMPARE(first, second);
+            QCOMPARE(caretColumn(), count - 1);
+        } else if (how == CaretMove::Lines) {
+            QCOMPARE(first, 2);
+            QCOMPARE(caretColumn(), count - 1);
+        } else {
+            QCOMPARE(first, last + 2);
+            QCOMPARE(caretColumn(), 0);
+        }
+        // Typing past the end of the last column does the same.
+        m_view->readToStart();
+        QTextCursor end(m_doc->findBlockByNumber(last));
+        end.movePosition(QTextCursor::EndOfBlock);
+        m_view->setTextCursor(end);
+        QCOMPARE(m_view->readScreen().start.row, 0);
+        QTest::keyClick(m_view, Qt::Key_Return);
+        QTest::keyClicks(m_view, QStringLiteral("New"));
+        QCOMPARE(m_doc->findBlockByNumber(last + 2).text(), QStringLiteral("New"));
+        QCOMPARE(firstLineOfColumn(0), first);
+        QVERIFY(caretColumn() >= 0);
+        m_model->flush();
+        m_view->grab();
+        QCOMPARE(firstLineOfColumn(0), first);
+        // Up past the first column.
+        const int top = firstLineOfColumn(0);
+        m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(top)));
+        QTest::keyClick(m_view, Qt::Key_Up);
+        QCOMPARE(m_view->textCursor().blockNumber(), top - 2);
+        if (how == CaretMove::Column)
+            QCOMPARE(firstLineOfColumn(0), 0);
+        else if (how == CaretMove::Lines)
+            QCOMPARE(firstLineOfColumn(0), top - 2);
+        else
+            QCOMPARE(caretColumn(), count - 1); // The page that ends with it.
+        QVERIFY(caretColumn() >= 0);
+    }
+}
+
+// Selecting over a column break with the mouse and the keys; past the last
+// column the view moves on while the selection grows.
+void TestVisualView::columnsSelectAcrossTheBreaks()
+{
+    startEditingColumns(shortParagraphs(200), 1100, 500);
+    QWidget *viewport = m_view->viewport();
+    const int second = firstLineOfColumn(1);
+    const QRect from = segmentOfLine(second - 2);
+    const QRect to = segmentOfLine(second);
+    QVERIFY(from.left() < to.left());
+    QTest::mousePress(viewport, Qt::LeftButton, {}, QPoint(from.left() + 1, from.center().y()));
+    QTest::mouseMove(viewport, QPoint(to.right() - 5, to.center().y()));
+    QTest::mouseRelease(viewport, Qt::LeftButton, {}, QPoint(to.right() - 5, to.center().y()));
+    QCOMPARE(m_view->textCursor().selectionStart(), m_doc->findBlockByNumber(second - 2).position());
+    QCOMPARE(m_view->textCursor().selectionEnd(),
+             m_doc->findBlockByNumber(second).position() + m_doc->findBlockByNumber(second).length() - 1);
+    QCOMPARE(m_view->readScreen().start.row, 0);
+    // The keys.
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(second - 2)));
+    QTest::keyClick(m_view, Qt::Key_Down, Qt::ShiftModifier);
+    QCOMPARE(m_view->textCursor().blockNumber(), second);
+    QCOMPARE(m_view->textCursor().anchor(), m_doc->findBlockByNumber(second - 2).position());
+    QCOMPARE(caretColumn(), 1);
+    // Dragged under the last column: on by a column, the selection too.
+    const int last = m_view->readColumnCount() - 1;
+    const QRect column = m_view->readColumnRect(last);
+    QTest::mousePress(viewport, Qt::LeftButton, {}, column.center());
+    const int anchor = m_view->textCursor().anchor();
+    const QPoint under(column.center().x(), column.bottom() + 12);
+    QMouseEvent move(QEvent::MouseMove, under, viewport->mapToGlobal(under), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &move);
+    QTRY_COMPARE(firstLineOfColumn(0), second);
+    QTRY_VERIFY(m_view->textCursor().blockNumber() > second * 2 + 4);
+    QCOMPARE(m_view->textCursor().anchor(), anchor);
+    QTest::mouseRelease(viewport, Qt::LeftButton, {}, column.center());
+}
+
+// A double click opens a block as source where it stands; its lines break
+// between the columns as code does. Esc, and a click beside it, close it.
+void TestVisualView::columnsOpenABlockAsSource()
+{
+    const SteadyCaret steady;
+    QString text = shortParagraphs(5) + QStringLiteral("```cpp\n");
+    for (int i = 1; i <= 24; ++i)
+        text += QStringLiteral("int value%1 = %1;\n").arg(i);
+    text += QStringLiteral("```\n\n") + shortParagraphs(60);
+    startEditingColumns(text, 1100, 500);
+    const int code = lineHolding(text, QStringLiteral("```cpp"));
+    const md::Position start = m_view->readScreen().start;
+    int column = -1;
+    const QRect box = segmentOfLine(code, &column);
+    QCOMPARE(column, 0);
+    QTest::mouseDClick(m_view->viewport(), Qt::LeftButton, {}, box.topLeft() + QPoint(40, 40));
+    QVERIFY(m_view->isBlockOpen());
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start, start);
+    QCOMPARE(caretColumn(), 0);
+    // A row a line, over both columns.
+    int fence = -1;
+    int close = -1;
+    QVERIFY(!segmentOfLine(code, &fence).isNull());
+    QVERIFY(!segmentOfLine(code + 25, &close).isNull());
+    QCOMPARE(fence, 0);
+    QCOMPARE(close, 1);
+    QVERIFY(!m_view->renderedTextAt(code + 10).contains(QStringLiteral("value")));
+    // The caret from the one to the other, and typing there.
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(code + 1)));
+    int crossed = 0;
+    for (int i = 0; i < 23; ++i) {
+        const int before = caretColumn();
+        QTest::keyClick(m_view, Qt::Key_Down);
+        crossed += caretColumn() != before;
+        QCOMPARE(m_view->textCursor().blockNumber(), code + 2 + i);
+        QVERIFY(m_view->isBlockOpen());
+    }
+    QCOMPARE(crossed, 1);
+    QCOMPARE(caretColumn(), 1);
+    QTest::keyClick(m_view, Qt::Key_End);
+    QTest::keyClicks(m_view, QStringLiteral(" // x"));
+    QCOMPARE(m_doc->findBlockByNumber(code + 24).text(), QStringLiteral("int value24 = 24; // x"));
+    QCOMPARE(m_view->readScreen().start, start);
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty())
+        QVERIFY(m_view->grab().save(dir + QStringLiteral("/source-over-the-break.png")));
+    QTest::keyClick(m_view, Qt::Key_Escape);
+    QVERIFY(!m_view->isBlockOpen());
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start, start);
+    // Again, closed by a click in the gap beside the columns.
+    const QRect again = segmentOfLine(code);
+    QTest::mouseDClick(m_view->viewport(), Qt::LeftButton, {}, again.topLeft() + QPoint(40, 40));
+    QVERIFY(m_view->isBlockOpen());
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, QPoint(3, again.top() + 40));
+    QVERIFY(!m_view->isBlockOpen());
+}
+
+// A blank line the caret goes to opens as a line to type on, and closes when
+// it leaves; what is before it does not move.
+void TestVisualView::columnsOpenBlankLines()
+{
+    startEditingColumns(QStringLiteral("One.\n\n\n\nTwo.\n\n") + shortParagraphs(60), 1100, 500);
+    const QRect two = segmentOfLine(4);
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(2)));
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start, (md::Position{0, 0}));
+    QVERIFY(segmentOfLine(4).top() > two.top());
+    QCOMPARE(caretColumn(), 0);
+    QTest::keyClicks(m_view, QStringLiteral("Typed"));
+    QCOMPARE(m_doc->findBlockByNumber(2).text(), QStringLiteral("Typed"));
+    while (m_doc->isUndoAvailable() && !m_doc->findBlockByNumber(2).text().isEmpty())
+        m_view->undo();
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(4)));
+    m_view->grab();
+    QTRY_COMPARE(segmentOfLine(4).top(), two.top());
+}
+
+// Typing: the text before the caret stands still, letter by letter, until the
+// view moves on; a picture goes to the next column once, when the text needs
+// its room, and stays there.
+void TestVisualView::columnsStandStillWhileTyping()
+{
+    QTemporaryDir dir;
+    savePicture(dir, QStringLiteral("a.png"), 500, 170);
+    m_view->setBaseDirectory(dir.path());
+    const QString picture = QStringLiteral("![a](a.png)\n\n");
+    // As many paragraphs before the picture as leave it in the first column,
+    // with little room under it.
+    int before = 0;
+    for (int n = 1; n < 30; ++n) {
+        startEditingColumns(shortParagraphs(n) + picture + shortParagraphs(60), 1100, 500);
+        QTest::qWait(10);
+        int column = -1;
+        if (segmentOfLine(2 * n, &column).isNull() || column != 0)
+            break;
+        before = n;
+    }
+    QVERIFY(before > 1);
+    startEditingColumns(shortParagraphs(before) + picture + shortParagraphs(60), 1100, 500);
+    QTest::qWait(10);
+    const int edited = 2 * (before - 1);
+    QTextCursor caret(m_doc->findBlockByNumber(edited));
+    caret.movePosition(QTextCursor::EndOfBlock);
+    m_view->setTextCursor(caret);
+    m_view->grab();
+    const int pictureLine = 2 * before;
+    const QRect above = segmentOfLine(0);
+    const QRect paragraph = segmentOfLine(edited);
+    QVERIFY(!above.isNull() && !paragraph.isNull());
+    int column = -1;
+    QVERIFY(!segmentOfLine(pictureLine, &column).isNull());
+    QCOMPARE(column, 0);
+    int moves = 0;
+    const QString words = QStringLiteral(" the quick brown fox jumps over the lazy dog");
+    for (int i = 0; i < 300; ++i) {
+        const QString key(words.at(i % words.size()));
+        QTest::keyClicks(m_view, key);
+        QCOMPARE(m_view->readScreen().start, (md::Position{0, 0}));
+        QCOMPARE(segmentOfLine(0), above);
+        QCOMPARE(segmentOfLine(edited).topLeft(), paragraph.topLeft());
+        int now = -1;
+        QVERIFY(!segmentOfLine(pictureLine, &now).isNull());
+        moves += now != column;
+        QVERIFY(now >= column);
+        column = now;
+        if (i % 40 == 39) { // The reparse after a pause changes nothing.
+            m_model->flush();
+            m_view->grab();
+            QCOMPARE(segmentOfLine(edited).topLeft(), paragraph.topLeft());
+            int later = -1;
+            segmentOfLine(pictureLine, &later);
+            QCOMPARE(later, column);
+        }
+    }
+    QCOMPARE(moves, 1);
+    QCOMPARE(column, 1);
+}
+
+// The screen may start part-way into a paragraph: typing further on, and a
+// block opened or closed, leave its first line there.
+void TestVisualView::columnsKeepAStartInsideAParagraph()
+{
+    const QString words = QStringLiteral("The quick brown fox jumps over the lazy dog while the cache keeps all. ");
+    QString text;
+    for (int i = 1; i <= 40; ++i)
+        text += QStringLiteral("Paragraph %1. ").arg(i) + words.repeated(6).trimmed() + QStringLiteral("\n\n");
+    startEditingColumns(text, 1100, 500);
+    for (int i = 0; i < 40 && m_view->readScreen().start.y == 0; ++i)
+        m_view->readNudge(1);
+    const md::Position start = m_view->readScreen().start;
+    QVERIFY(start.y > 0);
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, m_view->readColumnRect(1).topLeft() + QPoint(30, 6));
+    QCOMPARE(caretColumn(), 1);
+    QTest::keyClicks(m_view, QStringLiteral("typed"));
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start, start);
+    m_model->flush();
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start, start);
+    // Its own paragraph opened as source: the line that has the text shown
+    // first, and back.
+    auto *view = static_cast<ProbeView *>(m_view);
+    const QPointF top(m_view->readColumnRect(0).topLeft() + QPoint(20, 6));
+    const int at = view->positionAt(top);
+    QTest::mouseDClick(m_view->viewport(), Qt::LeftButton, {}, top.toPoint());
+    QVERIFY(m_view->isBlockOpen());
+    m_view->grab();
+    const int first = view->positionAt(QPointF(m_view->readColumnRect(0).topLeft() + QPoint(1, 6)));
+    QVERIFY(first <= at && at - first < 90);
+    QTest::keyClick(m_view, Qt::Key_Escape);
+    m_view->grab();
+    QCOMPARE(m_view->readScreen().start.row, start.row);
+    QVERIFY(qAbs(m_view->readScreen().start.y - start.y) < 60);
+}
+
+// A table in the second column: the cell box over its cell, the toolbar over
+// it, a column and a row selected, a row put in between.
+void TestVisualView::columnsEditTables()
+{
+    const SteadyCaret steady;
+    QString text;
+    int line = 0;
+    for (int n = 6; n < 40; ++n) {
+        text = shortParagraphs(n)
+               + QStringLiteral("| Fruit | Qty | Note |\n|---|---|---|\n| apple | 3 | red |\n| plum | 5 | blue |\n| fig | 7 | green |\n\n")
+               + shortParagraphs(60);
+        startEditingColumns(text, 1100, 500);
+        line = 2 * n;
+        int column = -1;
+        const QRect table = segmentOfLine(line, &column);
+        if (column == 1 && table.top() > 100)
+            break;
+    }
+    QWidget *viewport = m_view->viewport();
+    const QRect second = m_view->readColumnRect(1);
+    const QRect cell = m_view->tableCellViewRect(line, 2, 1);
+    QVERIFY(second.contains(cell));
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, cell.center());
+    QPlainTextEdit *editor = cellEditor(viewport);
+    QVERIFY(editor);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("5"));
+    QVERIFY(QRect(editor->mapTo(viewport, QPoint()), editor->size()).intersects(cell));
+    QTest::qWait(10);
+    auto *bar = viewport->findChild<QWidget *>(QStringLiteral("TableToolbar"));
+    QVERIFY(bar && !bar->isHidden());
+    // (Pushed left where it is wider than the room to the window's edge.)
+    QVERIFY(bar->geometry().left() >= second.left() - 12 || bar->geometry().right() >= viewport->width() - 1);
+    QVERIFY(bar->geometry().bottom() <= m_view->tableCellViewRect(line, 0, 0).top());
+    if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty())
+        QVERIFY(m_view->grab().save(dir + QStringLiteral("/table-in-a-column.png")));
+    editor->selectAll();
+    QTest::keyClicks(editor, QStringLiteral("55"));
+    QTest::keyClick(editor, Qt::Key_Tab);
+    editor = cellEditor(viewport);
+    QVERIFY(editor);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("blue"));
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QVERIFY(!cellEditor(viewport));
+    QCOMPARE(tableCells(m_doc, line).at(2).at(1), QStringLiteral("55"));
+    m_model->flush();
+    m_view->grab();
+    // A column by the band over it, a row by the one beside it.
+    auto *probe = static_cast<ProbeView *>(m_view);
+    const QRect header = m_view->tableCellViewRect(line, 0, 1);
+    const QPoint above(header.center().x(), header.top() - 6);
+    QTest::mouseMove(viewport, above);
+    QCOMPARE(viewport->cursor().shape(), Qt::BitmapCursor);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, above);
+    QVERIFY(probe->hasTableSelection());
+    QCOMPARE(m_view->tableSelectionRects().size(), 1);
+    QVERIFY(QRectF(second).adjusted(-2, 0, 2, 0).contains(m_view->tableSelectionRects().first()));
+    QTest::keyClick(m_view, Qt::Key_Escape);
+    const QRect name = m_view->tableCellViewRect(line, 1, 0);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(name.left() - 6, name.center().y()));
+    QVERIFY(probe->hasTableSelection());
+    QTest::keyClick(m_view, Qt::Key_Delete);
+    QCOMPARE(tableCells(m_doc, line).at(1), (QStringList{"", "", ""}));
+    m_doc->undo();
+    m_model->flush();
+    m_view->grab();
+    // Cells, dragged over.
+    const QRect a = m_view->tableCellViewRect(line, 1, 0);
+    const QRect b = m_view->tableCellViewRect(line, 2, 1);
+    QTest::mousePress(viewport, Qt::LeftButton, {}, a.center());
+    QTest::mouseMove(viewport, b.center());
+    QTest::mouseRelease(viewport, Qt::LeftButton, {}, b.center());
+    QVERIFY(probe->hasTableSelection() && !cellEditor(viewport));
+    QTest::keyClick(m_view, Qt::Key_Escape);
+    // A row put in where two meet.
+    const QPoint border(a.left() - 6, (a.bottom() + m_view->tableCellViewRect(line, 2, 0).top()) / 2);
+    QTest::mouseMove(viewport, border);
+    QCOMPARE(viewport->cursor().shape(), Qt::PointingHandCursor);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, border);
+    QCOMPARE(tableCells(m_doc, line).size(), 5);
+}
+
+// A table that goes over a column break: a cell of each part has its box over
+// it, and a column selected by its band is shaded in both.
+void TestVisualView::columnsEditATableOverTheBreak()
+{
+    QString text = shortParagraphs(4) + QStringLiteral("| Row | Value |\n|---|---|\n");
+    for (int i = 1; i <= 14; ++i)
+        text += QStringLiteral("| r%1 | value %1 |\n").arg(i);
+    startEditingColumns(text + u'\n' + shortParagraphs(40), 1100, 500);
+    QWidget *viewport = m_view->viewport();
+    const int line = 8;
+    const QRect first = m_view->tableCellViewRect(line, 2, 1);
+    const QRect last = m_view->tableCellViewRect(line, 14, 1);
+    QVERIFY(m_view->readColumnRect(0).contains(first));
+    QVERIFY(m_view->readColumnRect(1).contains(last));
+    const md::Position start = m_view->readScreen().start;
+    for (const auto &[cell, value] : {std::pair(first, QStringLiteral("value 2")), std::pair(last, QStringLiteral("value 14"))}) {
+        QTest::mouseClick(viewport, Qt::LeftButton, {}, cell.center());
+        QPlainTextEdit *editor = cellEditor(viewport);
+        QVERIFY(editor);
+        QCOMPARE(editor->toPlainText(), value);
+        QVERIFY(QRect(editor->mapTo(viewport, QPoint()), editor->size()).intersects(cell));
+        QTest::keyClick(editor, Qt::Key_Escape);
+        QCOMPARE(m_view->readScreen().start, start);
+    }
+    const QRect header = m_view->tableCellViewRect(line, 0, 1);
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(header.center().x(), header.top() - 6));
+    QVERIFY(static_cast<ProbeView *>(m_view)->hasTableSelection());
+    const QList<QRectF> shades = m_view->tableSelectionRects();
+    // (The second part has the header again.)
+    QCOMPARE(shades.size(), 3);
+    for (int i = 0; i < 3; ++i)
+        QVERIFY(QRectF(m_view->readColumnRect(qMin(i, 1))).adjusted(-2, -2, 2, 2).contains(shades.at(i)));
+}
+
+// Links, task boxes, the picture's bar and an input method, in the second
+// column.
+void TestVisualView::columnsKeepWhatIsClicked()
+{
+    QTemporaryDir dir;
+    savePicture(dir, QStringLiteral("pic.png"), 240, 100);
+    m_view->setBaseDirectory(dir.path());
+    QString text;
+    int line = 0;
+    for (int n = 6; n < 40; ++n) {
+        text = shortParagraphs(n) + QStringLiteral("Go [there](https://example.com/) now.\n\n- [ ] a task\n\n![pic](pic.png)\n\n")
+               + shortParagraphs(60);
+        startEditingColumns(text, 1100, 600);
+        QTest::qWait(5);
+        line = 2 * n;
+        int column = -1;
+        segmentOfLine(line, &column);
+        if (column == 1)
+            break;
+    }
+    QWidget *viewport = m_view->viewport();
+    QSignalSpy links(m_view, &VisualView::linkActivated);
+    const QRect paragraph = segmentOfLine(line);
+    int x = -1;
+    for (int probe = paragraph.left(); probe < paragraph.right() && x < 0; probe += 3) {
+        QTest::mouseMove(viewport, QPoint(probe, paragraph.top() + 8));
+        if (viewport->cursor().shape() == Qt::PointingHandCursor)
+            x = probe;
+    }
+    QVERIFY(x > paragraph.left());
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(x + 2, paragraph.top() + 8));
+    QCOMPARE(links.count(), 1);
+    // The task.
+    const QRect task = segmentOfLine(line + 2);
+    x = -1;
+    for (int probe = task.left(); probe < task.left() + 60 && x < 0; probe += 2) {
+        QTest::mouseMove(viewport, QPoint(probe, task.top() + 8));
+        if (viewport->cursor().shape() == Qt::PointingHandCursor)
+            x = probe;
+    }
+    QVERIFY(x >= task.left());
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, QPoint(x + 2, task.top() + 8));
+    QCOMPARE(m_doc->findBlockByNumber(line + 2).text(), QStringLiteral("- [x] a task"));
+    m_model->flush();
+    m_view->grab();
+    // The figure bar, and a smaller picture by it.
+    const QRect picture = segmentOfLine(line + 4);
+    QVERIFY(m_view->readColumnRect(1).intersects(picture));
+    const RenderedBlock::Figure figure = static_cast<ProbeView *>(m_view)->figuresAtLine(line + 4).at(0);
+    QTest::mouseMove(viewport, picture.topLeft() + figure.rect.center().toPoint());
+    auto *bar = viewport->findChild<QWidget *>(QStringLiteral("FigureBar"));
+    QVERIFY(bar && bar->isVisible());
+    QVERIFY(m_view->readColumnRect(1).intersects(bar->geometry()));
+    // Composing text with an input method.
+    QTextCursor caret(m_doc->findBlockByNumber(line));
+    m_view->setTextCursor(caret);
+    m_view->grab();
+    const QRectF at = static_cast<QWidget *>(m_view)->inputMethodQuery(Qt::ImCursorRectangle).toRectF();
+    QVERIFY(m_view->readColumnRect(1).adjusted(-3, 0, 3, 0).contains(at.center().toPoint()));
+    QInputMethodEvent composing(QStringLiteral("abc"), {});
+    QApplication::sendEvent(m_view, &composing);
+    m_view->grab();
+    QInputMethodEvent done;
+    done.setCommitString(QStringLiteral("abc"));
+    QApplication::sendEvent(m_view, &done);
+    QVERIFY(m_doc->findBlockByNumber(line).text().startsWith(QStringLiteral("abcGo")));
+    // Its context menu's place: over the caret's column.
+    QCOMPARE(caretColumn(), 1);
+}
+
+// The caret held down over a column break: the note the source view's columns
+// give, once.
+void TestVisualView::columnsNoteTheCaretsNewColumn()
+{
+    startEditingColumns(shortParagraphs(80), 1100, 500);
+    const int second = firstLineOfColumn(1);
+    m_view->setTextCursor(QTextCursor(m_doc->findBlockByNumber(second - 2)));
+    QTest::keyPress(m_view, Qt::Key_Down);
+    QCOMPARE(caretColumn(), 1);
+    auto *note = m_view->findChild<QLabel *>(QStringLiteral("ColumnsCaretNote"));
+    QVERIFY(note && note->isVisible());
+    QCOMPARE(note->text(), QStringLiteral("Caret moved to the next column →"));
+    QTest::keyRelease(m_view, Qt::Key_Down);
+    m_view->readPageForward();
+    QVERIFY(!note->isVisible());
+}
+
+// A finger: a tap puts the caret, a double tap selects... the page is swiped.
+void TestVisualView::columnsTakeTouch()
+{
+    startEditingColumns(shortParagraphs(200), 1100, 500);
+    const QRect paragraph = segmentOfLine(firstLineOfColumn(1) + 2);
+    auto touch = QTest::touchEvent(m_view->viewport(), QTest::createTouchDevice(), false);
+    const QPoint tap = paragraph.topLeft() + QPoint(20, 8);
+    touch.press(0, tap).commit();
+    touch.release(0, tap).commit();
+    QCOMPARE(caretColumn(), 1);
+    const auto start = m_view->readScreen().start;
+    touch.press(0, QPoint(700, 200)).commit();
+    touch.move(0, QPoint(400, 200)).commit();
+    touch.release(0, QPoint(400, 200)).commit();
+    QVERIFY(m_view->readScreen().start.row > start.row);
+}
+
+// A key in a long document costs the screen, not the document: only the rows
+// about the screen are measured.
+void TestVisualView::columnsTypingMeasuresOnlyTheScreen()
+{
+    auto *view = static_cast<ProbeView *>(m_view);
+    startEditingColumns(shortParagraphs(3000), 1100, 500);
+    QTextCursor caret(m_doc->findBlockByNumber(3000));
+    caret.movePosition(QTextCursor::EndOfBlock);
+    m_view->setTextCursor(caret);
+    m_view->grab();
+    QTest::keyClicks(m_view, QStringLiteral("a"));
+    m_view->grab();
+    view->measured = 0;
+    for (int i = 0; i < 10; ++i) {
+        QTest::keyClicks(m_view, QStringLiteral("a"));
+        m_view->grab();
+    }
+    QVERIFY2(view->measured < 10 * 400, qPrintable(QString::number(view->measured)));
 }
 
 QTEST_MAIN(TestVisualView)

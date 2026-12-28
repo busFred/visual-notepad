@@ -5,6 +5,7 @@
 // Locked (read-only) shows everything rendered.
 #pragma once
 
+#include "../editor/ReadControls.h"
 #include "../editor/TextView.h"
 #include "BlockRenderer.h"
 #include "Folding.h"
@@ -18,6 +19,7 @@
 #include <QStringList>
 #include <QTextCursor>
 
+#include <climits>
 #include <deque>
 #include <functional>
 #include <map>
@@ -221,15 +223,16 @@ public:
     // viewport coordinates; null if it is not shown as a table.
     QRect tableCellViewRect(int line, int row, int col);
 
-    // Read mode: what a locked Visual mode shows in Columns (DocumentTab
-    // turns it on). The document flows through columns of body text (at the
-    // font and zoom of the moment). They narrow to fit the count, and fewer
-    // show if they still cannot fit. Centred, a screen at a time (md::ReadFlow): page
-    // turns, nudges of a line, no scroll bar. Where the view is, is a source
-    // line, which every change of layout keeps, and so does leaving read mode.
-    // Before a large document's first parse (its source shows line by line)
-    // the view scrolls as usual until the parse arrives. Turned on, the first
-    // screen starts at startLine (-1: where the view is scrolled to).
+    // Read mode: the document in columns (DocumentTab turns it on), to read
+    // when the view is locked and to edit when it is not. It flows through
+    // columns of body text (at the font and zoom of the moment). They narrow
+    // to fit the count, and fewer show if they still cannot fit. Centred, a
+    // screen at a time (md::ReadFlow): page turns, nudges of a line, no
+    // scroll bar. Where the view is, is a source line, which every change of
+    // layout keeps, and so does leaving read mode. Before a large document's
+    // first parse (its source shows line by line) the view scrolls as usual
+    // until the parse arrives. Turned on, the first screen starts at
+    // startLine (-1: where the view is scrolled to).
     void setReadMode(bool on, int startLine = -1);
     bool isReadMode() const { return m_readMode; }
     // The source line the screen starts on in read mode (where leaving it
@@ -279,11 +282,17 @@ public:
     qreal rendersDiagramTextFloor() { return renderContext().diagramTextFloor; }
     // For tests: the rendered block of the row holding `line`, or null.
     const RenderedBlock *renderedBlockOfLine(int line);
-    // The page turns follow the lock, a page back or on, and the nudges the
-    // keys and wheel do.
+    // Locked, the screen moves only to a caret put elsewhere on purpose; a
+    // view that is edited follows its caret (setCaretMove).
     void ensureCursorVisible() override;
     void centerCursor() override;
     void scrollPage(bool forward) override;
+    void setReadOnly(bool on) override;
+    // For tests: where the caret at a document position is drawn, in the
+    // viewport (null: not on the screen), and where the shade over the
+    // selected cells, rows or columns is (a rectangle a part of the table).
+    QRectF caretViewRect(int position) { return caretRect(position); }
+    QList<QRectF> tableSelectionRects() { return selectionViewRects(); }
 
 Q_SIGNALS:
     // A link was clicked in rendered text (not a task checkbox).
@@ -337,7 +346,10 @@ protected:
     qreal textWidth() const override;
     int rowAtPoint(const QPointF &point, QPointF *origin) override;
     int positionAt(const QPointF &point) override;
-    bool caretRectsKnown() const override { return !readActive(); }
+    bool inColumns() const override { return readActive(); }
+    QRectF caretRect(int position) override;
+    int dragDirection(const QPointF &point) override;
+    void dragTick(const QPointF &point) override;
 
 private:
     struct RowInfo
@@ -494,6 +506,9 @@ private:
     qreal bodyLineHeightRatio(const QFont &font) const;
     // context(), made once for a frame (it reads fonts and settings).
     const RenderContext &renderContext();
+    // Where a caret `offset` characters into a row's source is drawn, from
+    // the row's top-left.
+    QRectF renderedCaretRect(const Render &render, int offset) const;
     // The render of a rendered row (a block, or a part of one), or null.
     const Render *rendered(const Row &row);
     const RenderedBlock *renderedForRow(const Row &row);
@@ -574,6 +589,8 @@ private:
     void scheduleToolbarUpdate();
     void updateTableToolbar();
     void toolbarOperation(md::TableOp op);
+    // In columns: what the column in use shows of a table; null if nothing.
+    QRectF tableAreaInColumn(int firstLine, int lastLine);
 
     // Pictures and diagrams fit a box (RenderContext::figureWidth and
     // figureHeight); pointing at one shows a bar to make it smaller or
@@ -743,7 +760,11 @@ private:
         int index = -1; // The column or row, or the border (0 is before the first).
         int row = -1;   // For a cell.
         int col = -1;
-        qreal top = 0;  // Of the table's block, in the viewport.
+        QPointF origin; // Of the table's block, in the viewport.
+        // The part of the table on screen there (in columns; else all of it).
+        qreal left = 0;
+        qreal right = 0;
+        qreal bottom = 0;
         const RenderedBlock::TableGrid *grid = nullptr;
     };
     // The quick-insert mark shown: a line along a border and a plus on it.
@@ -752,6 +773,7 @@ private:
         TableZone zone = TableZone::None;
         int line = -1;
         int index = -1;
+        QPointF origin;   // Of the table's block.
         QPointF center;   // Of the plus, in the viewport.
         QPointF from;     // The ends of the line.
         QPointF to;
@@ -774,8 +796,9 @@ private:
     void clearTableSelection();
     // False (and forgets the selection) if the document changed since.
     bool tableSelectionValid();
-    // Where the selection is, in the viewport; false if not in view.
-    bool selectionViewRect(QRectF *rect);
+    // Where the selection is, in the viewport (in columns a table may show in
+    // several parts); empty if not in view.
+    QList<QRectF> selectionViewRects();
     void paintTableOverlay(QPaintEvent *event);
     // Runs a table command on the selected rows, columns or cells.
     bool selectionOperation(md::TableOp op);
@@ -995,6 +1018,55 @@ private:
     const md::Screen &ensureReadScreen();
     // Shows a screen a move made: the place it keeps, the controls, the news.
     void readMoved();
+    // The rows a line shown as source wraps to.
+    int sourceLineCount(int line);
+    // The top of the visual line of a row that has y.
+    int lineTopAt(int rowIndex, qreal y);
+    // Where a caret is: the row, and the rectangle from the row's top-left.
+    struct CaretPlace
+    {
+        int row = 0;
+        QRectF rect;
+    };
+    std::optional<CaretPlace> caretPlace(int position);
+    // The parts of a row on the screen: one, or in columns one in each it
+    // goes over, a repeated table header a part of its own.
+    struct RowPart
+    {
+        QPointF origin; // Of the row's top-left (slid), as if it were whole.
+        QRectF rect;    // What shows of it.
+        int column = 0;
+        bool header = false; // A table's header, repeated.
+    };
+    std::vector<RowPart> rowParts(int index);
+    std::optional<RowPart> partOfTableAt(int index, qreal y);
+    // The column (the nearest) a caret, or anything else, is in.
+    int readColumnOf(const QRectF &rect);
+    // Moves the screen (as setCaretMove says) to show a line of a row, and
+    // slides a wide block to show a part of it.
+    void showReadLine(int rowIndex, qreal y);
+    void showReadAcross(int rowIndex, qreal left, qreal right);
+    void readPageWithCarets(bool forward, bool select);
+    bool readShift(int direction);
+    // Around a key press: the note under a column the caret left.
+    void readKeyStarting(QKeyEvent *event);
+    void readKeyDone();
+    void hideReadNote();
+    // Where the screen starts, kept through edits so that the text on it
+    // stays where it is while the rows around it are made again.
+    struct ReadAnchor
+    {
+        int position = -1; // Of the row's first line; -1: none.
+        int line = 0;      // ... its number.
+        int y = 0;         // From the row's top.
+        bool rendered = false;
+        int text = -1;     // The first character shown, if y > 0.
+        bool joined = false; // The line was joined to the one before.
+        int floatPosition = -1; // Of the pictures the screen starts with.
+    };
+    void keepReadAnchor();
+    void trackReadAnchor(int from, int removed, int added);
+    std::optional<md::Position> anchoredStart();
     void noteReadScreen();
     void placeReadControls();
     void updateReadControls();
@@ -1093,6 +1165,19 @@ private:
     mutable ReadLayout m_readLayout;
     int m_readWheel = 0;        // Wheel movement not yet worth a line (eighths of a degree or pixels).
     bool m_readWheelPixels = false;
+    ReadAnchor m_readAnchor;
+    std::weak_ptr<RenderedBlock> m_readAnchorBlock; // What m_readAnchor.text was found in.
+    // The part of a row (from and to, from its top) being painted: a caret
+    // outside it is drawn in the column that shows it.
+    std::pair<int, int> m_paintPart{0, INT_MAX};
+    QElapsedTimer m_readDragShift; // When a drag past the last column last moved the view.
+    QPointer<columns::CaretNote> m_readNote;
+    struct CaretKey
+    {
+        int column = -1;
+        md::Position start;
+        bool noted = false; // Once a hold.
+    } m_readCaretKey;
     // A mouse event is being handled: the caret it places is on screen.
     bool m_readPointing = false;
     std::unordered_map<int, qreal> m_wideOffsets; // By first line of the block.

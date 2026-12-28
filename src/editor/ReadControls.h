@@ -4,6 +4,9 @@
 #pragma once
 
 #include <QAbstractButton>
+#include <QLabel>
+
+class QTimer;
 
 namespace vn::columns {
 
@@ -57,6 +60,25 @@ protected:
 private:
     Direction m_direction;
     bool m_round;
+};
+
+// A drag past the last column moves the view a column at a time, slowly
+// enough to read what comes in (milliseconds).
+inline constexpr int dragShiftInterval = 500;
+
+// "Caret moved to the next column", under the column a held key took the
+// caret out of: in the colours of a tooltip, gone after a few seconds.
+class CaretNote : public QLabel
+{
+    Q_OBJECT
+
+public:
+    explicit CaretNote(QWidget *viewport);
+    // At `left`, its top at `top` (or higher, to stay in the viewport).
+    void showUnder(int left, int top, bool forward);
+
+private:
+    QTimer *m_timer;
 };
 
 } // namespace vn::columns

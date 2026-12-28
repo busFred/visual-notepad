@@ -1699,7 +1699,8 @@ void TextView::updateScrollBars()
     // Rows differ in height in the rendered view, so measure until full.
     bool fits = true;
     qreal contentHeight = m_topMargin;
-    for (int i = 0; i < rows && fits; i = nextRowWithHeight(i + 1)) {
+    // (Not for a hidden bar: columns lay out their screen, not the text's start.)
+    for (int i = 0; i < rows && fits && !m_scrollBarsHidden; i = nextRowWithHeight(i + 1)) {
         contentHeight += rowHeight(i);
         fits = contentHeight <= viewport()->height();
     }
@@ -2288,8 +2289,8 @@ bool TextView::event(QEvent *event)
     }
     if (event->type() == QEvent::ToolTip && !m_diagnostics.isEmpty()) {
         const auto *help = static_cast<QHelpEvent *>(event);
-        qreal top = 0;
-        const int index = rowAt(help->pos().y(), &top);
+        QPointF origin;
+        const int index = rowAtPoint(help->pos(), &origin);
         if (index >= 0 && !row(index).rendered) {
             const QString message = diagnosticAt(positionAt(help->pos()));
             if (!message.isEmpty()) {
@@ -2582,7 +2583,7 @@ void TextView::mousePressEvent(QMouseEvent *event)
 
     const auto others = mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
     if ((mods & Qt::ShiftModifier) && others == m_multiCursorModifier && pressedRow >= 0
-        && !row(pressedRow).rendered && !m_columnsOn) { // (Not across columns.)
+        && !row(pressedRow).rendered && !inColumns()) { // (Not across columns.)
         // Shift+Alt+drag (Shift+Ctrl+drag): box selection. It starts from the
         // primary caret, or from where the previous box selection started.
         const int anchor = m_carets[m_primary].anchor;
@@ -2848,8 +2849,8 @@ void TextView::mouseMoveEvent(QMouseEvent *event)
         return;
     if (m_markdown && !m_dragging && event->buttons() == Qt::NoButton) {
         // Rendered rows are the subclass's business.
-        qreal top = 0;
-        const int index = rowAt(event->position().y(), &top);
+        QPointF origin;
+        const int index = rowAtPoint(event->position(), &origin);
         if (index >= 0 && !row(index).rendered) {
             const bool over = (event->modifiers() & ~Qt::KeypadModifier) == linkModifier()
                               && !linkAtPosition(positionAt(event->position())).isEmpty();
@@ -2861,7 +2862,7 @@ void TextView::mouseMoveEvent(QMouseEvent *event)
     m_lastMousePos = event->position();
     const QRectF bounds = viewport()->rect();
     // (Columns move under a drag past the last one from inside the viewport.)
-    if (!bounds.contains(m_lastMousePos) || columnsDragDirection(m_lastMousePos) != 0) {
+    if (!bounds.contains(m_lastMousePos) || dragDirection(m_lastMousePos) != 0) {
         if (!m_autoScroll.isActive())
             m_autoScroll.start(50, this);
     } else {
@@ -2985,7 +2986,7 @@ void TextView::updateBlinkingCarets()
     // ten times a second. Many carets, or a caret being composed in an input
     // method (drawn after its text), are not worth working out.
     constexpr int mostCarets = 32;
-    if (m_carets.size() > mostCarets || !m_preedit.isEmpty() || !caretRectsKnown()) {
+    if (m_carets.size() > mostCarets || !m_preedit.isEmpty()) {
         viewport()->update();
         return;
     }
@@ -2993,8 +2994,8 @@ void TextView::updateBlinkingCarets()
     for (const Caret &caret : m_carets) {
         QRectF rect;
         qreal top = 0;
-        if (m_columnsOn) {
-            rect = columnsCaretRect(caret.position);
+        if (inColumns()) {
+            rect = caretRect(caret.position);
         } else if (const int index = rowOfLine(blockNumberOf(caret.position)); !rowTop(index, &top)) {
             continue; // Not on the screen.
         } else if (row(index).rendered) {
@@ -3081,8 +3082,8 @@ void TextView::timerEvent(QTimerEvent *event)
     } else if (event->timerId() == m_autoScroll.timerId()) {
         const qreal h = viewport()->height();
         QScrollBar *v = verticalScrollBar();
-        if (m_columnsOn)
-            columnsDragTick();
+        if (inColumns())
+            dragTick(m_lastMousePos);
         else if (m_lastMousePos.y() < 0)
             v->setValue(v->value() - 1);
         else if (m_lastMousePos.y() > h)

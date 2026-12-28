@@ -4,6 +4,7 @@
 
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimer>
 
 namespace vn::columns {
 
@@ -88,6 +89,36 @@ void PageButton::paintEvent(QPaintEvent *)
     painter.setPen(QPen(theme::color(isEnabled() ? theme::Role::text : theme::Role::mutedText), 1.5, Qt::SolidLine,
                         Qt::RoundCap, Qt::RoundJoin));
     painter.drawPolyline(chevron);
+}
+
+// How long the note stays.
+static constexpr int noteTime = 3000;
+
+CaretNote::CaretNote(QWidget *viewport)
+    : QLabel(viewport)
+    , m_timer(new QTimer(this))
+{
+    setObjectName(QStringLiteral("ColumnsCaretNote"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_timer->setSingleShot(true);
+    m_timer->setInterval(noteTime);
+    connect(m_timer, &QTimer::timeout, this, &QWidget::hide);
+}
+
+void CaretNote::showUnder(int left, int top, bool forward)
+{
+    setText(forward ? tr("Caret moved to the next column →") : tr("← Caret moved to the previous column"));
+    // (Set each time: the theme may have changed since.)
+    const QPalette colors = parentWidget()->palette();
+    setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: 3px;"
+                                 " padding: 1px 6px; }")
+                      .arg(colors.color(QPalette::ToolTipBase).name(), colors.color(QPalette::ToolTipText).name(),
+                           theme::color(theme::Role::divider).name()));
+    adjustSize();
+    move(left, qMax(0, qMin(top, parentWidget()->height() - height())));
+    show();
+    raise();
+    m_timer->start();
 }
 
 } // namespace vn::columns

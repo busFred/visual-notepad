@@ -6,8 +6,8 @@
 // The text edits in columns as anywhere: an edit renumbers the rows
 // (columnsRowsChanged), which fills the screen again from the same place, so
 // a new or deleted line moves text over the column breaks. The caret going
-// past the last column moves the view on by one column (columnsShift), not a
-// page: the lines just above stay in sight. Each column keeps its own
+// past the last column moves the view on as setCaretMove says: by one column
+// (columnsShift), by lines or by a page. Each column keeps its own
 // sideways offset (Columns::offsets), which goes along with its text.
 #include "TextViewColumns.h"
 
@@ -19,7 +19,6 @@
 #include <QFontInfo>
 #include <QFontMetricsF>
 #include <QKeyEvent>
-#include <QLabel>
 #include <QPainter>
 #include <QScopedValueRollback>
 #include <QScrollBar>
@@ -41,27 +40,6 @@ namespace {
 constexpr int scrollBarHeight = 12;
 constexpr int scrollBarRoom = scrollBarHeight + 4;
 constexpr int gutterRightPad = 14; // As TextView.cpp's.
-// A drag past the last column moves the view a column at a time, slowly
-// enough to read what comes in.
-constexpr int dragShiftInterval = 500;
-// How long the note under a column the caret left stays.
-constexpr int noteTime = 3000;
-
-// The line top before a place (a wrapped row of the same line, or the last
-// row of the line before), if there is one.
-std::optional<md::Position> lineBefore(md::RowSource &rows, md::Position position)
-{
-    if (position.y > 0 && position.row < rows.count()) {
-        const QList<int> tops = rows.lineTops(position.row);
-        const auto it = std::lower_bound(tops.begin(), tops.end(), position.y);
-        return md::Position{position.row, it != tops.begin() ? *(it - 1) : 0};
-    }
-    if (position.row <= 0)
-        return std::nullopt;
-    const int row = qMin(position.row, rows.count()) - 1;
-    const QList<int> tops = rows.lineTops(row);
-    return md::Position{row, tops.isEmpty() ? 0 : tops.last()};
-}
 
 } // namespace
 
@@ -280,15 +258,15 @@ const md::Screen &TextView::columnsScreen()
     } else if (!(was.key() == geometry.key())) {
         c.dirty = false;
         const md::Position start = c.flow.screen().start;
-        c.flow.setGeometry(geometry);
         if (layoutChanged) {
+            c.flow.setGeometry(geometry);
             c.offsets.clear();
-        } else if (start.y > 0 && c.flow.screen().start == md::Position{start.row, 0}
-                   && start.y < c.rows.height(start.row)) {
+        } else {
             // An edit, and the first column starts part-way into a wrapped
             // line (the view moved on by a column): it still does there, or
             // the caret's line could drop off the end.
-            c.flow.goTo(start);
+            const bool within = start.y > 0 && start.row < c.rows.count() && start.y < c.rows.height(start.row);
+            c.flow.setGeometry(geometry, within ? std::optional(start) : std::nullopt);
         }
     } else if (c.dirty) {
         c.dirty = false;
@@ -495,13 +473,12 @@ void TextView::columnsToEnd()
     columnsMoved(false);
 }
 
-// The caret's line on screen. The line after the screen moves the view on by
-// one column (column 2's lines go into column 1, the caret's line is at the top
-// of the last column), the line before it back by one: the lines around the
-// caret stay in sight, as they would in a scrolling view. A caret farther
-// away brings the screen that starts with its line (the last screen, if that
-// one ends the text). Then, with Word Wrap off, its column scrolls sideways
-// to it.
+// The caret's line on screen. From within a column of the screen the view
+// moves as setCaretMove says (md::ReadFlow::showCaret), so that with the
+// default the lines around the caret stay in sight, as they would in a
+// scrolling view. A caret farther away brings the screen that starts with its
+// line (the last screen, if that one ends the text). Then, with Word Wrap off,
+// its column scrolls sideways to it.
 void TextView::columnsEnsureCursorVisible()
 {
     if (columnsScreen().empty()) {
@@ -515,18 +492,9 @@ void TextView::columnsEnsureCursorVisible()
         LineLayout *layout = layoutForLine(block.blockNumber());
         const LineLayout::Line line = layout ? layout->lineForTextPosition(caret - block.position()) : LineLayout::Line();
         const md::Position place{block.blockNumber(), line.isValid() ? line.lineNumber() * m_lineHeight : 0};
-        const md::Screen &screen = c.flow.screen();
-        bool shifted = false;
-        if (place == screen.end)
-            shifted = columnsShift(1);
-        else if (place == lineBefore(c.rows, screen.start))
-            shifted = columnsShift(-1);
-        if (!shifted || columnsCaretRect(caret).isNull()) {
-            c.flow.goTo(place);
-            if (c.flow.screen().atEnd) // (Not a screen with its end empty.)
-                c.flow.toEnd();
-            columnsMoved(false);
-        }
+        const md::Screen before = c.flow.screen();
+        c.flow.showCaret(place, m_caretMove);
+        columnsMoved(keepColumnOffsets(before));
     }
     if (!m_wordWrap) {
         int column = 0;
@@ -544,53 +512,47 @@ void TextView::columnsEnsureCursorVisible()
     viewport()->update();
 }
 
-// Column 2's lines go into column 1 (forward), or column 1's into column 2,
-// and each column's sideways offset goes along with its lines; a column that
-// comes in starts at the lines' start. With one column, a line: a column
-// would be a page, and the page turn is what this is not.
+// Each column's sideways offset goes along with its lines when they moved to
+// the column beside it; a column that comes in starts at the lines' start.
+// False (nothing done) after any other move than by one column or by lines.
+bool TextView::keepColumnOffsets(const md::Screen &before)
+{
+    Columns &c = *m_columns;
+    const md::Screen &now = c.flow.screen();
+    std::vector<qreal> &offsets = c.offsets;
+    const int count = int(now.columns.size());
+    if (before.columns.size() != now.columns.size())
+        return false;
+    if (count > 1 && now.start == before.columns[1].start) {
+        if (!offsets.empty())
+            offsets.erase(offsets.begin());
+        return true;
+    }
+    if (count > 1 && now.columns[1].start == before.start) {
+        if (!offsets.empty()) {
+            offsets.insert(offsets.begin(), 0);
+            if (int(offsets.size()) > count)
+                offsets.resize(count);
+        }
+        return true;
+    }
+    // Less than a column (by lines, or back to the top): the lines mostly
+    // stay in their columns, and so do the offsets.
+    return c.flow.shows(before.start) || (count > 1 && now.start < before.columns[1].start && now.start > before.start);
+}
+
+// Column 2's lines go into column 1 (forward), or column 1's into column 2.
+// With one column, a line: a column would be a page, and the page turn is what
+// this is not.
 bool TextView::columnsShift(int direction)
 {
     if (!m_columnsOn || direction == 0 || columnsScreen().empty())
         return false;
     Columns &c = *m_columns;
-    const md::Screen &screen = c.flow.screen();
-    const int count = int(screen.columns.size());
-    if (direction > 0 ? screen.atEnd : screen.atStart)
+    const md::Screen before = c.flow.screen();
+    if (!c.flow.shift(direction))
         return false;
-    std::vector<qreal> &offsets = c.offsets;
-    if (count < 2) {
-        const md::Position before = screen.start;
-        if (c.flow.nudge(direction).start == before)
-            return false;
-    } else if (direction > 0) {
-        const std::vector<md::Segment> &next = screen.columns[1].segments;
-        if (next.empty())
-            return false;
-        c.flow.goTo({next.front().row, next.front().yFrom});
-        if (!offsets.empty())
-            offsets.erase(offsets.begin());
-    } else {
-        // A column back is as many line tops as a column holds (every row is
-        // whole lines tall, and code can be cut after any of them).
-        const int lines = qMax(1, columnLayout().height / qMax(1, m_lineHeight));
-        md::Position start = screen.start;
-        int back = 0;
-        for (; back < lines; ++back) {
-            const std::optional<md::Position> before = lineBefore(c.rows, start);
-            if (!before)
-                break;
-            start = *before;
-        }
-        c.flow.goTo(start);
-        // Near the top, less than a column: the lines mostly stay in their
-        // columns, and so do the offsets.
-        if (back == lines && !offsets.empty()) {
-            offsets.insert(offsets.begin(), 0);
-            if (int(offsets.size()) > count)
-                offsets.resize(count);
-        }
-    }
-    columnsMoved(true);
+    columnsMoved(keepColumnOffsets(before) || before.columns.size() < 2);
     return true;
 }
 
@@ -611,13 +573,13 @@ int TextView::columnsDragDirection(const QPointF &point)
 // column (or past the viewport's bottom there) the view moves on by a column,
 // above the first back by one, and the selection grows with the lines that
 // come in. One column moves a line a tick, as a scrolling view does.
-void TextView::columnsDragTick()
+void TextView::columnsDragTick(const QPointF &point)
 {
-    const int direction = columnsDragDirection(m_lastMousePos);
+    const int direction = columnsDragDirection(point);
     if (direction == 0)
         return;
     Columns &c = *m_columns;
-    const int interval = columnLayout().count > 1 ? dragShiftInterval : 0;
+    const int interval = columnLayout().count > 1 ? columns::dragShiftInterval : 0;
     if (c.dragShift.isValid() && c.dragShift.elapsed() < interval)
         return;
     if (columnsShift(direction))
@@ -654,37 +616,14 @@ void TextView::columnsKeyDone()
     showColumnsNote(before, column > before);
 }
 
-// Under the column's lines (and its scroll bar), at its text's left, in the
-// colours of a tooltip; gone by itself after a few seconds.
+// Under the column's lines (and its scroll bar), at its text's left.
 void TextView::showColumnsNote(int column, bool forward)
 {
     Columns &c = *m_columns;
-    if (!c.note) {
-        auto *note = new QLabel(viewport());
-        note->setObjectName(QStringLiteral("ColumnsCaretNote"));
-        note->setAttribute(Qt::WA_TransparentForMouseEvents);
-        auto *timer = new QTimer(note);
-        timer->setSingleShot(true);
-        timer->setInterval(noteTime);
-        connect(timer, &QTimer::timeout, note, &QWidget::hide);
-        c.note = note;
-        c.noteTimer = timer;
-    }
-    QLabel *note = c.note;
-    note->setText(forward ? tr("Caret moved to the next column →") : tr("← Caret moved to the previous column"));
-    // (Set each time: the theme may have changed since.)
-    note->setStyleSheet(QStringLiteral("QLabel { background: %1; color: %2; border: 1px solid %3; border-radius: 3px;"
-                                       " padding: 1px 6px; }")
-                            .arg(palette().color(QPalette::ToolTipBase).name(),
-                                 palette().color(QPalette::ToolTipText).name(),
-                                 theme::color(theme::Role::divider).name()));
-    note->adjustSize();
+    if (!c.note)
+        c.note = new columns::CaretNote(viewport());
     const ColumnLayout &l = columnLayout();
-    const int top = l.top + l.height + (m_wordWrap ? 0 : scrollBarRoom) + 2;
-    note->move(l.columnLeft(column) + l.textLeft, qMax(0, qMin(top, viewport()->height() - note->height())));
-    note->show();
-    note->raise();
-    c.noteTimer->start();
+    c.note->showUnder(l.columnLeft(column) + l.textLeft, l.top + l.height + (m_wordWrap ? 0 : scrollBarRoom) + 2, forward);
 }
 
 void TextView::hideColumnsNote()

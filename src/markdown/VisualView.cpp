@@ -1229,14 +1229,25 @@ void VisualView::setHighlightActiveBlock(bool on)
 // ---------------------------------------------------------------------------
 // Rows
 
-void VisualView::noteEdit(int from, int, int added)
+void VisualView::noteEdit(int from, int removed, int added)
 {
+    trackReadAnchor(from, removed, added);
     // As MarkdownModel::documentChanged: lines [first, oldLast] became
     // [first, lastNew].
     QTextDocument *doc = document();
     const int count = doc->blockCount();
     const int delta = count - m_editLines;
     m_editLines = count;
+    if (delta != 0 && !m_wideOffsets.empty()) {
+        // Wide blocks after the edit stay slid as they are.
+        const int line = doc->findBlock(from).blockNumber();
+        std::unordered_map<int, qreal> moved;
+        for (const auto &[first, offset] : m_wideOffsets) {
+            if (first <= line || first + delta > line)
+                moved[first <= line ? first : first + delta] = offset;
+        }
+        m_wideOffsets = std::move(moved);
+    }
     // A parse since (some parse silently): the edits before it are in it.
     if (m_editsGeneration != m_model->parseGeneration()) {
         m_editsGeneration = m_model->parseGeneration();
@@ -1576,8 +1587,23 @@ void VisualView::updateTableToolbar()
     qreal firstBottom = 0;
     qreal lastTop = 0;
     qreal lastBottom = 0;
-    const bool firstShown = lineBounds(info.firstLine, &firstTop, &firstBottom);
-    const bool lastShown = lineBounds(info.lastLine, &lastTop, &lastBottom);
+    bool firstShown = false;
+    bool lastShown = false;
+    qreal left = textLeft();
+    if (readActive()) {
+        // In columns: over (or under) what the column the caret, the cell
+        // box or the selection is in shows of the table.
+        const QRectF area = tableAreaInColumn(info.firstLine, info.lastLine);
+        if (area.isNull())
+            return hideToolbar();
+        firstShown = lastShown = true;
+        firstTop = area.top();
+        lastBottom = area.bottom();
+        left = area.left();
+    } else {
+        firstShown = lineBounds(info.firstLine, &firstTop, &firstBottom);
+        lastShown = lineBounds(info.lastLine, &lastTop, &lastBottom);
+    }
     if (!firstShown && !lastShown && document()->findBlock(primaryCaret().position).blockNumber() > info.lastLine)
         return hideToolbar();
 
@@ -1604,10 +1630,31 @@ void VisualView::updateTableToolbar()
         y = int(firstTop) - size.height() - gap;
     else if (lastShown && lastBottom + size.height() + gap <= viewport()->height())
         y = int(lastBottom) + gap;
-    const int x = qBound(0, int(textLeft() - activeBarInset), qMax(0, viewport()->width() - size.width()));
+    const int x = qBound(0, int(left - activeBarInset), qMax(0, viewport()->width() - size.width()));
     m_tableToolbar->move(x, y);
     m_tableToolbar->show();
     m_tableToolbar->raise();
+}
+
+QRectF VisualView::tableAreaInColumn(int firstLine, int lastLine)
+{
+    int column = -1;
+    if (m_cellEditor)
+        column = readColumnOf(QRectF(m_cellEditor->geometry()));
+    else if (const QList<QRectF> selected = selectionViewRects(); !selected.isEmpty())
+        column = readColumnOf(selected.first());
+    else if (const QRectF caret = caretRect(primaryCaret().position); !caret.isNull())
+        column = readColumnOf(caret);
+    if (column < 0)
+        return {};
+    QRectF area;
+    for (int index = rowOfLine(firstLine); index <= rowOfLine(lastLine); ++index) {
+        for (const RowPart &part : rowParts(index)) {
+            if (part.column == column)
+                area = area.isNull() ? part.rect : area.united(part.rect);
+        }
+    }
+    return area;
 }
 
 void VisualView::toolbarOperation(md::TableOp op)
@@ -1752,6 +1799,22 @@ bool VisualView::placeCellEditor()
     // The cell's line is where the view scrolls to when the cell is out of view.
     const int sourceLine = m_cell.line + cell.line;
     for (int attempt = 0; attempt < 2; ++attempt) {
+        if (readActive()) {
+            // Over the part of the table that has the cell, not wider than its
+            // column (a wide table slides to it).
+            showReadAcross(index, rect->left(), rect->right());
+            const std::optional<RowPart> part = partOfTableAt(index, rect->center().y());
+            if (part) {
+                const QRectF cellRect = rect->translated(part->origin);
+                const qreal left = qMax(cellRect.left(), part->rect.left());
+                const int width = qBound(60, int(cellRect.right() - left), qMax(60, int(part->rect.right() - left)));
+                m_cellEditor->place(QPoint(int(left), int(cellRect.top())), width, int(cellRect.height()));
+                return true;
+            }
+            if (attempt == 0)
+                showReadLine(index, rect->center().y());
+            continue;
+        }
         qreal top = 0;
         qreal bottom = 0;
         if (lineBounds(m_cell.line, &top, &bottom)) {
@@ -1766,6 +1829,23 @@ bool VisualView::placeCellEditor()
             scrollToLine(sourceLine);
     }
     return false;
+}
+
+// The part of a table on the screen that shows its y: the row itself, or, for
+// a header only repeated here, where it is repeated.
+std::optional<VisualView::RowPart> VisualView::partOfTableAt(int index, qreal y)
+{
+    std::optional<RowPart> repeated;
+    for (const RowPart &part : rowParts(index)) {
+        const qreal at = part.origin.y() + y;
+        if (at < part.rect.top() || at >= part.rect.bottom())
+            continue;
+        if (!part.header)
+            return part;
+        if (!repeated)
+            repeated = part;
+    }
+    return repeated;
 }
 
 void VisualView::insertTable(int rows, int cols)
@@ -4192,19 +4272,22 @@ void VisualView::paintRenderedRow(QPainter &painter, const Row &r, const QRectF 
     const QTextBlock last = doc->findBlockByNumber(r.lastLine);
     const int end = last.position() + last.length() - 1;
     auto it = std::lower_bound(m_paintCarets.begin(), m_paintCarets.end(), start);
-    QString text;
     for (; it != m_paintCarets.end() && *it <= end; ++it) {
-        int k = *it - start;
-        if (block->kind() == RenderedBlock::Kind::Rich) {
-            if (text.isNull())
-                text = block->renderedText();
-            k = renderedOffsetFor(text, render->source, k);
-        }
-        QRectF caret(0, 0, 2, qMin<qreal>(bodyLineHeight(), block->height()));
-        if (const auto at = block->caretRect(k))
-            caret = *at;
-        painter.fillRect(caret.translated(origin), theme::color(theme::Role::text));
+        const QRectF caret = renderedCaretRect(*render, *it - start);
+        // (In columns: only in the one that shows its line.)
+        if (caret.center().y() >= m_paintPart.first && caret.center().y() < m_paintPart.second)
+            painter.fillRect(caret.translated(origin), theme::color(theme::Role::text));
     }
+}
+
+QRectF VisualView::renderedCaretRect(const Render &render, int offset) const
+{
+    const RenderedBlock *block = render.block.get();
+    if (block->kind() == RenderedBlock::Kind::Rich)
+        offset = renderedOffsetFor(block->renderedText(), render.source, offset);
+    if (const auto at = block->caretRect(offset))
+        return *at;
+    return QRectF(0, 0, 2, qMin<qreal>(bodyLineHeight(), block->height()));
 }
 
 void VisualView::paintEvent(QPaintEvent *event)
@@ -4386,8 +4469,10 @@ void VisualView::paintLineBackground(QPainter &painter, int line, const QRectF &
     const int s = index < int(m_rows.size()) ? m_rows[index].span : -1;
     if (s < 0 || !m_expandedBlocks.contains(s))
         return;
-    const qreal left = textLeft() - activeBarInset;
-    const QRectF area(left, rect.top(), viewport()->width() - left - sideMargin + activeBarInset, rect.height());
+    // (In columns `rect` is the column's.)
+    const qreal left = (readActive() ? rect.left() : textLeft()) - activeBarInset;
+    const qreal right = (readActive() ? rect.right() : viewport()->width() - sideMargin) + activeBarInset;
+    const QRectF area(left, rect.top(), right - left, rect.height());
     painter.fillRect(area, theme::color(theme::Role::activeBlock));
     painter.fillRect(QRectF(left, rect.top(), 2, rect.height()), theme::color(theme::Role::accent));
 }
@@ -4813,7 +4898,7 @@ VisualView::TableSpot VisualView::tableSpotAt(const QPointF &p)
     }
     // The row under the pointer, then the one that starts just below it (the
     // band above a table is in the space before it).
-    const auto inRow = [&](int index, qreal top) -> TableSpot {
+    const auto inRow = [&](int index, const QPointF &origin, const QPointF &at) -> TableSpot {
         if (index < 0)
             return {};
         const Row r = row(index);
@@ -4833,10 +4918,19 @@ VisualView::TableSpot VisualView::tableSpotAt(const QPointF &p)
         spot.at = check.at;
         spot.rows = grid->rows();
         spot.cols = grid->cols();
-        spot.top = top;
+        spot.origin = origin;
+        spot.left = origin.x() + wideOffset(index);
+        spot.right = spot.left + textWidth();
+        spot.bottom = origin.y() + grid->ys.back();
+        if (const ReadHit hit = readActive() ? readHitAt(at, true) : ReadHit(); hit.index >= 0) {
+            const md::Segment &segment = m_readFlow->screen().columns[hit.column].segments[hit.index];
+            const qreal header = segment.repeatHeader ? m_readRows->headerHeight(segment.row) : 0;
+            // (The table's own bottom, if this part has it: without the space under it.)
+            spot.bottom = hit.top + header + qMin<qreal>(segment.yTo, grid->ys.back()) - segment.yFrom;
+        }
         spot.grid = grid;
-        const qreal lx = p.x() - textLeft();
-        const qreal ly = p.y() - top;
+        const qreal lx = p.x() - origin.x();
+        const qreal ly = p.y() - origin.y();
         const qreal x0 = grid->xs.front();
         const qreal x1 = grid->xs.back();
         const qreal y0 = grid->ys.front();
@@ -4890,16 +4984,17 @@ VisualView::TableSpot VisualView::tableSpotAt(const QPointF &p)
         }
         return spot;
     };
-    qreal top = 0;
-    const int index = rowAt(p.y(), &top);
-    TableSpot spot = inRow(index, top);
+    QPointF origin;
+    const int index = rowAtPoint(p, &origin);
+    TableSpot spot = inRow(index, origin, p);
     if (spot.zone != TableZone::None)
         return spot;
-    qreal below = 0;
-    const int next = rowAt(p.y() + tableBandOut, &below);
-    if (next < 0 || next == index)
+    const QPointF under = p + QPointF(0, tableBandOut);
+    QPointF below;
+    const int next = rowAtPoint(under, &below);
+    if (next < 0 || (next == index && below == origin))
         return {};
-    return inRow(next, below);
+    return inRow(next, below, under);
 }
 
 void VisualView::setTableHover(const TableSpot &spot)
@@ -4909,26 +5004,30 @@ void VisualView::setTableHover(const TableSpot &spot)
         clearTableHover();
         return;
     }
-    if (m_tableHover.zone == spot.zone && m_tableHover.line == spot.line && m_tableHover.index == spot.index)
+    if (m_tableHover.zone == spot.zone && m_tableHover.line == spot.line && m_tableHover.index == spot.index
+        && m_tableHover.origin == spot.origin)
         return;
     const QRect old = m_tableHover.area;
     const bool column = spot.zone == TableZone::InsertColumn;
     const RenderedBlock::TableGrid &g = *spot.grid;
-    const qreal left = textLeft();
+    const qreal left = spot.origin.x();
+    const qreal top = spot.origin.y();
     TableHover hover;
+    hover.origin = spot.origin;
     hover.zone = spot.zone;
     hover.line = spot.line;
     hover.index = spot.index;
     if (column) {
         const qreal x = left + g.xs[spot.index];
-        hover.center = QPointF(x, spot.top + g.ys.front() - markOffset);
-        hover.from = QPointF(x, spot.top + g.ys.front() - markOffset);
-        hover.to = QPointF(x, spot.top + g.ys.back());
+        hover.center = QPointF(x, top + g.ys.front() - markOffset);
+        hover.from = QPointF(x, top + g.ys.front() - markOffset);
+        hover.to = QPointF(x, spot.bottom);
     } else {
-        const qreal y = spot.top + g.ys[spot.index];
-        hover.center = QPointF(left + g.xs.front() - markOffset, y);
-        hover.from = QPointF(left + g.xs.front() - markOffset, y);
-        hover.to = QPointF(left + g.xs.back(), y);
+        const qreal y = top + g.ys[spot.index];
+        const qreal from = qMax(left + g.xs.front(), spot.left) - markOffset;
+        hover.center = QPointF(from, y);
+        hover.from = QPointF(from, y);
+        hover.to = QPointF(qMin(left + g.xs.back(), spot.right), y);
     }
     hover.area = QRectF(hover.from, hover.to).normalized().adjusted(-markRadius - 2, -markRadius - 2, markRadius + 2, markRadius + 2).toAlignedRect();
     m_tableHover = hover;
@@ -5082,16 +5181,35 @@ void VisualView::updateTableDrag(const QPointF &p)
     if (index < 0 || index >= rowCount())
         return;
     const Row r = row(index);
-    qreal top = 0;
-    qreal bottom = 0;
     const Render *render = r.rendered ? memoized(r) : nullptr;
     const RenderedBlock::TableGrid *grid = render && render->block ? render->block->tableGrid() : nullptr;
-    if (!grid || !lineBounds(m_tableSel.line, &top, &bottom))
+    if (!grid)
         return;
     // (The table's edges clamp: a pointer past the table selects up to its end.)
     TableSelection s = m_tableSel;
-    const int col = grid->colAt(p.x() - textLeft());
-    const int row = grid->rowAt(p.y() - top);
+    int col = 0;
+    int row = 0;
+    if (readActive()) {
+        const ReadHit hit = readHitAt(p, false);
+        const int at = hit.index >= 0 ? m_readFlow->screen().columns[hit.column].segments[hit.index].row : INT_MAX;
+        const int column = readColumnOf(QRectF(p, QSizeF(0, 0)));
+        const qreal left = readColumnRect(column).left() - wideOffset(index);
+        col = grid->colAt(p.x() - left);
+        if (at == index) {
+            const md::Segment &segment = m_readFlow->screen().columns[hit.column].segments[hit.index];
+            const qreal y = p.y() - readOrigin(hit).y();
+            row = grid->rowAt(hit.header ? y : qBound<qreal>(segment.yFrom, y, segment.yTo - 1));
+        } else {
+            row = at > index ? s.rows - 1 : 0;
+        }
+    } else {
+        qreal top = 0;
+        qreal bottom = 0;
+        if (!lineBounds(m_tableSel.line, &top, &bottom))
+            return;
+        col = grid->colAt(p.x() - textLeft());
+        row = grid->rowAt(p.y() - top);
+    }
     if (s.mode != SelectionMode::Rows)
         s.col = col;
     if (s.mode != SelectionMode::Columns)
@@ -5112,41 +5230,46 @@ bool VisualView::tableSelectionValid()
     return true;
 }
 
-bool VisualView::selectionViewRect(QRectF *rect)
+QList<QRectF> VisualView::selectionViewRects()
 {
     const TableSelection &s = m_tableSel;
     if (!s.active)
-        return false;
+        return {};
     const int index = rowOfLine(s.line);
     if (index < 0 || index >= rowCount())
-        return false;
+        return {};
     const Row r = row(index);
     if (!r.rendered || r.firstLine != s.line)
-        return false;
+        return {};
     const Render *render = memoized(r);
     const RenderedBlock::TableGrid *grid = render && render->block ? render->block->tableGrid() : nullptr;
-    qreal top = 0;
-    qreal bottom = 0;
-    if (!grid || grid->rows() != s.rows || grid->cols() != s.cols || !lineBounds(s.line, &top, &bottom))
-        return false;
-    const qreal left = textLeft();
-    *rect = QRectF(QPointF(left + grid->xs[s.left()], top + grid->ys[s.top()]),
-                   QPointF(left + grid->xs[s.right() + 1], top + grid->ys[s.bottom() + 1]));
-    return true;
+    if (!grid || grid->rows() != s.rows || grid->cols() != s.cols)
+        return {};
+    const QRectF selected(QPointF(grid->xs[s.left()], grid->ys[s.top()]),
+                          QPointF(grid->xs[s.right() + 1], grid->ys[s.bottom() + 1]));
+    QList<QRectF> rects;
+    for (const RowPart &part : rowParts(index)) {
+        QRectF rect = selected.translated(part.origin);
+        if (readActive())
+            rect = rect.intersected(part.rect);
+        if (!rect.isEmpty())
+            rects.append(rect);
+    }
+    return rects;
 }
 
 void VisualView::setTableSelection(const TableSelection &selection)
 {
-    QRectF before;
-    QRectF after;
-    const bool hadBefore = selectionViewRect(&before);
+    const QList<QRectF> before = selectionViewRects();
     m_tableSel = selection;
-    const bool hasAfter = selectionViewRect(&after);
+    const QList<QRectF> after = selectionViewRects();
     // Only what changes is painted again.
-    if (hadBefore && hasAfter)
-        viewport()->update(before.united(after).adjusted(-3, -3, 3, 3).toAlignedRect());
-    else
+    if (!before.isEmpty() && !after.isEmpty()) {
+        for (const QRectF &rect : before + after)
+            viewport()->update(rect.adjusted(-3, -3, 3, 3).toAlignedRect());
+    } else {
         viewport()->update();
+    }
     // The table commands (the toolbar, the Table menu) act on the first cell.
     setTableTarget(selection.line + selection.at, selection.top(), selection.left());
     scheduleToolbarUpdate();
@@ -5156,15 +5279,14 @@ void VisualView::clearTableSelection()
 {
     if (!m_tableSel.active)
         return;
-    QRectF rect;
-    const bool shown = selectionViewRect(&rect);
+    const QList<QRectF> shown = selectionViewRects();
     m_tableSel = {};
     m_tableDrag = {};
     if (!m_cellEditor)
         setTableTarget(-1);
-    if (shown)
+    for (const QRectF &rect : shown)
         viewport()->update(rect.adjusted(-3, -3, 3, 3).toAlignedRect());
-    else
+    if (shown.isEmpty())
         viewport()->update();
     scheduleToolbarUpdate();
 }
@@ -5279,8 +5401,8 @@ void VisualView::populateSelectionMenu(QMenu *menu)
 void VisualView::contextMenuEvent(QContextMenuEvent *event)
 {
     if (m_tableSel.active && tableSelectionValid()) {
-        QRectF rect;
-        if (selectionViewRect(&rect) && rect.contains(event->pos())) {
+        const QList<QRectF> rects = selectionViewRects();
+        if (std::any_of(rects.begin(), rects.end(), [event](const QRectF &rect) { return rect.contains(event->pos()); })) {
             QMenu menu(this);
             populateSelectionMenu(&menu);
             menu.exec(event->globalPos());
@@ -5335,20 +5457,21 @@ QRect VisualView::tableCellViewRect(int line, int row, int col)
         return {};
     const Row r = this->row(index);
     const Render *render = r.rendered && r.firstLine == line ? memoized(r) : nullptr;
-    const std::optional<QPointF> origin = render && render->block ? rowOrigin(line) : std::nullopt;
-    if (!origin)
-        return {};
-    const auto rect = render->block->tableCellRect(row, col);
+    const auto rect = render && render->block ? render->block->tableCellRect(row, col) : std::nullopt;
     if (!rect)
         return {};
-    return rect->translated(*origin).toAlignedRect();
+    // (In columns: in the part of the table that has it.)
+    const std::optional<RowPart> part = partOfTableAt(index, rect->center().y());
+    return part ? rect->translated(part->origin).toAlignedRect() : QRect();
 }
 
 void VisualView::paintTableOverlay(QPaintEvent *event)
 {
-    QRectF selected;
-    const bool shade = m_tableSel.active && m_tableSel.revision == document()->revision() && selectionViewRect(&selected)
-                       && selected.intersects(event->rect());
+    const QList<QRectF> selected = m_tableSel.active && m_tableSel.revision == document()->revision()
+                                       ? selectionViewRects()
+                                       : QList<QRectF>();
+    const bool shade = std::any_of(selected.begin(), selected.end(),
+                                   [event](const QRectF &rect) { return rect.intersects(event->rect()); });
     const bool mark = m_tableHover.zone != TableZone::None && m_tableHover.area.intersects(event->rect());
     if (!shade && !mark)
         return;
@@ -5359,10 +5482,12 @@ void VisualView::paintTableOverlay(QPaintEvent *event)
     if (shade) {
         QColor tint = theme::color(theme::Role::selection);
         tint.setAlpha(110);
-        painter.fillRect(selected, tint);
-        painter.setPen(QPen(accent, 1.5));
         painter.setBrush(Qt::NoBrush);
-        painter.drawRect(selected.adjusted(0.75, 0.75, -0.75, -0.75));
+        for (const QRectF &rect : selected) {
+            painter.fillRect(rect, tint);
+            painter.setPen(QPen(accent, 1.5));
+            painter.drawRect(rect.adjusted(0.75, 0.75, -0.75, -0.75));
+        }
     }
     if (mark) {
         painter.setPen(QPen(accent, 2));
@@ -6290,6 +6415,13 @@ void VisualView::inputMethodEvent(QInputMethodEvent *event)
 
 bool VisualView::event(QEvent *event)
 {
+    if (event->type() == QEvent::KeyPress && readActive()) {
+        // In columns, a key that takes the caret to another column says so.
+        readKeyStarting(static_cast<QKeyEvent *>(event));
+        const bool done = TextView::event(event);
+        readKeyDone();
+        return done;
+    }
     // Esc closes an open block before any window shortcut sees it.
     if (event->type() == QEvent::ShortcutOverride && m_sourceOpen && !isReadOnly()) {
         const auto *key = static_cast<QKeyEvent *>(event);
@@ -6333,11 +6465,12 @@ void VisualView::editStarting()
 
 bool VisualView::blankAt(const QPointF &point)
 {
-    if (point.x() < textLeft() || point.x() > textLeft() + textWidth())
+    QPointF origin;
+    const int index = rowAtPoint(point, &origin);
+    if (index < 0 || index >= int(m_rows.size()) || m_rows[index].span < 0)
         return true;
-    qreal top = 0;
-    const int index = rowAt(point.y(), &top);
-    return index < 0 || (index < int(m_rows.size()) && m_rows[index].span < 0);
+    const qreal left = origin.x() + wideOffset(index);
+    return point.x() < left || point.x() > left + textWidth();
 }
 
 void VisualView::typingMousePress(QMouseEvent *event)
@@ -6357,11 +6490,11 @@ void VisualView::typingMouseDoubleClick(QMouseEvent *event)
     // A double click on a rendered block opens it as source, the caret where
     // the click was (in source, a double click selects a word).
     if (event->button() == Qt::LeftButton && !isReadOnly()) {
-        qreal top = 0;
-        const int index = rowAt(event->position().y(), &top);
+        QPointF origin;
+        const int index = rowAtPoint(event->position(), &origin);
         const Row r = index >= 0 ? row(index) : Row();
         if (index >= 0 && r.rendered && spanForRow(r) >= 0) {
-            const QPointF point(event->position().x() - textLeft(), event->position().y() - top);
+            const QPointF point = event->position() - origin;
             const RenderedBlock *block = renderedForRow(r);
             // Links and task boxes act on the first click alone.
             if (block && !block->anchorAt(point).isEmpty())
@@ -6375,6 +6508,9 @@ void VisualView::typingMouseDoubleClick(QMouseEvent *event)
             at.setPosition(qBound(0, position, document()->characterCount() - 1));
             setTextCursor(at);
             rebuildRows();
+            // (The block takes other room as source: in columns its caret may
+            // have gone past the last one, pointed at or not.)
+            const QScopedValueRollback pointing(m_readPointing, false);
             ensureCursorVisible();
             return;
         }
