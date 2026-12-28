@@ -444,7 +444,9 @@ fn find_text(entries: &[Entry]) -> Result<(String, String)> {
             continue;
         };
         let (folder, file) = name.split_at(name.find('/').map_or(0, |at| at + 1));
-        if is_text(file) && folder != "__MACOSX/" {
+        // (The pack is written again with this folder: never one like "../".)
+        let plain = folder.is_empty() || is_plain(folder.trim_end_matches('/'));
+        if is_text(file) && plain && folder != "__MACOSX/" {
             found.push((folder, file));
         }
     }

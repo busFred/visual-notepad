@@ -28,6 +28,19 @@ std::optional<QJsonObject> readJson(const QString &folder, const QString &file)
     return layouts::read(folder, Part::Printing, file, QLatin1String(PrintRecords::formatName));
 }
 
+// The records' files, but for the oldest of a folder that has more in it than
+// anyone's prints (made to be slow: a pack may be a stranger's).
+QList<layouts::Entry> recordFiles(const QString &folder)
+{
+    QList<layouts::Entry> files = layouts::entries(folder, Part::Printing);
+    std::stable_sort(files.begin(), files.end(),
+                     [](const layouts::Entry &a, const layouts::Entry &b) { return a.modified > b.modified; });
+    qint64 budget = 2 * layouts::mostBytes; // (As for reading layouts.)
+    files.removeIf([&budget](const layouts::Entry &file) { return (budget -= file.size) < 0; });
+    std::sort(files.begin(), files.end(), [](const layouts::Entry &a, const layouts::Entry &b) { return a.name < b.name; });
+    return files;
+}
+
 std::optional<PrintRecord> recordOf(const QString &file, const QJsonObject &json)
 {
     const std::optional<PrintSettings> settings = PrintSettings::fromJson(json.value(settingsKey).toObject());
@@ -64,7 +77,7 @@ PrintRecords::PrintRecords(const QString &documentPath, const QString &folder)
 QList<PrintRecord> PrintRecords::list() const
 {
     QList<PrintRecord> records;
-    const QList<layouts::Entry> files = layouts::entries(m_folder, Part::Printing);
+    const QList<layouts::Entry> files = recordFiles(m_folder);
     for (const layouts::Entry &file : files) {
         const std::optional<QJsonObject> json = readJson(m_folder, file.name);
         if (std::optional<PrintRecord> record = json ? recordOf(file.name, *json) : std::nullopt) {
@@ -118,7 +131,7 @@ QString PrintRecords::add(const PrintSettings &settings, const QDateTime &now, Q
     const std::optional<PrintSettings> kept = PrintSettings::fromJson(settings.toJson(), error);
     if (!kept)
         return {};
-    const QList<layouts::Entry> files = layouts::entries(m_folder, Part::Printing);
+    const QList<layouts::Entry> files = recordFiles(m_folder);
     for (const layouts::Entry &file : files) {
         std::optional<QJsonObject> json = readJson(m_folder, file.name);
         const std::optional<PrintRecord> record = json ? recordOf(file.name, *json) : std::nullopt;
@@ -161,7 +174,7 @@ void PrintRecords::removeOldest(const QString &keep) const
                && layouts::cleanName(json->value(aliasKey).toString()).isEmpty();
     };
     QList<std::pair<QDateTime, QString>> unnamed;
-    for (const layouts::Entry &file : layouts::entries(m_folder, Part::Printing)) {
+    for (const layouts::Entry &file : recordFiles(m_folder)) {
         const std::optional<QJsonObject> json = readJson(m_folder, file.name);
         const std::optional<PrintRecord> record = mayGo(json) ? recordOf(file.name, *json) : std::nullopt;
         if (record && file.name != keep)
@@ -209,7 +222,7 @@ void PrintRecords::copyAll(const QString &from, const QString &to)
 {
     if (!layouts::entries(to, Part::Printing).isEmpty())
         return;
-    const QList<layouts::Entry> files = layouts::entries(from, Part::Printing);
+    const QList<layouts::Entry> files = recordFiles(from);
     for (const layouts::Entry &file : files) {
         if (const std::optional<QJsonObject> json = readJson(from, file.name))
             layouts::writeNew(to, Part::Printing, QFileInfo(file.name).completeBaseName(), *json);

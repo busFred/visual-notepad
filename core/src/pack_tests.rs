@@ -382,6 +382,10 @@ fn packs_of_other_programs() {
     assert_eq!(text(&[("text.txt", b""), ("assets/text.md", b"")]).unwrap(), "|text.txt");
     assert_eq!(text(&[("__MACOSX/text.md", b""), ("x/text.md", b"")]).unwrap(), "x/|text.md");
     assert_eq!(text(&[("y/text.md", b""), ("x.textbundle/text.md", b"")]).unwrap(), "x.textbundle/|text.md");
+    // Not in one that leads elsewhere when another program unpacks it.
+    for root in ["../", "/", "C:/", "./", "con/", "a\\b/"] {
+        assert!(text(&[(&format!("{root}text.md"), b"")]).is_err(), "{root}");
+    }
     // Of several texts, the Markdown one.
     assert_eq!(text(&[("text.html", b""), ("text.markdown", b"")]).unwrap(), "|text.markdown");
 }
