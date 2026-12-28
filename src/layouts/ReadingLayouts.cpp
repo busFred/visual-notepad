@@ -413,6 +413,42 @@ void ReadingLayouts::setChars(const QString &name, int chars)
     touch(*layout);
 }
 
+bool ReadingLayouts::removeNamed(const QString &name, QString *error)
+{
+    if (name.isEmpty())
+        return false;
+    if (m_job)
+        finishJob(); // (Its file is the one being written, maybe.)
+    const Layout *layout = find({0, name});
+    if (!layout)
+        return true;
+    const QString file = layout->file.name;
+    if (!file.isEmpty() && !layouts::isGone(m_folder, Part::Reading, file)) {
+        const auto json = layouts::read(m_folder, Part::Reading, file, QLatin1String(formatName));
+        if (!json) {
+            if (error)
+                *error = tr("Its file cannot be read now, and was left as it is.");
+            return false;
+        }
+        // (Renamed here and not written yet, it has the old name. With yet
+        // another, it holds another layout now, and this one is gone.)
+        const std::unique_ptr<Layout> there = fromJson(*json);
+        const std::unique_ptr<Layout> before = fromJson(layout->inFile);
+        const auto isNamed = [&](const QString &other) {
+            return there && there->view.name.compare(other, Qt::CaseInsensitive) == 0;
+        };
+        if ((isNamed(name) || (before && isNamed(before->view.name)))
+            && !layouts::remove(m_folder, Part::Reading, file, error))
+            return false;
+    }
+    std::erase_if(m_layouts, [&](const auto &other) { return other.get() == layout; });
+    ++m_serial;
+    Q_EMIT removed(name);
+    Q_EMIT changed();
+    refresh();
+    return true;
+}
+
 void ReadingLayouts::forget(const LayoutView &view)
 {
     Layout *layout = find(view);

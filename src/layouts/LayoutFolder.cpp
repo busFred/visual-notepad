@@ -177,6 +177,27 @@ bool isTaken(const QString &folder, Part part, const QString &name)
     return info.exists() || info.isSymLink();
 }
 
+bool isGone(const QString &folder, Part part, const QString &name)
+{
+    const auto isOpen = [](const QFileInfo &info) {
+#ifdef Q_OS_UNIX
+        if (!info.isExecutable()) // (To look a name up in it.)
+            return false;
+#endif
+        return info.isDir() && info.isReadable();
+    };
+    if (!isOpen(QFileInfo(QFileInfo(folder).absolutePath())))
+        return false;
+    for (const QString &path : {folder, partPath(folder, part)}) {
+        const QFileInfo info(path);
+        if (!info.exists() && !info.isSymLink())
+            return true;
+        if (!isOpen(info))
+            return false;
+    }
+    return !isTaken(folder, part, name);
+}
+
 bool write(const QString &folder, Part part, const QString &name, const QJsonObject &json, QString *error)
 {
     const std::optional<QByteArray> bytes = bytesOf(json, error);

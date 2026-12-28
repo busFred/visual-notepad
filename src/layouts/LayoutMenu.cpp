@@ -1,6 +1,7 @@
 #include "layouts/LayoutMenu.h"
 
 #include "DocumentTab.h"
+#include "PlainText.h"
 #include "TextFile.h"
 #include "layouts/LayoutFolder.h"
 
@@ -13,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
 
@@ -112,6 +114,22 @@ void fillLayoutMenu(QMenu *menu, DocumentTab *tab, QWidget *window)
         if (askLayoutName(window, QObject::tr("Rename Reading Layout"), {}, &name, another) && guard)
             guard->file()->readingLayouts()->rename(now.name, name);
     });
+    QAction *remove = menu->addAction(QObject::tr("&Delete…"));
+    remove->setEnabled(!now.name.isEmpty());
+    QObject::connect(remove, &QAction::triggered, menu, [guard, now, window = QPointer<QWidget>(window)] {
+        if (!confirmLayoutDeletion(window, now.name) || !guard)
+            return;
+        ReadingLayouts *layouts = guard->file()->readingLayouts();
+        QString error;
+        if (!layouts->removeNamed(now.name, &error))
+            plainWarning(window, QObject::tr("Delete Reading Layout"),
+                         QObject::tr("Could not delete “%1”:\n%2").arg(now.name, error));
+        else if (layouts->hasName(now.name))
+            plainWarning(window, QObject::tr("Delete Reading Layout"),
+                         QObject::tr("“%1” was deleted, but the folder has an older copy of it. "
+                                     "It is in the menu now, and can be deleted the same way.")
+                             .arg(now.name));
+    });
     // It says what goes: there is no undo.
     QAction *forget = menu->addAction(
         QObject::tr("&Forget Changes: Picture Sizes in %1")
@@ -122,6 +140,18 @@ void fillLayoutMenu(QMenu *menu, DocumentTab *tab, QWidget *window)
         if (guard)
             guard->file()->readingLayouts()->forget(now);
     });
+}
+
+bool confirmLayoutDeletion(QWidget *parent, const QString &name)
+{
+    QMessageBox box(QMessageBox::Warning, QObject::tr("Delete Reading Layout"),
+                    QObject::tr("Delete the reading layout “%1”?").arg(name), QMessageBox::NoButton, parent);
+    box.setInformativeText(QObject::tr("Its picture sizes are lost. This cannot be undone."));
+    makePlainText(box); // Names the layout.
+    const QPushButton *remove = box.addButton(QObject::tr("&Delete"), QMessageBox::DestructiveRole);
+    box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+    box.exec();
+    return box.clickedButton() == remove;
 }
 
 bool askLayoutName(QWidget *parent, const QString &title, const QString &note, QString *name,

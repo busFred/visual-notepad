@@ -46,6 +46,9 @@ std::optional<QJsonObject> read(const QString &folder, Part part, const QString 
 
 // Whether anything has this name in the part: a file, a folder or a link.
 bool isTaken(const QString &folder, Part part, const QString &name);
+// Whether it is sure that nothing has it: not when a folder on the way may
+// not be looked into, or the document's own is away (a drive taken out).
+bool isGone(const QString &folder, Part part, const QString &name);
 
 // Writes the file whole or not at all, making the folders if need be. False,
 // and why in *error, if it cannot be; a link is never written through.

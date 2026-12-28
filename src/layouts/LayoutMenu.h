@@ -21,6 +21,9 @@ void fillLayoutMenu(QMenu *menu, DocumentTab *tab, QWidget *window);
 // "Scroll", "1 Column", "2 Columns", or its name.
 QString layoutTitle(const LayoutView &view);
 
+// Asks whether to delete the named layout. False if the user cancelled.
+bool confirmLayoutDeletion(QWidget *parent, const QString &name);
+
 // Asks for a name, `name` to start with; `note` says what it is for. A name
 // `taken` says is another's cannot be chosen. False if the user cancelled.
 bool askLayoutName(QWidget *parent, const QString &title, const QString &note, QString *name,

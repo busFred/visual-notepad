@@ -27,6 +27,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QStatusBar>
@@ -140,6 +141,8 @@ private Q_SLOTS:
     void namedLayouts();
     void forgettingAView();
     void aFolderThatCannotBeWritten();
+    void deletingANamedLayout();
+    void aLayoutThatCannotBeDeletedStays();
 
     void sizesComeBackInEachView();
     void theBarSizesThePictureInItsView();
@@ -152,6 +155,8 @@ private Q_SLOTS:
     void theStatusBarSaysItOnce();
     void menuShowsTheLayouts();
     void menuKeepsRenamesAndForgets();
+    void menuDeletesTheNamedLayoutInUse();
+    void menuSaysWhyALayoutCannotBeDeleted();
     void menuIsGreyWhereItCannotApply();
 
     void printsAreRecorded();
@@ -912,6 +917,134 @@ void TestLayouts::aFolderThatCannotBeWritten()
 #endif
 }
 
+// The layout goes with its one file, whatever became of that file meanwhile.
+void TestLayouts::deletingANamedLayout()
+{
+    const QString folder = layouts::folderFor(document(QStringLiteral("notes.md"), "# a\n"));
+    const QString part = layouts::partPath(folder, Part::Reading);
+    const QString name = QStringLiteral("Train");
+    ReadingLayouts mine;
+    mine.setFolder(folder);
+    QSignalSpy removed(&mine, &ReadingLayouts::removed);
+    QVERIFY(!mine.removeNamed({}));
+    mine.setFigureScale(twoColumns, pictureA, 1, 0.5);
+    QVERIFY(mine.saveAs(name, twoColumns, 2, 55));
+    QVERIFY(mine.saveAs(QStringLiteral("Bus"), twoColumns, 2, 55));
+    QVERIFY(mine.flush());
+    QVERIFY(mine.removeNamed(QStringLiteral("TRAIN")));
+    QCOMPARE(removed.size(), 1);
+    QVERIFY(!mine.hasName(name));
+    QVERIFY(mine.isSaved()); // (At once, not in a moment.)
+    QCOMPARE(everythingIn(folder), (QStringList{QStringLiteral("reading"), QStringLiteral("reading/2 columns.json"), QStringLiteral("reading/Bus.json")}));
+
+    // Before it was ever written, and while it is being written.
+    QVERIFY(mine.saveAs(name, twoColumns, 2, 55));
+    QVERIFY(mine.removeNamed(name));
+    QVERIFY(mine.flush());
+    QVERIFY(!QFileInfo::exists(part + QStringLiteral("/Train.json")));
+    // Named anew and not written yet: its file has the old name.
+    QVERIFY(mine.saveAs(name, twoColumns, 2, 55));
+    QVERIFY(mine.flush());
+    QVERIFY(mine.rename(name, QStringLiteral("Tram")));
+    QVERIFY(mine.removeNamed(QStringLiteral("Tram")));
+    mine.refresh();
+    QCOMPARE(mine.layouts().size(), 2);
+    QCOMPARE(everythingIn(part).size(), 2);
+
+    // The file is gone already; or it is another layout's by now.
+    QVERIFY(QFile::remove(part + QStringLiteral("/Bus.json")));
+    QVERIFY(mine.removeNamed(QStringLiteral("Bus")));
+    QVERIFY(!mine.hasName(QStringLiteral("Bus")));
+    QVERIFY(mine.saveAs(name, twoColumns, 2, 55));
+    QVERIFY(mine.flush());
+    QJsonObject json = jsonOf(part + QStringLiteral("/Train.json"));
+    json.insert(QStringLiteral("name"), QStringLiteral("Theirs"));
+    QVERIFY(put(part + QStringLiteral("/Train.json"), QJsonDocument(json).toJson()));
+    QVERIFY(mine.removeNamed(name));
+    QVERIFY(!mine.hasName(name));
+    QVERIFY(mine.hasName(QStringLiteral("Theirs")));
+    // An older copy (a synchronized folder makes them) is not hidden.
+    json.insert(QStringLiteral("changed"), QStringLiteral("2020-01-01T00:00:00Z"));
+    QVERIFY(put(part + QStringLiteral("/Theirs (copy).json"), QJsonDocument(json).toJson()));
+    mine.refresh();
+    QVERIFY(mine.removeNamed(QStringLiteral("Theirs")));
+    QVERIFY(mine.hasName(QStringLiteral("Theirs")));
+    QVERIFY(mine.removeNamed(QStringLiteral("Theirs")));
+    QVERIFY(!mine.hasName(QStringLiteral("Theirs")));
+    QCOMPARE(everythingIn(part), QStringList{QStringLiteral("2 columns.json")});
+
+    // The last file: the folders go too.
+    const QString other = layouts::folderFor(document(QStringLiteral("other.md"), "# a\n"));
+    mine.setFolder(other);
+    QVERIFY(mine.saveAs(name, scrollView, 0, 55));
+    QVERIFY(mine.flush());
+    QVERIFY(QFileInfo::exists(other));
+    QVERIFY(mine.removeNamed(name));
+    QVERIFY(!QFileInfo::exists(other));
+}
+
+// It must not seem deleted, and be there again another day.
+void TestLayouts::aLayoutThatCannotBeDeletedStays()
+{
+    const QString folder = layouts::folderFor(document(QStringLiteral("notes.md"), "# a\n"));
+    const QString part = layouts::partPath(folder, Part::Reading);
+    const QString file = part + QStringLiteral("/Train.json");
+    const QString name = QStringLiteral("Train");
+    ReadingLayouts mine;
+    mine.setFolder(folder);
+    mine.setFigureScale(twoColumns, pictureA, 1, 0.5);
+    QVERIFY(mine.saveAs(name, twoColumns, 2, 55));
+    QVERIFY(mine.flush());
+    const QByteArray bytes = bytesOf(file);
+    QSignalSpy removed(&mine, &ReadingLayouts::removed);
+    const auto stays = [&] {
+        QString error;
+        return !mine.removeNamed(name, &error) && !error.isEmpty() && mine.hasName(name)
+               && sizeIn(mine, {0, name}, pictureA) == 0.5 && removed.isEmpty();
+    };
+    // Broken (another program is writing it).
+    QVERIFY(put(file, "{ half"));
+    QVERIFY(stays());
+    QCOMPARE(bytesOf(file), QByteArray("{ half"));
+#ifdef Q_OS_UNIX
+    // A link in its place: neither it nor what it leads to goes.
+    const QString elsewhere = m_dir->filePath(QStringLiteral("elsewhere.json"));
+    QVERIFY(put(elsewhere, bytes));
+    QVERIFY(QFile::remove(file));
+    QVERIFY(QFile::link(elsewhere, file));
+    QVERIFY(stays());
+    QVERIFY(QFileInfo(file).isSymLink());
+    QCOMPARE(bytesOf(elsewhere), bytes);
+    QVERIFY(QFile::remove(file));
+    // In place of the folder, too.
+    QVERIFY(put(file, bytes));
+    const QString moved = m_dir->filePath(QStringLiteral("moved"));
+    QVERIFY(QDir().rename(folder, moved));
+    QVERIFY(QFile::link(moved, folder));
+    QVERIFY(stays());
+    QCOMPARE(bytesOf(moved + QStringLiteral("/reading/Train.json")), bytes);
+    QVERIFY(QFile::remove(folder));
+    QVERIFY(QDir().rename(moved, folder));
+    if (::geteuid() == 0)
+        QSKIP("Root writes anywhere");
+    // A folder that cannot be written, or not even be looked into.
+    const QFile::Permissions was = QFile::permissions(part);
+    const auto restore = qScopeGuard([&] { QFile::setPermissions(part, was); });
+    QVERIFY(QFile::setPermissions(part, QFile::ReadOwner | QFile::ExeOwner));
+    QVERIFY(stays());
+    QVERIFY(QFile::setPermissions(part, QFile::Permissions()));
+    QVERIFY(stays());
+    QVERIFY(QFile::setPermissions(part, was));
+    QCOMPARE(bytesOf(file), bytes);
+#else
+    QVERIFY(put(file, bytes));
+#endif
+    // Then it can.
+    QString error;
+    QVERIFY2(mine.removeNamed(name, &error), qPrintable(error));
+    QVERIFY(!QFileInfo::exists(file));
+}
+
 // ---------------------------------------------------------------------------
 // In tabs
 
@@ -1321,6 +1454,34 @@ bool answerName(QAction *action, const QString &name, QString *note = nullptr, Q
     return could;
 }
 
+// Answers the message boxes the action brings up, in turn, and returns their texts.
+QStringList answerBoxes(QAction *action, QList<QMessageBox::StandardButton> answers, QString *defaultButton = nullptr)
+{
+    QStringList said;
+    QTimer timer;
+    QObject::connect(&timer, &QTimer::timeout, qApp, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box)
+            return;
+        said << box->text() + u'|' + box->informativeText();
+        if (defaultButton && said.size() == 1)
+            *defaultButton = box->defaultButton()->text().remove(u'&');
+        const QMessageBox::StandardButton answer = answers.isEmpty() ? QMessageBox::NoButton : answers.takeFirst();
+        if (QAbstractButton *button = box->button(answer)) {
+            button->click();
+            return;
+        }
+        for (QAbstractButton *button : box->buttons()) { // (NoButton: the one of our own.)
+            if (box->standardButton(button) == QMessageBox::NoButton)
+                return button->click();
+        }
+        box->reject();
+    });
+    timer.start(20);
+    action->trigger();
+    return said;
+}
+
 } // namespace
 
 void TestLayouts::menuShowsTheLayouts()
@@ -1336,7 +1497,7 @@ void TestLayouts::menuShowsTheLayouts()
     QVERIFY(menu->menuAction()->isEnabled());
     // Nothing set yet: the view on screen, and nothing to forget.
     QCOMPARE(itemsOf(menu), (QStringList{QStringLiteral("*Scroll"), QStringLiteral("-"), QStringLiteral("Save &As…"), QStringLiteral("(&Rename…)"),
-                                         QStringLiteral("(&Forget Changes: Picture Sizes in Scroll)")}));
+                                         QStringLiteral("(&Delete…)"), QStringLiteral("(&Forget Changes: Picture Sizes in Scroll)")}));
     layouts->setFigureScale(oneColumn, pictureA, 1, 0.5);
     QVERIFY(layouts->saveAs(QStringLiteral("R&D"), oneColumn, 2, 50));
     tab->setColumns(true);
@@ -1345,7 +1506,7 @@ void TestLayouts::menuShowsTheLayouts()
     QCOMPARE(itemsOf(menu),
              (QStringList{QStringLiteral("1 Column|changed today"), QStringLiteral("*2 Columns|as in 1 Column"), QStringLiteral("-"),
                           QStringLiteral("R&&D|changed today"), QStringLiteral("-"), QStringLiteral("Save &As…"), QStringLiteral("(&Rename…)"),
-                          QStringLiteral("&Forget Changes: Picture Sizes in 2 Columns")}));
+                          QStringLiteral("(&Delete…)"), QStringLiteral("&Forget Changes: Picture Sizes in 2 Columns")}));
     // Choosing one shows it.
     itemOf(menu, QStringLiteral("1 Column"))->trigger();
     QCOMPARE(tab->layoutView(), oneColumn);
@@ -1357,6 +1518,7 @@ void TestLayouts::menuShowsTheLayouts()
     menu = layoutMenu(window);
     QVERIFY(itemsOf(menu).contains(QStringLiteral("*R&&D|changed today")));
     QVERIFY(itemsOf(menu).contains(QStringLiteral("&Rename…")));
+    QVERIFY(itemsOf(menu).contains(QStringLiteral("&Delete…")));
     QCOMPARE(itemsOf(menu).last(), QStringLiteral("&Forget Changes: Picture Sizes in “R&&D”"));
 }
 
@@ -1394,6 +1556,97 @@ void TestLayouts::menuKeepsRenamesAndForgets()
     itemOf(layoutMenu(window), QStringLiteral("&Forget"))->trigger();
     QCOMPARE(factorAt(tab, 0), 1.0);
     QCOMPARE(layouts->layouts().size(), 1);
+}
+
+void TestLayouts::menuDeletesTheNamedLayoutInUse()
+{
+    picture(QStringLiteral("a.png"));
+    const QString path = document(QStringLiteral("notes.md"), "![a](a.png)\n");
+    MainWindow *window = makeWindow();
+    MainWindow *other = makeWindow();
+    DocumentTab *tab = open(window, path);
+    QVERIFY(tab);
+    DocumentTab *second = open(other, path);
+    QVERIFY(second);
+    ReadingLayouts *layouts = tab->file()->readingLayouts();
+    QVERIFY(!itemOf(layoutMenu(window), QStringLiteral("&Delete"))->isEnabled());
+    for (DocumentTab *t : {tab, second}) {
+        t->setColumns(true);
+        t->setReadColumns(2);
+        t->setReadChars(50);
+        QTRY_COMPARE(t->columnsShownCount(), 2);
+    }
+    layouts->setFigureScale(twoColumns, pictureA, 1, 0.5);
+    const QString name = QStringLiteral("<b>R&D</b>");
+    QVERIFY(tab->saveLayoutAs(name));
+    tab->setReadChars(55);
+    layouts->setFigureScale(tab->layoutView(), pictureA, 1, 0.8);
+    QVERIFY(second->useLayout({0, name}));
+    QCOMPARE(factorAt(second, 0), 0.8);
+    QVERIFY(layouts->flush());
+    QCOMPARE(everythingIn(path + QStringLiteral(".layout")).size(), 3);
+
+    // Cancel, the default, changes nothing.
+    QString first;
+    QCOMPARE(answerBoxes(itemOf(layoutMenu(window), QStringLiteral("&Delete")), {QMessageBox::Cancel}, &first),
+             QStringList{QStringLiteral("Delete the reading layout “<b>R&D</b>”?|Its picture sizes are lost. This cannot be undone.")});
+    QCOMPARE(first, QStringLiteral("Cancel"));
+    QCOMPARE(tab->layoutName(), name);
+    QCOMPARE(everythingIn(path + QStringLiteral(".layout")).size(), 3);
+
+    QCOMPARE(answerBoxes(itemOf(layoutMenu(window), QStringLiteral("&Delete")), {}).size(), 1);
+    QVERIFY(!layouts->hasName(name));
+    for (DocumentTab *t : {tab, second}) {
+        QVERIFY(t->layoutName().isEmpty());
+        QVERIFY(t->isReadMode());
+        QCOMPARE(t->layoutView(), twoColumns);
+        QCOMPARE(t->readColumns(), 2);
+        QCOMPARE(t->readChars(), 55);
+        QCOMPARE(factorAt(t, 0), 0.5);
+    }
+    QCOMPARE(everythingIn(path + QStringLiteral(".layout")),
+             (QStringList{QStringLiteral("reading"), QStringLiteral("reading/2 columns.json")}));
+    QVERIFY(!itemOf(layoutMenu(window), QStringLiteral("&Delete"))->isEnabled());
+    // It does not come back.
+    QVERIFY(layouts->flush());
+    layouts->refresh();
+    QVERIFY(!layouts->hasName(name));
+}
+
+void TestLayouts::menuSaysWhyALayoutCannotBeDeleted()
+{
+    picture(QStringLiteral("a.png"));
+    const QString path = document(QStringLiteral("notes.md"), "![a](a.png)\n");
+    const QString file = path + QStringLiteral(".layout/reading/Train.json");
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path);
+    QVERIFY(tab);
+    ReadingLayouts *layouts = tab->file()->readingLayouts();
+    layouts->setFigureScale(scrollView, pictureA, 1, 0.5);
+    QVERIFY(tab->saveLayoutAs(QStringLiteral("Train")));
+    QVERIFY(layouts->flush());
+    const QByteArray bytes = bytesOf(file);
+    // (The menu opens, then the file breaks: on every system.)
+    QAction *remove = itemOf(layoutMenu(window), QStringLiteral("&Delete"));
+    QVERIFY(put(file, "{ half"));
+    const QStringList said = answerBoxes(remove, {QMessageBox::NoButton, QMessageBox::Ok});
+    QCOMPARE(said.size(), 2);
+    QVERIFY2(said.at(1).startsWith(QStringLiteral("Could not delete “Train”:\n")), qPrintable(said.at(1)));
+    QCOMPARE(tab->layoutName(), QStringLiteral("Train"));
+    QCOMPARE(factorAt(tab, 0), 0.5);
+    QCOMPARE(bytesOf(file), QByteArray("{ half"));
+#ifdef Q_OS_UNIX
+    if (::geteuid() != 0) {
+        QVERIFY(put(file, bytes));
+        const QString part = QFileInfo(file).path();
+        const QFile::Permissions was = QFile::permissions(part);
+        QVERIFY(QFile::setPermissions(part, QFile::ReadOwner | QFile::ExeOwner));
+        const auto restore = qScopeGuard([&] { QFile::setPermissions(part, was); });
+        QCOMPARE(answerBoxes(itemOf(layoutMenu(window), QStringLiteral("&Delete")), {QMessageBox::NoButton, QMessageBox::Ok}).size(), 2);
+        QCOMPARE(tab->layoutName(), QStringLiteral("Train"));
+        QVERIFY(QFileInfo::exists(file));
+    }
+#endif
 }
 
 void TestLayouts::menuIsGreyWhereItCannotApply()

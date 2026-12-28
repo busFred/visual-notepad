@@ -607,11 +607,15 @@ more, then Scroll. A change there makes its own, starting from that. A file:
   bar says so once.
 - View > Reading Layout lists them, a check mark at the one in use: the
   views (at their right when they changed, or whose sizes they show), the
-  named ones, Save As…, Rename… and Forget Changes, which says what it takes
+  named ones, Save As…, Rename…, Delete… and Forget Changes, which says what it takes
   away: the picture sizes of this view (there is no undo). Save As… keeps the
   number of columns shown, their width and the sizes; choosing it brings all
   of them back. A named layout is in use until another number of columns or
-  Scroll is chosen; a new width goes into it. The menu is grey in Source and
+  Scroll is chosen; a new width goes into it. Delete… (only for the named one
+  in use) asks first, then takes away that layout and its file at once; every
+  tab that showed it keeps its columns and width and shows that view's own
+  sizes. If the file cannot be taken away (a folder that cannot be written, a
+  link, a file broken since) it says why and the layout stays. The menu is grey in Source and
   for files without a rendered view; more columns than fit are grey in it.
 
 **Records of prints** (`PrintRecords`): one for each different set of print

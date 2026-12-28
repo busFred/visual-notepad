@@ -638,6 +638,13 @@ void DocumentTab::watchLayouts()
         setLayoutName(to);
         Q_EMIT readStateChanged();
     });
+    // (The columns and their width stay as they are.)
+    connect(layouts, &ReadingLayouts::removed, this, [this](const QString &name) {
+        if (m_layoutName.isEmpty() || m_layoutName.compare(name, Qt::CaseInsensitive) != 0)
+            return;
+        setLayoutName({});
+        Q_EMIT readStateChanged();
+    });
     connect(layouts, &ReadingLayouts::changed, this, [this, layouts] {
         if (!m_layoutName.isEmpty() && !layouts->hasName(m_layoutName)) {
             setLayoutName({});

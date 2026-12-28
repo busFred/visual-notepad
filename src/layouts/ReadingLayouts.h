@@ -82,6 +82,11 @@ public:
     bool rename(const QString &from, const QString &to);
     bool hasName(const QString &name) const; // (In any case: names are for people.)
     void setChars(const QString &name, int chars);
+    // Deletes a named layout and its file, at once. False, with the layout
+    // still there and why in *error, if the file could not be taken away: it
+    // would come back with the next look into the folder. (An older file with
+    // the same name in it, if there is one, is the layout then: hasName.)
+    bool removeNamed(const QString &name, QString *error = nullptr);
     // Puts the view back to the defaults. (A named layout keeps its name,
     // columns and characters.)
     void forget(const LayoutView &view);
@@ -112,6 +117,7 @@ public:
 Q_SIGNALS:
     void changed();
     void renamed(const QString &from, const QString &to);
+    void removed(const QString &name);
     // The first time only, for each folder.
     void couldNotSave(const QString &reason);
 
