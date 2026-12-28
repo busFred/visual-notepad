@@ -826,7 +826,25 @@ QColor noteHue(int kind)
     return QColor::fromRgba(syntaxTheme().textColor(style));
 }
 
+// `hue`, moved towards black or white as far as it takes to read it on
+// `background` (a contrast of 4.5, as WCAG asks for text).
+QColor readable(const QColor &hue, const QColor &background)
+{
+    const QColor away = contrast(Qt::black, background) >= contrast(Qt::white, background) ? QColor(Qt::black)
+                                                                                           : QColor(Qt::white);
+    QColor result = hue;
+    for (int step = 1; step <= 10 && contrast(result, background) < 4.5; ++step)
+        result = mixed(hue, away, step / 10.0);
+    return result;
+}
+
 } // namespace
+
+QColor documentGrey(const QColor &grey)
+{
+    const QColor background = color(Role::editor);
+    return contrast(grey, background) >= 4.5 ? grey : readable(color(Role::mutedText), background);
+}
 
 QColor noteBackground(int kind)
 {
@@ -835,14 +853,7 @@ QColor noteBackground(int kind)
 
 QColor noteColor(int kind)
 {
-    const QColor background = noteBackground(kind);
-    const QColor hue = noteHue(kind);
-    const QColor away = contrast(Qt::black, background) >= contrast(Qt::white, background) ? QColor(Qt::black)
-                                                                                           : QColor(Qt::white);
-    QColor result = hue;
-    for (int step = 1; step <= 10 && contrast(result, background) < 4.5; ++step)
-        result = mixed(hue, away, step / 10.0);
-    return result;
+    return readable(noteHue(kind), noteBackground(kind));
 }
 
 } // namespace vn::theme

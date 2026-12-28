@@ -65,6 +65,10 @@ QString themeLabel(const QString &themeId);
 QString roleName(Role role);
 // Colour of the current theme, including the user's overrides.
 QColor color(Role role);
+// The grey a rendered document sets quotes and footnotes apart with: `grey`
+// where it can be read on the editor's background, else (dark colours)
+// Role::mutedText, made readable if it is not either.
+QColor documentGrey(const QColor &grey);
 // The colour of a note box in Markdown (core::Block::note: 1 note, 2 tip, 3
 // important, 4 warning, 5 caution), for its label, icon and line: the accent
 // or a colour of the code highlighting, made lighter or darker where it would

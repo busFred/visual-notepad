@@ -107,6 +107,7 @@ private Q_SLOTS:
     void notesSelectWithTheirLabel();
     void notesBreakBetweenLinesInColumns();
     void noteColoursAreReadable();
+    void quotesAreReadable();
     void linksInABoxOpen();
     void findInsideABox();
     void picturesInABoxAndInASection();
@@ -368,23 +369,60 @@ void TestNoteBoxes::notesBreakBetweenLinesInColumns()
     QVERIFY(block->breaks().cuts.first() > block->caretRect(0)->bottom());
 }
 
-void TestNoteBoxes::noteColoursAreReadable()
+// As WCAG measures it.
+static qreal contrast(const QColor &a, const QColor &b)
 {
     const auto luminance = [](const QColor &c) {
         const auto part = [](qreal v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
-        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF()) + 0.05;
     };
+    return qMax(luminance(a), luminance(b)) / qMin(luminance(a), luminance(b));
+}
+
+void TestNoteBoxes::noteColoursAreReadable()
+{
     const QString id = theme::currentThemeId();
     const auto restore = qScopeGuard([&] { Settings::instance().resetColorOverride(id, QStringLiteral("editor")); });
     for (const QColor &editor : {QColor(Qt::white), QColor(0x1e1e1e), QColor(Qt::black), QColor(0x808080)}) {
         Settings::instance().setColorOverride(id, QStringLiteral("editor"), editor);
         for (int kind = 1; kind <= 5; ++kind) {
-            qreal a = luminance(theme::noteColor(kind)) + 0.05;
-            qreal b = luminance(theme::noteBackground(kind)) + 0.05;
-            if (a < b)
-                std::swap(a, b);
-            QVERIFY2(a / b >= 4.5, qPrintable(QStringLiteral("%1 on %2: %3").arg(kind).arg(editor.name()).arg(a / b)));
+            const qreal found = contrast(theme::noteColor(kind), theme::noteBackground(kind));
+            QVERIFY2(found >= 4.5, qPrintable(QStringLiteral("%1 on %2: %3").arg(kind).arg(editor.name()).arg(found)));
         }
+    }
+}
+
+void TestNoteBoxes::quotesAreReadable()
+{
+    const QString id = theme::currentThemeId();
+    const auto restore = qScopeGuard([&] {
+        Settings::instance().resetColorOverride(id, QStringLiteral("editor"));
+        Settings::instance().resetColorOverride(id, QStringLiteral("mutedText"));
+        Settings::instance().resetColorOverride(id, QStringLiteral("text"));
+    });
+    // The colour of a quote: the one its letters have most of, but for the paper.
+    show(QStringLiteral("> \u2588\u2588\u2588\u2588\u2588\u2588\n\nEnd\n"), 10);
+    m_view->clearFocus();
+    const auto shown = [&] {
+        m_view->grab();
+        const QImage image = m_view->viewport()->grab().toImage();
+        return image.pixelColor(pointOf(0, QStringLiteral("\u2588\u2588\u2588")));
+    };
+    // Light colours: the grey it always had, in each theme.
+    QCOMPARE(shown().name(), QStringLiteral("#555555"));
+    for (const theme::ThemeInfo &info : theme::themes())
+        QVERIFY(contrast(QColor(0x555555), theme::defaultColor(info.id, theme::Role::editor)) >= 4.5);
+    // Dark ones: the muted text, as it is if it can be read there.
+    Settings::instance().setColorOverride(id, QStringLiteral("editor"), QColor(0x1e1e1e));
+    Settings::instance().setColorOverride(id, QStringLiteral("text"), QColor(0xd4d4d4));
+    for (const QColor &muted : {QColor(0x9d9d9d), QColor(0x606060), QColor(0x1e1e1e)}) {
+        Settings::instance().setColorOverride(id, QStringLiteral("mutedText"), muted);
+        const QColor quote = shown();
+        const qreal found = contrast(quote, QColor(0x1e1e1e));
+        QVERIFY2(found >= 4.5, qPrintable(quote.name() + u' ' + QString::number(found)));
+        if (muted == QColor(0x9d9d9d))
+            QCOMPARE(quote, muted);
+        QVERIFY(contrast(theme::documentGrey(QColor(0x444444)), QColor(0x1e1e1e)) >= 4.5); // Footnotes.
     }
 }
 

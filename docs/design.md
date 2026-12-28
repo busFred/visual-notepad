@@ -349,6 +349,8 @@ processor (`VisualView`, "Rendered editing").
   shows it. Format > Note makes the lines, or the quote, one, or plain text
   again. Unlike on GitHub a note inside a foldable section is a box too. The
   formatter leaves the brackets of the line unescaped.
+- Other quotes and footnotes are grey where that reads on the editor's
+  colour, else in the muted text colour (`theme::documentGrey`).
 - `<details>` with a `<summary>` is a foldable section: the summary, bold
   after a chevron, opens and closes it with a click or, the caret on it,
   Enter (a double click opens the block as source). The core cuts raw HTML

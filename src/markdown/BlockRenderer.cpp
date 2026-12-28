@@ -2302,6 +2302,8 @@ QString styleSheet(const RenderContext &context)
     // Every rich block asks for it, nearly always with the same inputs.
     static QString lastKey;
     static QString lastSheet;
+    const QString quote = theme::documentGrey(QColor(0x555555)).name();
+    const QString footnote = theme::documentGrey(QColor(0x444444)).name();
     const QString key = QStringLiteral("%1|%2|%3|%4|%5|%6|")
                             .arg(px)
                             .arg(context.lineHeight)
@@ -2310,7 +2312,8 @@ QString styleSheet(const RenderContext &context)
                             .arg(context.footnotePixels)
                             .arg(int(context.arrow))
                         + hex(theme::Role::accent) + hex(theme::Role::text) + hex(theme::Role::codeBlock)
-                        + hex(theme::Role::divider) + hex(theme::Role::sideBar) + hex(theme::Role::mutedText);
+                        + hex(theme::Role::divider) + hex(theme::Role::sideBar) + hex(theme::Role::mutedText) + quote
+                        + footnote;
     if (key == lastKey)
         return lastSheet;
     lastKey = key;
@@ -2325,14 +2328,14 @@ a { color: %5; text-decoration: underline; }
 a.task { color: %6; text-decoration: none; }
 code { font-family: "%7"; background-color: %8; }
 pre { font-family: "%7"; background-color: %8; margin: 4px 0; }
-blockquote { color: #555555; margin: 0 0 0 14px; }
+blockquote { color: %15; margin: 0 0 0 14px; }
 ul, ol { margin: 0; }
 li { margin: 1px 0; }
 table { border-color: %9; border-style: solid; border-collapse: collapse; margin: 2px 0; }
 th { background-color: %10; font-weight: 600; }
 td, th { border: 1px solid %9; }
 table.frontmatter th { text-align: left; color: %11; font-weight: normal; }
-div.footnote { font-size: %12px; color: #444444; }
+div.footnote { font-size: %12px; color: %16; }
 div.section { margin-left: %14px; }
 )")
         .arg(qRound(px * headingScale[0]))
@@ -2344,7 +2347,8 @@ div.section { margin-left: %14px; }
         .arg(qRound(context.footnotePixels > 0 ? context.footnotePixels : px * 0.9))
         .arg(qRound(context.lineHeight * 100))
         // (Text in the summary's own block, after the room for the chevron.)
-        .arg(context.arrow == RenderContext::Arrow::None ? 0 : qRound(sectionStep - summaryIndent));
+        .arg(context.arrow == RenderContext::Arrow::None ? 0 : qRound(sectionStep - summaryIndent))
+        .arg(quote, footnote);
     if (context.tablePixels > 0)
         lastSheet += QStringLiteral("td, th { font-size: %1px; }\n").arg(qRound(context.tablePixels));
     return lastSheet;
