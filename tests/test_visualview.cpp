@@ -17,6 +17,7 @@
 #include "markdown/MarkdownModel.h"
 #include "markdown/TableLayout.h"
 #include "markdown/ZoomBar.h"
+#include "markdown/TableToolbar.h"
 #include "markdown/VisualView.h"
 #include "editor/TextView.h"
 
@@ -616,6 +617,9 @@ private Q_SLOTS:
     void columnsStandStillWhileTyping();
     void columnsKeepAStartInsideAParagraph();
     void columnsEditTables();
+    void tableToolbarFitsItsColumn_data();
+    void tableToolbarFitsItsColumn();
+    void shortTableToolbarActsOnTheSelection();
     void columnsEditATableOverTheBreak();
     void columnsKeepWhatIsClicked();
     void columnsOpenContextMenusWhereClicked();
@@ -10783,6 +10787,112 @@ void TestVisualView::columnsKeepAStartInsideAParagraph()
     QVERIFY(qAbs(m_view->readScreen().start.y - start.y) < 60);
 }
 
+// The toolbar keeps to the column of its table: buttons that find no room
+// there are in its menu. In Scroll it has the window.
+void TestVisualView::tableToolbarFitsItsColumn_data()
+{
+    QTest::addColumn<int>("columns"); // 0: Scroll.
+    QTest::addColumn<int>("chars");
+    QTest::addColumn<int>("width");
+    QTest::addColumn<int>("buttons");
+    QTest::newRow("scroll") << 0 << 0 << 1100 << 10;
+    QTest::newRow("scroll, narrow window") << 0 << 0 << 420 << -1;
+    QTest::newRow("two columns") << 2 << 50 << 1000 << -1;
+    QTest::newRow("three columns") << 3 << 30 << 1000 << -1;
+    QTest::newRow("wide columns") << 2 << 80 << 1500 << 10;
+}
+
+void TestVisualView::tableToolbarFitsItsColumn()
+{
+    QFETCH(int, columns);
+    QFETCH(int, chars);
+    QFETCH(int, width);
+    QFETCH(int, buttons);
+    const SteadyCaret steady;
+    const QString text = shortParagraphs(2) + QStringLiteral("| Fruit | Qty |\n|---|---|\n| apple | 3 |\n| plum | 5 |\n\n") + shortParagraphs(90);
+    if (columns > 0) {
+        startEditingColumns(text, width, 500);
+        m_view->setReadChars(chars);
+        m_view->grab();
+        QCOMPARE(m_view->readColumnCount(), columns);
+    } else {
+        m_view->setReadOnly(false);
+        m_view->setMarkdownEditing(true);
+        m_view->resize(width, 500);
+        setDocument(text, 0);
+        m_view->grab();
+    }
+    QWidget *viewport = m_view->viewport();
+    QTest::mouseClick(viewport, Qt::LeftButton, {}, m_view->tableCellViewRect(4, 1, 0).center());
+    QVERIFY(cellEditor(viewport));
+    QTest::qWait(10);
+    auto *bar = viewport->findChild<TableToolbar *>();
+    QVERIFY(bar && bar->isVisible());
+    const QRect room = columns > 0 ? m_view->readColumnRect(0).adjusted(-12, 0, 0, 0) : viewport->rect();
+    QVERIFY2(room.left() <= bar->geometry().left() && bar->geometry().right() <= room.right(),
+             qPrintable(QStringLiteral("%1 to %2 in %3 to %4").arg(bar->geometry().left()).arg(bar->geometry().right())
+                            .arg(room.left()).arg(room.right())));
+    // Every button shown is whole.
+    int shown = 0;
+    bool more = false;
+    for (const QToolButton *button : bar->findChildren<QToolButton *>(QStringLiteral("TableToolButton"))) {
+        if (!button->isVisible())
+            continue;
+        ++shown;
+        more |= button->menu() == bar->moreMenu();
+        QVERIFY(bar->rect().contains(button->geometry()));
+        QVERIFY(button->width() >= button->sizeHint().width());
+    }
+    QVERIFY(more);
+    if (buttons > 0)
+        QCOMPARE(shown, buttons);
+    else
+        QVERIFY(shown > 1 && shown < 10);
+    QCOMPARE(bar->isShortened(), buttons < 0);
+    // The menu has what the hidden buttons do.
+    Q_EMIT bar->moreMenu()->aboutToShow();
+    for (const char *title : {"Insert Row Above", "Insert Row Below", "Insert Column Left", "Insert Column Right",
+                              "Delete Row", "Delete Column", "Align Column"}) {
+        const QAction *action = menuAction(bar->moreMenu(), QLatin1String(title));
+        QVERIFY2(action && action->isEnabled(), title);
+    }
+    // The same toolbar has all its buttons again where there is room.
+    if (columns == 0 && buttons < 0) {
+        m_view->resize(1100, 500);
+        QTRY_VERIFY(!bar->isShortened());
+        QTRY_VERIFY(bar->isVisible() && bar->width() > 420);
+    }
+    QTest::keyClick(cellEditor(viewport), Qt::Key_Escape);
+}
+
+// Selected cells: the buttons act on all of them, and so does the menu that
+// has the buttons there is no room for.
+void TestVisualView::shortTableToolbarActsOnTheSelection()
+{
+    const SteadyCaret steady;
+    startEditingColumns(shortParagraphs(2) + QStringLiteral("| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\n")
+                            + shortParagraphs(90),
+                        1000, 500);
+    m_view->setReadChars(30);
+    m_view->grab();
+    QTest::qWait(20); // (The highlighting's first run changes the document's revision.)
+    QWidget *viewport = m_view->viewport();
+    const QRect from = m_view->tableCellViewRect(4, 1, 0);
+    const QRect to = m_view->tableCellViewRect(4, 2, 1);
+    QTest::mousePress(viewport, Qt::LeftButton, {}, from.center());
+    QTest::mouseMove(viewport, to.center());
+    QTest::mouseRelease(viewport, Qt::LeftButton, {}, to.center());
+    QVERIFY(static_cast<ProbeView *>(m_view)->hasTableSelection());
+    QTest::qWait(10);
+    auto *bar = viewport->findChild<TableToolbar *>();
+    QVERIFY(bar && bar->isVisible() && bar->isShortened());
+    Q_EMIT bar->moreMenu()->aboutToShow();
+    QAction *remove = menuAction(bar->moreMenu(), QStringLiteral("Delete 2 Columns"));
+    QVERIFY(remove && remove->isEnabled());
+    remove->trigger();
+    QCOMPARE(tableCells(m_doc, 4).at(1), (QStringList{"3"}));
+}
+
 // A table in the second column: the cell box over its cell, the toolbar over
 // it, a column and a row selected, a row put in between.
 void TestVisualView::columnsEditTables()
@@ -10813,8 +10923,8 @@ void TestVisualView::columnsEditTables()
     QTest::qWait(10);
     auto *bar = viewport->findChild<QWidget *>(QStringLiteral("TableToolbar"));
     QVERIFY(bar && !bar->isHidden());
-    // (Pushed left where it is wider than the room to the window's edge.)
-    QVERIFY(bar->geometry().left() >= second.left() - 12 || bar->geometry().right() >= viewport->width() - 1);
+    QVERIFY(bar->geometry().left() >= second.left() - 12);
+    QVERIFY(bar->geometry().right() <= second.right());
     QVERIFY(bar->geometry().bottom() <= m_view->tableCellViewRect(line, 0, 0).top());
     if (const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR"); !dir.isEmpty())
         QVERIFY(m_view->grab().save(dir + QStringLiteral("/table-in-a-column.png")));

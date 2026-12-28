@@ -8,6 +8,7 @@
 #include "Settings.h"
 #include "TextFile.h"
 #include "Theme.h"
+#include "editor/DocumentLayout.h"
 #include "editor/TextView.h"
 #include "markdown/DiagramDrawing.h"
 #include "markdown/MarkdownModel.h"
@@ -75,6 +76,7 @@ struct DocView
 
     explicit DocView(const QString &markdown, int width = 1000, int height = 700)
     {
+        doc.setDocumentLayout(new DocumentLayout(&doc));
         doc.setPlainText(markdown);
         model = std::make_unique<MarkdownModel>(&doc);
         model->flush();
@@ -233,6 +235,7 @@ private Q_SLOTS:
     void plainText();
     void sideBySideTyping();
     void diagramsCached();
+    void tableToolbar();
 
 private:
     QString write(const QString &name, const QByteArray &content);
@@ -795,6 +798,43 @@ void TestReleaseShots::diagramsCached()
             QVERIFY(visual->waitForMath(30'000));
             QTest::qWait(500);
             QVERIFY(savePng(dir, QStringLiteral("diagram-zoom-150.png"), window.grab().toImage()));
+        }
+    }
+}
+
+// The toolbar over a table whose cell is edited: in Scroll, and within its
+// column where the text is in two and in three.
+void TestReleaseShots::tableToolbar()
+{
+    NEED_DIR();
+    QString text = QStringLiteral("# Shopping\n\nWhat is still missing.\n\n| Fruit | Quantity |\n|---|---|\n| Apples | 3 |\n| Plums | 5 |\n\n");
+    for (int i = 0; i < 40; ++i)
+        text += QStringLiteral("The market opens at eight, and the stall by the gate has the ripe ones until about noon.\n\n");
+    for (const bool dark : {false, true}) {
+        setDark(dark);
+        for (const int columns : {0, 2, 3}) {
+            DocView dv(text, 1000, 460);
+            VisualView *view = dv.view.get();
+            view->setReadOnly(false);
+            view->setMarkdownEditing(true);
+            if (columns > 0) {
+                view->setReadChars(columns == 2 ? 50 : 30);
+                view->setReadMode(true);
+                view->grab();
+                QCOMPARE(view->readColumnCount(), columns);
+            }
+            view->activateWindow();
+            view->setFocus();
+            view->grab();
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->tableCellViewRect(4, 1, 0).center());
+            QTest::qWait(100);
+            const auto *bar = view->viewport()->findChild<QWidget *>(QStringLiteral("TableToolbar"));
+            QVERIFY(bar && bar->isVisible());
+            QVERIFY(savePng(dir, QStringLiteral("table-toolbar-%1%2.png")
+                                     .arg(columns == 0 ? QStringLiteral("scroll") : QStringLiteral("%1-columns").arg(columns),
+                                          dark ? QStringLiteral("-dark") : QString()),
+                            view->grab().toImage()));
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Escape); // (Ends the cell's box.)
         }
     }
 }

@@ -53,12 +53,14 @@ TableToolbar::TableToolbar(QWidget *parent)
     layout->setSpacing(2);
 
     using Op = md::TableOp;
-    layout->addWidget(addButton(tr("+ Row ↑"), tr("Insert a row above"), Op::RowAbove));
-    layout->addWidget(addButton(tr("+ Row ↓"), tr("Insert a row below"), Op::RowBelow));
-    layout->addWidget(addButton(tr("+ Col ←"), tr("Insert a column to the left"), Op::ColumnLeft));
-    layout->addWidget(addButton(tr("+ Col →"), tr("Insert a column to the right"), Op::ColumnRight));
-    layout->addWidget(addButton(tr("− Row"), tr("Delete the row"), Op::DeleteRow));
-    layout->addWidget(addButton(tr("− Col"), tr("Delete the column"), Op::DeleteColumn));
+    QToolButton *rowAbove = addButton(tr("+ Row ↑"), tr("Insert a row above"), Op::RowAbove);
+    QToolButton *rowBelow = addButton(tr("+ Row ↓"), tr("Insert a row below"), Op::RowBelow);
+    QToolButton *columnLeft = addButton(tr("+ Col ←"), tr("Insert a column to the left"), Op::ColumnLeft);
+    QToolButton *columnRight = addButton(tr("+ Col →"), tr("Insert a column to the right"), Op::ColumnRight);
+    QToolButton *deleteRow = addButton(tr("− Row"), tr("Delete the row"), Op::DeleteRow);
+    QToolButton *deleteColumn = addButton(tr("− Col"), tr("Delete the column"), Op::DeleteColumn);
+    for (QToolButton *button : {rowAbove, rowBelow, columnLeft, columnRight, deleteRow, deleteColumn})
+        layout->addWidget(button);
 
     const struct
     {
@@ -86,6 +88,11 @@ TableToolbar::TableToolbar(QWidget *parent)
     m_menu = new QMenu(more);
     more->setMenu(m_menu);
     layout->addWidget(more);
+    m_groups = {{m_aligns[1], m_aligns[2], m_aligns[3]},
+                {deleteRow, deleteColumn},
+                {rowAbove, columnLeft},
+                {columnRight},
+                {rowBelow}};
     updateIcons();
 }
 
@@ -111,6 +118,28 @@ void TableToolbar::setState(const md::TableInfo &info)
         // Clicking the alignment a column has already goes back to the default.
         m_aligns[i]->setChecked(info.found && int(info.alignment) == i);
     }
+}
+
+void TableToolbar::fitTo(int width)
+{
+    // Counted from the buttons' own sizes: hiding them to see what is left
+    // would lay the toolbar out, and paint it, once for each group.
+    const QMargins margins = layout()->contentsMargins();
+    int needed = margins.left() + margins.right() + 2 * frameWidth() - layout()->spacing();
+    for (QToolButton *button : findChildren<QToolButton *>(Qt::FindDirectChildrenOnly))
+        needed += button->sizeHint().width() + layout()->spacing();
+    m_shortened = false;
+    for (const QList<QToolButton *> &group : std::as_const(m_groups)) {
+        const bool shown = needed <= width;
+        for (QToolButton *button : group) {
+            button->setVisible(shown);
+            if (!shown)
+                needed -= button->sizeHint().width() + layout()->spacing();
+        }
+        m_shortened |= !shown;
+    }
+    layout()->activate(); // (The size of the buttons shown now.)
+    adjustSize();
 }
 
 void TableToolbar::changeEvent(QEvent *event)

@@ -1651,6 +1651,7 @@ void VisualView::updateTableToolbar()
     bool firstShown = false;
     bool lastShown = false;
     qreal left = textLeft();
+    int right = viewport()->width();
     if (readActive()) {
         // In columns: over (or under) what the column the caret, the cell
         // box or the selection is in shows of the table.
@@ -1661,6 +1662,8 @@ void VisualView::updateTableToolbar()
         firstTop = area.top();
         lastBottom = area.bottom();
         left = area.left();
+        // It ends with its column, before the text of the next.
+        right = readColumnRect(readColumnOf(area)).right() + 1;
     } else {
         firstShown = lineBounds(info.firstLine, &firstTop, &firstBottom);
         lastShown = lineBounds(info.lastLine, &lastTop, &lastBottom);
@@ -1673,7 +1676,12 @@ void VisualView::updateTableToolbar()
         connect(m_tableToolbar, &TableToolbar::operation, this, &VisualView::toolbarOperation);
         connect(m_tableToolbar->moreMenu(), &QMenu::aboutToShow, this, [this] {
             m_tableToolbar->moreMenu()->clear();
-            populateTableMenu(m_tableToolbar->moreMenu());
+            // The buttons act on selected cells: so must what stands in for
+            // the ones that found no room.
+            if (m_tableSel.active && m_tableToolbar->isShortened())
+                populateSelectionMenu(m_tableToolbar->moreMenu());
+            else
+                populateTableMenu(m_tableToolbar->moreMenu());
         });
     }
     // A press on the toolbar gives the focus to the first widget up from the
@@ -1682,7 +1690,8 @@ void VisualView::updateTableToolbar()
     // The search stops at a widget whose focus proxy has the focus already.
     m_tableToolbar->setFocusProxy(m_cellEditor);
     m_tableToolbar->setState(m_tableSel.active ? selectionInfo() : info);
-    m_tableToolbar->adjustSize();
+    left += sectionIndent(rowOfLine(info.firstLine)) - activeBarInset;
+    m_tableToolbar->fitTo(qMin(right, viewport()->width()) - qMax(0, int(left)));
     const QSize size = m_tableToolbar->size();
     constexpr int gap = 4;
     // Above the table; else below it; else (it covers the viewport) at the top.
@@ -1691,8 +1700,7 @@ void VisualView::updateTableToolbar()
         y = int(firstTop) - size.height() - gap;
     else if (lastShown && lastBottom + size.height() + gap <= viewport()->height())
         y = int(lastBottom) + gap;
-    left += sectionIndent(rowOfLine(info.firstLine));
-    const int x = qBound(0, int(left - activeBarInset), qMax(0, viewport()->width() - size.width()));
+    const int x = qBound(0, int(left), qMax(0, viewport()->width() - size.width()));
     m_tableToolbar->move(x, y);
     m_tableToolbar->show();
     m_tableToolbar->raise();

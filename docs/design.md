@@ -649,7 +649,9 @@ does), called through `vn::md::tableEdit`.
   cell's text), Tab in the last cell adds a row, and Enter adds a row below.
   Nothing is rewritten while moving or typing.
 - Visual editor: a table holding the caret shows a floating toolbar (rows,
-  columns, alignment, a More menu) above it, and is realigned once the caret
+  columns, alignment, a More menu) above it, no wider than the column the
+  table is in (or the window): buttons that find no room, the alignments
+  first, are left to the More menu. The table is realigned once the caret
   has left it after an edit (one undo step; the other views leave tables
   alone until Realign).
 - Visual editor, editable: a click on a cell of a rendered table opens a
