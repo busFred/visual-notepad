@@ -10310,10 +10310,10 @@ void TestVisualView::pictureNeverUpscaledAndLowerThreshold()
     // 240k px must now load in the background instead of blocking the GUI thread.
     const auto pending = RenderedBlock::create(block, html, ctx);
     QVERIFY(pending->isPending());
-    QSignalSpy ready(&DiagramNotifier::instance(), &DiagramNotifier::ready);
-    QTRY_VERIFY(ready.count() > 0);
-    const auto done = RenderedBlock::create(block, html, ctx);
-    QVERIFY(!done->isPending());
+    // (Until this picture is in: DiagramNotifier::ready also tells of what
+    // the tests before left to be drawn.)
+    std::unique_ptr<RenderedBlock> done;
+    QTRY_VERIFY_WITH_TIMEOUT(!(done = RenderedBlock::create(block, html, ctx))->isPending(), 30000);
 
     // Verify stored picture is never upscaled beyond its own 600x400 pixels,
     // while still displaying at the 450 px column width.

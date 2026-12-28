@@ -1555,8 +1555,8 @@ void TestTextView::boxDragOverManyLinesIsCheap()
     const Qt::KeyboardModifiers mods = Qt::ShiftModifier | Qt::AltModifier;
     QWidget *viewport = m_view->viewport();
     const int y = static_cast<ProbeView *>(m_view)->rowHeight() * 4 + 3; // The line 4 rows from the top.
-    QElapsedTimer clock;
-    clock.start();
+    // In processor time: what the drag costs, however busy the machine is.
+    ThreadCpuTimer clock;
     QTest::mousePress(viewport, Qt::LeftButton, mods, QPoint(120, y));
     const qint64 pressMs = clock.elapsed();
     QVERIFY(m_view->cursorCount() > lines - 20);
