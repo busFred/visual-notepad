@@ -58,35 +58,6 @@ char lower(char c)
     return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
 }
 
-// The value of an attribute, its character references read as Qt's HTML
-// reader does (those a renderer writes, and any by number).
-QString attributeText(std::string_view raw)
-{
-    const QString text = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
-    if (!text.contains(u'&'))
-        return text;
-    static const QRegularExpression reference(QStringLiteral("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));"));
-    QString out;
-    qsizetype at = 0;
-    for (auto it = reference.globalMatch(text); it.hasNext();) {
-        const QRegularExpressionMatch m = it.next();
-        out += QStringView(text).mid(at, m.capturedStart() - at);
-        at = m.capturedEnd();
-        const QString name = m.captured(3);
-        const char32_t code = !m.captured(1).isEmpty()   ? m.captured(1).toUInt()
-                              : !m.captured(2).isEmpty() ? m.captured(2).toUInt(nullptr, 16)
-                              : name == u"amp"           ? U'&'
-                              : name == u"lt"            ? U'<'
-                              : name == u"gt"            ? U'>'
-                              : name == u"quot"          ? U'"'
-                              : name == u"apos"          ? U'\''
-                                                         : U'\u00a0';
-        out += QChar::fromUcs4(code);
-    }
-    out += QStringView(text).mid(at);
-    return out;
-}
-
 // The "src" of the tag whose attributes start at `at`; sets `at` past it.
 QString sourceOfTag(std::string_view html, size_t &at)
 {
@@ -135,6 +106,35 @@ QString sourceOfTag(std::string_view html, size_t &at)
 }
 
 } // namespace
+
+// The value of an attribute, its character references read as Qt's HTML
+// reader does (those a renderer writes, and any by number).
+QString attributeText(std::string_view raw)
+{
+    const QString text = QString::fromUtf8(raw.data(), qsizetype(raw.size()));
+    if (!text.contains(u'&'))
+        return text;
+    static const QRegularExpression reference(QStringLiteral("&(?:#(\\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|(amp|lt|gt|quot|apos|nbsp));"));
+    QString out;
+    qsizetype at = 0;
+    for (auto it = reference.globalMatch(text); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        out += QStringView(text).mid(at, m.capturedStart() - at);
+        at = m.capturedEnd();
+        const QString name = m.captured(3);
+        const char32_t code = !m.captured(1).isEmpty()   ? m.captured(1).toUInt()
+                              : !m.captured(2).isEmpty() ? m.captured(2).toUInt(nullptr, 16)
+                              : name == u"amp"           ? U'&'
+                              : name == u"lt"            ? U'<'
+                              : name == u"gt"            ? U'>'
+                              : name == u"quot"          ? U'"'
+                              : name == u"apos"          ? U'\''
+                                                         : U'\u00a0';
+        out += QChar::fromUcs4(code);
+    }
+    out += QStringView(text).mid(at);
+    return out;
+}
 
 QString pictureId(const QString &address)
 {

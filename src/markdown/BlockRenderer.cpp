@@ -1462,6 +1462,15 @@ bool namesOtherMachine(const QUrl &url)
     return md::isNetworkPath(file ? url.toLocalFile() : QUrl::fromPercentEncoding(url.toString().toUtf8()));
 }
 
+// `path`, unless it names something that is not a file: opening a named
+// pipe waits for a writer for good, and a device never ends. (A missing
+// file stays: it shows as a broken picture.)
+QString regularFile(const QString &path)
+{
+    const QFileInfo info(path);
+    return info.exists() && !info.isFile() ? QString() : path;
+}
+
 // Whether HTML can make Qt ask for a picture: an img tag, a background
 // attribute or a style. (Tag and attribute names are never entity-encoded.)
 // Qt matches names ignoring case, by Unicode rules: the long s and the Kelvin
@@ -2235,28 +2244,7 @@ private:
         }
     }
 
-    QString localPath(const QUrl &url) const
-    {
-        if (!url.isValid() || namesOtherMachine(url) || md::mayNameOtherMachine(url.toString()))
-            return {};
-        if (url.scheme() == QLatin1String("file"))
-            return regularFile(url.toLocalFile());
-        if (!url.scheme().isEmpty() && url.scheme().size() > 1) // Windows drive letters parse as schemes.
-            return {};
-        const QString path = QUrl::fromPercentEncoding(url.toString().toUtf8());
-        if (QFileInfo(path).isAbsolute())
-            return regularFile(path);
-        return m_context.baseDirectory.isEmpty() ? QString() : regularFile(QDir(m_context.baseDirectory).filePath(path));
-    }
-
-    // `path`, unless it names something that is not a file: opening a named
-    // pipe waits for a writer for good, and a device never ends. (A missing
-    // file stays: it shows as a broken picture.)
-    static QString regularFile(const QString &path)
-    {
-        const QFileInfo info(path);
-        return info.exists() && !info.isFile() ? QString() : path;
-    }
+    QString localPath(const QUrl &url) const { return localPicturePath(url, m_context.baseDirectory); }
 
     RenderContext m_context;
     bool m_listing = false;
@@ -3093,6 +3081,20 @@ std::unique_ptr<QTextDocument> codeDocument(const QString &source, const QString
 }
 
 } // namespace
+
+QString localPicturePath(const QUrl &url, const QString &baseDirectory)
+{
+    if (!url.isValid() || namesOtherMachine(url) || md::mayNameOtherMachine(url.toString()))
+        return {};
+    if (url.scheme() == QLatin1String("file"))
+        return regularFile(url.toLocalFile());
+    if (!url.scheme().isEmpty() && url.scheme().size() > 1) // Windows drive letters parse as schemes.
+        return {};
+    const QString path = QUrl::fromPercentEncoding(url.toString().toUtf8());
+    if (QFileInfo(path).isAbsolute())
+        return regularFile(path);
+    return baseDirectory.isEmpty() ? QString() : regularFile(QDir(baseDirectory).filePath(path));
+}
 
 int rareDecoderAttempts()
 {

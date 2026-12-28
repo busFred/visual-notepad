@@ -24,6 +24,9 @@ using FigureScales = QHash<QString, QMap<int, qreal>>;
 
 namespace figures {
 
+// An attribute's value as written in HTML, its character references read.
+QString attributeText(std::string_view raw);
+
 // The same in any session and any version, and safe to write to a file that
 // is sent to others: an address that names a place on this computer or on the
 // network, or that holds a password, is there only as a hash ("p#...").

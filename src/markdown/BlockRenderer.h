@@ -45,6 +45,11 @@ namespace vn {
 
 class DiagramDrawing;
 
+// The file a picture's address names, from the document's folder. Empty for
+// an address that is none on this computer: a web address, another machine's,
+// a folder or a device. (A missing file has its path.)
+QString localPicturePath(const QUrl &url, const QString &baseDirectory);
+
 // Downloaded pictures as downloaded (their encoded bytes), kept for blocks
 // that let their decoded pictures go and read them again later, or are made
 // again (printing): such a block reads a picture it was made with from here,
