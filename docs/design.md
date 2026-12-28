@@ -338,6 +338,31 @@ processor (`VisualView`, "Rendered editing").
   own source (only that block; its link definitions and footnotes elsewhere
   show after the document's reparse, 120 ms after typing stops). Undo and
   redo work as in source, the caret drawn where it renders.
+- A quote GitHub shows as an alert (`> [!NOTE]`, tip, important, warning or
+  caution, alone on its first line, with something after it; the rules were
+  checked against GitHub's own renderer) is a note box: the core leaves the
+  line out and says the kind (`Block::note`), `RenderedBlock` draws the tint,
+  the line at the left, the icon and the label around the text. The colours
+  are the accent and four of the code highlighting's, made lighter or darker
+  until they read on the tint (`theme::noteColor`). To the caret it is a
+  quote: the label line belongs to no letter (`noteLead`), a double click
+  shows it. Format > Note makes the lines, or the quote, one, or plain text
+  again. Unlike on GitHub a note inside a foldable section is a box too. The
+  formatter leaves the brackets of the line unescaped.
+- `<details>` with a `<summary>` is a foldable section: the summary, bold
+  after a chevron, opens and closes it with a click or, the caret on it,
+  Enter (a double click opens the block as source). The core cuts raw HTML
+  at the section tags (`details.rs`), the app pairs them over the whole
+  document (`folding::detailsSections`), so Markdown between blank lines,
+  nested sections and headings all work. A closed one is a fold like that of
+  a heading (`FoldKind::Details`), its row running on over the hidden ones:
+  Collapse All and Expand All act on it, a caret in it opens it (find, the
+  outline, links, go to line), and it is not saved, nor an edit. It starts as
+  its `open` attribute says when first met (`VisualView::syncSections`);
+  "Blocks start: Collapsed" does not touch it. Tags without a partner, or
+  without a summary, and sections in a list or a quote show all they hold,
+  as raw HTML. On paper all sections are open and the boxes have a line all
+  around.
 - In Columns all of this holds too (`VisualViewRead.cpp`). Every row is where
   `md::ReadFlow` puts it: a block opened as source breaks between any two of
   its lines, as code does; the caret, the cell box, the table toolbar and the
