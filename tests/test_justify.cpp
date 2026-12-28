@@ -467,7 +467,10 @@ void TestJustify::layingOutTakesTimeInProportion()
     for (const auto &[name, text, blocks] : {std::tuple{"paragraph", QString::fromLatin1(prose), 20},
                                              std::tuple{"marked", QString::fromLatin1(marked), 20},
                                              std::tuple{"2,500 characters", more.repeated(7), 4},
-                                             std::tuple{"20,000 characters", more.repeated(56), 1}}) {
+                                             std::tuple{"20,000 characters", more.repeated(56), 1},
+                                             // (An arrow of another font, an "e" of two characters.)
+                                             std::tuple{"2,500, mixed", (more + QString::fromUtf8("a \u2192 b cafe\u0301 ")).repeated(7), 4},
+                                             std::tuple{"20,000, mixed", (more + QString::fromUtf8("a \u2192 b cafe\u0301 ")).repeated(56), 1}}) {
         const double plain = time(text, Mode::Off, blocks);
         const double lines = time(text, Mode::Lines, blocks);
         const double paragraph = time(text, Mode::Paragraph, blocks);
