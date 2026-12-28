@@ -158,6 +158,8 @@ private:
             send(socket, "200 OK", "image/png", encoded(80, 50, "TIFF"));
         else if (path == QLatin1String("/wide.png"))
             send(socket, "200 OK", "image/png", m_wide);
+        else if (path == QLatin1String("/photo.png"))
+            send(socket, "200 OK", "image/png", encoded(1200, 800, "PNG"));
         else if (path == QLatin1String("/text"))
             send(socket, "200 OK", "text/plain", "this is not a picture");
         else if (path == QLatin1String("/missing"))
@@ -261,6 +263,7 @@ private Q_SLOTS:
     void stalledDownloadTimesOut();
     void capsDistinctAddresses();
     void viewAsksBeforeLoading();
+    void aGroupOfRemotePictures();
     void dontLoadNeverContacts();
     void neverPreferenceDoesNotAsk();
     void consentIsSharedByViews();
@@ -730,6 +733,46 @@ void TestRemoteImages::viewAsksBeforeLoading()
     QTest::qWait(400);
     view->grab();
     QVERIFY(!banner->isVisible());
+    QCOMPARE(m_stub->requests.size(), 2);
+}
+
+// Two that stand together: in one row once they are here, and neither
+// showing them so nor resting the pointer on one asks for anything itself.
+void TestRemoteImages::aGroupOfRemotePictures()
+{
+    const auto view = openView(QStringLiteral("![one](%1)\n\n![two](%1)\n\n![gone](%2)\n\nText.\n")
+                                   .arg(m_stub->url(QStringLiteral("/photo.png")).toString(),
+                                        m_stub->url(QStringLiteral("/missing")).toString()));
+    QVERIFY(QTest::qWaitForWindowExposed(view.get()));
+    view->setReadOnly(true);
+    view->activateWindow();
+    view->grab();
+    const auto peekShows = [&view] {
+        const auto *peek = view->findChild<QWidget *>(QStringLiteral("PicturePeek"));
+        return peek && peek->isVisible();
+    };
+    const auto rest = [&view, &peekShows] {
+        for (int y = 20; y < 260 && !peekShows(); y += 60) {
+            QTest::mouseMove(view->viewport(), QPoint(150, y));
+            QTest::qWait(700);
+        }
+    };
+    rest();
+    QVERIFY(!peekShows());
+    QVERIFY(m_stub->requests.isEmpty());
+
+    QTest::mouseMove(view->viewport(), QPoint(2, 2));
+    m_model->setRemoteConsent(MarkdownModel::RemoteConsent::Allow);
+    QTRY_COMPARE(m_stub->requests.size(), 2);
+    QTRY_VERIFY(!view->grab().isNull() && view->figuresAtLine(0).size() >= 2);
+    QTest::qWait(300);
+    view->grab();
+    const auto figures = view->figuresAtLine(0);
+    QCOMPARE(figures[0].rect.top(), figures[1].rect.top());
+    QVERIFY(figures[1].rect.left() > figures[0].rect.right());
+    QVERIFY(qAbs(figures[0].rect.width() - 1.5 * figures[0].rect.height()) < 2); // (In its shape.)
+    rest();
+    QVERIFY(peekShows());
     QCOMPARE(m_stub->requests.size(), 2);
 }
 

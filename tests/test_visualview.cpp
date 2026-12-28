@@ -4218,6 +4218,9 @@ qreal seventyCharacters()
 
 void TestVisualView::figuresFitTheirBox()
 {
+    // Each picture on its own (as a group: test_picture_groups).
+    Settings::instance().setValue(key::picturesTogether, QStringLiteral("below"));
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::picturesTogether); });
     QTemporaryDir dir;
     savePicture(dir, QStringLiteral("wide.png"), 2000, 500);
     savePicture(dir, QStringLiteral("tall.png"), 300, 2000);
@@ -5131,6 +5134,9 @@ void TestVisualView::diagramsDrawnOnceForEveryZoom()
 
 void TestVisualView::figureBarSizesOneFigure()
 {
+    // Each picture on its own (as a group: test_picture_groups).
+    Settings::instance().setValue(key::picturesTogether, QStringLiteral("below"));
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::picturesTogether); });
     QTemporaryDir dir;
     savePicture(dir, QStringLiteral("a.png"), 2000, 500);
     savePicture(dir, QStringLiteral("b.png"), 2000, 600);

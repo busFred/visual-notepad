@@ -251,6 +251,7 @@ private Q_SLOTS:
     void savingKeepsWhatIsNotKnown();
     void savingInTheBackground();
     void layoutsAreKeptInThePack();
+    void aGroupKeepsItsChoice();
     void layoutsComeBackFromTheCopy();
     void picturesArePastedAndDroppedIntoThePack();
     void aPictureTakenOutAgainIsNotSaved();
@@ -994,6 +995,37 @@ void TestPacks::layoutsAreKeptInThePack()
     QCOMPARE(layouts.figureScales(twoColumns).value(id).value(1), 0.6);
     // Never beside the pack.
     QCOMPARE(QDir(m_dir->path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{QStringLiteral("b.textpack")});
+}
+
+// What was chosen for pictures that stand together is there in the pack, whose
+// pictures have other addresses.
+void TestPacks::aGroupKeepsItsChoice()
+{
+    QVERIFY(put(path("doc/img/a.png"), png(Qt::red, 1200, 800)));
+    QVERIFY(put(path("doc/b.png"), png(Qt::blue, 1200, 800)));
+    QVERIFY(put(path("doc/notes.md"), "Text\n\n![](img/a.png)\n\nText\n\n![](img/a.png)\n\n![](b.png)\n"));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("doc/notes.md"));
+    QVERIFY(tab);
+    GroupChoice choice;
+    choice.together = PicturesTogether::OneLarge;
+    choice.large = 2;
+    choice.size = 0.8;
+    tab->file()->readingLayouts()->setGroupChoice(LayoutView{}, {{figures::pictureId(QStringLiteral("img/a.png")), 2},
+                                                                 {figures::pictureId(QStringLiteral("b.png")), 1}}, choice);
+    packWith(tab, {path("notes.textpack")});
+    tab = open(window, path("notes.textpack"));
+    QVERIFY(tab);
+    tab->setViewMode(DocumentTab::ViewMode::Visual);
+    tab->setVisualLocked(true);
+    QCOMPARE(tab->layoutView(), LayoutView{});
+    QCOMPARE(tab->file()->readingLayouts()->groupChoices(LayoutView{}).value(figures::pictureId(QStringLiteral("assets/a.png"))).value(2),
+             choice);
+    // And it is how they show: the second large.
+    QVERIFY(shows(tab, 6, Qt::blue));
+    const auto shown = tab->visualView()->figuresAtLine(6);
+    QCOMPARE(int(shown.size()), 2);
+    QVERIFY(shown[1].rect.width() > 2 * shown[0].rect.width());
 }
 
 void TestPacks::layoutsComeBackFromTheCopy()
