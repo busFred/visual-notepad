@@ -106,7 +106,7 @@ void PrintDialog::fillItemList()
             rows.append({-1, i});
             continue;
         }
-        if (allGroups.at(g).pictures.constFirst() != i)
+        if (allGroups.at(g).pictures.value(0, -1) != i)
             continue;
         rows.append({g, -1});
         QList<int> order = allGroups.at(g).sideBySide ? allGroups.at(g).shown : QList<int>();
@@ -153,6 +153,8 @@ void PrintDialog::fillItemList()
         m_itemList->expandAll();
     }
     for (const Group &group : allGroups) {
+        if (group.pictures.isEmpty())
+            continue;
         QTreeWidgetItem *row = m_itemRows.at(group.pictures.constFirst())->parent();
         const QString label = groupLabel(group);
         const QString page = group.page >= 0 ? tr("p. %1").arg(group.page + 1) : QStringLiteral("…");

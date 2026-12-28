@@ -827,6 +827,19 @@ void TestPrintGroups::picturesThatAreNoFigure()
     const auto dialog = open(QStringLiteral("<span>\n<img src=\"a.png\">\n<img src=\"d.png\">\n</span>\n\n") + paragraph(1));
     QVERIFY(dialog->items().isEmpty());
     QVERIFY(dialog->groups().isEmpty());
+    // Nor after a closing tag, with pictures that are figures beside it.
+    for (const char *const before : {"<div align=\"center\">\n\n# Title\n\n</div>\n<p align=\"center\">\n", "</div>\n"}) {
+        const auto readme = open(QLatin1String(before) + QStringLiteral("<img src=\"a.png\">\n<img src=\"d.png\">\n</p>\n\n") + paragraph(1)
+                                 + QStringLiteral("\n\n![](a.png)\n![](d.png)\n"));
+        QCOMPARE(readme->items().size(), 2);
+        QCOMPARE(readme->groups().size(), 1);
+        QCOMPARE(readme->groups().constFirst().pictures, (QList<int>{0, 1}));
+    }
+    // A quote in a value without quotes around it starts nothing.
+    const auto quote = open(QStringLiteral("<p>\n<img src=\"a.png\" alt=it's>\n<img src=\"d.png\">\n</p>\n"));
+    QCOMPARE(quote->items().size(), 2);
+    QCOMPARE(quote->groups().size(), 1);
+    QCOMPARE(quote->items().constFirst().documentCaption, QStringLiteral("it's"));
 }
 
 void TestPrintGroups::settingsRoundTrip()

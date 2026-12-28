@@ -2421,7 +2421,8 @@ QString MarkdownSource::sourceOfLines(int first, int last) const
 
 // The groups of the document's pictures. A line of badges is none, nor are
 // pictures none of which is there (each shows as a mark, as alone); found by
-// their sizes, for which their files' first bytes are enough.
+// their sizes, for which their files' first bytes are enough. And only of
+// pictures that will all be items: parse() goes by the same.
 std::vector<figures::PictureGroup> MarkdownSource::groupsIn(std::span<const core::Block> blocks)
 {
     m_groupsWait = false;
@@ -2434,7 +2435,21 @@ std::vector<figures::PictureGroup> MarkdownSource::groupsIn(std::span<const core
     ctx.requestRemoteImages = false; // (Asked for when their rows are rendered.)
     ctx.keptDownloads = m_downloads;
     const qreal line = proportionBase(ctx.font) * ctx.lineHeight;
+    const auto isItem = [&](int index) {
+        const core::Block &block = blocks[size_t(index)];
+        const int first = int(block.first_line);
+        const int last = int(block.last_line);
+        return first >= 0 && first <= last && last < int(m_lineStarts.size())
+               && (index == 0 || first > int(blocks[size_t(index - 1)].last_line))
+               && RenderedBlock::mayHaveFigure(sourceOfLines(first, last))
+               && folding::classify(block).kind == folding::FoldKind::Figure;
+    };
     for (const figures::PictureGroup &group : figures::pictureGroups(blocks)) {
+        if (!std::all_of(group.pictures.cbegin(), group.pictures.cend(),
+                         [&, checked = -1](const figures::GroupPicture &picture) mutable {
+                             return checked == picture.block || isItem(checked = picture.block);
+                         }))
+            continue;
         QByteArray html;
         QList<QByteArray> tags;
         for (const figures::GroupPicture &picture : group.pictures) {

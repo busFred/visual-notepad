@@ -88,7 +88,9 @@ bool nextTag(const QString &html, qsizetype from, Tag *tag)
         for (; i < size; ++i) {
             const QChar c = html.at(i);
             if (quote.isNull()) {
-                if (c == QLatin1Char('"') || c == QLatin1Char('\''))
+                // (Only where a value starts: not that of alt=it's.)
+                if ((c == QLatin1Char('"') || c == QLatin1Char('\''))
+                    && QStringView(html).mid(attributesStart, i - attributesStart).trimmed().endsWith(QLatin1Char('=')))
                     quote = c;
                 else if (c == QLatin1Char('>'))
                     break;
@@ -117,7 +119,7 @@ QString plain(const QString &fragment)
 QRegularExpression attributePattern(QLatin1String name)
 {
     return QRegularExpression(
-        QStringLiteral("(?:^|\\s)%1\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))").arg(name),
+        QStringLiteral("(?:^|\\s)%1\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>][^\\s>]*))").arg(name),
         QRegularExpression::CaseInsensitiveOption);
 }
 

@@ -154,7 +154,8 @@ QList<GroupPicture> onlyPictures(const core::Block &block, int index)
         if (html[at] != '<')
             return {};
         const size_t start = at++;
-        if (at < html.size() && html[at] == '/')
+        const bool closing = at < html.size() && html[at] == '/';
+        if (closing)
             ++at;
         char name[8] = {};
         size_t length = 0;
@@ -164,7 +165,7 @@ QList<GroupPicture> onlyPictures(const core::Block &block, int index)
             name[length++] = lower(html[at++]);
         }
         const std::string_view tag(name, length);
-        if (std::exchange(first, false) && (tag == "br" || tag == "span"))
+        if (std::exchange(first, false) && (closing || tag == "br" || tag == "span"))
             return {}; // (No figure's first tag there.)
         if (tag == "img") {
             const ImageTag image = readImageTag(html, at);
