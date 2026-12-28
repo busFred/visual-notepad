@@ -66,6 +66,8 @@ public:
     // The tab is going away (its deletion is pending): it no longer counts
     // as a view of its file, e.g. for "is this the last tab" checks.
     void setClosing();
+    // See TextFile::takeCellText(), which asks every tab of the file.
+    void takeCellText();
     // Other tabs showing this tab's file.
     QList<DocumentTab *> otherViews() const;
 
@@ -245,6 +247,8 @@ Q_SIGNALS:
     void modificationChanged(bool modified);
     void cursorPositionChanged();
     void textChanged();
+    // Text was typed in a table's cell box (VisualView::cellTyped).
+    void cellTyped();
     // Encoding, line ending or language changed.
     void formatChanged();
     // Tab size or spaces/tabs changed.

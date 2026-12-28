@@ -247,6 +247,10 @@ public:
 
     // Tabs showing this file that are not being closed.
     QList<DocumentTab *> views() const { return m_views; }
+    // Puts the text typed in an open box over a table's cell into the
+    // document. The box stays open. To be called before anything that asks
+    // whether there are unsaved changes, or takes the text elsewhere.
+    void takeCellText();
     void addView(DocumentTab *view);
     void removeView(DocumentTab *view);
 

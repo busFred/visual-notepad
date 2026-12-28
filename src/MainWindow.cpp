@@ -1975,6 +1975,11 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
             && !tab->path().isEmpty())
             saveTimer->start();
     });
+    // (The document has it only when it is saved.)
+    connect(tab, &DocumentTab::cellTyped, this, [this, tab, saveTimer] {
+        if (m_autoSaveMode == QLatin1String("afterDelay") && !tab->path().isEmpty())
+            saveTimer->start();
+    });
     connect(tab, &DocumentTab::linkActivated, this, [this, tab](const QString &url) { openLink(tab, url); });
     connect(tab, &DocumentTab::notice, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
     // Pictures, tables and the like asked for on their own open over this
@@ -2226,6 +2231,7 @@ void MainWindow::packDocument(DocumentTab *tab)
     TextFile *file = tab->file();
     if (!tab->isMarkdown())
         return;
+    file->takeCellText();
     // As it is on the screen now: what is typed while the pack is made is not in it.
     pack::Job job;
     {
@@ -2317,6 +2323,7 @@ void MainWindow::packDocument(DocumentTab *tab)
 bool MainWindow::confirmDiscard(DocumentTab *tab)
 {
     tab->file()->waitForSave();
+    tab->file()->takeCellText();
     if (!tab->isModified())
         return true;
     if (EditorGroup *group = groupOf(tab)) {
@@ -2366,7 +2373,9 @@ bool MainWindow::closeTab(EditorGroup *group, int index, bool closingAfterDrag)
     // to do: the tab stays, rather than a second question on top of that.
     if (tab->file()->isSaving() && !tab->file()->waitForSave())
         return false;
-    // Only the last tab of a document asks; the others just go.
+    // Only the last tab of a document asks; the others just go (and leave
+    // what was typed in them to the rest).
+    tab->file()->takeCellText();
     if (tab->otherViews().isEmpty() && !confirmDiscard(tab))
         return false;
     tab->setClosing();
@@ -2451,8 +2460,10 @@ bool MainWindow::closeTabs(EditorGroup *group, int index, CloseScope scope)
     QList<QPointer<QWidget>> victims;
     for (int i = 0; i < group->count(); ++i) {
         const DocumentTab *tab = group->tab(i);
-        if (scope == CloseScope::Saved && tab)
+        if (scope == CloseScope::Saved && tab) {
             tab->file()->waitForSave();
+            tab->file()->takeCellText();
+        }
         const bool hit = scope == CloseScope::All || (scope == CloseScope::This && i == index)
                          || (scope == CloseScope::Others && i != index) || (scope == CloseScope::Right && i > index)
                          || (scope == CloseScope::Saved && !(tab && tab->isModified()));
@@ -3105,6 +3116,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
             const QList<DocumentTab *> closing = tabs();
             QSet<const TextFile *> asked;
             for (DocumentTab *tab : closing) {
+                tab->file()->takeCellText();
                 const QList<DocumentTab *> others = tab->otherViews();
                 const bool elsewhere = std::any_of(others.begin(), others.end(),
                                                    [&](DocumentTab *other) { return !closing.contains(other); });
@@ -3163,6 +3175,7 @@ QTimer *MainWindow::autoSaveTimer(DocumentTab *tab) const
 
 void MainWindow::autoSave(DocumentTab *tab)
 {
+    tab->file()->takeCellText();
     if (!tab->isModified() || tab->path().isEmpty() || SessionManager::instance().isQuitting())
         return;
     if (tab->file()->saveInBackground(tab, TextFile::SaveMode::Automatic))
@@ -3200,6 +3213,7 @@ void MainWindow::detachTab(DocumentTab *tab)
     EditorGroup *group = groupOf(tab);
     if (!group)
         return;
+    tab->file()->takeCellText(); // (The box ends as the tab is moved.)
     tab->disconnect(this);
     tab->disconnect(&SessionManager::instance());
     tab->setItemHandler({});

@@ -1799,10 +1799,14 @@ bool VisualView::openCellEditor(int line, int row, int col)
     if (!cell.found)
         return false;
 
-    m_cell = {line, at, row, col, cell.text};
+    m_cell = {line, at, row, col, cell.text, cell.text, cell.text};
     if (!m_cellEditor) {
         m_cellEditor = new TableCellEditor(viewport());
         connect(m_cellEditor, &TableCellEditor::finished, this, [this](TableCellEditor::Exit how) { closeCellEditor(how); });
+        connect(m_cellEditor, &QPlainTextEdit::textChanged, this, [this] {
+            if (m_cellEditor && m_cellEditor->toPlainText() != m_cell.taken)
+                Q_EMIT cellTyped();
+        });
     }
     m_cellEditor->setFont(context().font);
     m_cellEditor->open(cell.text);
@@ -1825,6 +1829,8 @@ bool VisualView::placeCellEditor()
 {
     if (!m_cellEditor || m_cell.line < 0)
         return false;
+    if (m_takingCell)
+        return true; // (Between the old text and the new: placed when done.)
     const int index = rowOfLine(m_cell.line);
     if (index < 0 || index >= rowCount())
         return false;
@@ -1919,6 +1925,32 @@ void VisualView::tableTargetEditing()
     closeCellEditor(TableCellEditor::Exit::Commit);
 }
 
+bool VisualView::setCellText(const CellTarget &cell, const QString &text)
+{
+    if (text == cell.taken
+        || !editTableAt(cell.line + cell.at, md::TableOp::SetCell, cell.row, cell.col, text, false))
+        return false;
+    m_model->flush(); // Show the new text (and widths) now.
+    return true;
+}
+
+void VisualView::takeCellText()
+{
+    if (!m_cellEditor || m_takingCell)
+        return;
+    const QString text = m_cellEditor->toPlainText();
+    {
+        const QScopedValueRollback taking(m_takingCell, true);
+        if (!setCellText(m_cell, text))
+            return;
+    }
+    // The box goes on with the cell as it is now. (Its own text stays as
+    // typed: the document has no space at the end, for example.)
+    m_cell.taken = text;
+    m_cell.original = tableCellOf(m_cell.line + m_cell.at, m_cell.row, m_cell.col).text;
+    scheduleToolbarUpdate();
+}
+
 void VisualView::closeCellEditor(TableCellEditor::Exit how)
 {
     using Exit = TableCellEditor::Exit;
@@ -1930,17 +1962,14 @@ void VisualView::closeCellEditor(TableCellEditor::Exit how)
     const CellTarget cell = m_cell;
     m_cell = {};
     setTableTarget(-1);
-    const QString text = editor->toPlainText();
+    // (Esc also takes back what a save meanwhile has put into the document.)
+    const QString text = how == Exit::Cancel ? cell.opened : editor->toPlainText();
     editor->hide();
     editor->deleteLater();
     if (how != Exit::FocusLost)
         setFocus(Qt::OtherFocusReason);
 
-    bool changed = false;
-    if (how != Exit::Cancel && text != cell.original)
-        changed = editTableAt(cell.line + cell.at, md::TableOp::SetCell, cell.row, cell.col, text, false);
-    if (changed)
-        m_model->flush(); // Show the new text (and widths) now.
+    setCellText(cell, text);
     scheduleToolbarUpdate();
 
     // Tab, Shift+Tab and the arrows go on to the next cell.

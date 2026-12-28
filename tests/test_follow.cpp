@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QScrollBar>
@@ -21,6 +22,7 @@
 #include <QTest>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QTimer>
 #include <QWheelEvent>
 
 using vn::DocumentTab;
@@ -691,6 +693,13 @@ void TestFollow::closingWithACellOpen()
     QVERIFY(cell);
     QVERIFY(cell->hasFocus());
     QTest::keyClicks(cell, QStringLiteral(" more")); // (So that ending it edits the document.)
+    // (Unsaved changes, then: test_celltext has what comes of them.)
+    QTimer answer;
+    connect(&answer, &QTimer::timeout, this, [] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            box->button(QMessageBox::Discard)->click();
+    });
+    answer.start(20);
     if (what.startsWith(QLatin1String("tab")))
         QVERIFY(window->closeTabs(window->currentTabIndex(), vn::MainWindow::CloseScope::This));
     else if (what == QLatin1String("window"))

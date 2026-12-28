@@ -1308,6 +1308,7 @@ void TextFile::setDiskBaseline(const DiskState &state)
 
 bool TextFile::save(const QString &path, bool overwrite)
 {
+    takeCellText();
     if (m_save && path == m_path && !overwrite) {
         // This caller needs the result now and reports any error itself.
         queueSave(SaveMode::Manual);
@@ -1482,6 +1483,7 @@ void TextFile::queueSave(SaveMode mode)
 
 bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
 {
+    takeCellText();
     if (m_save) {
         queueSave(mode);
         // A timer firing during a manual save must not hide its prompt.
@@ -1966,6 +1968,12 @@ void TextFile::setLanguage(const QString &definitionName)
 QString TextFile::displayName() const
 {
     return m_path.isEmpty() ? tr("Untitled") : QFileInfo(m_path).fileName();
+}
+
+void TextFile::takeCellText()
+{
+    for (DocumentTab *view : views())
+        view->takeCellText();
 }
 
 bool TextFile::isModified() const

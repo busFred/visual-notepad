@@ -140,6 +140,9 @@ public:
     // closing shows everything rendered again (as Esc does).
     void openBlockAtCaret();
     void closeBlocks();
+    // Puts the text typed so far in the box over a table's cell into the
+    // document; the box stays. Nothing happens if nothing was typed.
+    void takeCellText();
     // Where a picture, diagram, table or equation the user asks to see on its
     // own goes (a tab beside the document); true if it took it. Without one,
     // or when it declines, it opens in a window of its own over this one's.
@@ -316,6 +319,9 @@ public:
     QList<QRectF> tableSelectionRects() { return selectionViewRects(); }
 
 Q_SIGNALS:
+    // Text was typed in the box over a table's cell. The document has it
+    // when the box ends, or with takeCellText().
+    void cellTyped();
     // A link was clicked in rendered text (not a task checkbox).
     void linkActivated(const QString &url);
     // Something to say in the status bar for a moment.
@@ -702,6 +708,9 @@ private:
     void closeCellEditor(TableCellEditor::Exit how);
     // Puts the box over its cell; false if the cell is gone or has changed.
     bool placeCellEditor();
+    struct CellTarget;
+    // Writes `text`, of the box, into the cell; false if nothing changed.
+    bool setCellText(const CellTarget &cell, const QString &text);
     void tableTargetEditing() override;
 
     // Editing in rendered text (VisualView.cpp, "Rendered editing").
@@ -776,10 +785,13 @@ private:
                        // table can be inside a <div>).
         int row = 0;
         int col = 0;
-        QString original; // The cell's source when the box opened.
+        QString original; // The cell's source in the document now.
+        QString opened;   // The same when the box opened: what Esc goes back to.
+        QString taken;    // The box's text the document has already.
     };
     TableCellEditor *m_cellEditor = nullptr;
     CellTarget m_cell;
+    bool m_takingCell = false; // In takeCellText().
     // A press on a cell: a click (no drag) opens the box when the button
     // comes up; a drag selects text as anywhere. The caret is where it was
     // before the press moved it.

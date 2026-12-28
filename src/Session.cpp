@@ -321,8 +321,10 @@ void onSignal(int)
 // that bypasses window close events.
 static void finishSaves()
 {
-    for (TextFile *file : TextFile::all())
+    for (TextFile *file : TextFile::all()) {
         file->waitForSave(false);
+        file->takeCellText();
+    }
     ReadingLayouts::flushAll();
 }
 

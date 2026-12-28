@@ -236,6 +236,12 @@ void DocumentTab::setClosing()
     m_file->readingLayouts()->flush(); // (What was changed a moment ago.)
 }
 
+void DocumentTab::takeCellText()
+{
+    if (m_visual)
+        m_visual->takeCellText();
+}
+
 QList<DocumentTab *> DocumentTab::otherViews() const
 {
     QList<DocumentTab *> views = m_file->views();
@@ -385,6 +391,7 @@ void DocumentTab::ensureVisualView()
     connect(m_visual, &TextView::zoomRequested, this, &DocumentTab::zoomBy);
     connect(m_visual, &VisualView::linkActivated, this, &DocumentTab::linkActivated);
     connect(m_visual, &VisualView::notice, this, &DocumentTab::notice);
+    connect(m_visual, &VisualView::cellTyped, this, &DocumentTab::cellTyped);
     connect(m_visual, &TextView::linkRequested, this, &DocumentTab::linkActivated);
     connect(m_visual, &TextView::filesDropped, this, &DocumentTab::filesDropped);
     connect(m_file.get(), &TextFile::contentReset, m_visual, &VisualView::documentReset);
