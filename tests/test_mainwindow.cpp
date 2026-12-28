@@ -777,7 +777,8 @@ void TestMainWindow::menuMnemonics()
         QStringList keys;
         for (QAction *item : menu->actions()) {
             if (item->isSeparator() || item->text() == QLatin1String("Reset Zoom")
-                || item->text() == QLatin1String("Columns")) // No free letter
+                || item->text() == QLatin1String("Columns")
+                || item->text() == QLatin1String("Reading Layout")) // No free letter
                 continue;
             const QString key = mnemonicLetter(item->text());
             QVERIFY2(!key.isEmpty(), qPrintable(item->text()));
@@ -2695,7 +2696,8 @@ void TestMainWindow::columnsMenuItemMirrorsTheSwitch()
     const QList<QAction *> items = view->actions();
     const qsizetype at = items.indexOf(item);
     QCOMPARE(items.value(at - 1), actionFor(window, QStringLiteral("view.wordWrap")));
-    QCOMPARE(items.value(at + 1), actionFor(window, QStringLiteral("view.statusBar")));
+    QCOMPARE(items.value(at + 1)->text(), QStringLiteral("Reading Layout")); // (See test_layouts.)
+    QCOMPARE(items.value(at + 2), actionFor(window, QStringLiteral("view.statusBar")));
     QVERIFY(item->isEnabled() && !item->isChecked());
 
     item->trigger();

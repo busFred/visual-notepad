@@ -172,7 +172,10 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   characters down to 40 to fit the count; if fewer fit even at 40, fewer
   show. The slider ends at the widest setting that fits the shown count.
   Adding or removing columns, resizing, and zooming preserve the requested
-  width. The slider and its − and + buttons change it.
+  width. The slider and its − and + buttons change it. The session keeps all
+  of this for every tab, with Scroll or Columns and the choice below (`Session.cpp`,
+  "readLayout", "readColumns", "readChars", "caretMove", "readLayoutName"); a
+  tab of an older session starts as a new one does.
   Under them (not in View Only, where nothing is typed) is "When typing passes
   the last column", for this tab, starting from Preferences > Markdown > Read
   mode: "Move on by one column" (the default), "Flow line by line" (by as few
@@ -536,6 +539,89 @@ switches. Buttons: Help and Close; changes apply immediately. No search box.
 - Markdown > Images: the size of the decoded-picture cache
   (`performance/pictureCacheMiB`, 16-2048 MiB, default 128), applied live to
   all windows; pictures are only kept while their document is open.
+
+## Kept beside a document
+
+What the user sets for one document while reading or printing it is in a
+folder beside it, named after the whole file name (`src/layouts`):
+
+    notes.md
+    notes.md.layout/
+        reading/scroll.json, 2 columns.json, On the train.json
+        printing/2026-12-28 03.15.json, Handout.json
+
+Nothing is made before there is something to keep: no folder for opening a
+document, nor for a change of columns. When the last file goes, so do the
+folders. A document without a file has its layouts in memory until its first
+save. Save As (`ReadingLayouts::moveTo`) copies the layouts, and the records
+of prints, unless the new name has its own; the old document keeps its files.
+
+Rules for every file (`LayoutFolder.h`), as the folder may come with a
+document from someone else:
+
+- JSON a person can read, with "format" and "version". What this version does
+  not know in it stays when it is written again, and "version" never goes
+  down. A file is what its content says, whatever its name.
+- Read only if it is an ordinary file of at most 4 MiB, at most 1000 in a
+  part. A file that is broken, too large, of another format or a link is left
+  as it is; what would have gone there gets another name ("1 column (2).json").
+- Never through a link: not the folder, not the two in it, not a file.
+  Written whole or not at all (`print::ReplacingFile`).
+- No path of this computer, no user, computer or printer name.
+- A name the user gives is kept in the file; the file's own name is that made
+  safe for Windows, macOS and Linux (`safeFileName`).
+
+**Reading layouts** (`ReadingLayouts`, one for a document and shared by its
+tabs, owned by `TextFile`). One for each view: Scroll, 1 column, 2 columns
+and so on (the number shown, not the number asked for), and any the user
+named. A view without one shows the nearest one's: fewer columns first, then
+more, then Scroll. A change there makes its own, starting from that. A file:
+
+    {
+        "format": "visual-notepad-reading-layout", "version": 1,
+        "columns": 2,                       0: Scroll
+        "changed": "2026-12-28T08:15:00Z",
+        "name": "On the train",             only a named one has these two
+        "charactersPerColumn": 60,
+        "pictures": [
+            { "address": "img/a.png", "size": 0.8 },
+            { "address": "img/a.png", "which": 2, "size": 1.3 },
+            { "diagram": "5e1c...", "size": 0.5, "goneSince": "2026-12-20" }
+        ]
+    }
+
+- "size" is relative to the size that fits. A picture is known by its address
+  as the document has it and which of that address it is ("which", from 1),
+  a diagram by a hash of its code (`FigureIndex.h`), so text edited around
+  it, or its moving, does not lose its size. An address that is a path on
+  this computer or the network, or holds a password, is there only as a
+  hash ("addressHash"). The one diagram of a diagram file is "document".
+  Editing a diagram's code inside a document makes it another one.
+- A size whose picture is gone is noted with the day ("goneSince") and
+  dropped after 30 days; at most 200 such are kept in a layout.
+- Written by a helper thread a second after a change, and at once when a tab
+  closes and when the app quits. Only the views changed here are written. The
+  folder is looked at again when a window is activated and when the menu
+  opens; a view changed here and not written yet wins.
+- If the folder cannot be written, the layouts stay in memory and the status
+  bar says so once.
+- View > Reading Layout lists them, a check mark at the one in use: the
+  views (at their right when they changed, or whose sizes they show), the
+  named ones, Save As…, Rename… and Forget Changes, which says what it takes
+  away: the picture sizes of this view (there is no undo). Save As… keeps the
+  number of columns shown, their width and the sizes; choosing it brings all
+  of them back. A named layout is in use until another number of columns or
+  Scroll is chosen; a new width goes into it. The menu is grey in Source and
+  for files without a rendered view; more columns than fit are grey in it.
+
+**Records of prints** (`PrintRecords`): one for each different set of print
+settings, named by the local date and time of the first print (with the
+seconds, then a number, if the name is taken). Printing with the same
+settings again changes only "lastPrinted"; "alias" is the name the user gave.
+"settings" is what a print settings file holds (`PrintSettings::toJson`: ids
+and numbers, page ranges and captions the user typed; no printer). The
+`notes.md.v1.vnprint` files from before are listed and read too, never
+changed. The print window does not write records yet.
 
 ## Shortcuts
 

@@ -212,6 +212,11 @@ target_link_libraries(test_item_tabs PRIVATE vn_app Qt6::Test)
 add_test(NAME item_tabs COMMAND test_item_tabs)
 set_tests_properties(item_tabs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 
+qt_add_executable(test_layouts test_layouts.cpp)
+target_link_libraries(test_layouts PRIVATE vn_app Qt6::Test)
+add_test(NAME layouts COMMAND test_layouts)
+set_tests_properties(layouts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+
 qt_add_executable(test_figure_lightbox test_figure_lightbox.cpp)
 target_link_libraries(test_figure_lightbox PRIVATE vn_app Qt6::Test)
 add_test(NAME figure_lightbox COMMAND test_figure_lightbox)

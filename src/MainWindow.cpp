@@ -14,6 +14,7 @@
 #include "editor/TableSizePicker.h"
 #include "editor/ReadControls.h"
 #include "editor/TextView.h"
+#include "layouts/LayoutMenu.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
@@ -764,7 +765,7 @@ void MainWindow::createActions()
     m_outlineAction->setChecked(Settings::instance().flag(key::outline));
     connect(m_outlineAction, &QAction::triggered, this, &MainWindow::setOutlineShown);
     m_wrapAction = bindSetting(QStringLiteral("view.wordWrap"), key::wordWrap);
-    // Per tab, never saved: the current tab's view, where it has a choice.
+    // Per tab (the session keeps it): the current tab's view, where it has a choice.
     m_columnsAction = makeAction(QStringLiteral("view.columns"));
     m_columnsAction->setCheckable(true);
     connect(m_columnsAction, &QAction::triggered, this, [this](bool on) {
@@ -990,8 +991,10 @@ void MainWindow::createMenus()
     QMenu *view = menuBar()->addMenu(menus.at(4));
     add(view, {"view.outline", "-", "view.modeSource", "view.modeSplit", "view.modeVisual", "view.modeViewOnly", "-", "view.splitEditor",
                "view.splitEditorUp", "view.splitEditorDown", "view.splitEditorLeft", "view.splitEditorRight",
-               "view.focusNextGroup", "view.focusPreviousGroup", "view.moveToNewWindow", "view.copyToNewWindow", "-", "view.collapseAll", "view.expandAll", "view.wordWrap", "view.columns", "view.statusBar", "edit.changeLanguage", "-", "view.zoomIn", "view.zoomOut",
-               "view.zoomReset", "view.fullScreen"});
+               "view.focusNextGroup", "view.focusPreviousGroup", "view.moveToNewWindow", "view.copyToNewWindow", "-", "view.collapseAll", "view.expandAll", "view.wordWrap", "view.columns"});
+    m_layoutMenu = view->addMenu(tr("Reading Layout"));
+    connect(m_layoutMenu, &QMenu::aboutToShow, this, [this] { fillLayoutMenu(m_layoutMenu, currentTab(), this); });
+    add(view, {"view.statusBar", "edit.changeLanguage", "-", "view.zoomIn", "view.zoomOut", "view.zoomReset", "view.fullScreen"});
 
     QMenu *help = menuBar()->addMenu(menus.at(5));
     add(help, {"help.shortcuts", "-", "help.about"});
@@ -1907,6 +1910,11 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
             plainWarning(this, tr("Save"), tr("Could not save %1:\n%2")
                                                .arg(QDir::toNativeSeparators(tab->path()), tab->errorString()));
     });
+    connect(tab, &DocumentTab::layoutsNotSaved, this, [this, tab](const QString &reason) {
+        statusBar()->showMessage(tr("The reading layouts of %1 are kept only until it is closed: they could not be saved. %2")
+                                     .arg(tab->displayName(), reason),
+                                 8000);
+    });
     connect(tab, &DocumentTab::cursorPositionChanged, this, [this, tab] {
         if (tab == currentTab())
             updateStatus();
@@ -1939,7 +1947,7 @@ void MainWindow::addTab(DocumentTab *tab, EditorGroup *group, int index)
     connect(tab, &DocumentTab::formatChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::viewModeChanged, &session, &SessionManager::markDirty);
     connect(tab, &DocumentTab::indentationChanged, &session, &SessionManager::markDirty);
-    // View Only's Scroll or columns, their count and width (saveReadLayout).
+    // Scroll or columns, their count and width, ... (saveReadLayout).
     connect(tab, &DocumentTab::readStateChanged, &session, &SessionManager::markDirty);
     session.markDirty();
 
@@ -3006,8 +3014,10 @@ bool MainWindow::event(QEvent *event)
         autoSaveAll();
     // Like VS Code's TextFileEditorTracker: look at the disk again on return,
     // in case a change notification was missed.
-    if (event->type() == QEvent::WindowActivate)
+    if (event->type() == QEvent::WindowActivate) {
         TextFile::checkAllOnDisk();
+        ReadingLayouts::refreshAll();
+    }
     return QMainWindow::event(event);
 }
 
@@ -3973,6 +3983,7 @@ void MainWindow::updateModeControls()
     const bool rendered = modes && tab->viewMode() != DocumentTab::ViewMode::Source;
     action(QStringLiteral("view.collapseAll"))->setEnabled(rendered);
     action(QStringLiteral("view.expandAll"))->setEnabled(rendered);
+    m_layoutMenu->menuAction()->setEnabled(tab && tab->canUseLayouts());
     if (!modes) {
         // An exclusive group cannot be fully unchecked; drop exclusivity briefly.
         m_modeGroup->setExclusionPolicy(QActionGroup::ExclusionPolicy::None);

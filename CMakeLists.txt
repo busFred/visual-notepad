@@ -116,6 +116,8 @@ add_library(vn_app STATIC
     src/editor/TextView.h
     src/layouts/LayoutFolder.cpp
     src/layouts/LayoutFolder.h
+    src/layouts/LayoutMenu.cpp
+    src/layouts/LayoutMenu.h
     src/layouts/PrintRecords.cpp
     src/layouts/PrintRecords.h
     src/layouts/ReadingLayouts.cpp

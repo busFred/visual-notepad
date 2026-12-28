@@ -429,6 +429,7 @@ private:
     QAction *m_columnsAction;
     QAction *m_statusBarAction;
     QHash<QString, QAction *> m_actions;
+    QMenu *m_layoutMenu = nullptr; // View > Reading Layout
     QMenu *m_recentMenu = nullptr;
     QMenu *m_insertTableMenu = nullptr;
 
