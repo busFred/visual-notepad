@@ -9,6 +9,7 @@
 #include "Session.h"
 #include "Settings.h"
 #include "TextFile.h"
+#include "ThreadCpuTime.h"
 #include "Theme.h"
 #include "editor/TextView.h"
 #include "layouts/LayoutFolder.h"
@@ -38,6 +39,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -258,9 +260,15 @@ private Q_SLOTS:
     void aPictureTakenOutAgainIsNotSaved();
     void saveAsAPack();
     void saveAsUnpacks();
+    void saveAsThatFailsReplacesNothing();
     void saveAsAsksBeforeReplacing();
     void aDocumentIsNotSavedAsAPack();
     void changedOnDisk();
+    void changedOnDiskWhileItIsMade();
+    void aTextItsFolderDidNotTakeIsKept();
+    void reopenedItKeepsItsLayouts();
+    void withoutItsFolderItIsNotReplaced();
+    void aFolderFullOfPrintsIsNoWait();
     void aPackThatGrowsIsFollowed();
     void brokenOnDisk();
     void deletedOnDisk();
@@ -1224,6 +1232,26 @@ void TestPacks::saveAsUnpacks()
     QCOMPARE(bytesOf(path("out/b.md")), QByteArray("![](assets/a.png)\nx\n"));
 }
 
+void TestPacks::saveAsThatFailsReplacesNothing()
+{
+    const QByteArray text = "![](assets/a.png)\n![](assets/b.png)\n![](assets/c.png)\n";
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", text}, {"assets/a.png", png(Qt::red)},
+                                           {"assets/b.png", png(Qt::blue)}, {"assets/c.png", png(Qt::green)}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    // A folder where one of its pictures goes; then one where its text goes.
+    for (const char *folder : {"one/assets/c.png", "two/b.md"}) {
+        const QString out = path(QString::fromLatin1(folder).section(u'/', 0, 0));
+        QVERIFY(put(out + QStringLiteral("/assets/a.png"), "mine"));
+        QVERIFY(QDir().mkpath(path(QString::fromLatin1(folder))));
+        const auto before = filesIn(out);
+        QVERIFY(!tab->file()->save(out + QStringLiteral("/b.md"), true));
+        QVERIFY(!tab->errorString().isEmpty());
+        QCOMPARE(filesIn(out), before);
+        QCOMPARE(tab->path(), path("b.textpack"));
+    }
+}
+
 void TestPacks::saveAsAsksBeforeReplacing()
 {
     QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "x\n"}, {"assets/a.png", png(Qt::red)},
@@ -1291,6 +1319,122 @@ void TestPacks::changedOnDisk()
     QVERIFY(tab->file()->revert());
     QCOMPARE(tab->text(), QStringLiteral("![](assets/a.png)\n\nthree three\n"));
     QVERIFY(shows(tab, 0, Qt::green));
+}
+
+// Another program writes the pack while this one is being put together.
+void TestPacks::changedOnDiskWhileItIsMade()
+{
+    const QByteArray theirs = zipOf({{"info.json", plainInfo}, {"text.md", "theirs\n"}});
+    for (const bool background : {false, true}) {
+        const QString file = path(background ? QStringLiteral("b.textpack") : QStringLiteral("a.textpack"));
+        QVERIFY(put(file, zipOf({{"info.json", plainInfo}, {"text.md", "one\n"}})));
+        const std::shared_ptr<TextFile> open = TextFile::create();
+        QVERIFY(open->load(file));
+        QTextCursor(open->document()).insertText(QStringLiteral("mine "));
+        const auto done = qScopeGuard([] {
+            TextFile::setSaveHook({});
+            TextFile::setSaveThresholdForTests(0);
+        });
+        TextFile::setSaveHook([&](TextFile::SaveStage at) {
+            if (at == TextFile::SaveStage::BeforeWrite)
+                put(file, theirs);
+        });
+        if (background) {
+            TextFile::setSaveThresholdForTests(1);
+            QVERIFY(open->saveInBackground());
+            QVERIFY(!open->waitForSave(false));
+        } else {
+            QVERIFY(!open->save(file));
+        }
+        QVERIFY(open->hasSaveConflict());
+        QVERIFY(open->document()->isModified());
+        QCOMPARE(bytesOf(file), theirs);
+    }
+}
+
+// Saved, but the unpacked copy could not be written: closing makes the pack
+// again for its layouts, with the text it was saved with.
+void TestPacks::aTextItsFolderDidNotTakeIsKept()
+{
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "![](assets/a.png)\n"}, {"assets/a.png", png(Qt::red)}})));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("b.textpack"));
+    QVERIFY(tab);
+    // (A folder with something in it, where the text goes: on every system.)
+    const QString text = tab->file()->pack()->textPath();
+    QVERIFY(QFile::remove(text));
+    QVERIFY(put(text + QStringLiteral("/in the way"), "x"));
+    append(tab, QStringLiteral("more\n"));
+    QVERIFY(tab->save(tab->path()));
+    QCOMPARE(*tab->file()->pack()->savedText(), QByteArray("![](assets/a.png)\nmore\n"));
+    tab->file()->readingLayouts()->setFigureScale(twoColumns, figures::pictureId(QStringLiteral("assets/a.png")), 1, 0.5);
+    window->newFile();
+    QVERIFY(window->closeTabs(0, MainWindow::CloseScope::This));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QThreadPool::globalInstance()->waitForDone();
+    const auto pack = packed(QStringLiteral("b.textpack"));
+    QVERIFY(pack);
+    QCOMPARE(*pack->savedText(), QByteArray("![](assets/a.png)\nmore\n"));
+    QCOMPARE(layouts::entries(pack->bundle(), Part::Reading).size(), 1);
+}
+
+void TestPacks::reopenedItKeepsItsLayouts()
+{
+    QVERIFY(put(path("b.textpack"), zipOf({{"info.json", plainInfo}, {"text.md", "![](assets/a.png)\n"}, {"assets/a.png", png(Qt::red)}})));
+    DocumentTab *tab = open(makeWindow(), path("b.textpack"));
+    QVERIFY(tab);
+    TextFile *file = tab->file();
+    const QString id = figures::pictureId(QStringLiteral("assets/a.png"));
+    file->readingLayouts()->setFigureScale(twoColumns, id, 1, 0.5);
+    QVERIFY(!print::PrintRecords(tab->path(), file->layoutFolder()).add(print::PrintSettings{}).isEmpty());
+    const FigureScales scales = file->readingLayouts()->figureScales(twoColumns);
+    QVERIFY(!scales.isEmpty());
+    const auto kept = [&] {
+        return file->readingLayouts()->figureScales(twoColumns) == scales
+               && print::PrintRecords(tab->path(), file->layoutFolder()).list().size() == 1;
+    };
+    QVERIFY(kept());
+    QVERIFY(file->reopenWithEncoding(QStringLiteral("ISO-8859-1")));
+    QVERIFY(kept());
+    append(tab, QStringLiteral("more\n"));
+    QVERIFY(file->revert());
+    QCOMPARE(tab->text(), QStringLiteral("![](assets/a.png)\n"));
+    QVERIFY(kept());
+}
+
+// A pack's document without the pack's folder: nothing may take the place of
+// the pack but by asking.
+void TestPacks::withoutItsFolderItIsNotReplaced()
+{
+    const QByteArray damaged = "no pack at all";
+    QVERIFY(put(path("b.textpack"), damaged));
+    TextFile::setSaveThresholdForTests(1);
+    const auto done = qScopeGuard([] { TextFile::setSaveThresholdForTests(0); });
+    const std::shared_ptr<TextFile> file = TextFile::create();
+    file->loadBackup(path("b.textpack"), QStringLiteral("unsaved\n"), QStringLiteral("UTF-8"), TextFile::LineEnding::LF);
+    QVERIFY(!file->save(file->path()));
+    QVERIFY(file->hasSaveConflict());
+    if (file->saveInBackground())
+        QVERIFY(!file->waitForSave(false));
+    QCOMPARE(bytesOf(path("b.textpack")), damaged);
+}
+
+// Records of a pack made to be slow: only so much of them is read.
+void TestPacks::aFolderFullOfPrintsIsNoWait()
+{
+    const QByteArray junk = "{\"format\": \"x\", \"y\": \"" + QByteArray(3'000'000, 'z') + "\"}";
+    for (int i = 0; i < 40; ++i)
+        QVERIFY(put(path(QStringLiteral("f/printing/%1.json").arg(i)), junk));
+    const print::PrintRecords records(QString(), path("f"));
+    const double start = threadCpuMs();
+    QVERIFY(records.list().isEmpty());
+    const double all = threadCpuMs() - start;
+    qInfo("%.0f ms", all);
+    QVERIFY(all < 1500);
+    // The newest are read.
+    QTest::qWait(1100);
+    QVERIFY(!records.add(print::PrintSettings{}).isEmpty());
+    QCOMPARE(records.list().size(), 1);
 }
 
 void TestPacks::aPackThatGrowsIsFollowed()

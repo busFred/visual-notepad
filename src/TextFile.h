@@ -150,7 +150,7 @@ public:
     // For tests: reads of files fail as if the disk gave up part of the way.
     static void setReadFaultForTests(bool fail);
     // Tests only. Called on the worker before encoding and after writing.
-    enum class SaveStage { BeforeEncode, AfterWrite };
+    enum class SaveStage { BeforeEncode, BeforeWrite, AfterWrite };
     static void setSaveHook(std::function<void(SaveStage)> hook);
     // Reloads from disk, discarding unsaved changes, as one undoable edit.
     bool revert();
@@ -314,6 +314,7 @@ private:
     bool loadDeferred();
     // (No encoding: as the bytes say.)
     bool applyBytes(const QString &path, const QByteArray &bytes, const std::optional<Encoding> &encoding);
+    std::optional<QByteArray> savedTextOf(const QString &path, const QByteArray &bytes, std::shared_ptr<Pack> &pack);
     void setPack(const std::shared_ptr<Pack> &pack);
     bool unpackTo(const QString &path, const QByteArray &text, bool overwrite);
     // The part of loading that follows decoding, with the text already in the

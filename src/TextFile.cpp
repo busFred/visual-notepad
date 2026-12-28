@@ -30,6 +30,7 @@
 #include <QHash>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringDecoder>
 #include <QTextCursor>
@@ -42,7 +43,9 @@
 #include <algorithm>
 #include <atomic>
 #include <future>
+#include <memory>
 #include <system_error>
+#include <vector>
 
 #ifdef Q_OS_UNIX
 #include <cerrno>
@@ -603,7 +606,13 @@ void run(Job &job)
     if (!encoded || !checkDisk(job.path, job.expected, job.conflict, job.error))
         return;
     const auto bytes = fileBytes(job.pack, *encoded, content, job.error);
-    if (!bytes || !writeFileSafely(job.path, *bytes, &job.error))
+    if (!bytes)
+        return;
+    if (job.hook)
+        job.hook(TextFile::SaveStage::BeforeWrite);
+    // (Making a pack takes a while: looked at again.)
+    if ((job.pack && !checkDisk(job.path, job.expected, job.conflict, job.error))
+        || !writeFileSafely(job.path, *bytes, &job.error))
         return;
     if (job.pack)
         job.pack->setSaved(*encoded);
@@ -1063,12 +1072,25 @@ bool TextFile::reopenWithEncoding(const Encoding &encoding)
     return bytes && applyBytes(m_path, *bytes, encoding);
 }
 
+// The text in a file's bytes, and its pack. One that is as it was read or
+// saved stays the pack it is, with the layouts and prints not saved yet.
+std::optional<QByteArray> TextFile::savedTextOf(const QString &path, const QByteArray &bytes, std::shared_ptr<Pack> &pack)
+{
+    if (m_pack && path == m_path && m_disk.known && hashOf(bytes) == m_disk.hash) {
+        if (std::optional<QByteArray> text = m_pack->savedText()) {
+            pack = m_pack;
+            return text;
+        }
+    }
+    return textOf(path, bytes, pack, &m_error);
+}
+
 // Never fails on bad bytes: undecodable input becomes U+FFFD.
 // (A pack that is damaged does fail.)
 bool TextFile::applyBytes(const QString &path, const QByteArray &bytes, const std::optional<Encoding> &encoding)
 {
     std::shared_ptr<Pack> pack;
-    const std::optional<QByteArray> text = textOf(path, bytes, pack, &m_error);
+    const std::optional<QByteArray> text = savedTextOf(path, bytes, pack);
     if (!text)
         return false;
     load::Decoded decoded = load::decodeBytes(path, *text, encoding ? *encoding : encoding::detect(*text), false);
@@ -1204,6 +1226,7 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     m_encoding = encoding;
     m_lineEnding = lineEnding;
     std::shared_ptr<Pack> pack;
+    bool standIn = false;
     if (Pack::isPackPath(path)) {
         // As it was open; else as it is on disk; else (it is gone, or no pack
         // any more) an empty one: the text is what matters.
@@ -1213,8 +1236,10 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
             if (const std::optional<QByteArray> bytes = readWhole(file))
                 pack = Pack::unpack(*bytes, nullptr);
         }
-        if (!pack)
+        if (!pack) {
             pack = Pack::create(QFileInfo(path).completeBaseName(), nullptr);
+            standIn = true;
+        }
     }
     setPack(pack);
     setPath(path);
@@ -1222,10 +1247,11 @@ void TextFile::loadBackup(const QString &path, const QString &content, const Enc
     if (!path.isEmpty()) {
         QFile file;
         if (openRegularFile(file, path, nullptr)) {
-            if (const std::optional<QByteArray> bytes = readWhole(file)) {
+            if (const std::optional<QByteArray> bytes = readWhole(file); bytes && !standIn) {
                 rememberDisk(*bytes);
             } else {
-                // There, but unread: a baseline that nothing on disk
+                // There, but unread (or its pictures are not in the pack that
+                // would replace it): a baseline that nothing on disk
                 // matches, so that the save asks before writing over it.
                 rememberDisk(QByteArray());
                 m_disk.modified = QDateTime();
@@ -1354,7 +1380,14 @@ bool TextFile::save(const QString &path, bool overwrite)
         if (m_pack && m_layouts)
             m_layouts->flush(); // (They go into it.)
         bytes = saving::fileBytes(m_pack, *encoded, content, m_error);
-        if (!bytes || !writeFileSafely(path, *bytes, &m_error))
+        if (!bytes)
+            return false;
+        if (saving::saveHook())
+            saving::saveHook()(SaveStage::BeforeWrite);
+        // (Making a pack takes a while: looked at again.)
+        if (m_pack && !renamed && !overwrite && !saving::checkDisk(path, m_disk, m_saveConflict, m_error))
+            return false;
+        if (!writeFileSafely(path, *bytes, &m_error))
             return false;
         if (m_pack)
             m_pack->setSaved(*encoded);
@@ -1398,7 +1431,9 @@ QStringList TextFile::replacedBySave(const QString &path) const
     return replaced;
 }
 
-// The pack's pictures beside the new file, then its text in it.
+// The pack's pictures beside the new file, then its text in it. The files
+// they replace are replaced last, when all the rest is there: a save that
+// fails leaves them, and takes back the pictures it added.
 bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwrite)
 {
     const QStringList replaced = replacedBySave(path);
@@ -1409,6 +1444,12 @@ bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwr
     const QString from = m_pack->bundle() + QStringLiteral("/assets/");
     const QString to = QFileInfo(path).absolutePath() + QStringLiteral("/assets/");
     const QStringList names = m_pack->assets(this->text());
+    std::vector<std::unique_ptr<print::ReplacingFile>> replacing;
+    QStringList added;
+    auto takeBack = qScopeGuard([&added] {
+        for (const QString &file : std::as_const(added))
+            QFile::remove(file);
+    });
     for (const QString &name : names) {
         const QString target = to + name;
         if (QFileInfo::exists(target) && !replaced.contains(name))
@@ -1430,17 +1471,30 @@ bool TextFile::unpackTo(const QString &path, const QByteArray &text, bool overwr
             m_error = tr("The folder %1 could not be made.").arg(QDir::toNativeSeparators(QFileInfo(target).path()));
             return false;
         }
-        print::ReplacingFile copy(target);
-        if (!copy.open(&m_error))
+        auto copy = std::make_unique<print::ReplacingFile>(target);
+        if (!copy->open(&m_error))
             return false;
-        if (copy.device()->write(*bytes) != bytes->size()) {
-            m_error = copy.device()->errorString();
+        auto *device = static_cast<QFileDevice *>(copy->device());
+        if (device->write(*bytes) != bytes->size() || !device->flush()) {
+            m_error = device->errorString();
             return false;
         }
-        if (!copy.commit(&m_error))
+        if (replaced.contains(name)) {
+            replacing.push_back(std::move(copy));
+            continue;
+        }
+        if (!copy->commit(&m_error))
+            return false;
+        added.append(target);
+    }
+    if (!writeFileSafely(path, text, &m_error))
+        return false;
+    takeBack.dismiss(); // (The text shows them.)
+    for (const auto &copy : replacing) {
+        if (!copy->commit(&m_error))
             return false;
     }
-    return writeFileSafely(path, text, &m_error);
+    return true;
 }
 
 void TextFile::setReadFaultForTests(bool fail)
@@ -1493,7 +1547,8 @@ bool TextFile::saveInBackground(DocumentTab *requester, SaveMode mode)
         }
         return true;
     }
-    if (isLoading() || m_path.isEmpty() || !ensureLoaded()
+    // (A pack without its folder: save() says why it cannot be written.)
+    if (isLoading() || m_path.isEmpty() || !ensureLoaded() || (Pack::isPackPath(m_path) && !m_pack)
         || (m_doc->characterCount() - 1 < saving::threshold && m_disk.size < saving::threshold)
         || !TextFileRegistry::instance().canStartSave(this))
         return false;
@@ -1721,7 +1776,7 @@ bool TextFile::revert()
     const QByteArray &bytes = *whole;
     disk.hash = hashOf(bytes);
     std::shared_ptr<Pack> pack;
-    const std::optional<QByteArray> text = textOf(m_path, bytes, pack, &m_error);
+    const std::optional<QByteArray> text = savedTextOf(m_path, bytes, pack);
     if (!text)
         return false;
     QString content = encoding::decode(*text, m_encoding);

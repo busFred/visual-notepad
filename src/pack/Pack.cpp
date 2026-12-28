@@ -391,6 +391,8 @@ void Pack::removeLeftovers(const QSet<QString> &keep)
 
 std::optional<QByteArray> Pack::savedText(QString *error) const
 {
+    if (const QMutexLocker locker(&m_mutex); m_unwritten)
+        return m_unwritten;
     QFile file;
     if (!openRegularFile(file, textPath(), error))
         return std::nullopt;
@@ -402,8 +404,9 @@ void Pack::setSaved(const std::optional<QByteArray> &text)
     const QMutexLocker locker(&m_mutex);
     m_savedAssets = m_builtAssets;
     m_savedLayouts = m_builtLayouts;
+    // (The pack has it, the folder may not: a full disk, or a file held open.)
     if (text)
-        writeFileSafely(textPath(), *text, nullptr);
+        m_unwritten = writeFileSafely(textPath(), *text, nullptr) ? std::nullopt : text;
     writeState();
 }
 
@@ -487,10 +490,12 @@ std::optional<QByteArray> Pack::build(const std::optional<QByteArray> &text, con
         parts.push_back(std::move(part));
     };
     add(QStringLiteral("info.json"), {}, info());
-    if (text)
+    if (text) {
         add(m_text, {}, *text);
-    else
-        add(m_text, textPath(), {});
+    } else {
+        const std::optional<QByteArray> unwritten = (QMutexLocker(&m_mutex), m_unwritten);
+        add(m_text, unwritten ? QString() : textPath(), unwritten.value_or(QByteArray()));
+    }
     const QStringList names = assets(text ? content : QString());
     for (const QString &name : names)
         add(QStringLiteral("assets/") + name, bundle() + QStringLiteral("/assets/") + name, {});
