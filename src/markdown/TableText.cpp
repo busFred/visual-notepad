@@ -8,6 +8,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 namespace vn {
 
@@ -20,26 +21,38 @@ bool isFormula(const QString &text)
     if (cell.isEmpty() || !QLatin1String("=+-@").contains(cell.at(0)))
         return false;
     static const QRegularExpression number(
-        QStringLiteral("^[+-][\\s$€£¥]*[\\d.,\\s]*\\d[\\d.,]*(?:[eE][+-]?\\d+)?\\s*%?$"));
+        QStringLiteral("^[+-][\\s$€£¥]*+(?=[.,\\s]*+\\d)[\\d.,\\s]*+(?:[eE][+-]?\\d++)?\\s*+%?$"));
     return !number.match(cell).hasMatch();
 }
 
 // One that could also do something: it calls a function, or asks another
 // program or file for its value. The document may be someone else's. (Not
-// "+1 (555) 123", "--verbose (optional)" or "-a|--all": a name with a space
-// after it only if text or a cell is given to it.)
+// "+1 (555) 123", "--verbose (optional)" or "-a|--all": after such a sign a
+// name with a space after it calls only if text or cells follow. Each step
+// goes over the cell once: it can be of any length.)
 bool mayAct(const QString &text)
 {
-    static const QRegularExpression acts(QStringLiteral("(?<![\\w.])(?=[\\d.]*[^\\W\\d])[\\w.]++(?:\\(|\\s++\\([^)]*(?:\"|\\$?\\b[A-Za-z]{1,3}\\$?\\d))"
-                                                       "|\\|.*!"
-                                                       "|[\\w.'\\])]!\\$?\\w"
-                                                       "|'\\s*#"),
-                                         QRegularExpression::UseUnicodePropertiesOption
-                                             | QRegularExpression::DotMatchesEverythingOption);
     if (!isFormula(text))
         return false;
-    const QRegularExpressionMatch match = acts.match(text);
-    return match.hasMatch() || !match.isValid(); // (One it gives up on, too.)
+    static const QRegularExpression call(QStringLiteral("(?<![\\w.])(?=[\\d.]*[^\\W\\d])[\\w.]++(\\s*+)\\("),
+                                         QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression given(QStringLiteral("\"|\\b[A-Za-z]{1,3}\\$?\\d|\\b[A-Za-z]{1,3}:\\$?[A-Za-z]{1,3}\\b|\\d:\\$?\\d"));
+    static const QRegularExpression elsewhere(QStringLiteral("[\\w.'\\])]!\\$?\\w|'\\s*+#"),
+                                              QRegularExpression::UseUnicodePropertiesOption);
+    if (const qsizetype pipe = text.indexOf(u'|'); pipe >= 0 && text.indexOf(u'!', pipe) >= 0)
+        return true;
+    if (text.contains(elsewhere))
+        return true;
+    const bool sure = text.trimmed().startsWith(u'=');
+    bool spaced = false;
+    for (auto it = call.globalMatch(text); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        if (sure || match.capturedLength(1) == 0)
+            return true;
+        if (!std::exchange(spaced, true) && given.match(text, match.capturedEnd()).hasMatch())
+            return true;
+    }
+    return false;
 }
 
 // What a link may open once it is pasted somewhere else: no script.
