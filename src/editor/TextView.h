@@ -435,6 +435,8 @@ protected:
     // The document position at a viewport point (what a click or a drag
     // selects); rendered rows through hitTestRenderedRow().
     virtual int positionAt(const QPointF &point);
+    // How far the row at the top is scrolled up.
+    qreal topOffset() const { return m_topOffset; }
     // The source line position (as topLinePosition() has it) at y from the
     // top of a row, and the row and y where a line position is drawn.
     qreal linePositionAt(int index, qreal y);

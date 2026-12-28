@@ -58,6 +58,8 @@ private Q_SLOTS:
     void aClosedSectionComesIn();
     void aTabBehindGoesThereWhenShown_data() { layouts(); }
     void aTabBehindGoesThereWhenShown();
+    void aTabBehindKeepsItsPlace_data() { layouts(); }
+    void aTabBehindKeepsItsPlace();
     void aRevertStays();
     void manySmallAdditions_data() { layouts(); }
     void manySmallAdditions();
@@ -558,6 +560,30 @@ void TestFollow::aTabBehindGoesThereWhenShown()
     QVERIFY(QTest::qWaitForWindowExposed(m_tab.get()));
     m_tab->grab();
     QCOMPARE(this->top(), top);
+}
+
+// Within a paragraph of many lines on the screen, one in the source.
+void TestFollow::aTabBehindKeepsItsPlace()
+{
+    QByteArray text;
+    for (int i = 0; i < 30; ++i)
+        text += paragraphs(i, 12).replace("\n\n", " ") + "\n\n";
+    open(text);
+    for (int notches = -9; notches >= -12; --notches) {
+        wheel(notches);
+        m_tab->grab();
+        const int top = this->top();
+        const qreal position = m_tab->editor()->topLinePosition();
+        m_tab->hide();
+        grow(paragraphs(171, 30));
+        m_tab->show();
+        QVERIFY(QTest::qWaitForWindowExposed(m_tab.get()));
+        m_tab->grab();
+        QCOMPARE(this->top(), top);
+        if (!m_tab->isReadMode())
+            QVERIFY2(qAbs(m_tab->editor()->topLinePosition() - position) < 0.02,
+                     qPrintable(QStringLiteral("%1 -> %2").arg(position).arg(m_tab->editor()->topLinePosition())));
+    }
 }
 
 void TestFollow::aRevertStays()

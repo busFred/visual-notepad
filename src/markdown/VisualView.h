@@ -1113,6 +1113,14 @@ private:
     // Not painted since shown; rough heights were handed out meanwhile.
     bool m_unpainted = true;
     bool m_estimated = false;
+    // Where the view was when it was hidden, by its real heights (see place()).
+    struct HiddenTop
+    {
+        int line = -1;
+        qreal offset = 0;
+        qreal position = 0;
+    };
+    HiddenTop m_hiddenTop;
     // What m_rows were built from, so caret moves that open or close
     // nothing don't rebuild them.
     int m_rowsRevision = -1;

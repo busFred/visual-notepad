@@ -1399,6 +1399,8 @@ void VisualView::showEvent(QShowEvent *event)
 void VisualView::hideEvent(QHideEvent *event)
 {
     TextView::hideEvent(event);
+    if (!m_unpainted && !readActive() && rowsMatchModel())
+        m_hiddenTop = {topLine(), topOffset(), topLinePosition()};
     hidePeek();
     invalidateReadChips();
     scheduleToolbarUpdate();
@@ -2723,7 +2725,10 @@ VisualView::Place VisualView::place()
     qreal top = 0;
     const int bottom = rowAt(viewport()->height() - 1, &top);
     const int caret = document()->findBlock(primaryCaret().position).blockNumber();
-    return {topLinePosition(), caret >= topLine() && (bottom < 0 || caret <= row(bottom).lastLine)};
+    // Until it is painted again the rows have rough heights, mostly less than
+    // the real ones: the row at the top would seem to be scrolled past.
+    const bool asHidden = m_unpainted && m_hiddenTop.line == topLine() && m_hiddenTop.offset == topOffset();
+    return {asHidden ? m_hiddenTop.position : topLinePosition(), caret >= topLine() && (bottom < 0 || caret <= row(bottom).lastLine)};
 }
 
 void VisualView::restorePlace(const Place &place)
