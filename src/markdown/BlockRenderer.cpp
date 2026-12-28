@@ -3669,10 +3669,11 @@ std::unique_ptr<RenderedBlock> RenderedBlock::createFrom(const core::Block &bloc
     RenderedBlock &r = *result;
     if (r.m_kind != Kind::Rich || !r.m_doc || r.m_fitsTable || r.m_ownGrid)
         return nullptr;
+    r.m_justified.undo(*r.m_doc);
     QTextCursor cursor(r.m_doc.get());
     cursor.setPosition(qBound(0, position, r.m_doc->characterCount() - 1), QTextCursor::KeepAnchor);
     cursor.removeSelectedText();
-    r.m_doc->setTextWidth(context.width);
+    r.layOutText();
     r.m_height = r.m_doc->size().height() + blockGap;
     r.m_lineAnchors.clear();
     r.m_renderedText = QString();
@@ -3694,7 +3695,7 @@ std::optional<int> RenderedBlock::lineStartBelow(qreal y) const
         for (int i = 0; i < lines->lineCount(); ++i) {
             const QTextLine line = lines->lineAt(i);
             if (top + line.y() >= y - 0.5)
-                return block.position() + line.textStart();
+                return m_justified.toText(block.position() + line.textStart());
         }
     }
     return std::nullopt;
@@ -3981,7 +3982,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 r.m_scrollRoom = scrollBarHeight;
             }
         } else {
-            doc->setTextWidth(context.width);
+            r.m_justify = algorithm || single ? justify::Mode::Off : context.justify;
+            r.m_justified.layOut(*doc, context.width, r.m_justify, context.codeFont.family());
         }
         // An item ends where the next starts (see itemAdvance).
         r.m_height = doc->size().height() + (item ? 0 : blockGap) + r.m_scrollRoom;
@@ -4065,6 +4067,7 @@ bool RenderedBlock::reflow(const RenderContext &context)
         const bool follows = m_kind == Kind::Code || (m_followsFont && !m_item.made && formatsFollowFont(*m_doc));
         if (!follows || !sameButSize(context.font, m_font) || !sameButSize(context.codeFont, m_codeFont))
             return false;
+        m_justified.undo(*m_doc);
         m_font = context.font;
         m_codeFont = context.codeFont;
         m_doc->setDefaultFont(m_kind == Kind::Code ? context.codeFont : context.font);
@@ -4104,11 +4107,16 @@ bool RenderedBlock::reflow(const RenderContext &context)
             m_scrollRoom = scrollBarHeight;
         }
     } else {
-        m_doc->setTextWidth(context.width);
+        layOutText();
     }
     m_height = m_doc->size().height() + (m_item.made ? 0 : blockGap) + m_scrollRoom;
     collectLineAnchors(0);
     return true;
+}
+
+void RenderedBlock::layOutText()
+{
+    m_justified.layOut(*m_doc, m_width, m_justify, m_codeFont.family());
 }
 
 void RenderedBlock::collectLineAnchors(int sourceLines)
@@ -4459,8 +4467,9 @@ void RenderedBlock::paint(QPainter &painter, const QPointF &topLeft, qreal width
         for (const auto &range : selection.ranges) {
             QAbstractTextDocumentLayout::Selection sel;
             sel.cursor = QTextCursor(m_doc.get());
-            sel.cursor.setPosition(qBound(0, range.first, m_doc->characterCount() - 1));
-            sel.cursor.setPosition(qBound(0, range.second, m_doc->characterCount() - 1), QTextCursor::KeepAnchor);
+            sel.cursor.setPosition(qBound(0, m_justified.toDocument(range.first), m_doc->characterCount() - 1));
+            sel.cursor.setPosition(qBound(0, m_justified.endToDocument(range.second), m_doc->characterCount() - 1),
+                                   QTextCursor::KeepAnchor);
             sel.format.setBackground(theme::color(theme::Role::selection));
             // Like the source rows: only a distinct selection colour replaces
             // the text (and syntax) colours.
@@ -4587,7 +4596,15 @@ int RenderedBlock::hitTest(const QPointF &point) const
 {
     if (!m_doc)
         return -1;
-    return m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::FuzzyHit);
+    return m_justified.toText(m_doc->documentLayout()->hitTest(point - contentOffset(), Qt::FuzzyHit));
+}
+
+int RenderedBlock::hitTestInLine(const QPointF &point) const
+{
+    const int position = hitTest(point);
+    const std::optional<QRectF> caret = position > 0 ? caretRect(position) : std::nullopt;
+    const std::optional<QRectF> before = caret && caret->top() > point.y() ? caretRect(position - 1) : std::nullopt;
+    return before && before->top() < caret->top() ? position - 1 : position;
 }
 
 QTextTable *RenderedBlock::theTable() const
@@ -4933,7 +4950,8 @@ std::vector<RenderedBlock::Figure> RenderedBlock::figures() const
         result.push_back(figure);
     } else if (m_kind == Kind::Rich) {
         const auto *doc = static_cast<const ResourceDocument *>(m_doc.get());
-        for (const auto &[position, found] : doc->figures()) {
+        for (const auto &[inText, found] : doc->figures()) {
+            const int position = m_justified.toDocument(inText);
             // The picture stands on its line's baseline.
             const QTextBlock block = m_doc->findBlock(position);
             const QTextLayout *layout = block.isValid() ? block.layout() : nullptr;
@@ -5060,7 +5078,7 @@ std::optional<QRectF> RenderedBlock::caretRect(int position) const
 {
     if (!m_doc || (m_kind != Kind::Rich && m_kind != Kind::Code))
         return std::nullopt;
-    position = qBound(0, position, m_doc->characterCount() - 1);
+    position = qBound(0, m_justified.toDocument(position), m_doc->characterCount() - 1);
     const QTextBlock block = m_doc->findBlock(position);
     const QTextLayout *layout = block.isValid() ? block.layout() : nullptr;
     if (!layout)
@@ -5094,19 +5112,20 @@ std::pair<int, int> RenderedBlock::lineAt(int position) const
 {
     if (!m_doc)
         return {0, 0};
-    position = qBound(0, position, m_doc->characterCount() - 1);
+    position = qBound(0, m_justified.toDocument(position), m_doc->characterCount() - 1);
     const QTextBlock block = m_doc->findBlock(position);
     const QTextLayout *layout = block.isValid() ? block.layout() : nullptr;
     const QTextLine line = layout ? layout->lineForTextPosition(position - block.position()) : QTextLine();
     if (!line.isValid())
-        return {position, position};
-    return {block.position() + line.textStart(), block.position() + line.textStart() + line.textLength()};
+        return {m_justified.toText(position), m_justified.toText(position)};
+    const int start = block.position() + line.textStart();
+    return {m_justified.toText(start), m_justified.toText(start + line.textLength())};
 }
 
 QString RenderedBlock::renderedText() const
 {
     if (m_renderedText.isNull() && m_doc)
-        m_renderedText = m_doc->toPlainText();
+        m_renderedText = m_justified.textOf(m_doc->toPlainText());
     return m_renderedText;
 }
 

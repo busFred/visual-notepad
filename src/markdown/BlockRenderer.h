@@ -4,6 +4,7 @@
 #pragma once
 
 #include "vn_core_bridge/lib.h"
+#include "JustifiedText.h"
 #include "PicturePolicy.h"
 
 #include <QByteArray>
@@ -84,6 +85,9 @@ struct RenderContext
     QString baseDirectory; // For relative image paths.
     QFont font;            // Body text.
     QFont codeFont;
+    // How paragraphs, list items and quotes reach the right edge (headings,
+    // tables, code, algorithms and centred text do not).
+    justify::Mode justify = justify::Mode::Off;
     qreal lineHeight = 1.6; // Share of the font's own line height, for text (VisualView works it out from the font-size setting).
     qreal width = 600;
     qreal devicePixelRatio = 1;
@@ -360,8 +364,14 @@ public:
     // Character position in the rendered text at a point relative to the
     // block's top-left, or -1. For code the position is in the source text.
     int hitTest(const QPointF &point) const;
+    // The same, but the caret at the position returned is drawn on the line
+    // the point is on: a line that ends in a divided word (justified text)
+    // ends where the next one starts, which hitTest() returns there.
+    int hitTestInLine(const QPointF &point) const;
     QString anchorAt(const QPointF &point) const;
     QString renderedText() const;
+    // For tests: how its paragraphs are justified.
+    justify::Mode justification() const { return m_justify; }
     // Where a caret before character `position` of the rendered text (code:
     // of the source) is drawn, relative to the block's top-left; none for
     // pictures and empty blocks.
@@ -570,9 +580,16 @@ private:
     // Qt (see the source); null for other blocks.
     struct OwnGrid;
     void collectLineAnchors(int sourceLines);
+    // Rich text: lays m_doc out m_width wide, justified if m_justify says so.
+    void layOutText();
 
     Kind m_kind = Kind::Empty;
     std::unique_ptr<QTextDocument> m_doc;
+    // Justified text (see JustifiedText): the document has line breaks and
+    // hyphens the text has not. Positions given out and taken are the
+    // text's; only m_justified turns them into the document's.
+    justify::Mode m_justify = justify::Mode::Off;
+    JustifiedText m_justified;
     // A display formula, drawn m_formulaScale times its layout size.
     std::shared_ptr<const math::Formula> m_formula;
     qreal m_formulaScale = 1;
