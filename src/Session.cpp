@@ -109,15 +109,49 @@ QString modeToString(const DocumentTab *tab)
                                             : QStringLiteral("visual");
 }
 
-// A View Only tab's own reading layout: Scroll or columns, how many and how
-// wide. (Only for View Only; Source keeps its own, as before.)
+// What the tab set for itself in the Columns popup and the View menu: Scroll
+// or columns, how many and how wide, what typing past the last one does, and
+// the named reading layout in use. (Its picture sizes are beside the
+// document: see layouts/ReadingLayouts.h.)
 void saveReadLayout(const DocumentTab *tab, QJsonObject &entry)
 {
-    if (tab->viewMode() != ViewMode::Visual || !tab->isVisualLocked())
-        return;
     entry[QStringLiteral("readLayout")] = tab->wantsColumns() ? QStringLiteral("columns") : QStringLiteral("scroll");
     entry[QStringLiteral("readColumns")] = tab->readColumns();
     entry[QStringLiteral("readChars")] = tab->readChars();
+    const QList<DocumentTab::CaretMoveChoice> choices = DocumentTab::caretMoveChoices();
+    for (const DocumentTab::CaretMoveChoice &choice : choices) {
+        if (choice.move == tab->caretMove())
+            entry[QStringLiteral("caretMove")] = choice.key;
+    }
+    if (!tab->layoutName().isEmpty())
+        entry[QStringLiteral("readLayoutName")] = tab->layoutName();
+}
+
+void applyReadLayout(DocumentTab *tab, const QJsonObject &entry)
+{
+    // As the tab was left; a session from before they were kept (at first
+    // only for View Only tabs) has none, and the tab starts as a new one does.
+    const QString layout = entry.value(QStringLiteral("readLayout")).toString();
+    if (layout.isEmpty()) {
+        // (As a new tab: "Start in" is for Markdown only.)
+        if (tab->isVisualLocked() && entry.value(QStringLiteral("mode")).toString() == QLatin1String("view"))
+            tab->setColumns(DocumentTab::startsInColumns() && tab->isMarkdown());
+        return;
+    }
+    if (entry.contains(QStringLiteral("readColumns")))
+        tab->setReadColumns(qBound(0, entry.value(QStringLiteral("readColumns")).toInt(), 99));
+    if (entry.contains(QStringLiteral("readChars")))
+        tab->setReadChars(entry.value(QStringLiteral("readChars")).toInt());
+    tab->setColumns(layout == QLatin1String("columns"));
+    const QString move = entry.value(QStringLiteral("caretMove")).toString();
+    const QList<DocumentTab::CaretMoveChoice> choices = DocumentTab::caretMoveChoices();
+    for (const DocumentTab::CaretMoveChoice &choice : choices) {
+        if (choice.key == move)
+            tab->setCaretMove(choice.move);
+    }
+    // (Gone since, it is the layout of the same columns.)
+    if (const QString name = entry.value(QStringLiteral("readLayoutName")).toString(); !name.isEmpty())
+        tab->useLayout({0, name});
 }
 
 void applyMode(DocumentTab *tab, const QJsonObject &entry)
@@ -126,24 +160,9 @@ void applyMode(DocumentTab *tab, const QJsonObject &entry)
     const ViewMode mode = text == QLatin1String("source")  ? ViewMode::Source
                           : text == QLatin1String("split") ? ViewMode::SourceVisual
                                                            : ViewMode::Visual;
-    if (mode == ViewMode::Visual) {
+    if (mode == ViewMode::Visual)
         tab->setVisualLocked(text == QLatin1String("view"));
-        if (text == QLatin1String("view")) {
-            // As the tab was left; a session from before the layout was kept
-            // has none, and the tab starts as a new one does.
-            const QString layout = entry.value(QStringLiteral("readLayout")).toString();
-            if (layout.isEmpty()) {
-                // (As a new tab: "Start in" is for Markdown only.)
-                tab->setColumns(DocumentTab::startsInColumns() && tab->isMarkdown());
-            } else {
-                if (entry.contains(QStringLiteral("readColumns")))
-                    tab->setReadColumns(qBound(0, entry.value(QStringLiteral("readColumns")).toInt(), 99));
-                if (entry.contains(QStringLiteral("readChars")))
-                    tab->setReadChars(entry.value(QStringLiteral("readChars")).toInt());
-                tab->setColumns(layout == QLatin1String("columns"));
-            }
-        }
-    }
+    applyReadLayout(tab, entry);
     tab->setViewMode(mode);
 }
 
@@ -303,6 +322,7 @@ static void finishSaves()
 {
     for (TextFile *file : TextFile::all())
         file->waitForSave(false);
+    ReadingLayouts::flushAll();
 }
 
 SessionManager::SessionManager() = default;

@@ -60,6 +60,8 @@ private Q_SLOTS:
     void restoredTabsAreReadWhenShown();
     void neverShownTabsKeepTheirSession();
     void viewOnlyTabComesBackAsItWasLeft();
+    void everyTabComesBackInItsColumns();
+    void tabsOfAnOldSessionStartInScroll();
     void viewOnlyTabOfAnOldSessionStartsAsANewOne();
     void plainTextTabOfAnOldSessionIgnoresStartIn();
     void viewOnlyLayoutChangeIsBackedUp();
@@ -953,6 +955,149 @@ void TestSession::viewOnlyTabComesBackAsItWasLeft()
     }
 }
 
+// So does every other tab, a source one and one for writing too, with what
+// typing past the last column does there; and the reading layout the user
+// named, with its own count and width.
+void TestSession::everyTabComesBackInItsColumns()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const QString a = write("a.md", "# a\n\ntext\n");
+    const QString b = write("b.txt", "plain\n");
+    const QString c = write("c.md", "# c\n\ntext\n");
+    const QString d = write("d.md", "# d\n\ntext\n");
+    MainWindow *w = makeWindow();
+    w->resize(1400, 800);
+    for (const QString &path : {a, b, c, d})
+        QVERIFY(w->openFile(path));
+    DocumentTab *visual = w->tabs().at(0);
+    visual->setViewMode(Mode::Visual);
+    visual->setReadColumns(2);
+    visual->setReadChars(60);
+    visual->setColumns(true);
+    visual->setCaretMove(md::CaretMove::Page);
+    DocumentTab *source = w->tabs().at(1);
+    source->setReadColumns(3);
+    source->setReadChars(45);
+    source->setColumns(true);
+    source->setCaretMove(md::CaretMove::Lines);
+    // Beside the source there are none; the wish is kept.
+    DocumentTab *both = w->tabs().at(2);
+    both->setViewMode(Mode::SourceVisual);
+    both->setReadColumns(2);
+    both->setColumns(true);
+    DocumentTab *named = w->tabs().at(3);
+    named->setViewMode(Mode::Visual);
+    named->setReadColumns(2);
+    named->setReadChars(55);
+    named->setColumns(true);
+    QTRY_COMPARE(named->columnsShownCount(), 2); // (What is on screen is what is kept.)
+    QVERIFY(named->saveLayoutAs(QStringLiteral("Train")));
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    QVERIFY(SessionManager::instance().restore());
+    MainWindow *restored = SessionManager::instance().windows().at(0);
+    const QList<DocumentTab *> tabs = restored->tabs();
+    QCOMPARE(tabs.size(), 4);
+    for (int i : {3, 2, 1, 0}) // (A tab not shown yet is read, and set up, when it is.)
+        restored->setCurrentTabIndex(i);
+    QVERIFY(!tabs.at(0)->isVisualLocked());
+    QVERIFY(tabs.at(0)->isReadMode());
+    QCOMPARE(tabs.at(0)->readColumns(), 2);
+    QCOMPARE(tabs.at(0)->readChars(), 60);
+    QCOMPARE(tabs.at(0)->caretMove(), md::CaretMove::Page);
+    QVERIFY(tabs.at(1)->showsColumns());
+    QCOMPARE(tabs.at(1)->readColumns(), 3);
+    QCOMPARE(tabs.at(1)->readChars(), 45);
+    QCOMPARE(tabs.at(1)->caretMove(), md::CaretMove::Lines);
+    QVERIFY(tabs.at(2)->wantsColumns() && !tabs.at(2)->showsColumns());
+    QCOMPARE(tabs.at(2)->readColumns(), 2);
+    QCOMPARE(tabs.at(2)->caretMove(), md::CaretMove::Column);
+    QVERIFY(tabs.at(3)->isReadMode());
+    QCOMPARE(tabs.at(3)->layoutName(), QStringLiteral("Train"));
+    QCOMPARE(tabs.at(3)->readColumns(), 2);
+    QCOMPARE(tabs.at(3)->readChars(), 55);
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    // The named layout is gone when the session is read: the columns stay.
+    QVERIFY(QDir(d + QStringLiteral(".layout")).removeRecursively());
+    QVERIFY(SessionManager::instance().restore());
+    DocumentTab *tab = SessionManager::instance().windows().at(0)->tabs().at(3);
+    SessionManager::instance().windows().at(0)->setCurrentTabIndex(3);
+    QVERIFY(tab->layoutName().isEmpty());
+    QVERIFY(tab->wantsColumns());
+    QCOMPARE(tab->readColumns(), 2);
+    QCOMPARE(tab->readChars(), 55);
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+}
+
+// A tab for writing in a session from before (and one with values from a
+// newer or a broken file) starts as a new one does.
+void TestSession::tabsOfAnOldSessionStartInScroll()
+{
+    Settings::instance().setValue(key::restoreSession, true);
+    const auto restore = qScopeGuard([] { Settings::instance().reset(key::readStart); });
+    Settings::instance().setValue(key::readStart, QStringLiteral("columns")); // (For View Only.)
+    const QString a = write("a.md", "# a\n\ntext\n");
+    const QString b = write("b.md", "# b\n\ntext\n");
+    MainWindow *w = makeWindow();
+    QVERIFY(w->openFile(a));
+    QVERIFY(w->openFile(b));
+    for (DocumentTab *tab : w->tabs()) {
+        tab->setViewMode(Mode::Visual);
+        tab->setVisualLocked(false);
+        tab->setReadColumns(2);
+        tab->setColumns(true);
+        tab->setCaretMove(md::CaretMove::Page);
+    }
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+
+    const QString file = SessionManager::dataDir() + QStringLiteral("/session.json");
+    QJsonObject root = QJsonDocument::fromJson(read(file)).object();
+    QJsonArray windows = root.value(QStringLiteral("windows")).toArray();
+    QJsonObject window = windows.at(0).toObject();
+    QJsonArray tabs = window.value(QStringLiteral("tabs")).toArray();
+    QJsonObject old = tabs.at(0).toObject();
+    for (const char *name : {"readLayout", "readColumns", "readChars", "caretMove"}) {
+        QVERIFY2(old.contains(QLatin1String(name)), name); // (Saved now.)
+        old.remove(QLatin1String(name));
+    }
+    tabs[0] = old;
+    QJsonObject odd = tabs.at(1).toObject();
+    odd[QStringLiteral("readColumns")] = -5;
+    odd[QStringLiteral("readChars")] = QStringLiteral("many");
+    odd[QStringLiteral("caretMove")] = QStringLiteral("sideways");
+    odd[QStringLiteral("readLayoutName")] = 7;
+    tabs[1] = odd;
+    window[QStringLiteral("tabs")] = tabs;
+    windows[0] = window;
+    root[QStringLiteral("windows")] = windows;
+    QFile out(file);
+    QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    out.write(QJsonDocument(root).toJson());
+    out.close();
+
+    QVERIFY(SessionManager::instance().restore());
+    MainWindow *restored = SessionManager::instance().windows().at(0);
+    for (int i : {1, 0})
+        restored->setCurrentTabIndex(i);
+    DocumentTab *tab = restored->tabs().at(0);
+    QCOMPARE(tab->viewMode(), Mode::Visual);
+    QVERIFY(!tab->wantsColumns());
+    QCOMPARE(tab->caretMove(), md::CaretMove::Column);
+    tab = restored->tabs().at(1);
+    QVERIFY(tab->wantsColumns());
+    QVERIFY(tab->readColumns() >= 0);
+    QVERIFY(tab->readChars() >= 40);
+    QCOMPARE(tab->caretMove(), md::CaretMove::Column);
+    QVERIFY(tab->layoutName().isEmpty());
+    QVERIFY(SessionManager::instance().quit());
+    closeWindows();
+}
+
 // A session saved before tabs kept their layout has none: its View Only tabs
 // start as new ones do (Start in), with the preferences' count and width.
 void TestSession::viewOnlyTabOfAnOldSessionStartsAsANewOne()
@@ -1089,6 +1234,8 @@ void TestSession::viewOnlyLayoutChangeIsBackedUp()
     const int count = tab->columnsShownCount() > 1 ? 1 : 2;
     tab->setReadColumns(count);
     QTRY_COMPARE_WITH_TIMEOUT(stored("readColumns").toInt(), count, 8000);
+    tab->setCaretMove(md::CaretMove::Page);
+    QTRY_VERIFY_WITH_TIMEOUT(!stored("caretMove").toString().isEmpty() && stored("caretMove").toString() != QStringLiteral("column"), 8000);
     const int chars = tab->readChars() == 60 ? 70 : 60;
     tab->setReadChars(chars);
     QTRY_COMPARE_WITH_TIMEOUT(stored("readChars").toInt(), chars, 8000);
