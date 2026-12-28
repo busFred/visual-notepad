@@ -779,6 +779,7 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     const qreal factor = Settings::instance().value(key::textLineHeight).toDouble();
     ctx.lineHeight = base > 0 ? qRound(pixels * factor) / base : factor;
     ctx.width = width;
+    ctx.justify = options.justifyText ? justify::Mode::Paragraph : justify::Mode::Off;
     ctx.devicePixelRatio = pictureRatio;
     // A dark diagram on white paper would waste ink: the light one instead.
     const QString mermaid = Settings::instance().text(key::mermaidTheme);
@@ -1274,6 +1275,7 @@ std::shared_ptr<RenderedBlock> MarkdownSource::renderCaption(const QString &html
 {
     RenderContext c = ctx;
     c.width = qMax<qreal>(1, width);
+    c.justify = justify::Mode::Off;
     // In the size of footnotes and captions.
     c.font = pixelFont(theme::textFont(), m_laidOut.sizes.resolved().footnote * m_scale);
     c.heading1Pixels = c.heading2Pixels = c.heading3Pixels = c.heading4Pixels = 0;

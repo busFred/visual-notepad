@@ -76,6 +76,9 @@ public:
         quint8 algorithmStyle = 0;
         int columns = 1;            // 1 or 2
         bool linkAddresses = false; // A link's address after its text
+        // Both edges of paragraphs straight, each weighed as a whole
+        // (justify::Mode::Paragraph); not captions.
+        bool justifyText = false;
         // The body text's size and the others' (TextSizes::resolved); the
         // header and footer are PageSetup's. 0 for the body: the Visual
         // view's text size.

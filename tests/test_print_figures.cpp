@@ -331,6 +331,7 @@ private Q_SLOTS:
     void figureAtTopOrBottom();
     void figureOnItsOwnPage();
     void textBesideNarrowPicture();
+    void justifiedText();
     void noWrapInTwoColumns();
     void pictureShrinksToStay();
     void unnumberedPictureKeepsItsPlace();
@@ -770,6 +771,70 @@ void TestPrintFigures::textBesideNarrowPicture()
     none.around = TextAround::None;
     relayout(source, o, {none});
     QVERIFY(!hasBeside(source));
+}
+
+// Printed text has straight right edges only if asked, also beside a picture
+// and in the paragraph that goes on under it; captions never have.
+void TestPrintFigures::justifiedText()
+{
+    QString words;
+    for (int i = 0; i < 9; ++i)
+        words += QStringLiteral("Typographical considerations notwithstanding, readability improves considerably when neither "
+                                "the letterspacing nor the interword spacing of a paragraph attracts attention. ");
+    const QString text = QStringLiteral("![%1](profile.png)\n\n").arg(words.left(170)) + words.trimmed()
+                         + QStringLiteral("\n\n") + words.trimmed() + u'\n';
+    MarkdownSource::Options o = options();
+    o.baseDirectory = m_dir.path();
+    o.wrapNarrow = true;
+    QVERIFY(!o.justifyText);
+    MarkdownSource source(text, o);
+    // Of the lines of text on the first page, how many reach the right edge
+    // of what they are in; -1 if there is no text beside the picture or none
+    // under it.
+    const auto straight = [&] {
+        source.paginate(content);
+        const QImage page = renderPage(letter(), DocumentInfo(), source, 0, 4 * 612);
+        int lines = 0, reach = 0;
+        bool beside = false, below = false;
+        for (const MarkdownSource::Placed &p : source.pageContents(0)) {
+            if (p.item >= 0 || p.kind != md::RowKind::Normal)
+                continue;
+            (p.beside ? beside : below) = true;
+            const int left = qRound(4 * (72 + p.left)), edge = qRound(4 * (72 + p.left + p.width));
+            int last = -1; // The rightmost ink of the line.
+            for (int y = qRound(4 * (72 + p.top)); y < qRound(4 * (72 + p.top + p.height)); ++y) {
+                int ink = -1;
+                for (int x = left; x < edge + 16; ++x)
+                    ink = qGray(page.pixel(x, y)) < 128 ? x : ink;
+                if (ink < 0 && last >= 0) {
+                    ++lines;
+                    reach += last > edge - 8; // (Two points.)
+                }
+                last = ink < 0 ? -1 : qMax(last, ink);
+            }
+        }
+        return beside && below && lines > 20 ? 100 * reach / lines : -1;
+    };
+    const auto captionOf = [&] {
+        // (The end of the item, under the picture.)
+        const QRectF figure = source.items()[0].rect;
+        const QImage page = renderPage(letter(), DocumentInfo(), source, 0, 612);
+        return page.copy(QRectF(72 + figure.left(), 72 + figure.bottom() - 60, figure.width(), 58).toRect());
+    };
+    const int ragged = straight();
+    QVERIFY2(ragged >= 0 && ragged < 40, qPrintable(QString::number(ragged)));
+    const QImage caption = captionOf();
+    QVERIFY(hasInk(caption, caption.rect()));
+    o.justifyText = true;
+    source.setOptions(o);
+    const int justified = straight();
+    QVERIFY2(justified > 85, qPrintable(QString::number(justified)));
+    saveScreenshot(source, 0, QStringLiteral("justified"));
+    QCOMPARE(captionOf(), caption);
+    // Not carried over: back to how it was.
+    o.justifyText = false;
+    source.setOptions(o);
+    QCOMPARE(straight(), ragged);
 }
 
 void TestPrintFigures::noWrapInTwoColumns()
