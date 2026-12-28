@@ -155,7 +155,8 @@ QString keyOf(const QString &itemId)
 
 void mapItems(const QString &before, const QString &after, Plan &plan)
 {
-    const print::MarkdownSource::Options options;
+    print::MarkdownSource::Options options;
+    options.groupsOfAnySize = true; // (The pictures are not in the pack yet.)
     const auto from = print::MarkdownSource::documentItems(before, options);
     const auto to = print::MarkdownSource::documentItems(after, options);
     if (from.size() != to.size())
@@ -244,11 +245,17 @@ QJsonObject withItems(QJsonObject record, const Plan &plan)
         return record;
     for (qsizetype i = 0; i < items.size(); ++i) {
         QJsonObject item = items.at(i).toObject();
-        const QString id = item.value(QStringLiteral("id")).toString();
-        const QString now = plan.items.value(id, plan.items.value(keyOf(id)));
-        if (now.isEmpty())
-            continue;
-        item.insert(QStringLiteral("id"), now);
+        const auto packed = [&plan](const QString &id) { return plan.items.value(id, plan.items.value(keyOf(id), id)); };
+        item.insert(QStringLiteral("id"), packed(item.value(QStringLiteral("id")).toString()));
+        // A group's pictures: it is found by them, whatever its own id.
+        for (const QString &key : {QStringLiteral("pictures"), QStringLiteral("order")}) {
+            if (!item.value(key).isArray())
+                continue;
+            QJsonArray ids = item.value(key).toArray();
+            for (QJsonValueRef id : ids)
+                id = packed(id.toString());
+            item.insert(key, ids);
+        }
         items.replace(i, item);
     }
     settings.insert(QStringLiteral("items"), items);

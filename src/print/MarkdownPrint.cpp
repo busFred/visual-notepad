@@ -2417,6 +2417,11 @@ std::vector<figures::PictureGroup> MarkdownSource::groupsIn(std::span<const core
             tags.append(QByteArray(from.data() + picture.offset, picture.length));
             html += "<p>" + tags.constLast() + "</p>";
         }
+        if (m_options.groupsOfAnySize) {
+            groups.push_back(group);
+            m_groupTags.push_back(std::move(tags));
+            continue;
+        }
         const std::vector<QSizeF> sizes = RenderedBlock::pictureSizes(htmlBlock(QString::fromUtf8(html)), ctx);
         const auto unknown = [](const QSizeF &size) { return size.isEmpty(); };
         m_groupsWait = m_groupsWait || (m_options.remoteImages && std::any_of(sizes.begin(), sizes.end(), unknown));

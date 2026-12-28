@@ -252,6 +252,7 @@ private Q_SLOTS:
     void savingInTheBackground();
     void layoutsAreKeptInThePack();
     void aGroupKeepsItsChoice();
+    void aGroupPrintsAsBefore();
     void layoutsComeBackFromTheCopy();
     void picturesArePastedAndDroppedIntoThePack();
     void aPictureTakenOutAgainIsNotSaved();
@@ -1026,6 +1027,60 @@ void TestPacks::aGroupKeepsItsChoice()
     const auto shown = tab->visualView()->figuresAtLine(6);
     QCOMPARE(int(shown.size()), 2);
     QVERIFY(shown[1].rect.width() > 2 * shown[0].rect.width());
+}
+
+// And how the group was printed: its layout, the order of its pictures, one
+// in a line with another among them, and one taken out of it.
+void TestPacks::aGroupPrintsAsBefore()
+{
+    for (const char *name : {"doc/img/a.png", "doc/b.png", "doc/c.png", "doc/d.png"})
+        QVERIFY(put(path(QString::fromLatin1(name)), png(Qt::red, 1200, 800)));
+    const QByteArray text = "Text\n\n![](img/a.png)\n![](b.png)\n\n![](c.png)\n\n![](d.png)\n\nText\n";
+    QVERIFY(put(path("doc/notes.md"), text));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("doc/notes.md"));
+    QVERIFY(tab);
+    using Source = print::MarkdownSource;
+    const auto laidOut = [](const QString &of, const QString &folder, const QList<print::ItemChoices> &choices) {
+        Source::Options options;
+        options.baseDirectory = folder;
+        options.items = choices;
+        auto source = std::make_unique<Source>(of, options);
+        source->paginate(QSizeF(468, 648));
+        return source;
+    };
+    const auto before = laidOut(QString::fromUtf8(text), path("doc"), {});
+    QCOMPARE(before->groups().size(), 1);
+    QCOMPARE(before->items().size(), 4);
+    print::PrintSettings settings;
+    print::ItemChoices group;
+    group.id = before->groups().at(0).id;
+    group.together = print::PicturesOnPaper::SideBySide;
+    group.caption = QStringLiteral("All");
+    for (const int item : {0, 1, 2, 3})
+        group.members.append(before->items().at(item).id);
+    for (const int item : {2, 1, 0, 3})
+        group.order.append(before->items().at(item).id);
+    settings.setItemChoices(group);
+    print::ItemChoices out;
+    out.id = before->items().at(3).id;
+    out.outOfGroup = true;
+    settings.setItemChoices(out);
+    QVERIFY(!print::PrintRecords(tab->path()).add(settings).isEmpty());
+    packWith(tab, {path("notes.textpack")});
+
+    const auto pack = packed(QStringLiteral("notes.textpack"));
+    QVERIFY(pack);
+    const QList<print::PrintRecord> prints = print::PrintRecords(QString(), pack->bundle()).list();
+    QCOMPARE(prints.size(), 1);
+    const QString now = QString::fromUtf8(*pack->savedText());
+    QVERIFY(now.contains(QLatin1String("assets/a.png")));
+    const auto after = laidOut(now, pack->bundle(), prints.at(0).settings.itemChoices());
+    QCOMPARE(after->groups().size(), 1);
+    QVERIFY(after->groups().at(0).id != group.id); // (Other addresses.)
+    QVERIFY(after->groups().at(0).sideBySide);
+    QCOMPARE(after->groups().at(0).shown, (QList<int>{2, 1, 0}));
+    QCOMPARE(after->groups().at(0).caption, QStringLiteral("All"));
 }
 
 void TestPacks::layoutsComeBackFromTheCopy()

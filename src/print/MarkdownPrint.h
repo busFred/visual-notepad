@@ -122,6 +122,10 @@ public:
         // Pictures that stand together: how those of a group with no choice
         // of its own print.
         PicturesOnPaper picturesTogether = PicturesOnPaper::FullSize;
+        // For documentItems() of a text whose pictures may not be there (a
+        // pack's, before they are in it): what may be a group is one,
+        // whatever the sizes of its pictures.
+        bool groupsOfAnySize = false;
         QList<ItemChoices> items;
         // What the user made of figures in the Visual view
         // (VisualView::figureScales), for FigureWidth::Automatic.
