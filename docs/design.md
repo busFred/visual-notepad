@@ -551,7 +551,7 @@ does), called through `vn::md::tableEdit`.
   caret into it with the keys and type. Read-only views do not open the box.
   What is typed is only in the box until it ends, so everything that looks
   for unsaved changes, saves, packs, backs up at the end of the app or moves
-  a tab first calls `TextFile::takeCellText()`: it writes the text of the
+  a tab first calls `TextFile::takeCellText()` (as printing does): it writes the text of the
   boxes open on the file into the document. The box stays open; Esc then
   still brings back the text it opened with. A box nobody typed in changes
   nothing. Typing in it starts the automatic save as other typing does.

@@ -4074,6 +4074,7 @@ void MainWindow::updateTableActions()
 
 void MainWindow::print(DocumentTab *tab)
 {
+    tab->file()->takeCellText(); // (The box ends only as the window opens.)
     print::PrintDocument document;
     document.text = tab->text();
     document.info.name = tab->displayName();

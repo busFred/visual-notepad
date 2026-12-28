@@ -10,16 +10,21 @@
 #include "Theme.h"
 #include "markdown/VisualView.h"
 #include "pack/Pack.h"
+#include "print/PrintDialog.h"
+#include "print/PrintLayout.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QImage>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextDocument>
@@ -69,6 +74,7 @@ private Q_SLOTS:
     void escapeAfterASave();
     void spacesAndBarsWhileSaving();
     void packing();
+    void printing();
     void moving_data();
     void moving();
 #ifdef Q_OS_UNIX
@@ -460,6 +466,34 @@ void TestCellText::packing()
     // Packing is no saving.
     QVERIFY(m_tab->isModified());
     QCOMPARE(bytesOf(m_path), before);
+}
+
+void TestCellText::printing()
+{
+    MainWindow *window = makeWindow();
+    open(window, QStringLiteral(" more"));
+    if (QTest::currentTestFailed())
+        return;
+    m_answers.stop();
+    const auto resume = qScopeGuard([this] { m_answers.start(20); });
+    const auto printed = [window] {
+        trigger(window, QStringLiteral("file.print"));
+        const std::unique_ptr<print::PrintDialog> dialog(window->findChild<print::PrintDialog *>());
+        QImage page(600, 800, QImage::Format_RGB32);
+        page.fill(Qt::white);
+        if (dialog) {
+            QPainter painter(&page);
+            dialog->source().paintPage(painter, 0);
+        }
+        return page;
+    };
+    const QImage first = printed();
+    // The box has ended by now at the latest.
+    QVERIFY(has(m_tab->text(), QStringLiteral(" more")));
+    QCOMPARE(printed(), first);
+    m_tab->document()->undo();
+    QVERIFY(!m_tab->text().contains(QStringLiteral(" more")));
+    QVERIFY(printed() != first);
 }
 
 void TestCellText::moving_data()
