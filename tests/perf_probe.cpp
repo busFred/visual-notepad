@@ -21,7 +21,10 @@
 // VN_PROBE_EDIT=1 types in the middle of a Markdown file in the Visual Editor,
 // in Scroll and then in Columns: in a paragraph, and new paragraphs (Enter
 // twice and a letter), with the slowest key; each key is painted.
+// VN_PROBE_JUSTIFY=off, columns or everywhere: "Justify text" as in
+// Preferences (columns is the default).
 #include "DocumentTab.h"
+#include "Settings.h"
 #include "TextFile.h"
 #include "editor/TextView.h"
 #include "markdown/MarkdownModel.h"
@@ -86,6 +89,8 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     // As the application does (main.cpp): big files are coloured in slices.
     vn::TextFile::setHighlightInSlices(true);
+    if (const QString justify = qEnvironmentVariable("VN_PROBE_JUSTIFY"); !justify.isEmpty())
+        vn::Settings::instance().setValue(vn::key::justifyText, justify);
     for (int i = 1; i < argc; ++i) {
         Lap lap;
         vn::DocumentTab tab;
