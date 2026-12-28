@@ -1,4 +1,7 @@
 #include "print/PrintDialog.h"
+#include "print/PagePreview.h"
+#include "print/PrintDialogParts.h"
+#include "print/PrintSetCards.h"
 #include "print/ReplacingFile.h"
 
 #include "PlainText.h"
@@ -52,6 +55,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
@@ -66,126 +70,8 @@ namespace {
 // The preview's zoom levels: 0 fits the page in the pane.
 constexpr qreal zoomLevels[] = {0, 1, 1.5, 2};
 constexpr int zoomLevelCount = int(std::size(zoomLevels));
-// Room around the page in the preview, in pixels.
-constexpr int previewMargin = 12;
 
 } // namespace
-
-// The page in the preview, on white paper with a thin border: fitted to the
-// widget, or at a zoom of its size (the widget then as large as the page
-// and its margins, in a scroll area).
-class PagePreview : public QWidget
-{
-public:
-    explicit PagePreview(QWidget *parent)
-        : QWidget(parent)
-    {
-        setObjectName(QStringLiteral("PrintPreview"));
-        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        setMinimumSize(120, 160);
-    }
-
-    // Draws a page `width` device pixels wide.
-    std::function<QImage(int width)> render;
-    // Ctrl + the wheel: steps of zoom (up is in).
-    std::function<void(int steps)> zoomed;
-
-    void setPaper(const QSizeF &paper)
-    {
-        if (paper != m_paper) {
-            m_paper = paper;
-            invalidate();
-            updateSize();
-        }
-    }
-    void setZoom(qreal zoom)
-    {
-        if (zoom != m_zoom) {
-            m_zoom = zoom;
-            invalidate();
-            updateSize();
-        }
-    }
-    qreal zoom() const { return m_zoom; }
-    void invalidate()
-    {
-        m_image = QImage();
-        update();
-    }
-    // Where the page is drawn, in widget coordinates.
-    QRect pageRect() const
-    {
-        if (m_paper.isEmpty())
-            return {};
-        QSize size;
-        if (m_zoom > 0) {
-            size = zoomedSize();
-        } else {
-            const QRectF area = QRectF(rect()).adjusted(previewMargin, previewMargin, -previewMargin, -previewMargin);
-            if (area.isEmpty())
-                return {};
-            const qreal scale = qMin(area.width() / m_paper.width(), area.height() / m_paper.height());
-            size = QSize(qMax(1, qRound(m_paper.width() * scale)), qMax(1, qRound(m_paper.height() * scale)));
-        }
-        return QRect(QPoint(qMax(previewMargin, (width() - size.width()) / 2), previewMargin), size);
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override
-    {
-        const QRect page = pageRect();
-        if (page.isEmpty() || !render)
-            return;
-        const qreal ratio = devicePixelRatioF();
-        const int width = qRound(page.width() * ratio);
-        if (m_image.isNull() || m_imageWidth != width) {
-            m_image = render(width);
-            m_imageWidth = width;
-        }
-        QPainter painter(this);
-        // Scaled up where a very large page was drawn smaller (renderPage).
-        painter.setRenderHint(QPainter::SmoothPixmapTransform);
-        painter.drawImage(QRectF(page), m_image);
-        painter.setPen(theme::color(theme::Role::divider));
-        painter.drawRect(page.adjusted(-1, -1, 0, 0));
-    }
-
-    void wheelEvent(QWheelEvent *event) override
-    {
-        if (event->modifiers() & Qt::ControlModifier) {
-            m_wheel += event->angleDelta().y();
-            const int steps = m_wheel / QWheelEvent::DefaultDeltasPerStep;
-            m_wheel -= steps * QWheelEvent::DefaultDeltasPerStep;
-            if (steps != 0 && zoomed)
-                zoomed(steps);
-            event->accept();
-            return;
-        }
-        event->ignore(); // The scroll area scrolls.
-    }
-
-private:
-    // The page at the zoom: 1 is its size on the screen (72 points an inch).
-    QSize zoomedSize() const
-    {
-        const qreal pixels = m_zoom * logicalDpiX() / 72.0;
-        return QSize(qMax(1, qRound(m_paper.width() * pixels)), qMax(1, qRound(m_paper.height() * pixels)));
-    }
-    void updateSize()
-    {
-        // Zoomed, as large as the page: the scroll area scrolls it.
-        if (m_zoom > 0 && !m_paper.isEmpty())
-            setMinimumSize(zoomedSize() + QSize(2 * previewMargin, 2 * previewMargin));
-        else
-            setMinimumSize(120, 160);
-    }
-
-    QSizeF m_paper;
-    qreal m_zoom = 0;
-    QImage m_image;
-    int m_imageWidth = 0; // As asked for
-    int m_wheel = 0;
-};
 
 namespace {
 
@@ -232,13 +118,6 @@ QPageSize paperFromKey(const QString &key)
     return {};
 }
 
-void selectData(QComboBox *combo, const QVariant &value)
-{
-    const int index = combo->findData(value);
-    if (index >= 0)
-        combo->setCurrentIndex(index);
-}
-
 // A message box whose text (a file's name, a reason from the system) is
 // shown as it is, not as HTML. On the heap: were the window deleted
 // meanwhile (by its parent), the box would go with it. The button clicked,
@@ -256,16 +135,6 @@ QMessageBox::StandardButton plainBox(QWidget *parent, QMessageBox::Icon icon, co
         return QMessageBox::NoButton;
     delete box;
     return QMessageBox::StandardButton(answer);
-}
-
-// A note under a row, in the muted colour.
-QLabel *note(const QString &text)
-{
-    auto *label = new QLabel(text);
-    label->setObjectName(QStringLiteral("PrefMuted"));
-    label->setWordWrap(true);
-    label->setContentsMargins(pref::rowIndent, 0, 0, 4);
-    return label;
 }
 
 // A page of choices in a scroll area as wide as the options pane.
@@ -403,13 +272,6 @@ QString printTimeText(const QDateTime &time, bool seconds = false)
         format.replace(QLatin1String("mm"), QLatin1String("mm:ss"));
     return locale.toString(local.date(), QLocale::ShortFormat) + u' ' + locale.toString(local.time(), format);
 }
-
-QString pagesText(int pages)
-{
-    return pages == 1 ? PrintDialog::tr("1 page") : PrintDialog::tr("%1 pages").arg(pages);
-}
-// The widgets of one item's choices (the Figures and Tables tab).
-constexpr char itemControlProperty[] = "printItemControl";
 
 } // namespace
 
@@ -590,6 +452,8 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     connect(&math::Notifier::instance(), &math::Notifier::ready, this, arrived);
     if (m_document.remoteImages)
         connect(&RemoteImages::instance(), &RemoteImages::ready, this, arrived);
+    m_setsTimer = new QTimer(this);
+    connect(m_setsTimer, &QTimer::timeout, this, &PrintDialog::setCardsStep);
     m_layoutTimer = new QTimer(this);
     m_layoutTimer->setInterval(0);
     connect(m_layoutTimer, &QTimer::timeout, this, &PrintDialog::layOutStep);
@@ -683,11 +547,19 @@ QWidget *PrintDialog::buildPreviewPane()
             painter.setPen(pen);
             painter.setBrush(Qt::NoBrush);
             const qreal gap = 3 * ratio;
-            painter.drawRect(QRectF(outline->topLeft() * scale, outline->size() * scale).adjusted(-gap, -gap, gap, gap));
+            // (A picture being dragged is drawn from the page: no outline in it.)
+            if (!m_drag)
+                painter.drawRect(QRectF(outline->topLeft() * scale, outline->size() * scale).adjusted(-gap, -gap, gap, gap));
         }
         return image;
     };
     m_preview->zoomed = [this](int steps) { zoomBy(steps); };
+    if (m_document.markdown) {
+        m_preview->setFocusPolicy(Qt::StrongFocus);
+        m_preview->pointer = [this](QEvent::Type type, const QPointF &at) { pagePointer(type, at); };
+        m_preview->key = [this](QKeyEvent *event) { return pageKey(event); };
+        m_preview->over = [this](QPainter &painter) { paintOverPage(painter); };
+    }
     m_previewScroll->setWidget(m_preview);
     touch::enableKineticScrolling(m_previewScroll);
     paneLayout->addWidget(m_previewScroll, 1);
@@ -794,7 +666,7 @@ void PrintDialog::setZoom(qreal zoom)
     m_preview->resize(m_preview->minimumSize().expandedTo(m_previewScroll->viewport()->size()));
     if (zoomLevels[level] > 0 && fitted) {
         const qreal pixels = zoomLevels[level] * m_preview->logicalDpiX() / 72.0;
-        h->setValue(qRound(m_setup.contentRect().left() * pixels - previewMargin));
+        h->setValue(qRound(m_setup.contentRect().left() * pixels - PagePreview::margin));
         v->setValue(0);
     } else if (zoomLevels[level] > 0) {
         h->setValue(qRound(x * (h->maximum() + h->pageStep()) - h->pageStep() / 2.0));
@@ -859,6 +731,13 @@ bool PrintDialog::printsRendered() const
 
 MarkdownSource::Options PrintDialog::markdownOptions() const
 {
+    if (!m_columns)
+        return markdownOptions({}, m_setup);
+    return markdownOptions(settings(), m_printing ? *m_printing : m_setup);
+}
+
+MarkdownSource::Options PrintDialog::markdownOptions(const PrintSettings &s, const PageSetup &page) const
+{
     MarkdownSource::Options options;
     options.baseDirectory = m_baseDirectory;
     options.rareImages = m_document.rareImages;
@@ -866,7 +745,6 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.diagram = m_document.diagram;
     if (!m_columns)
         return options;
-    const PrintSettings s = settings();
     options.columns = s.columns;
     options.linkAddresses = s.linkAddresses == LinkAddresses::After;
     options.linkFootnotes = s.linkAddresses == LinkAddresses::Footnotes;
@@ -884,10 +762,10 @@ MarkdownSource::Options PrintDialog::markdownOptions() const
     options.numberFigures = s.numberFigures;
     options.captions = s.captions == Captions::Description;
     options.mentionMoved = s.mentionMoved && s.numberFigures;
+    options.picturesTogether = s.picturesTogether;
     options.wrapNarrow = s.wrapNarrow && m_document.diagram == folding::DiagramLanguage::None; // (No text to go around it: centred.)
     options.items = s.itemChoices();
     options.figureScales = m_document.figureScales;
-    const PageSetup page = m_printing ? *m_printing : m_setup;
     options.paper = page.paperSize();
     options.margins = page.margin();
     options.printerMargins = m_printing ? m_printerMargins : QMarginsF();
@@ -932,6 +810,10 @@ ItemChoices PrintDialog::itemChoices(const QString &id) const
             if (all.at(i).id == id)
                 return markdown->choicesFor(i);
         }
+        for (int g = 0; g < markdown->groups().size(); ++g) {
+            if (markdown->groups().at(g).id == id)
+                return markdown->groupChoicesFor(g);
+        }
     }
     ItemChoices none;
     none.id = id;
@@ -940,8 +822,14 @@ ItemChoices PrintDialog::itemChoices(const QString &id) const
 
 void PrintDialog::setItemChoices(const ItemChoices &choices, bool step)
 {
+    setItemsChoices({choices}, step);
+}
+
+void PrintDialog::setItemsChoices(const QList<ItemChoices> &choices, bool step)
+{
     const QJsonArray before = m_items;
-    storeItemChoices(choices);
+    for (const ItemChoices &c : choices)
+        storeItemChoices(c);
     if (m_items == before)
         return;
     if (step)
@@ -1412,20 +1300,6 @@ PlainTextSource::Options PrintDialog::textOptions(int firstLineNumber) const
 
 namespace {
 
-QComboBox *namedCombo(const QString &name)
-{
-    QComboBox *box = pref::comboBox(170);
-    box->setObjectName(name);
-    return box;
-}
-
-pref::Switch *namedSwitch(const QString &name)
-{
-    auto *box = new pref::Switch;
-    box->setObjectName(name);
-    return box;
-}
-
 // A switch that can be off limits: greyed (a switch has no look of its own
 // for that, so it is faded).
 void setSwitchEnabled(pref::Switch *widget, bool enabled)
@@ -1468,6 +1342,34 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     const auto combo = namedCombo;
     const auto toggle = namedSwitch;
 
+    if (m_document.markdown) {
+        // The ready-made sets, for a document with pictures that stand
+        // together (without any the first two would print the same): see
+        // updateSets.
+        m_setsSection = new QWidget;
+        m_setsSection->setObjectName(QStringLiteral("setsSection"));
+        auto *sets = new QVBoxLayout(m_setsSection);
+        sets->setContentsMargins(0, 0, 0, 10);
+        sets->setSpacing(4);
+        sets->addWidget(pref::heading(tr("How should it print?")));
+        auto *cards = new QHBoxLayout;
+        cards->setContentsMargins(0, 0, 0, 0);
+        cards->setSpacing(8);
+        for (const PrintSet set : printSets) {
+            auto *card = new PrintSetCard(set);
+            cards->addWidget(card);
+            m_setCards.append({card, {}, {}, false, false});
+            connect(card, &QAbstractButton::clicked, this, [this, card] {
+                // (Clicked again it stays chosen: it is no switch.)
+                applySettings(withSet(settings(), card->set()));
+                endStep(card);
+            });
+        }
+        cards->addStretch(1);
+        sets->addLayout(cards);
+        m_setsSection->hide();
+        page->addWidget(m_setsSection);
+    }
     if (keepsPrints()) {
         // The prints of the document, and the last choices used.
         m_savedSection = new QWidget;
@@ -1612,6 +1514,25 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
         m_captions->setSizeAdjustPolicy(QComboBox::AdjustToContents);
         figures->addWidget(withReset(pref::row(tr("Captions"), m_captions), m_captions,
         [](const PrintSettings &d) { return d.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"); }));
+        // (Its name over it: its choices are long.)
+        m_together = combo(QStringLiteral("picturesTogether"));
+        m_together->addItem(tr("Full size, one below the other"), picturesTogetherId(PicturesOnPaper::FullSize));
+        m_together->addItem(tr("Side by side while large enough"), picturesTogetherId(PicturesOnPaper::LargeEnough));
+        m_together->addItem(tr("Side by side"), picturesTogetherId(PicturesOnPaper::SideBySide));
+        m_together->setItemData(1, tr("No smaller than about 6 cm wide, so that small print in a chart can still be read"),
+                                Qt::ToolTipRole);
+        m_together->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        m_togetherRow = new QWidget;
+        auto *together = new QVBoxLayout(m_togetherRow);
+        together->setContentsMargins(0, 4, 0, 0);
+        together->setSpacing(0);
+        auto *togetherLabel = new QLabel(tr("Pictures that stand together"));
+        togetherLabel->setContentsMargins(pref::rowIndent, 0, 0, 0);
+        togetherLabel->setBuddy(m_together);
+        together->addWidget(togetherLabel);
+        together->addWidget(withReset(pref::row(QString(), m_together), m_together,
+        [](const PrintSettings &d) { return picturesTogetherId(d.picturesTogether); }));
+        figures->addWidget(m_togetherRow);
         m_mentionMoved = toggle(QStringLiteral("mentionMoved"));
         figures->addWidget(withReset(pref::row(tr("Where a figure moved, mention it"), m_mentionMoved), m_mentionMoved,
         [](const PrintSettings &d) { return d.mentionMoved; }));
@@ -1773,8 +1694,6 @@ public:
     }
 };
 
-constexpr int itemIdRole = Qt::UserRole + 2;
-
 QString kindName(MarkdownSource::Item::Kind kind)
 {
     switch (kind) {
@@ -1832,56 +1751,6 @@ QIcon pictureIcon(const QImage &picture, qreal ratio)
     return QIcon(pixmap);
 }
 
-// The reset of an item choice that is one field of ItemChoices: it differs
-// from the field's default (ItemChoices()'s), which it goes back to.
-template<typename T>
-ItemReset fieldReset(T ItemChoices::*field)
-{
-    const auto asData = [](const T &value) -> QVariant {
-        if constexpr (std::is_enum_v<T>)
-            return int(value);
-        else
-            return value;
-    };
-    return {[field](const ItemChoices &c) { return c.*field != ItemChoices().*field; },
-            [field](ItemChoices &c) { c.*field = ItemChoices().*field; },
-            [field, asData] { return asData(ItemChoices().*field); }};
-}
-
-// An item's choices take effect for it alone (not through choicesChanged).
-template<typename T>
-T *itemControl(T *widget)
-{
-    widget->setProperty(itemControlProperty, true);
-    return widget;
-}
-
-// Selects the entry with `value`, first adding it (at `at`, labelled `text`) if it is not there.
-void selectOrAdd(QComboBox *combo, const QVariant &value, const QString &text, int at = -1)
-{
-    int index = combo->findData(value);
-    if (index < 0) {
-        index = at < 0 ? combo->count() : at;
-        combo->insertItem(index, text, value);
-    }
-    combo->setCurrentIndex(index);
-}
-
-// A heading and its rows in a box of their own (shown for some items).
-QVBoxLayout *itemSection(QVBoxLayout *page, const QString &name, const QString &title, bool first, QWidget **box)
-{
-    *box = new QWidget;
-    (*box)->setObjectName(name);
-    auto *layout = new QVBoxLayout(*box);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(2);
-    if (!first)
-        layout->addSpacing(10);
-    layout->addWidget(pref::heading(title));
-    page->addWidget(*box);
-    return layout;
-}
-
 } // namespace
 
 void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
@@ -1891,6 +1760,8 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemList->setObjectName(QStringLiteral("PrintItems"));
     m_itemList->setFrameShape(QFrame::NoFrame);
     m_itemList->setRootIsDecorated(false);
+    m_itemList->setItemsExpandable(false); // (A group's pictures always show.)
+    m_itemList->setIndentation(16);
     m_itemList->setUniformRowHeights(true);
     m_itemList->setIconSize(QSize(16, 16));
     m_itemList->setColumnCount(3);
@@ -1922,8 +1793,11 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_noItems->hide();
     page->addWidget(m_noItems);
 
+    buildGroupOptions(page);
+    buildPictureOptions(page);
+
     // Caption and number.
-    QVBoxLayout *caption = itemSection(page, QStringLiteral("captionSection"), tr("Caption"), true, &m_captionSection);
+    QVBoxLayout *caption = itemSection(page, QStringLiteral("captionSection"), tr("Caption"), false, &m_captionSection);
     auto *textRow = new QWidget;
     textRow->setObjectName(QStringLiteral("PrefRow"));
     auto *textLayout = new QVBoxLayout(textRow);
@@ -1944,7 +1818,8 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemNumber->addItem(QString(), -1); // As set for all (see showItemOptions)
     m_itemNumber->addItem(tr("On"), 1);
     m_itemNumber->addItem(tr("Off"), 0);
-    caption->addWidget(withItemReset(pref::row(tr("Number"), m_itemNumber), m_itemNumber,
+    m_numberRow = pref::row(tr("Number"), m_itemNumber);
+    caption->addWidget(withItemReset(m_numberRow, m_itemNumber,
                                      {[](const ItemChoices &c) { return c.number.has_value(); },
                                       [](ItemChoices &c) { c.number = std::nullopt; }, [] { return -1; }}));
     connect(m_itemCaption, &QLineEdit::editingFinished, this, &PrintDialog::captionEdited);
@@ -1971,12 +1846,14 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemWhere->addItem(tr("Top of the page"), int(FigurePlace::Top));
     m_itemWhere->addItem(tr("Bottom of the page"), int(FigurePlace::Bottom));
     m_itemWhere->addItem(tr("On its own page"), int(FigurePlace::OwnPage));
-    place->addWidget(withItemReset(pref::row(tr("Where"), m_itemWhere), m_itemWhere, fieldReset(&ItemChoices::where)));
+    m_whereRow = pref::row(tr("Where"), m_itemWhere);
+    place->addWidget(withItemReset(m_whereRow, m_itemWhere, fieldReset(&ItemChoices::where)));
     m_itemAround = combo(QStringLiteral("itemAround"));
     m_itemAround->addItem(tr("No wrapping"), int(TextAround::None));
     m_itemAround->addItem(tr("Wrap, picture on the right"), int(TextAround::WrapRight));
     m_itemAround->addItem(tr("Wrap, picture on the left"), int(TextAround::WrapLeft));
-    place->addWidget(withItemReset(pref::row(tr("Text around it"), m_itemAround), m_itemAround,
+    m_aroundRow = pref::row(tr("Text around it"), m_itemAround);
+    place->addWidget(withItemReset(m_aroundRow, m_itemAround,
                                    {[](const ItemChoices &c) { return c.around != TextAround::Automatic; },
                                     [](ItemChoices &c) { c.around = TextAround::Automatic; },
                                     [this] { return int(selectedItemInfo().automaticAround); }}));
@@ -1984,7 +1861,8 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
     m_itemAlign->addItem(tr("Left"), int(ItemAlign::Left));
     m_itemAlign->addItem(tr("Centre"), int(ItemAlign::Centre));
     m_itemAlign->addItem(tr("Right"), int(ItemAlign::Right));
-    place->addWidget(withItemReset(pref::row(tr("Alignment"), m_itemAlign), m_itemAlign,
+    m_alignRow = pref::row(tr("Alignment"), m_itemAlign);
+    place->addWidget(withItemReset(m_alignRow, m_itemAlign,
                                    {[](const ItemChoices &c) { return c.align != ItemAlign::Automatic; },
                                     [](ItemChoices &c) { c.align = ItemAlign::Automatic; },
                                     [this] { return int(selectedItemInfo().automaticAlign); }}));
@@ -2013,11 +1891,8 @@ void PrintDialog::buildFiguresOptions(QVBoxLayout *page)
         editItem([&](ItemChoices &c) { c.around = value == automatic ? TextAround::Automatic : value; });
     });
     connect(m_itemAlign, &QComboBox::currentIndexChanged, this, [this] {
-        const int index = selectedIndex();
-        if (index < 0)
-            return;
         const auto value = ItemAlign(m_itemAlign->currentData().toInt());
-        const ItemAlign automatic = items().at(index).automaticAlign;
+        const ItemAlign automatic = selectedItemInfo().automaticAlign; // (A group's: left.)
         editItem([&](ItemChoices &c) { c.align = value == automatic ? ItemAlign::Automatic : value; });
     });
 
@@ -2124,11 +1999,10 @@ void PrintDialog::selectItem(const QString &id)
     m_followedPage = -1;
     if (m_itemList) {
         const QSignalBlocker blocker(m_itemList);
-        for (int i = 0; i < m_itemList->topLevelItemCount(); ++i) {
-            QTreeWidgetItem *row = m_itemList->topLevelItem(i);
-            if (row->data(0, itemIdRole).toString() == id) {
-                m_itemList->setCurrentItem(row);
-                m_itemList->scrollToItem(row);
+        for (QTreeWidgetItemIterator it(m_itemList); *it; ++it) {
+            if ((*it)->data(0, itemIdRole).toString() == id) {
+                m_itemList->setCurrentItem(*it);
+                m_itemList->scrollToItem(*it);
             }
         }
     }
@@ -2141,17 +2015,22 @@ std::optional<QRectF> PrintDialog::itemOutline() const
 {
     if (!m_tabs || m_tabs->currentIndex() != 1 || !m_source || &source() != m_source.get())
         return std::nullopt;
-    const int index = selectedIndex();
-    if (index < 0)
+    QRectF rect;
+    if (const int group = selectedGroup(); group >= 0) {
+        // What of it is on the page (in two columns: a part in each).
+        const MarkdownSource::Group shown = groups().at(group);
+        for (const MarkdownSource::Group::Part &part : shown.parts)
+            rect |= part.page == m_previewPage ? part.rect : QRectF();
+        for (const int picture : shown.pictures) {
+            if (!shown.sideBySide && items().at(picture).page == m_previewPage)
+                rect |= items().at(picture).rect;
+        }
+    } else if (const int index = selectedIndex(); index >= 0 && items().at(index).page == m_previewPage) {
+        rect = items().at(index).rect;
+    }
+    if (rect.isEmpty())
         return std::nullopt;
-    const MarkdownSource::Item item = items().at(index);
-    if (item.page != m_previewPage || item.page < 0 || item.rect.isEmpty())
-        return std::nullopt;
-    // From the content area's top-left (a sideways page's own).
-    QPointF origin = m_setup.contentRect().topLeft();
-    if (const std::optional<QMarginsF> sideways = m_source->sidewaysMargins(item.page))
-        origin = QPointF(sideways->left(), sideways->top());
-    return item.rect.translated(origin);
+    return rect.translated(contentOrigin());
 }
 
 void PrintDialog::followSelectedItem()
@@ -2161,9 +2040,10 @@ void PrintDialog::followSelectedItem()
     if (!m_tabs || m_tabs->currentIndex() != 1 || &source() != m_source.get())
         return;
     const int index = selectedIndex();
-    if (index < 0)
+    const int group = selectedGroup();
+    if (index < 0 && group < 0)
         return;
-    const int page = items().at(index).page;
+    const int page = group >= 0 ? groups().at(group).page : items().at(index).page;
     if (page < 0 || page == m_followedPage || page >= source().pageCount())
         return;
     m_followedPage = page;
@@ -2177,28 +2057,19 @@ void PrintDialog::updateItemList()
         return;
     const QList<MarkdownSource::Item> all = items();
     const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get());
-    bool same = m_itemList->topLevelItemCount() == all.size();
-    for (int i = 0; same && i < all.size(); ++i)
-        same = m_itemList->topLevelItem(i)->data(0, itemIdRole).toString() == all.at(i).id;
     const QSignalBlocker blocker(m_itemList);
-    if (!same) {
-        m_itemList->clear();
-        QList<QTreeWidgetItem *> rows;
-        rows.reserve(all.size());
-        for (const MarkdownSource::Item &item : all) {
-            auto *row = new QTreeWidgetItem;
-            row->setData(0, itemIdRole, item.id);
-            row->setForeground(1, theme::color(theme::Role::mutedText));
-            row->setForeground(2, theme::color(theme::Role::mutedText));
-            rows.append(row);
-        }
-        m_itemList->addTopLevelItems(rows);
-    }
+    fillItemList();
     const qreal ratio = m_itemList->devicePixelRatioF();
     for (int i = 0; i < all.size(); ++i) {
         const MarkdownSource::Item &item = all.at(i);
-        QTreeWidgetItem *row = m_itemList->topLevelItem(i);
-        const QString label = itemLabel(item);
+        QTreeWidgetItem *row = m_itemRows.at(i);
+        const bool beside = item.placeInGroup >= 0;
+        const QString label = beside && !item.letter.isEmpty() ? tr("(%1)  %2").arg(item.letter, item.name)
+                              : beside || item.part > 0        ? item.name
+                                                               : itemLabel(item);
+        // (Of a group side by side, but not in it.)
+        const bool out = item.group >= 0 && !beside && groups().at(item.group).sideBySide;
+        const QString layout = out ? tr("on its own") : item.summary;
         const QString page = item.page >= 0 ? tr("p. %1").arg(item.page + 1) : QStringLiteral("…");
         if (row->text(0) != label) {
             row->setText(0, label);
@@ -2206,9 +2077,9 @@ void PrintDialog::updateItemList()
         }
         if (row->text(1) != page)
             row->setText(1, page);
-        if (row->text(2) != item.summary) {
-            row->setText(2, item.summary);
-            row->setToolTip(2, plainToolTip(item.summary, 4096));
+        if (row->text(2) != layout) {
+            row->setText(2, layout);
+            row->setToolTip(2, plainToolTip(out ? layout + QStringLiteral(" · ") + item.summary : layout, 4096));
         }
         // A thumbnail of the picture once it is drawn; a grid for a table.
         auto icon = m_itemIcons.constFind(item.id);
@@ -2229,15 +2100,17 @@ void PrintDialog::updateItemList()
         }
     }
     // The chosen one, kept by id (else the first).
-    int chosen = selectedIndex();
-    if (chosen < 0 && !all.isEmpty()) {
-        chosen = 0;
-        m_selectedItem = all.constFirst().id;
+    if (selectedIndex() < 0 && selectedGroup() < 0) {
+        const QTreeWidgetItem *first = m_itemList->topLevelItem(0);
+        m_selectedItem = first ? first->data(0, itemIdRole).toString() : QString();
         m_followedPage = -1;
-    } else if (all.isEmpty()) {
-        m_selectedItem.clear();
     }
-    m_itemList->setCurrentItem(chosen >= 0 ? m_itemList->topLevelItem(chosen) : nullptr);
+    QTreeWidgetItem *chosen = nullptr;
+    for (QTreeWidgetItemIterator it(m_itemList); *it && !chosen; ++it) {
+        if ((*it)->data(0, itemIdRole).toString() == m_selectedItem && !m_selectedItem.isEmpty())
+            chosen = *it;
+    }
+    m_itemList->setCurrentItem(chosen);
     showItemOptions();
     followSelectedItem();
 }
@@ -2250,10 +2123,21 @@ void PrintDialog::showItemOptions()
     const bool any = index >= 0;
     m_noItems->setVisible(!any && m_source && dynamic_cast<const MarkdownSource *>(m_source.get())
                           && items().isEmpty());
-    m_captionSection->setVisible(any);
     using Kind = MarkdownSource::Item::Kind;
+    showGroupOptions();
+    if (selectedGroup() >= 0)
+        return;
     const MarkdownSource::Item item = any ? items().at(index) : MarkdownSource::Item();
-    const bool figure = any && item.kind != Kind::Table;
+    // Side by side with others, it has no place, number or side of its own;
+    // in a line of text with others, it has nothing of its own.
+    const bool beside = any && item.placeInGroup >= 0;
+    const bool inLine = any && isInLine(item);
+    m_captionSection->setVisible(any && !inLine);
+    m_numberRow->setVisible(!beside);
+    m_whereRow->setVisible(!beside);
+    m_aroundRow->setVisible(!beside);
+    m_alignRow->setVisible(!beside);
+    const bool figure = any && item.kind != Kind::Table && !inLine;
     m_placeSection->setVisible(figure);
     // (Its one choice, the colours, is of a theme: Graphviz's have none.)
     m_diagramSection->setVisible(any && item.kind == Kind::Diagram && item.themed);
@@ -2290,6 +2174,14 @@ void PrintDialog::showItemOptions()
     m_itemNumber->setCurrentIndex(m_itemNumber->findData(c.number ? (*c.number ? 1 : 0) : -1));
 
     if (figure) {
+        // (Beside others its width is a part of their row's.)
+        const QString width = beside ? tr("%1% of the row") : tr("%1% of the line");
+        for (int i = 1; i < m_itemWidth->count(); ++i) {
+            if (const int percent = m_itemWidth->itemData(i).toInt(); percent > 0)
+                m_itemWidth->setItemText(i, width.arg(percent));
+            else
+                m_itemWidth->setItemText(i, beside ? tr("Full line, in a row of its own") : tr("Full line"));
+        }
         // Automatic: with the width it has.
         m_itemWidth->setItemText(0, c.width == FigureWidth::Automatic && item.widthPercent > 0
                                         ? (item.widthPercent >= 100 ? tr("Automatic (full line)")
@@ -2307,7 +2199,7 @@ void PrintDialog::showItemOptions()
             int at = 1;
             while (at < m_itemWidth->count() - 1 && m_itemWidth->itemData(at).toInt() < c.widthPercent)
                 ++at;
-            selectOrAdd(m_itemWidth, c.widthPercent, tr("%1% of the line").arg(c.widthPercent), at);
+            selectOrAdd(m_itemWidth, c.widthPercent, width.arg(c.widthPercent), at);
             break;
         }
         }
@@ -2321,7 +2213,7 @@ void PrintDialog::showItemOptions()
         selectData(m_itemAlign, int(item.align));
         const bool wrapped = item.around != TextAround::None;
         m_itemAlign->setEnabled(!wrapped);
-        m_alignNote->setVisible(wrapped);
+        m_alignNote->setVisible(wrapped && !beside);
         selectData(m_itemColours, int(c.colours));
     } else {
         selectData(m_tableFit, int(c.fit));
@@ -2400,6 +2292,13 @@ void PrintDialog::captionEdited()
     if (m_showingItem || m_editingCaption)
         return;
     const int index = selectedIndex();
+    if (selectedGroup() >= 0) {
+        // (A group's caption is only for printing.)
+        const QString typed = m_itemCaption->text().trimmed();
+        m_itemCaption->setText(m_itemCaption->text());
+        editItem([&typed](ItemChoices &c) { c.caption = typed.isEmpty() ? std::nullopt : std::optional(typed); });
+        return;
+    }
     if (index < 0)
         return;
     // (Reset only if the window is still there: its parent may delete it
@@ -2471,6 +2370,14 @@ void rekeyItem(QJsonArray &items, const QString &from, const QString &to)
 
 void PrintDialog::storeItemChoices(const ItemChoices &choices)
 {
+    m_items = withChoices(m_items, choices);
+}
+
+QJsonArray PrintDialog::withChoices(const QJsonArray &items, const ItemChoices &choices) const
+{
+    PrintSettings s;
+    s.items = items;
+    ItemChoices stored = choices;
     // Found under another id (one from before, or of where it was): moved
     // to its own, so that what is saved finds it as it is now.
     if (const auto *markdown = dynamic_cast<const MarkdownSource *>(m_source.get())) {
@@ -2478,13 +2385,23 @@ void PrintDialog::storeItemChoices(const ItemChoices &choices)
         for (int i = 0; i < all.size(); ++i) {
             QString found;
             if (all.at(i).id == choices.id && (markdown->choicesFor(i, &found), !found.isEmpty()) && found != choices.id)
-                rekeyItem(m_items, found, choices.id);
+                rekeyItem(s.items, found, choices.id);
+        }
+        for (int g = 0; g < markdown->groups().size(); ++g) {
+            const MarkdownSource::Group &group = markdown->groups().at(g);
+            if (group.id != choices.id)
+                continue;
+            QString found;
+            if (markdown->groupChoicesFor(g, &found); !found.isEmpty() && found != choices.id)
+                rekeyItem(s.items, found, choices.id);
+            // (Its pictures, to find it by when it has others one day.)
+            stored.members.clear();
+            for (const int item : group.pictures)
+                stored.members.append(all.at(item).id);
         }
     }
-    PrintSettings s;
-    s.items = m_items;
-    s.setItemChoices(choices);
-    m_items = s.items;
+    s.setItemChoices(stored);
+    return s.items;
 }
 
 bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPrinting)
@@ -2684,6 +2601,7 @@ PrintSettings PrintDialog::settings() const
                                                                            : LinkAddresses::None;
     s.numberFigures = m_numberFigures->isChecked();
     s.captions = m_captions->currentData().toString() == QLatin1String("none") ? Captions::None : Captions::Description;
+    s.picturesTogether = picturesTogetherFrom(m_together->currentData().toString());
     s.mentionMoved = m_mentionMoved->isChecked();
     s.wrapNarrow = m_wrapNarrow->isChecked();
     s.sizes.body = m_bodySize->currentData().toDouble();
@@ -2769,6 +2687,7 @@ void PrintDialog::applySettings(const PrintSettings &s)
             m_numberFigures->setChecked(s.numberFigures);
             setSwitchEnabled(m_mentionMoved, s.numberFigures);
             selectData(m_captions, s.captions == Captions::None ? QStringLiteral("none") : QStringLiteral("description"));
+            selectData(m_together, picturesTogetherId(s.picturesTogether));
             m_mentionMoved->setChecked(s.mentionMoved);
             m_wrapNarrow->setChecked(s.wrapNarrow);
             if (s.sizes.body > 0)
@@ -3084,8 +3003,8 @@ PrintSettings PrintDialog::usedSettings(const PageSetup &setup, const PageSource
 
 namespace {
 
-// The figure or table whose choices differ, if it is one ("" if not).
-QString changedItem(const PrintSettings &before, const PrintSettings &after)
+// The figures, tables and groups whose choices differ.
+QStringList changedItems(const PrintSettings &before, const PrintSettings &after)
 {
     const auto byId = [](const QJsonArray &items) {
         QHash<QString, QJsonObject> objects;
@@ -3108,7 +3027,7 @@ QString changedItem(const PrintSettings &before, const PrintSettings &after)
                 changed.append(it.key());
         }
     }
-    return changed.size() == 1 ? changed.constFirst() : QString();
+    return changed;
 }
 
 } // namespace
@@ -3203,10 +3122,26 @@ void PrintDialog::showStep(const Step &step, const State &to)
     if (others == step.before.settings) {
         if (m_tabs->isTabEnabled(1))
             m_tabs->setCurrentIndex(1);
-        const QString id = changedItem(step.before.settings, step.after.settings);
+        // (Several, as pictures side by side: their group.)
+        const QStringList changed = changedItems(step.before.settings, step.after.settings);
         const QList<MarkdownSource::Item> all = items();
-        if (std::any_of(all.cbegin(), all.cend(), [&](const MarkdownSource::Item &item) { return item.id == id; })) {
-            selectItem(id);
+        QSet<QString> shown;
+        for (const QString &id : changed) {
+            for (const MarkdownSource::Item &item : all) {
+                if (item.id == id)
+                    shown.insert(changed.size() > 1 && item.group >= 0 ? groups().at(item.group).id : id);
+            }
+            for (const MarkdownSource::Group &group : groups()) {
+                if (group.id == id)
+                    shown.insert(id);
+            }
+        }
+        if (shown.size() == 1) {
+            const QString id = *shown.cbegin();
+            // (A picture of it that is chosen may stay so.)
+            const int now = selectedIndex();
+            if (now < 0 || all.at(now).group < 0 || groups().at(all.at(now).group).id != id)
+                selectItem(id);
             m_followedPage = -1;
             followSelectedItem();
         }
@@ -3278,6 +3213,8 @@ void PrintDialog::refresh()
     m_setup.headerPoints = printsRendered() && m_bodySize ? settings().sizes.resolved().headerFooter
                                                           : TextSizes::headerFooterPoints;
 
+    // (The page under the pointer is another now.)
+    stopDrag();
     const QSizeF content = m_setup.contentRect().size();
     beginPaginate(*m_source, 1, content);
     if (m_selectionSource && range() == Range::Selection)
@@ -3383,6 +3320,7 @@ void PrintDialog::updatePages(bool redraw)
     updatePreview(redraw || m_previewPage != previewPage);
     updateStatus();
     updateItemList();
+    updateSets();
 }
 
 void PrintDialog::updatePreview(bool redraw)

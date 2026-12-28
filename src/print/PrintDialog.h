@@ -7,6 +7,9 @@
 // before" lists them. A plain-text file has one page of choices.
 // Every change of a choice is a step that Undo and Redo, above the page, go
 // back and forth over while the window is open.
+// Pictures that stand together (MarkdownSource::groups) have ready-made sets
+// of choices at the top of the first tab, a line of their own in the list of
+// figures, and can be dragged on the page (PrintDialogGroups.cpp).
 #pragma once
 
 #include "layouts/PrintRecords.h"
@@ -15,6 +18,7 @@
 #include "print/PrintSettings.h"
 
 #include <QDialog>
+#include <QEvent>
 #include <QHash>
 #include <QIcon>
 #include <QJsonArray>
@@ -38,6 +42,7 @@ class QTabWidget;
 class QTimer;
 class QToolButton;
 class QTreeWidget;
+class QTreeWidgetItem;
 class QVBoxLayout;
 
 namespace vn::pref {
@@ -47,6 +52,7 @@ class Switch;
 namespace vn::print {
 
 class PagePreview;
+class PrintSetCard;
 
 // What is printed: a snapshot of a tab when the window opens.
 struct PrintDocument
@@ -191,6 +197,18 @@ public:
     ItemChoices itemChoices(const QString &id) const;
     // `step`: a step for Undo; else the caller ends it (endStep).
     void setItemChoices(const ItemChoices &choices, bool step = true);
+    // Several at once, as one step.
+    void setItemsChoices(const QList<ItemChoices> &choices, bool step = true);
+    // The document's groups of pictures that stand together
+    // (MarkdownSource::groups()); itemChoices() and selectItem() take their
+    // ids as well.
+    QList<MarkdownSource::Group> groups() const;
+    // Takes back all choices of a group (but a caption typed for it) and
+    // the places and widths of its pictures: as all groups print.
+    void resetGroup(const QString &id);
+    // The cards of the ready-made sets show what they would print: all of
+    // them (they are made while the window is idle).
+    bool setCardsReady() const;
     // The item chosen in the tab's list (its id; empty: none, as when the
     // document has none), and choosing one: the preview goes to its page
     // and, while the tab is shown, outlines it there.
@@ -236,9 +254,69 @@ private:
     // chosen one's choices, a change to one of them, and its caption edited
     // (a picture's: asking whether to write it to the document too).
     void updateItemList();
+    void fillItemList();
     void followSelectedItem();
     void showItemOptions();
     int selectedIndex() const;
+    int selectedGroup() const; // In groups(), if a group is chosen; else -1
+    // Groups (PrintDialogGroups.cpp): the choices of one and of a picture in
+    // one, and showing them.
+    void buildGroupOptions(QVBoxLayout *page);
+    void buildPictureOptions(QVBoxLayout *page);
+    void showGroupOptions();
+    bool groupLettered(int group) const;
+    // The picture `item` at another place of its group's (from 0), taken out
+    // of it, or back in it (at `place`, if not -1).
+    QList<ItemChoices> movedTo(int item, int place) const;
+    QList<ItemChoices> takenOut(int item) const;
+    QList<ItemChoices> putBack(int item, int place) const;
+    // The gap between two pictures side by side moved by `by` (a part of
+    // their row's width): one wider, the other narrower.
+    QList<ItemChoices> gapMoved(int left, int right, qreal by) const;
+    QList<ItemChoices> widened(int item, int percent) const;
+    // The preview's page: what the pointer is on, dragging it, the keys, and
+    // what is drawn over the page.
+    enum class DragKind { None, Picture, Gap, Side };
+    struct PageHit
+    {
+        DragKind kind = DragKind::None; // What pressing here would drag
+        int item = -1;
+        int right = -1;   // Gap: the picture on its other side
+        qreal side = 1;   // Side: 1 the right one, -1 the left one
+    };
+    struct PageDrag
+    {
+        PageHit hit;
+        QPointF from; // On the content, in points
+        QPointF at;
+        bool moving = false;
+        QList<ItemChoices> choices; // As dropped here
+        // What the sketch shows: pictures in their places, one that goes
+        // with the pointer, and where a picture alone would go.
+        QList<std::pair<int, QRectF>> places;
+        QRectF cover;
+        bool loose = false;
+        QRectF mark;
+        QString hint;
+        // The page as it would be with `pageOf` (null: only the sketch).
+        std::shared_ptr<MarkdownSource> source;
+        QImage page;
+        QList<ItemChoices> pageOf;
+        bool slow = false; // That takes too long here
+    };
+    PageHit hitAt(const QPointF &content) const;
+    bool isInLine(const MarkdownSource::Item &item) const;
+    QPointF contentOrigin() const; // Of the page shown, on its paper
+    void pagePointer(QEvent::Type type, const QPointF &paper);
+    bool pageKey(QKeyEvent *event);
+    void dragTo(const QPointF &content);
+    void stopDrag();
+    void paintOverPage(QPainter &painter);
+    // The sets' cards: which is chosen, and their pages, one after the
+    // other while the window has nothing else to do.
+    void updateSets();
+    void setCardsStep();
+    PageSetup setupFor(const PrintSettings &settings) const;
     void editItem(const std::function<void(ItemChoices &)> &change);
     void captionEdited();
     enum class CaptionAnswer { Ask, ToFile, ForPrinting };
@@ -345,12 +423,14 @@ private:
     // A Markdown file printed as the Visual view shows it.
     bool printsRendered() const;
     MarkdownSource::Options markdownOptions() const;
+    MarkdownSource::Options markdownOptions(const PrintSettings &settings, const PageSetup &page) const;
     // The selection's: its figures and tables as the whole document's
     // (MarkdownSource::Options::documentItems).
     MarkdownSource::Options selectionOptions() const;
     // Keeps an item's choices under its id (they may have been found under
     // another: see MarkdownSource::choicesFor).
     void storeItemChoices(const ItemChoices &choices);
+    QJsonArray withChoices(const QJsonArray &items, const ItemChoices &choices) const;
     // Sets a source's options from the choices, and starts laying it out for
     // `content` (see PageSource::beginPaginate).
     void beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const;
@@ -509,6 +589,43 @@ private:
     QComboBox *m_taskBoxes = nullptr;
     // Figures and Tables.
     QTreeWidget *m_itemList = nullptr;
+    QList<QTreeWidgetItem *> m_itemRows; // In the list, by item
+    QWidget *m_groupSection = nullptr;
+    QPushButton *m_resetGroup = nullptr;
+    QComboBox *m_groupLayout = nullptr;
+    QComboBox *m_groupPerRow = nullptr;
+    pref::Switch *m_groupSameHeight = nullptr;
+    QComboBox *m_groupSpace = nullptr;
+    pref::Switch *m_groupLetters = nullptr;
+    QWidget *m_pictureSection = nullptr; // A picture of a group
+    pref::Switch *m_pictureInGroup = nullptr;
+    QWidget *m_picturePlaceRow = nullptr;
+    QComboBox *m_picturePlace = nullptr;
+    QLabel *m_pictureNote = nullptr;
+    QWidget *m_numberRow = nullptr;
+    QWidget *m_whereRow = nullptr;
+    QWidget *m_aroundRow = nullptr;
+    QWidget *m_alignRow = nullptr;
+    // The ready-made sets, and what each card shows (or would, once made).
+    QWidget *m_setsSection = nullptr;
+    QWidget *m_togetherRow = nullptr;
+    QComboBox *m_together = nullptr;
+    struct SetCard
+    {
+        PrintSetCard *card = nullptr;
+        MarkdownSource::Options options;
+        PageSetup page;
+        bool wanted = false;   // They are not on the card yet
+        bool about = false;    // Made while a diagram or picture was not in yet
+    };
+    QList<SetCard> m_setCards;
+    QTimer *m_setsTimer = nullptr;
+    int m_setMaking = -1; // The card being made...
+    std::unique_ptr<MarkdownSource> m_setSource; // ... from this,
+    QList<QImage> m_setPages; // ... its small pages so far
+    std::optional<PageDrag> m_drag;
+    bool m_dragCancelled = false; // Until the button is let go
+    bool m_pageKeyChanged = false; // Choices changed by a key held down
     QLabel *m_noItems = nullptr;
     QWidget *m_captionSection = nullptr;
     QLineEdit *m_itemCaption = nullptr;

@@ -185,10 +185,16 @@ add_library(vn_app STATIC
     src/markdown/VisualView.h
     src/print/MarkdownPrint.cpp
     src/print/MarkdownPrint.h
+    src/print/PagePreview.cpp
+    src/print/PagePreview.h
     src/print/PrintDialog.cpp
     src/print/PrintDialog.h
+    src/print/PrintDialogGroups.cpp
+    src/print/PrintDialogParts.h
     src/print/PrintLayout.cpp
     src/print/PrintLayout.h
+    src/print/PrintSetCards.cpp
+    src/print/PrintSetCards.h
     src/print/PrintSettings.cpp
     src/print/PrintSettings.h
     src/print/ReplacingFile.cpp
