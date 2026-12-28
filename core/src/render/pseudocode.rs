@@ -1,6 +1,6 @@
-//! Fenced `pseudocode` (or `algorithm`) blocks, and LaTeX's
-//! `\begin{algorithm}` without a fence, typeset as an algorithm: a title line ("Algorithm N:" and the caption) between rules, then numbered
-//! lines with bold keywords, indented by their nesting.
+//! Fenced `pseudocode` (`pseudo`, `algorithm`) blocks typeset as an
+//! algorithm: a title line ("Algorithm N:" and the caption) between rules, then
+//! numbered lines with bold keywords, indented by their nesting.
 //!
 //! The input is the LaTeX `algorithmic` subset pseudocode.js reads (`\STATE`,
 //! `\IF`, `\FOR`, ...), also in the mixed-case spellings of algpseudocode
@@ -67,9 +67,10 @@ pub const MAX_HTML: usize = 4 * 1024 * 1024;
 const MAX_MACRO: usize = 1024;
 
 /// Whether a fenced block with this language (the first word of its info
-/// string) is an algorithm.
+/// string) is an algorithm. (`pseudo` is what Obsidian's Pseudocode plugin
+/// uses.)
 pub fn is_pseudocode(lang: &str) -> bool {
-    lang.eq_ignore_ascii_case("pseudocode") || lang.eq_ignore_ascii_case("algorithm")
+    ["pseudocode", "pseudo", "algorithm"].iter().any(|name| lang.eq_ignore_ascii_case(name))
 }
 
 /// The vertical lines down the blocks.

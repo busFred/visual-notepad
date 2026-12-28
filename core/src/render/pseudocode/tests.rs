@@ -439,6 +439,7 @@ fn huge_input_is_bounded() {
 fn is_pseudocode_names() {
     assert!(is_pseudocode("pseudocode"));
     assert!(is_pseudocode("Algorithm"));
+    assert!(is_pseudocode("pseudo") && is_pseudocode("Pseudo"));
     assert!(!is_pseudocode("algorithmic"));
     assert!(!is_pseudocode("python"));
 }

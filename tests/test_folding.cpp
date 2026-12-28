@@ -175,6 +175,7 @@ private Q_SLOTS:
         // The title the core typeset, without its formulas.
         Chip chip = chipText(only(QStringLiteral("```pseudocode\n\\caption{Sort $A$ in place}\n\\STATE x\n```\n")));
         QVERIFY(isPseudocode(only(QStringLiteral("```Algorithm\n\\STATE x\n```\n"))));
+        QVERIFY(isPseudocode(only(QStringLiteral("```pseudo\n\\STATE x\n```\n"))));
         QCOMPARE(chip.label, QStringLiteral("Algorithm 1"));
         QCOMPARE(chip.detail, QStringLiteral("Sort in place"));
         // Not typeset: its first line.

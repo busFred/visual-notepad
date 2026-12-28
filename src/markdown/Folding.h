@@ -30,7 +30,7 @@ struct Fold
 
 Fold classify(const core::Block &block);
 
-// A fenced `pseudocode` or `algorithm` block: shown as the algorithm the
+// A fenced `pseudocode`, `pseudo` or `algorithm` block: shown as the algorithm the
 // core typeset into its HTML, or as its source when the HTML is empty (see
 // core::pseudocode_error).
 bool isPseudocode(const core::Block &block);
