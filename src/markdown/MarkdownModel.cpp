@@ -46,8 +46,8 @@ bool affectsParse(const QString &key)
 bool affectsRendering(const QString &key)
 {
     return key == QLatin1String(key::textFontFamily) || key == QLatin1String(key::textFontSize)
-        || key == QLatin1String(key::textLineHeight) || key == QLatin1String(key::mathMacros)
-        || key == QLatin1String(key::mermaidTheme) || key == QLatin1String(key::diagramFontSize);
+        || key == QLatin1String(key::textLineHeight) || key == QLatin1String(key::lineSpacing)
+        || key == QLatin1String(key::mathMacros) || key == QLatin1String(key::mermaidTheme) || key == QLatin1String(key::diagramFontSize);
 }
 
 std::shared_ptr<const core::Document> shared(rust::Box<core::Document> document)

@@ -621,6 +621,7 @@ private Q_SLOTS:
     void tableToolbarFitsItsColumn();
     void shortTableToolbarActsOnTheSelection();
     void viewGoesWithACellOpen();
+    void codeLinesAreSpacedAsTheEditors();
     void columnsEditATableOverTheBreak();
     void columnsKeepWhatIsClicked();
     void columnsOpenContextMenusWhereClicked();
@@ -10913,6 +10914,39 @@ void TestVisualView::viewGoesWithACellOpen()
     m_view = nullptr;
     QVERIFY(!box);
     QCOMPARE(m_doc->toPlainText(), text);
+}
+
+// Lines of code in the rendered view: as far apart as the editor has its own,
+// by the same setting, and at once when that changes.
+void TestVisualView::codeLinesAreSpacedAsTheEditors()
+{
+    Settings &settings = Settings::instance();
+    const QVariant before = settings.value(key::lineSpacing);
+    const auto restore = qScopeGuard([&] { settings.setValue(key::lineSpacing, before); });
+    const auto apart = [this](const QString &fence) {
+        const auto height = [&](int lines) {
+            setDocument(fence + QLatin1Char('\n') + QStringLiteral("code\n").repeated(lines) + fence.left(3) + QStringLiteral("\n\nafter\n"), 0);
+            m_view->setTextCursor(QTextCursor(m_doc->lastBlock()));
+            m_view->grab();
+            qreal top = 0;
+            qreal bottom = 0;
+            static_cast<ProbeView *>(m_view)->boundsOfLine(0, &top, &bottom);
+            return bottom - top;
+        };
+        return (height(21) - height(1)) / 20.0;
+    };
+    const auto editors = [this](qreal factor) {
+        const QFont font = m_view->font();
+        const QFontMetricsF metrics(font);
+        return qMax<qreal>(qCeil(metrics.ascent() + metrics.descent()), qRound(QFontInfo(font).pixelSize() * factor));
+    };
+    for (const QString &fence : {QStringLiteral("```"), QStringLiteral("```python")}) {
+        for (const qreal factor : {1.35, 2.0, 1.0}) {
+            settings.setValue(key::lineSpacing, factor);
+            QCOMPARE(apart(fence), editors(factor));
+        }
+    }
+    QVERIFY(editors(2.0) > editors(1.35) && editors(1.35) > editors(1.0));
 }
 
 // A table in the second column: the cell box over its cell, the toolbar over

@@ -48,7 +48,9 @@ Code is in **Inconsolata** (SemiExpanded Regular and Bold), which the app
 embeds: it was modelled on Consolas, which may not be redistributed, and has
 the same character width. Inconsolata is under the SIL Open Font License
 1.1 (`resources/fonts/Inconsolata-OFL.txt`); source:
-<https://github.com/google/fonts/tree/main/ofl/inconsolata>.
+<https://github.com/google/fonts/tree/main/ofl/inconsolata>. The two files
+are changed in one thing, by `scripts/whole_backticks.py`: backticks that
+stand together keep their shape.
 
 Algorithms (pseudocode) are in **Latin Modern** 2.004 (Roman 10 Regular,
 Bold, Italic and Bold Italic, and Mono 10 Regular): the font LaTeX sets

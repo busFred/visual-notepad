@@ -3183,6 +3183,24 @@ bool asksForPictures(const QTextDocument &doc)
     return false;
 }
 
+// Spaces a code box's lines as the editor does its own (TextView::updateMetrics):
+// `factor` times the font's size, never closer than the font asks for (closer,
+// a line would paint over the one before). The space is under each line.
+void spaceCodeLines(QTextDocument &doc, qreal factor)
+{
+    if (factor <= 0)
+        return;
+    const QFont font = doc.defaultFont();
+    const QFontMetricsF metrics(font);
+    const qreal own = qCeil(metrics.ascent() + metrics.descent());
+    const qreal gap = qMax<qreal>(0, qRound(QFontInfo(font).pixelSize() * factor) - own);
+    QTextCursor cursor(&doc);
+    cursor.select(QTextCursor::Document);
+    QTextBlockFormat format;
+    format.setLineHeight(gap, QTextBlockFormat::LineDistanceHeight);
+    cursor.mergeBlockFormat(format);
+}
+
 std::unique_ptr<QTextDocument> codeDocument(const QString &source, const QString &definition,
                                             const RenderContext &context, qreal width, bool wrapAnywhere,
                                             bool highlight)
@@ -3194,6 +3212,7 @@ std::unique_ptr<QTextDocument> codeDocument(const QString &source, const QString
     option.setWrapMode(wrapAnywhere ? QTextOption::WrapAnywhere : QTextOption::WrapAtWordBoundaryOrAnywhere);
     doc->setDefaultTextOption(option);
     doc->setPlainText(source);
+    spaceCodeLines(*doc, context.codeLineHeight);
     doc->setTextWidth(width);
     if (!highlight)
         return doc;
@@ -4634,6 +4653,8 @@ bool RenderedBlock::reflow(const RenderContext &context)
         m_font = context.font;
         m_codeFont = context.codeFont;
         m_doc->setDefaultFont(m_kind == Kind::Code ? context.codeFont : context.font);
+        if (m_kind == Kind::Code)
+            spaceCodeLines(*m_doc, context.codeLineHeight);
         if (m_strip > 0)
             m_strip = stripHeight(context);
         if (m_ownGrid)

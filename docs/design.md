@@ -108,6 +108,15 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   user installed does not replace it and Qt does not stretch the glyphs.
   A Selawik the user installed is the same design and may be used instead
   of the bundled one; only a different version's widths would differ.
+- The bundled Inconsolata is changed in one thing, by
+  `scripts/whole_backticks.py`: backticks that stand together keep their
+  shape (as it comes, the font takes one beside another for an accent over a
+  capital, flat and higher, and code fences look cut off at the top). Not by
+  turning the font feature off (`ccmp`), which would also split the emoji of
+  the fonts behind it.
+- Lines of code blocks (Visual view, Read mode, print) are as far apart as
+  the source editor's: Preferences > Editor > Line spacing times the code
+  font's size, never closer than the font asks for.
 - Preferences > Markdown > Text font and Preferences > Editor > Font still
   override family and size; their reset goes back to the bundled font.
 - Both bundled fonts cover Latin-script languages only. Greek, Cyrillic, CJK,

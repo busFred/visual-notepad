@@ -101,6 +101,8 @@ struct RenderContext
     // tables, code, algorithms and centred text do not).
     justify::Mode justify = justify::Mode::Off;
     qreal lineHeight = 1.6; // Share of the font's own line height, for text (VisualView works it out from the font-size setting).
+    // Of code, a multiple of its font's size (key::lineSpacing); 0: the font's own.
+    qreal codeLineHeight = 0;
     qreal width = 600;
     qreal devicePixelRatio = 1;
     QString mermaidTheme;

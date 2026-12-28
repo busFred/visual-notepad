@@ -14,12 +14,14 @@
 #include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetricsF>
+#include <QGlyphRun>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextLayout>
 
 using namespace vn;
 using theme::Role;
@@ -52,6 +54,7 @@ private Q_SLOTS:
     void cinnamonOnWaylandNeedsXWaylandForItsTitleBar_data();
     void cinnamonOnWaylandNeedsXWaylandForItsTitleBar();
     void editorFontIsBundledInconsolata();
+    void backticksTogetherKeepTheirShape();
     void editorFontIsBundledWithAnotherInconsolataInstalled();
     void documentFontsKeepTheirDesignWidths();
     void textFontIsBundledSelawikAtAFixedSize();
@@ -421,6 +424,32 @@ void TestTheme::editorFontIsBundledInconsolata()
     font.setBold(false);
     const QString cjk = QStringLiteral("中文");
     QCOMPARE(QFontMetricsF(font).horizontalAdvance(cjk), QFontMetricsF(plain).horizontalAdvance(cjk));
+}
+
+// The bundled Inconsolata is changed for this (scripts/whole_backticks.py):
+// as it comes, those of a code fence look cut off at the top. Both cuts.
+void TestTheme::backticksTogetherKeepTheirShape()
+{
+    for (const bool bold : {false, true}) {
+        QFont font = theme::defaultEditorFont();
+        font.setBold(bold);
+        const auto glyphs = [&font](const QString &text) {
+            QTextLayout layout(text, font);
+            layout.beginLayout();
+            layout.createLine().setLineWidth(10000);
+            layout.endLayout();
+            QList<quint32> found;
+            for (const QGlyphRun &run : layout.glyphRuns())
+                found += run.glyphIndexes();
+            return found;
+        };
+        const QList<quint32> one = glyphs(QStringLiteral("`"));
+        QCOMPARE(one.size(), 1);
+        QCOMPARE(glyphs(QStringLiteral("``")), QList<quint32>(2, one.at(0)));
+        QCOMPARE(glyphs(QStringLiteral("```")), QList<quint32>(3, one.at(0)));
+        // The font's own accents still take their places.
+        QCOMPARE(glyphs(QStringLiteral("e\u0301")), glyphs(QStringLiteral("\u00e9")));
+    }
 }
 
 // Markdown text is in the bundled Selawik at Windows's size (its 9 pt UI font

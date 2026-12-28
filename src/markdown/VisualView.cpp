@@ -3741,6 +3741,7 @@ RenderContext VisualView::context() const
     ctx.codeFont = font();
     ctx.font = bodyFont();
     ctx.lineHeight = bodyLineHeightRatio(ctx.font);
+    ctx.codeLineHeight = Settings::instance().value(key::lineSpacing).toDouble();
     ctx.width = textWidth();
     ctx.devicePixelRatio = devicePixelRatioF();
     ctx.mermaidTheme = Settings::instance().text(key::mermaidTheme);

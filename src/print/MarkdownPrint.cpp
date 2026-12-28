@@ -813,6 +813,7 @@ RenderContext MarkdownSource::context(const Options &options, qreal width, int h
     const qreal base = proportionBase(ctx.font);
     const qreal factor = Settings::instance().value(key::textLineHeight).toDouble();
     ctx.lineHeight = base > 0 ? qRound(pixels * factor) / base : factor;
+    ctx.codeLineHeight = Settings::instance().value(key::lineSpacing).toDouble();
     ctx.width = width;
     ctx.justify = options.justifyText ? justify::Mode::Paragraph : justify::Mode::Off;
     ctx.devicePixelRatio = pictureRatio;
