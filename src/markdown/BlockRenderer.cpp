@@ -5209,9 +5209,9 @@ int RenderedBlock::cost() const
     if (m_doc) {
         const int characters = m_doc->characterCount();
         kib += m_kind == Kind::Code ? 20 + characters / 10 : 40 + characters / 16;
-        // A table that keeps its cells' shaped text (see TableLayout): some
-        // 40 bytes a character more.
-        if (qobject_cast<const TableLayout *>(m_doc->documentLayout()))
+        // A table that keeps its cells' shaped text (see TableLayout), and
+        // justified text its own: some 40 bytes a character more.
+        if (m_justify != justify::Mode::Off || qobject_cast<const TableLayout *>(m_doc->documentLayout()))
             kib += characters / 25;
     }
     return kib;
