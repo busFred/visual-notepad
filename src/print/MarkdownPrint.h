@@ -18,6 +18,11 @@
 // of its own, else its columns split over pages. Footnotes go at the end or
 // at the foot of the column that first refers to them. The space between
 // blocks may stretch or shrink a little to fill columns (Options::fitPages).
+//
+// Pictures that stand together (figures::pictureGroups) are groups()
+// (Options::picturesTogether, and each group's own ItemChoices): printed as
+// if each stood alone, or side by side in rows, as one figure with lettered
+// parts, which pages break between its rows only.
 #pragma once
 
 #include "markdown/FigureIndex.h"
@@ -36,10 +41,11 @@
 #include <QString>
 #include <QUrl>
 
-#include <list>
 #include <functional>
+#include <list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace vn {
@@ -65,6 +71,7 @@ public:
         int firstLine = 0; // Source lines (0-based)
         int lastLine = 0;
         QString sourceHash; // Of its block's source
+        int part = 0;       // Which picture of its block it is (Item::part)
         bool operator==(const DocumentItem &) const = default;
     };
 
@@ -112,6 +119,9 @@ public:
         bool captions = true;
         bool mentionMoved = false;
         bool wrapNarrow = false;
+        // Pictures that stand together: how those of a group with no choice
+        // of its own print.
+        PicturesOnPaper picturesTogether = PicturesOnPaper::FullSize;
         QList<ItemChoices> items;
         // What the user made of figures in the Visual view
         // (VisualView::figureScales), for FigureWidth::Automatic.
@@ -163,6 +173,17 @@ public:
     static constexpr qreal sidewaysMargin = 28.3465; // 1 cm
     // Between two columns, in points (a quarter of an inch).
     static constexpr qreal columnGap = 18;
+    // Pictures side by side "while large enough" are no smaller than a
+    // square of this side (points), by area: a picture 3 to 2 is then at
+    // least 208 points (7.3 cm) wide, and the usual 10 point labels of a
+    // chart made 6.4 inches wide print at 4 points or more. How many pixels
+    // a picture has does not count: it does not tell how large its text is
+    // (a chart saved for print has four times those of one for the screen).
+    static constexpr qreal largeEnough = 170;
+    // And side by side whatever that does to the text in them, this.
+    static constexpr qreal leastBeside = 85;
+    // Between the pictures of a group, by GroupSpace.
+    static constexpr qreal groupGaps[] = {5, 10, 20};
 
     // Lines from addedLine on (if not -1) are definitions added after a
     // selection (see selectionText): link definitions there add nothing to
@@ -285,11 +306,68 @@ public:
         int widthPercent = 0;
         int firstLine = 0; // Source lines (0-based)
         int lastLine = 0;
+        // Pictures that stand together: its group (in groups(); -1: none),
+        // which picture of its paragraph it is (from 0: those after the
+        // first are items only in a group), and, side by side with the
+        // others, its place in the order they print and its row (from 0;
+        // -1: it is not), and its letter ("a"; empty: none).
+        int group = -1;
+        int part = 0;
+        int placeInGroup = -1;
+        int groupRow = -1;
+        QString letter;
     };
     const QList<Item> &items() const { return m_items; }
+    // The document's groups of pictures that stand together, in its order. A
+    // line of badges is none (all of its pictures lower than two lines).
+    struct Group
+    {
+        // "group-1-1a2b3c4d": its place among the groups from 1, and a hash
+        // of its pictures' ids. A group whose id has no choices takes those
+        // of the one that had most of its pictures (ItemChoices::members).
+        QString id;
+        QList<int> pictures; // Its items, in the document's order
+        bool sideBySide = false; // Laid out in rows, as one figure; else each as if alone
+        QList<int> shown;    // Side by side: its pictures in the order they print...
+        int number = 0;      // ... its number as a figure (0: none)...
+        QString caption;     // ... and its own caption.
+        int page = -1;       // From 0, of its first row (or picture); -1: not laid out yet
+        int mostPerRow = 0;
+        int widthPercent = 100; // Of the column
+        ItemAlign align = ItemAlign::Left;
+        QString summary;
+        // Where its rows are: on each page it is on, in points as Item::rect
+        // (with its text). `origin`: where its top left is, or would be.
+        struct Part
+        {
+            int page = 0;
+            QRectF rect;
+            QPointF origin;
+        };
+        QList<Part> parts;
+    };
+    const QList<Group> &groups() const { return m_groups; }
+    ItemChoices groupChoicesFor(int group, QString *foundId = nullptr) const;
+    // Between each two pictures side by side in a row of a group on `page`:
+    // their items and the space, as high as they are.
+    struct Gap
+    {
+        int left = 0;
+        int right = 0;
+        QRectF rect;
+    };
+    QList<Gap> gapsOn(int page) const;
+    // Where the pictures of a group side by side (Group::pictures; null: not
+    // in it) would be on `page` with `options`, quickly, without laying out
+    // anything: the text under them is taken as high as it is.
+    QList<QRectF> groupSketch(int group, int page, const Options &options);
+    // An item's (or a group's) id without its place: its kind and hash
+    // ("figure-1a2b3c4d"), the same wherever it is in the document.
+    static QString idKey(const QString &id);
     // The picture an item shows (a picture's, a diagram's), at the size it
     // is drawn; null for a table, or before it is rendered.
-    QImage itemPicture(int item) const;
+    // (A picture side by side with others: `width` points wide, else as drawn.)
+    QImage itemPicture(int item, qreal width = 0) const;
     // The items of `text` (not laid out) as a selection of it needs them
     // (Options::documentItems).
     static QList<DocumentItem> documentItems(const QString &text, const Options &options);
@@ -363,6 +441,7 @@ public:
         bool beside = false;   // Text beside a figure (the figure is the Placed before)
         qreal scale = 1;       // Drawn this much smaller (or larger) than rendered
         int item = -1;         // Its index in items()
+        int group = -1;        // Pictures side by side: their index in groups()
     };
     QList<Placed> pageContents(int index) const;
     // Of a column, in points.
@@ -419,6 +498,7 @@ private:
     // The rows of the blocks and blank lines, not rendered yet.
     void parse();
     QString sourceOf(const Row &row) const;
+    QString sourceOfLines(int first, int last) const;
     // How high a gap row is: the space between blocks if it carries it, else 0.
     int spaceOf(const Row &row) const;
     // Renders the row if it was not, or is out of date.
@@ -427,6 +507,7 @@ private:
     // The parts of render() for figures, tables and the text beside a figure.
     void renderFigure(Row &row, RenderContext ctx, const core::Block &block);
     void renderTable(Row &row, RenderContext ctx, const core::Block &block);
+    void renderGroup(Row &row, const RenderContext &ctx);
     void wrapText(int index, const RenderContext &ctx, qreal textWidth, qreal x, int boxHeight);
     std::shared_ptr<RenderedBlock> renderCaption(const QString &html, const RenderContext &ctx, qreal width) const;
     // Its HTML as printed (the addresses added after links to *added).
@@ -456,6 +537,19 @@ private:
     Note &note(int index);
     int noteRule() const; // The room for the rule over footnotes
     void numberItems();
+    // Groups: those of the blocks that are none for their pictures' sizes
+    // left out; the choices of each (m_groupChoices); which of their
+    // pictures print side by side, in order; and their rows made one.
+    struct GroupLayout;
+    std::vector<figures::PictureGroup> groupsIn(std::span<const core::Block> blocks);
+    void matchGroupChoices();
+    QList<int> shownIn(int group) const;
+    bool isSideBySide(int group) const;
+    void planGroups();
+    bool planChanged() const;
+    void joinGroupRows();
+    GroupLayout layOutGroup(int group, const RenderContext &ctx, bool sketch) const;
+    void placeGroup(const Row &row, int page, int yFrom, int yTo, qreal y, qreal columnLeft);
     // Renders the row again when the layout reaches it (and the figure it
     // is beside, which renders it).
     void markStale(int row);
@@ -505,6 +599,10 @@ private:
     void orderSpots(size_t from);
     QList<Item> m_items;
     std::vector<int> m_itemRows; // Row of each item
+    QList<Group> m_groups;
+    std::vector<QList<QByteArray>> m_groupTags; // The <img> tag of each of their pictures
+    QList<qsizetype> m_groupChoices;            // In Options::items; -1: none
+    bool m_groupsWait = false; // A picture of one, or of what may be one, is not in yet
     QStringList m_earlierIds;    // Of each item (DocumentItem::earlierId)
     // How many items have each kind and hash (of the whole document's, when
     // printing a selection), earlier ids' too.

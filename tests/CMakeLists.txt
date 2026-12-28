@@ -211,6 +211,11 @@ target_link_libraries(test_print_fitting PRIVATE vn_app Qt6::Test)
 add_test(NAME print_fitting COMMAND test_print_fitting)
 set_tests_properties(print_fitting PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
 
+qt_add_executable(test_print_groups test_print_groups.cpp)
+target_link_libraries(test_print_groups PRIVATE vn_app Qt6::Test)
+add_test(NAME print_groups COMMAND test_print_groups)
+set_tests_properties(print_groups PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}")
+
 qt_add_executable(test_print_history test_print_history.cpp)
 target_link_libraries(test_print_history PRIVATE vn_app Qt6::Test)
 add_test(NAME print_history COMMAND test_print_history)

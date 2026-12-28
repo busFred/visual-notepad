@@ -110,6 +110,22 @@ const Names<TableFit> fitNames = {{TableFit::Automatic, "automatic"},
                                   {TableFit::Sideways, "sideways"},
                                   {TableFit::Split, "split"}};
 const Names<ColumnWidths> columnWidthNames = {{ColumnWidths::Automatic, "automatic"}, {ColumnWidths::Equal, "equal"}};
+const Names<PicturesOnPaper> togetherNames = {{PicturesOnPaper::FullSize, "fullSize"},
+                                             {PicturesOnPaper::LargeEnough, "whileLargeEnough"},
+                                             {PicturesOnPaper::SideBySide, "sideBySide"}};
+const Names<GroupSpace> spaceNames = {{GroupSpace::Narrow, "narrow"}, {GroupSpace::Normal, "normal"}, {GroupSpace::Wide, "wide"}};
+
+// The ids of pictures (of a group, which has at most a few hundred).
+QStringList readIds(const QJsonObject &json, const char *key)
+{
+    constexpr qsizetype most = 1000;
+    QStringList ids;
+    for (const QJsonValue &value : json.value(QLatin1String(key)).toArray()) {
+        if (value.isString() && value.toString().size() <= mostTextLength && ids.size() < most)
+            ids.append(value.toString());
+    }
+    return ids;
+}
 
 constexpr qreal leastPoints = 4;
 constexpr qreal mostPoints = 96;
@@ -145,6 +161,21 @@ QJsonObject ItemChoices::toJson() const
     put("columnWidths", columnWidthNames, columnWidths, d.columnWidths);
     if (repeatHeader != d.repeatHeader)
         json.insert(QStringLiteral("repeatHeader"), repeatHeader);
+    if (outOfGroup)
+        json.insert(QStringLiteral("outOfGroup"), true);
+    if (together)
+        json.insert(QStringLiteral("together"), idOf(togetherNames, *together));
+    if (perRow != d.perRow)
+        json.insert(QStringLiteral("perRow"), perRow);
+    if (sameHeight != d.sameHeight)
+        json.insert(QStringLiteral("sameHeight"), sameHeight);
+    put("space", spaceNames, space, d.space);
+    if (letters != d.letters)
+        json.insert(QStringLiteral("letters"), letters);
+    if (!order.isEmpty())
+        json.insert(QStringLiteral("order"), QJsonArray::fromStringList(order));
+    if (!members.isEmpty())
+        json.insert(QStringLiteral("pictures"), QJsonArray::fromStringList(members));
     return json;
 }
 
@@ -170,6 +201,19 @@ ItemChoices ItemChoices::fromJson(const QJsonObject &json)
         c.smallestText = leastPoints;
     c.columnWidths = read(json, "columnWidths", columnWidthNames, c.columnWidths);
     c.repeatHeader = readFlag(json, "repeatHeader", c.repeatHeader);
+    c.outOfGroup = readFlag(json, "outOfGroup", c.outOfGroup);
+    if (const QString id = json.value(QStringLiteral("together")).toString(); !id.isEmpty()) {
+        for (const auto &[value, name] : togetherNames) {
+            if (id == QLatin1String(name))
+                c.together = value;
+        }
+    }
+    c.perRow = int(readNumber(json, "perRow", c.perRow, 0, 6));
+    c.sameHeight = readFlag(json, "sameHeight", c.sameHeight);
+    c.space = read(json, "space", spaceNames, c.space);
+    c.letters = readFlag(json, "letters", c.letters);
+    c.order = readIds(json, "order");
+    c.members = readIds(json, "pictures");
     return c;
 }
 
@@ -179,6 +223,7 @@ bool ItemChoices::isDefault() const
     d.id = id;
     if (width != FigureWidth::Percent)
         d.widthPercent = widthPercent; // (Only means something with Percent.)
+    d.members = members;
     return *this == d;
 }
 
@@ -206,7 +251,11 @@ void PrintSettings::setItemChoices(const ItemChoices &choices)
                                       QStringLiteral("alignment"),       QStringLiteral("diagramColours"),
                                       QStringLiteral("fit"),             QStringLiteral("growIntoMargins"),
                                       QStringLiteral("marginLimitMm"),   QStringLiteral("smallestText"),
-                                      QStringLiteral("columnWidths"),    QStringLiteral("repeatHeader")};
+                                      QStringLiteral("columnWidths"),    QStringLiteral("repeatHeader"),
+                                      QStringLiteral("outOfGroup"),      QStringLiteral("together"),
+                                      QStringLiteral("perRow"),          QStringLiteral("sameHeight"),
+                                      QStringLiteral("space"),           QStringLiteral("letters"),
+                                      QStringLiteral("order"),           QStringLiteral("pictures")};
     QJsonObject merged;
     qsizetype at = -1;
     for (qsizetype i = 0; i < items.size(); ++i) {
@@ -246,6 +295,36 @@ QString codeLinesId(CodeLines value)
 QString frontMatterId(FrontMatter value)
 {
     return idOf(frontMatterNames, value);
+}
+
+QString picturesTogetherId(PicturesOnPaper value)
+{
+    return idOf(togetherNames, value);
+}
+
+PicturesOnPaper picturesTogetherFrom(const QString &id)
+{
+    return read(QJsonObject{{QStringLiteral("id"), id}}, "id", togetherNames, PicturesOnPaper::FullSize);
+}
+
+PrintSettings withSet(PrintSettings settings, PrintSet set)
+{
+    settings.picturesTogether = set == PrintSet::LargePictures ? PicturesOnPaper::FullSize
+                                : set == PrintSet::Balanced    ? PicturesOnPaper::LargeEnough
+                                                               : PicturesOnPaper::SideBySide;
+    settings.columns = set == PrintSet::SavePaper ? 2 : 1;
+    settings.margins = set == PrintSet::SavePaper ? QStringLiteral("narrow") : QStringLiteral("normal"); // marginsId()
+    return settings;
+}
+
+std::optional<PrintSet> setOf(const PrintSettings &settings)
+{
+    for (const PrintSet set : printSets) {
+        const PrintSettings as = withSet(settings, set);
+        if (as.picturesTogether == settings.picturesTogether && as.columns == settings.columns && as.margins == settings.margins)
+            return set;
+    }
+    return std::nullopt;
 }
 
 qreal TextSizes::visualBody()
@@ -309,7 +388,8 @@ QJsonObject PrintSettings::toJson() const
                 QJsonObject{{QStringLiteral("number"), numberFigures},
                             {QStringLiteral("captions"), idOf(captionNames, captions)},
                             {QStringLiteral("mentionMoved"), mentionMoved},
-                            {QStringLiteral("wrapNarrow"), wrapNarrow}});
+                            {QStringLiteral("wrapNarrow"), wrapNarrow},
+                            {QStringLiteral("picturesTogether"), idOf(togetherNames, picturesTogether)}});
     QJsonObject textSizes{{QStringLiteral("body"), sizes.body},
                           {QStringLiteral("scale"), sizes.scale},
                           {QStringLiteral("smallestTable"), sizes.smallestTable}};
@@ -378,6 +458,7 @@ std::optional<PrintSettings> PrintSettings::fromJson(const QJsonObject &json, QS
     s.captions = read(figures, "captions", captionNames, d.captions);
     s.mentionMoved = readFlag(figures, "mentionMoved", d.mentionMoved);
     s.wrapNarrow = readFlag(figures, "wrapNarrow", d.wrapNarrow);
+    s.picturesTogether = read(figures, "picturesTogether", togetherNames, d.picturesTogether);
     const QJsonObject sizes = group(json, "textSizes");
     const auto size = [&](const char *key, qreal fallback) {
         const qreal value = readNumber(sizes, key, fallback, 0, mostPoints);

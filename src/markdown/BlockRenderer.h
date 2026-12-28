@@ -41,6 +41,10 @@ namespace vn::math {
 struct Formula;
 }
 
+namespace vn::together {
+struct Layout;
+}
+
 namespace vn {
 
 class DiagramDrawing;
@@ -163,6 +167,12 @@ struct RenderContext
         std::vector<int> lines;
         // Between two paragraphs, where they are shown as text after all.
         qreal paragraphGap = 0;
+        // Laid out already (printing: together::layOutOnPaper), whatever `how`
+        // says: the pictures are drawn there, without the text under them.
+        std::shared_ptr<const together::Layout> places;
+        // With them: how wide a picture may be alone. On paper it has as many
+        // pixels as it would have then.
+        qreal columnWidth = 0;
     };
     std::optional<Together> together;
 
@@ -569,6 +579,12 @@ public:
     // The next size of the group in that direction (-1, 1) that shows; none
     // if there is none.
     std::optional<qreal> nextGroupSize(int direction) const;
+    // It for a place `width` wide (printing); null if it cannot be read.
+    QImage groupImage(int index, qreal width) const;
+    // The size each picture of a block of nothing else has (as the HTML sets
+    // it, else its own), without reading the pictures; empty: not known. With
+    // RenderContext::requestRemoteImages the missing ones are downloaded.
+    static std::vector<QSizeF> pictureSizes(const core::Block &block, const RenderContext &context);
     // A picture of the group is still read from its file, seen by paint():
     // DiagramNotifier::ready says when to paint again.
     bool awaitsPictures() const;

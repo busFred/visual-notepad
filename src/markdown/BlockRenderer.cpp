@@ -32,6 +32,7 @@
 #include <QFontMetrics>
 #include <QHash>
 #include <QImageReader>
+#include <QPaintEngine>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPicture>
@@ -1852,13 +1853,19 @@ public:
                     // (Blocked.)
                 } else if (RemoteImages::isWebUrl(url)) {
                     remoteImage(QTextDocument::ImageResource, url); // (Asks for it, if it may.)
-                    if (m_context.allowRemoteImages
+                    if (m_context.allowRemoteImages && m_context.keptDownloads
+                        && m_context.keptDownloads->contains(url.toString())) {
+                        picture.url = url;
+                        picture.natural = m_context.keptDownloads->size(url);
+                    } else if (m_context.allowRemoteImages
                         && RemoteImages::instance().state(url, m_context.pictures) == RemoteImages::State::Loaded) {
                         picture.url = url;
                         picture.natural = remotePictureSize(url, m_context.pictures);
                     }
                 } else if (picture.path = localPath(url); !picture.path.isEmpty()) {
                     picture.natural = quickPictureSize(picture.path, m_context.pictures);
+                    if (QImage decoded; picture.natural.isEmpty() && !m_context.picturesLater) // (Printing waits for it.)
+                        picture.natural = localPictureSize(picture.path, m_context.pictures, &decoded, false);
                 }
                 picture.own = picture.natural;
                 if (!picture.natural.isEmpty()) {
@@ -1882,14 +1889,18 @@ public:
 
     // It for a place `width` wide; null if it cannot be read, or, with
     // *waiting set, not yet.
-    QImage groupImage(const GroupPicture &picture, qreal width, bool *waiting) const
+    // (`dpr`: its pixels in one of the width's; 0: as all pictures have.)
+    QImage groupImage(const GroupPicture &picture, qreal width, bool *waiting, qreal dpr = 0) const
     {
-        const qreal dpr = m_context.devicePixelRatio;
+        if (dpr <= 0)
+            dpr = m_context.devicePixelRatio;
         bool later = false;
         QImage image;
         if (!picture.path.isEmpty())
             image = cachedLocalImage(picture.path, m_context.pictures, width, dpr, {}, m_context.picturesLater,
                                      picture.natural, &later);
+        else if (!picture.url.isEmpty() && m_context.keptDownloads && m_context.keptDownloads->contains(picture.url.toString()))
+            image = m_context.keptDownloads->fitted(picture.url, width, dpr, m_context.pictures);
         else if (!picture.url.isEmpty())
             image = cachedRemoteImage(picture.url, m_context.pictures, width, dpr);
         else if (picture.name.startsWith(QLatin1String("vn-data:")) && !picture.natural.isEmpty())
@@ -1897,6 +1908,8 @@ public:
         *waiting = later;
         return later ? QImage() : image;
     }
+
+    qreal pixelRatio() const { return m_context.devicePixelRatio; }
 
     QImage fittedPicture(const RenderedBlock::Picture &picture, qreal width, qreal dpr, bool *waiting) const
     {
@@ -3247,7 +3260,7 @@ int RenderedBlock::dataPictureDecodes()
 void RenderedBlock::releasePictureCaches()
 {
     decodedPictures().clear();
-    pictureSizes().clear();
+    vn::pictureSizes().clear();
     scaledLocalImages().clear();
     scaledRemoteImages().clear();
     dataPictures().decoded.clear();
@@ -3840,6 +3853,7 @@ struct RenderedBlock::Group
     together::Options options;
     together::Layout layout;
     QFont font; // Of the text under them.
+    qreal columnWidth = 0; // Together::columnWidth
     // As drawn so far: one a picture, and the large one last.
     mutable std::vector<QImage> images;
     mutable bool waiting = false;
@@ -3964,6 +3978,26 @@ std::optional<qreal> RenderedBlock::nextGroupSize(int direction) const
     return m_group ? together::nextSize(m_group->sizes, m_group->options, direction) : std::nullopt;
 }
 
+QImage RenderedBlock::groupImage(int index, qreal width) const
+{
+    if (!m_group || index < 0 || index >= groupCount())
+        return {};
+    bool waiting = false;
+    return static_cast<const ResourceDocument *>(m_doc.get())->groupImage(m_group->pictures[index], width, &waiting);
+}
+
+std::vector<QSizeF> RenderedBlock::pictureSizes(const core::Block &block, const RenderContext &context)
+{
+    ResourceDocument doc(block, context);
+    doc.setHtml(QString::fromUtf8(block.html.data(), qsizetype(block.html.size())));
+    doc.nameDataPictures();
+    doc.dropNetworkImages();
+    std::vector<QSizeF> sizes;
+    for (const ResourceDocument::GroupPicture &picture : doc.groupPictures())
+        sizes.push_back(picture.own);
+    return sizes;
+}
+
 bool RenderedBlock::awaitsPictures() const
 {
     return m_group && m_group->waiting;
@@ -4012,18 +4046,28 @@ void RenderedBlock::paintGroup(QPainter &painter, const QPointF &topLeft, const 
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     g.images.resize(g.pictures.size() + 1);
     bool waiting = false;
+    // On paper a picture beside others has the pixels it would have alone:
+    // more than its place needs, for a PDF that is looked at closely. (Not
+    // kept: a page is written once.)
+    const QPaintEngine *engine = painter.paintEngine();
+    const bool allPixels = g.columnWidth > 0 && engine && engine->type() != QPaintEngine::Raster;
     // Picture `index` drawn over `picture`, what shows of it cut to `box`.
     const auto draw = [&](int index, const QRectF &picture, const QRectF &box, QImage &image) {
         if (!box.intersects(clip))
             return;
         bool later = false;
-        if (image.isNull())
+        QImage large;
+        if (allPixels && picture.width() > 0)
+            large = doc->groupImage(g.pictures[index], picture.width(), &later,
+                                    doc->pixelRatio() * qMax<qreal>(1, g.columnWidth / picture.width()));
+        else if (image.isNull())
             image = doc->groupImage(g.pictures[index], picture.width(), &later);
+        const QImage &shown = large.isNull() ? image : large;
         waiting = waiting || later;
-        if (!image.isNull()) {
-            const qreal x = image.width() / picture.width();
-            const qreal y = image.height() / picture.height();
-            painter.drawImage(box, image, QRectF((box.left() - picture.left()) * x, (box.top() - picture.top()) * y,
+        if (!shown.isNull()) {
+            const qreal x = shown.width() / picture.width();
+            const qreal y = shown.height() / picture.height();
+            painter.drawImage(box, shown, QRectF((box.left() - picture.left()) * x, (box.top() - picture.top()) * y,
                                                  box.width() * x, box.height() * y));
         } else if (!later) {
             // Not there: Qt's mark for it, in the place it would have.
@@ -4388,7 +4432,8 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
             const bool low = std::all_of(pictures.begin(), pictures.end(), [line](const auto &p) {
                 return p.own.height() < 2 * line; // (Those not known yet too: they show as a small mark.)
             });
-            if (pictures.size() > 1 && !low) {
+            const auto &places = context.together->places;
+            if (places ? places->cells.size() == pictures.size() : pictures.size() > 1 && !low) {
                 auto group = std::make_shared<Group>();
                 QHash<QString, int> counts;
                 qreal pixels = 0;
@@ -4398,10 +4443,11 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                     group->nths.push_back(++counts[group->ids.back()]);
                 }
                 group->pictures = std::move(pictures);
-                if (context.together->descriptions.size() == qsizetype(group->pictures.size()))
+                if (!places && context.together->descriptions.size() == qsizetype(group->pictures.size()))
                     group->descriptions = context.together->descriptions;
                 group->font = context.font;
-                group->font.setPointSizeF(context.font.pointSizeF() * 0.9);
+                if (!places) // (No text of its own then.)
+                    group->font.setPointSizeF(context.font.pointSizeF() * 0.9);
                 together::Options &options = group->options;
                 options.together = context.together->how;
                 options.size = context.together->size;
@@ -4411,7 +4457,12 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                 options.mostHeight = context.figureHeight;
                 const Qt::Alignment align = doc->findBlock(group->pictures.front().position).blockFormat().alignment();
                 options.align = align & Qt::AlignHCenter ? 0.5 : align & Qt::AlignRight ? 1 : 0;
-                group->layOut();
+                if (places) {
+                    group->layout = *places;
+                    group->columnWidth = context.together->columnWidth;
+                } else {
+                    group->layOut();
+                }
                 for (const together::Cell &cell : group->layout.cells)
                     pixels += cell.box.width() * cell.box.height();
                 pixels += group->layout.large.width() * group->layout.large.height();

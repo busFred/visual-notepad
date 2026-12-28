@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 
 namespace vn::together {
 
@@ -347,6 +348,268 @@ std::optional<qreal> nextSize(const std::vector<QSizeF> &own, const Options &opt
             return size;
     }
     return std::nullopt;
+}
+
+namespace {
+
+// A row on paper: each picture's size, and the room it has (its text is as
+// wide as that).
+struct PaperRow
+{
+    int first = 0;
+    int last = 0;
+    std::vector<QSizeF> pictures;
+    std::vector<qreal> rooms;
+    qreal height = 0; // Of the highest picture.
+    int count() const { return last - first + 1; }
+    qreal width(qreal gap) const { return std::accumulate(rooms.begin(), rooms.end(), gap * (count() - 1)); }
+};
+
+qreal shareOf(const PaperOptions &o, int index)
+{
+    return size_t(index) < o.shares.size() ? o.shares[size_t(index)] : 0;
+}
+
+// A picture alone in its row is as wide as this.
+qreal aloneWidth(const QSizeF &own, qreal most, const PaperOptions &o)
+{
+    const qreal width = o.enlarge ? o.width : qMin(own.width(), o.width);
+    return qMin(width, most * own.width() / own.height());
+}
+
+// Pictures first to last in one row, none higher than `most`; `shares`: with
+// the widths given by choice. `room`: the width of each room where they are
+// equally wide (0: as fills the row).
+PaperRow paperRow(const std::vector<QSizeF> &own, int first, int last, qreal most, const PaperOptions &o, bool shares,
+                  qreal room = 0)
+{
+    PaperRow row{first, last, {}, {}, 0};
+    const int count = row.count();
+    row.pictures.resize(size_t(count));
+    row.rooms.resize(size_t(count));
+    const auto aspect = [&](int i) { return own[size_t(first + i)].width() / own[size_t(first + i)].height(); };
+    const auto place = [&](int i, qreal width, qreal takes) {
+        width = qMin(width, most * aspect(i));
+        row.pictures[size_t(i)] = QSizeF(width, width / aspect(i));
+        row.rooms[size_t(i)] = qMax(width, takes);
+        row.height = qMax(row.height, width / aspect(i));
+    };
+    if (count == 1) {
+        const qreal share = shares ? shareOf(o, first) : 0;
+        const qreal width = share > 0 ? qMin<qreal>(1, share) * o.width : aloneWidth(own[size_t(first)], most, o);
+        place(0, width, qMin(o.width, qMax(width, o.width * 0.25)));
+        return row;
+    }
+    const qreal space = qMax<qreal>(1, o.width - o.gap * (count - 1));
+    // The widths by choice first: the others keep some room beside them, and
+    // where every one has a choice the row is full (to a rounding).
+    std::vector<qreal> chosen(static_cast<size_t>(count), 0);
+    qreal sum = 0;
+    int free = 0;
+    for (int i = 0; i < count; ++i) {
+        chosen[size_t(i)] = shares ? qBound<qreal>(0, shareOf(o, first + i), 1) : 0;
+        sum += chosen[size_t(i)];
+        free += chosen[size_t(i)] <= 0;
+    }
+    const qreal mostChosen = 1 - free * leastShare;
+    if (sum > mostChosen || (free == 0 && sum > 0.96)) {
+        for (qreal &c : chosen)
+            c *= mostChosen / sum;
+        sum = mostChosen;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (chosen[size_t(i)] > 0)
+            place(i, chosen[size_t(i)] * space, chosen[size_t(i)] * space);
+    }
+    if (free == 0)
+        return row;
+    const qreal rest = (1 - sum) * space;
+    // None is enlarged past its own size (unless asked).
+    const auto widest = [&](int i) { return o.enlarge ? rest : qMin(rest, own[size_t(first + i)].width()); };
+    if (!o.sameHeight) {
+        const qreal each = room > 0 ? qMin(room, rest / free) : rest / free;
+        for (int i = 0; i < count; ++i) {
+            if (chosen[size_t(i)] <= 0)
+                place(i, qMin(each, widest(i)), each);
+        }
+        return row;
+    }
+    // One height that fills the row: those that would be larger than they
+    // are stay so, and the others share what that leaves.
+    std::vector<bool> fixed(size_t(count), false);
+    qreal height = most;
+    for (int round = 0; round <= count; ++round) {
+        qreal left = rest;
+        qreal aspects = 0;
+        for (int i = 0; i < count; ++i) {
+            if (chosen[size_t(i)] > 0)
+                continue;
+            if (fixed[size_t(i)])
+                left -= widest(i);
+            else
+                aspects += aspect(i);
+        }
+        if (aspects <= 0)
+            break;
+        height = qMin(most, qMax<qreal>(1, left / aspects));
+        bool more = false;
+        for (int i = 0; i < count; ++i) {
+            if (chosen[size_t(i)] <= 0 && !fixed[size_t(i)] && aspect(i) * height > widest(i) + 0.01)
+                fixed[size_t(i)] = more = true;
+        }
+        if (!more)
+            break;
+    }
+    // One only a little lower brings the row down to its height.
+    for (int i = 0; i < count; ++i) {
+        if (const qreal highest = widest(i) / aspect(i); chosen[size_t(i)] <= 0 && highest < height && highest >= height * muchLower)
+            height = highest;
+    }
+    // (A very narrow one has room for a few letters under it.)
+    const qreal narrowest = qMin(rest / free, o.width * 0.06);
+    for (int round = 0; round < 8; ++round) {
+        qreal total = 0;
+        for (int i = 0; i < count; ++i) {
+            if (chosen[size_t(i)] <= 0)
+                total += qMax(narrowest, qMin(aspect(i) * height, widest(i)));
+        }
+        if (total <= rest + 0.01)
+            break;
+        height *= rest / total;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (chosen[size_t(i)] <= 0)
+            place(i, qMin(aspect(i) * height, widest(i)), narrowest);
+    }
+    return row;
+}
+
+// Which pictures go in which row (the first of each): `perRow` in each, or
+// the rows that take the least paper with every picture large enough.
+std::vector<int> paperRows(const std::vector<QSizeF> &own, qreal most, const PaperOptions &o)
+{
+    const int n = int(own.size());
+    const auto alone = [&](int i) { return shareOf(o, i) >= 1; };
+    std::vector<int> firsts;
+    if (o.perRow > 0) {
+        for (int i = 0, inRow = 0; i < n; ++i) {
+            if (inRow == 0 || inRow >= o.perRow || alone(i) || alone(i - 1)) {
+                firsts.push_back(i);
+                inRow = 0;
+            }
+            ++inRow;
+        }
+        return firsts;
+    }
+    struct Best
+    {
+        qreal cost = std::numeric_limits<qreal>::max();
+        int from = 0;
+    };
+    std::vector<Best> best(size_t(n) + 1);
+    best[0].cost = 0;
+    for (int end = 1; end <= n; ++end) {
+        for (int first = end - 1; first >= qMax(0, end - mostInPaperRow); --first) {
+            if (first < end - 1 && (alone(first) || alone(end - 1)))
+                break;
+            const PaperRow row = paperRow(own, first, end - 1, most, o, false);
+            bool large = true;
+            qreal used = 0;
+            for (int i = first; i < end; ++i) {
+                const QSizeF &size = row.pictures[size_t(i - first)];
+                used += size.width();
+                large = large && (first == end - 1 || std::sqrt(size.width() * size.height()) >= o.least
+                                  || size.width() >= aloneWidth(own[size_t(i)], most, o) - 0.5);
+            }
+            if (!large)
+                continue;
+            // Its height, more for what it leaves empty; the last one, with
+            // fewer pictures, is made lower (see layOutOnPaper).
+            const qreal high = end == n && first > 0 ? qMin(row.height, o.width / 3) : row.height;
+            const qreal empty = qBound<qreal>(0, 1 - used / qMax<qreal>(1, o.width - o.gap * (end - 1 - first)), 1);
+            const qreal cost = best[size_t(first)].cost + high * (1 + empty) + 2 * o.gap;
+            if (cost < best[size_t(end)].cost - 1e-9)
+                best[size_t(end)] = {cost, first};
+        }
+    }
+    for (int end = n; end > 0; end = best[size_t(end)].from)
+        firsts.insert(firsts.begin(), best[size_t(end)].from);
+    return firsts;
+}
+
+} // namespace
+
+Layout layOutOnPaper(const std::vector<QSizeF> &own, const PaperOptions &options)
+{
+    Layout layout;
+    if (own.empty())
+        return layout;
+    PaperOptions o = options;
+    o.width = qMax<qreal>(1, o.width);
+    std::vector<QSizeF> sizes;
+    for (const QSizeF &size : own)
+        sizes.push_back(size.width() >= 1 && size.height() >= 1 ? size : QSizeF(o.width, o.width / tileAspect));
+    const qreal most = o.mostHeight > 0 ? o.mostHeight : 1e6;
+    const std::vector<int> firsts = paperRows(sizes, most, o);
+    layout.cells.resize(sizes.size());
+    qreal y = 0;
+    bool text = false;
+    PaperRow before;
+    for (size_t r = 0; r < firsts.size(); ++r) {
+        const int first = firsts[r];
+        const int last = r + 1 < firsts.size() ? firsts[r + 1] - 1 : int(sizes.size()) - 1;
+        // The last row, with fewer pictures, has them no larger than the one
+        // before, instead of filling the width.
+        qreal highest = most;
+        qreal room = 0;
+        const bool fewer = r > 0 && r + 1 == firsts.size() && last - first + 1 < before.count();
+        if (fewer && o.sameHeight)
+            highest = qMin(most, before.height);
+        else if (fewer)
+            room = *std::max_element(before.rooms.begin(), before.rooms.end());
+        PaperRow row;
+        std::vector<qreal> texts(size_t(last - first + 1), 0);
+        qreal under = 0;
+        for (int round = 0; round < 4; ++round) {
+            row = paperRow(sizes, first, last, highest, o, true, room);
+            if (fewer && !o.sameHeight && row.count() == 1 && shareOf(o, first) <= 0 && row.pictures[0].width() > room) {
+                row.pictures[0] *= room / row.pictures[0].width();
+                row.rooms[0] = room;
+                row.height = row.pictures[0].height();
+            }
+            under = 0;
+            for (int i = first; o.captionHeight && i <= last; ++i) {
+                texts[size_t(i - first)] = o.captionHeight(i, row.rooms[size_t(i - first)]);
+                under = qMax(under, texts[size_t(i - first)]);
+            }
+            // With its text it is no higher than allowed.
+            if (row.height + under <= most + 0.01)
+                break;
+            highest = qMax<qreal>(most / 4, qMin(highest, row.height) - (row.height + under - most) - 1);
+        }
+        if (r > 0)
+            y += o.gap + (text ? o.captionGap : 0);
+        const qreal top = y;
+        qreal x = qMax<qreal>(0, o.width - row.width(o.gap)) * o.align;
+        for (int i = first; i <= last; ++i) {
+            const QSizeF size = row.pictures[size_t(i - first)];
+            const qreal takes = row.rooms[size_t(i - first)];
+            Cell &cell = layout.cells[size_t(i)];
+            // On the row's foot, over its text.
+            cell.picture = QRectF(QPointF(x + (takes - size.width()) * o.align, top + row.height - size.height()), size);
+            cell.box = cell.picture;
+            cell.row = int(r);
+            if (texts[size_t(i - first)] > 0)
+                cell.caption = QRectF(x, top + row.height, takes, texts[size_t(i - first)]);
+            x += takes + o.gap;
+        }
+        text = under > 0;
+        y = top + row.height + under;
+        layout.rows.push_back({top, y, first, last});
+        before = std::move(row);
+    }
+    layout.height = y;
+    return layout;
 }
 
 } // namespace vn::together

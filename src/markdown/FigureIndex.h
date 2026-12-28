@@ -69,7 +69,8 @@ QList<Found> findInHtml(std::string_view html, bool carried = false);
 struct GroupPicture
 {
     int block = 0;  // The block it is in...
-    int offset = 0; // ... and where, in the block's HTML.
+    int offset = 0; // ... and where, in the block's HTML: its <img> tag...
+    int length = 0; // ... and how long that is.
     QString id;     // pictureId(); of one carried in the text, a hash of it.
     QString description; // Its alternative text, else its title; may be empty.
 };

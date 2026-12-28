@@ -21,6 +21,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <optional>
 
@@ -65,6 +66,15 @@ enum class TableFit {
 };
 enum class ColumnWidths { Automatic, Equal };
 
+// Pictures that stand together (figures::pictureGroups), for all of them or
+// for one group.
+enum class PicturesOnPaper {
+    FullSize,    // Each as if it stood alone, one below the other
+    LargeEnough, // Side by side while each stays large enough to be read
+    SideBySide,  // Side by side, as many as take the least paper
+};
+enum class GroupSpace { Narrow, Normal, Wide }; // Between its pictures
+
 struct ItemChoices
 {
     QString id;
@@ -85,6 +95,21 @@ struct ItemChoices
     qreal smallestText = 0;  // Points; 0: the document's (TextSizes::smallestTable)
     ColumnWidths columnWidths = ColumnWidths::Automatic;
     bool repeatHeader = true; // On each page it goes on to
+    // A picture of a group: taken out of it, it prints on its own. (In its
+    // group its width is a part of its row's.)
+    bool outOfGroup = false;
+    // A group ("group-..."), which also has a caption and number, a width,
+    // where and align.
+    std::optional<PicturesOnPaper> together; // Unset: as for all (PrintSettings::picturesTogether)
+    int perRow = 0;                          // Pictures in a row, 1 to 6; 0: automatic
+    bool sameHeight = true;                  // In a row; else the same width
+    GroupSpace space = GroupSpace::Normal;
+    bool letters = true; // (a), (b), ... under them
+    // The ids of its pictures in the order they print; empty: the document's.
+    QStringList order;
+    // The ids of its pictures, so that it is found again when some were
+    // added or taken out. No choice by itself.
+    QStringList members;
     bool operator==(const ItemChoices &) const = default;
 
     // Only what differs from the defaults is written; reading, a value
@@ -150,6 +175,7 @@ struct PrintSettings
     Captions captions = Captions::Description;
     bool mentionMoved = true; // "(Figure N)" where a figure moved away (with numbers)
     bool wrapNarrow = true;   // Text around narrow pictures
+    PicturesOnPaper picturesTogether = PicturesOnPaper::FullSize;
     TextSizes sizes;
     // Code and More: code blocks.
     CodeLines codeLines = CodeLines::Wrap;
@@ -204,6 +230,16 @@ struct PrintSettings
 QString linkAddressesId(LinkAddresses value);
 QString codeLinesId(CodeLines value);
 QString frontMatterId(FrontMatter value);
+QString picturesTogetherId(PicturesOnPaper value);
+PicturesOnPaper picturesTogetherFrom(const QString &id);
+
+// The ready-made sets at the top of the Print window: each is a choice of
+// how pictures that stand together print, the columns and the margins.
+enum class PrintSet { LargePictures, Balanced, SavePaper };
+inline constexpr PrintSet printSets[] = {PrintSet::LargePictures, PrintSet::Balanced, PrintSet::SavePaper};
+PrintSettings withSet(PrintSettings settings, PrintSet set);
+// The set those three choices are (nullopt: none).
+std::optional<PrintSet> setOf(const PrintSettings &settings);
 
 // Print settings files beside a document (from before the records of prints).
 struct SettingsFile

@@ -7,6 +7,7 @@
 #include "markdown/BlockSpacing.h"
 #include "markdown/Folding.h"
 #include "markdown/MarkdownModel.h"
+#include "markdown/PictureLayout.h"
 #include "markdown/RemoteImages.h"
 #include "markdown/VisualView.h"
 
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -189,6 +191,34 @@ struct MarkdownSource::Row : Kept
     // "(Figure 2)" after its text: the item moved away (mentions).
     QStringList mention;
     bool mentionable = false;    // A paragraph, list or quote
+    // Pictures side by side (Group::sideBySide): the row of the first of
+    // them is all of them (`rendered` their pictures, `caption` the group's
+    // own), the others' rows are nothing (joinedTo: that row).
+    int group = -1;
+    int joinedTo = -1;
+    int blockOffset = 0; // Where its picture is in its block (one of several)
+    struct Cell
+    {
+        int item = 0;
+        QRectF picture; // In the group (units)
+        QRectF room;    // Of its text
+        QString html;
+        mutable std::shared_ptr<RenderedBlock> text; // As a caption (made in captionIn)
+    };
+    std::vector<Cell> cells;
+    std::vector<std::pair<int, int>> bands; // Its rows: from, to
+};
+
+struct MarkdownSource::GroupLayout
+{
+    qreal width = 0; // Of the group, and where it starts in the column (units)
+    qreal x = 0;
+    ItemAlign align = ItemAlign::Left;
+    core::Block block; // Its pictures in the order they print
+    together::Layout places;
+    std::vector<Row::Cell> cells;
+    QString captionHtml;
+    std::shared_ptr<RenderedBlock> caption;
 };
 
 struct MarkdownSource::Note : Kept
@@ -259,7 +289,7 @@ public:
     int minPieceLines(int row) override
     {
         const Row &r = rendered(row);
-        return r.kind == md::RowKind::Table || !m_source->m_options.avoidSingleLines ? 1 : 2;
+        return r.kind == md::RowKind::Table || r.group >= 0 || !m_source->m_options.avoidSingleLines ? 1 : 2;
     }
     bool breaksPageBefore(int row) override
     {
@@ -317,7 +347,7 @@ public:
     int yOfLine(int row, int line) override
     {
         const Row &r = at(row);
-        if (!r.made || line <= r.firstLine)
+        if (!r.made || line <= r.firstLine || r.group >= 0)
             return 0;
         qreal y = 0;
         const std::shared_ptr<const RenderedBlock> b = m_source->block(r);
@@ -371,6 +401,7 @@ void MarkdownSource::setOptions(const Options &options)
 {
     m_options = options;
     indexChoices();
+    matchGroupChoices();
 }
 
 bool MarkdownSource::isPending() const
@@ -896,7 +927,8 @@ QList<MarkdownSource::DocumentItem> MarkdownSource::documentItems(const QString 
         d.earlierId = source.m_earlierIds.value(i);
         d.firstLine = item.firstLine;
         d.lastLine = item.lastLine;
-        d.sourceHash = sourceHash(source.sourceOf(source.m_rows[size_t(source.m_itemRows[size_t(i)])]));
+        d.sourceHash = sourceHash(source.sourceOfLines(item.firstLine, item.lastLine));
+        d.part = item.part;
         result.append(d);
     }
     return result;
@@ -969,6 +1001,8 @@ void MarkdownSource::forEachBlock(int key, F &&f) const
     const Row &row = m_rows[size_t(key)];
     each(row.rendered);
     each(row.caption);
+    for (const Row::Cell &cell : row.cells)
+        each(cell.text);
     for (const Row::Beside &b : row.beside)
         each(b.block);
 }
@@ -1056,17 +1090,24 @@ bool MarkdownSource::remakeable(const RenderedBlock &block) const
 }
 
 
-QImage MarkdownSource::itemPicture(int index) const
+QImage MarkdownSource::itemPicture(int index, qreal width) const
 {
     if (index < 0 || index >= m_items.size() || size_t(index) >= m_itemRows.size())
         return {};
     const Row &row = m_rows[size_t(m_itemRows[size_t(index)])];
     if (!row.made || m_items.at(index).kind == Item::Kind::Table)
         return {};
+    if (row.group >= 0) {
+        const int place = m_items.at(index).placeInGroup;
+        if (place < 0 || size_t(place) >= row.cells.size())
+            return {};
+        const std::shared_ptr<const RenderedBlock> held = block(row);
+        return held->groupImage(place, width > 0 ? width * m_scale : row.cells[size_t(place)].picture.width());
+    }
     const QList<QImage> pictures = block(row)->picturePreviews();
     touchPictures(row);
     trimPictures();
-    return pictures.isEmpty() ? QImage() : pictures.constFirst();
+    return pictures.value(row.item == index ? 0 : m_items.at(index).part);
 }
 
 namespace {
@@ -1134,8 +1175,7 @@ std::optional<MarkdownSource::Replacement> MarkdownSource::describePicture(const
     return r;
 }
 
-// An item's id without its place: its kind and source ("table-1a2b3c4d").
-static QString itemKey(const QString &id)
+QString MarkdownSource::idKey(const QString &id)
 {
     const QStringList parts = id.split(u'-');
     return parts.size() == 3 ? parts.at(0) + u'-' + parts.at(2) : QString();
@@ -1150,7 +1190,7 @@ void MarkdownSource::indexChoices()
     for (qsizetype i = 0; i < m_options.items.size(); ++i) {
         const QString &id = m_options.items.at(i).id;
         m_choicesById.tryEmplace(id, i);
-        if (const QString key = itemKey(id); !key.isEmpty()) {
+        if (const QString key = idKey(id); !key.isEmpty()) {
             auto &[first, count] = m_choicesByKey[key];
             if (count++ == 0)
                 first = i;
@@ -1185,13 +1225,186 @@ ItemChoices MarkdownSource::choicesFor(int index, QString *foundId) const
     }
     // The document changed before it: the same kind and hash, if only one
     // item and one set of choices have them.
-    for (const QString &mine : {itemKey(id), itemKey(earlier)}) {
+    for (const QString &mine : {idKey(id), idKey(earlier)}) {
         if (mine.isEmpty() || m_itemKeys.value(mine) != 1)
             continue;
         if (const auto it = m_choicesByKey.constFind(mine); it != m_choicesByKey.cend() && it->second == 1)
             return found(m_options.items.at(it->first));
     }
     return none;
+}
+
+ItemChoices MarkdownSource::groupChoicesFor(int group, QString *foundId) const
+{
+    if (foundId)
+        foundId->clear();
+    ItemChoices choices;
+    if (group < 0 || group >= m_groups.size())
+        return choices;
+    if (const qsizetype at = m_groupChoices.value(group, -1); at >= 0) {
+        choices = m_options.items.at(at);
+        if (foundId)
+            *foundId = choices.id;
+    }
+    choices.id = m_groups.at(group).id;
+    return choices;
+}
+
+// Which choices are each group's: those with its id, else those of a group
+// of the same pictures elsewhere, else those of the group that had most of
+// its pictures (some were added, or taken out). Each goes to one group.
+void MarkdownSource::matchGroupChoices()
+{
+    m_groupChoices.assign(m_groups.size(), -1);
+    if (m_groups.isEmpty())
+        return;
+    QHash<QString, int> byId;
+    QMultiHash<QString, int> byKey;
+    QMultiHash<QString, int> byPicture;
+    for (int g = 0; g < m_groups.size(); ++g) {
+        byId.insert(m_groups.at(g).id, g);
+        byKey.insert(idKey(m_groups.at(g).id), g);
+        for (const int item : m_groups.at(g).pictures)
+            byPicture.insert(idKey(m_items.at(item).id), g);
+    }
+    QList<qsizetype> left;
+    for (qsizetype i = 0; i < m_options.items.size(); ++i) {
+        const QString &id = m_options.items.at(i).id;
+        if (!id.startsWith(QLatin1String("group-")))
+            continue;
+        if (const int g = byId.value(id, -1); g >= 0 && m_groupChoices.at(g) < 0)
+            m_groupChoices[g] = i;
+        else
+            left.append(i);
+    }
+    for (qsizetype i = 0; i < left.size(); ++i) {
+        for (const int g : byKey.values(idKey(m_options.items.at(left.at(i)).id))) {
+            if (m_groupChoices.at(g) >= 0)
+                continue;
+            m_groupChoices[g] = left.at(i);
+            left.removeAt(i--);
+            break;
+        }
+    }
+    std::vector<std::tuple<int, int, qsizetype>> shared; // (less, in how many pictures; group; choices)
+    for (const qsizetype i : std::as_const(left)) {
+        QMap<int, int> counts;
+        for (const QString &id : m_options.items.at(i).members) {
+            for (const int g : byPicture.values(idKey(id)))
+                ++counts[g];
+        }
+        for (auto it = counts.cbegin(); it != counts.cend(); ++it)
+            shared.emplace_back(-it.value(), it.key(), i);
+    }
+    std::stable_sort(shared.begin(), shared.end());
+    QSet<qsizetype> taken;
+    for (const auto &[count, g, i] : shared) {
+        if (m_groupChoices.at(g) >= 0 || taken.contains(i))
+            continue;
+        m_groupChoices[g] = i;
+        taken.insert(i);
+    }
+}
+
+bool MarkdownSource::isSideBySide(int group) const
+{
+    return groupChoicesFor(group).together.value_or(m_options.picturesTogether) != PicturesOnPaper::FullSize;
+}
+
+// The pictures of a group that print side by side, in the order they do: by
+// choice, one that the choice does not know (added since) after the one
+// before it in the document.
+QList<int> MarkdownSource::shownIn(int group) const
+{
+    const QList<int> &pictures = m_groups.at(group).pictures;
+    const ItemChoices choices = groupChoicesFor(group);
+    QList<int> order;
+    if (choices.order.isEmpty()) {
+        order = pictures;
+    } else {
+        QHash<QString, int> byKey;
+        for (const int item : pictures)
+            byKey.insert(idKey(m_items.at(item).id), item);
+        for (const QString &id : choices.order) {
+            if (const int item = byKey.value(idKey(id), -1); item >= 0 && !order.contains(item))
+                order.append(item);
+        }
+        for (qsizetype i = 0; i < pictures.size(); ++i) {
+            if (!order.contains(pictures.at(i)))
+                order.insert(i == 0 ? 0 : order.indexOf(pictures.at(i - 1)) + 1, pictures.at(i));
+        }
+    }
+    order.removeIf([this](int item) { return choicesFor(item).outOfGroup; });
+    return order;
+}
+
+void MarkdownSource::planGroups()
+{
+    for (int g = 0; g < m_groups.size(); ++g) {
+        m_groups[g].sideBySide = isSideBySide(g);
+        m_groups[g].shown = m_groups.at(g).sideBySide ? shownIn(g) : QList<int>();
+    }
+}
+
+// Whether other pictures print side by side than the rows are made for (the
+// order alone is no matter for the rows).
+bool MarkdownSource::planChanged() const
+{
+    for (int g = 0; g < m_groups.size(); ++g) {
+        const bool now = isSideBySide(g);
+        if (now != m_groups.at(g).sideBySide)
+            return true;
+        if (!now)
+            continue;
+        QList<int> before = m_groups.at(g).shown;
+        QList<int> after = shownIn(g);
+        std::sort(before.begin(), before.end());
+        std::sort(after.begin(), after.end());
+        if (before != after)
+            return true;
+    }
+    return false;
+}
+
+QList<MarkdownSource::Gap> MarkdownSource::gapsOn(int page) const
+{
+    QList<Gap> gaps;
+    for (const Group &group : m_groups) {
+        for (qsizetype i = 1; i < group.shown.size(); ++i) {
+            const Item &left = m_items.at(group.shown.at(i - 1));
+            const Item &right = m_items.at(group.shown.at(i));
+            if (left.page != page || right.page != page || left.groupRow != right.groupRow || left.groupRow < 0)
+                continue;
+            const qreal top = qMin(left.rect.top(), right.rect.top());
+            gaps.append({group.shown.at(i - 1), group.shown.at(i),
+                         QRectF(left.rect.right(), top, right.rect.left() - left.rect.right(),
+                                qMax(left.rect.bottom(), right.rect.bottom()) - top)});
+        }
+    }
+    return gaps;
+}
+
+QList<QRectF> MarkdownSource::groupSketch(int group, int page, const Options &options)
+{
+    QList<QRectF> rects(group >= 0 && group < m_groups.size() ? m_groups.at(group).pictures.size() : 0);
+    const auto part = rects.isEmpty() ? QList<Group::Part>::const_iterator()
+                                      : std::find_if(m_groups.at(group).parts.cbegin(), m_groups.at(group).parts.cend(),
+                                                     [page](const Group::Part &p) { return p.page == page; });
+    if (rects.isEmpty() || part == m_groups.at(group).parts.cend() || !m_madeContext)
+        return rects;
+    const Options now = m_options;
+    setOptions(options);
+    const GroupLayout layout = layOutGroup(group, *m_madeContext, true);
+    setOptions(now);
+    for (const Row::Cell &cell : layout.cells) {
+        const QRectF rect(QPointF(layout.x + cell.picture.left(), cell.picture.top()) / m_scale + part->origin,
+                          cell.picture.size() / m_scale);
+        // (Of a group on more pages: what is on the others does not show.)
+        if (m_groups.at(group).parts.size() == 1
+            || (rect.top() >= part->rect.top() - 1 && rect.bottom() <= part->rect.bottom() + 1))
+            rects[m_groups.at(group).pictures.indexOf(cell.item)] = rect;
+    }
+    return rects;
 }
 
 bool MarkdownSource::isSideways(int index) const
@@ -1334,8 +1547,21 @@ void MarkdownSource::render(Row &row, const RenderContext &context)
     row.detachedScale = 1;
     row.slices.clear();
     row.refs.clear();
-    if (row.noteDefinition) {
-        // At the foot of a column instead.
+    row.cells.clear();
+    row.bands.clear();
+    if (row.group >= 0) {
+        renderGroup(row, context);
+        if (row.detached) {
+            row.pieceCuts = row.cuts;
+            row.kind = md::RowKind::Gap;
+            row.height = 0;
+            row.tops = {0};
+            row.cuts.clear();
+        }
+        return;
+    }
+    if (row.noteDefinition || row.joinedTo >= 0) {
+        // At the foot of a column (or in the group it is of) instead.
         row.kind = md::RowKind::Gap;
         row.height = 0;
         row.tops = {0};
@@ -1445,7 +1671,8 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
     switch (c.width) {
     case FigureWidth::Automatic:
         // As the user sized it in the Visual view, else fitted to the line.
-        fig.figureScales = m_figures.scalesAt(m_options.figureScales, figures::find(row.block), {row.blockIndex, 0});
+        fig.figureScales = m_figures.scalesAt(m_options.figureScales, figures::find(row.block),
+                                              {row.blockIndex, row.blockOffset});
         break;
     case FigureWidth::Percent:
         fig.width = qMax<qreal>(1, std::floor(column * c.widthPercent / 100));
@@ -1588,6 +1815,15 @@ void MarkdownSource::renderFigure(Row &row, RenderContext ctx, const core::Block
     else
         where = align == ItemAlign::Centre ? tr("centred") : align == ItemAlign::Right ? tr("right") : tr("left");
     item.summary = where + QStringLiteral(" · ") + size;
+    // Others of its paragraph, in it as text has them: under its choices.
+    const std::vector<RenderedBlock::Figure> shown = b.figures();
+    for (int i = row.item + 1; i < m_items.size() && m_items.at(i).part > 0 && m_itemRows[size_t(i)] == index; ++i) {
+        Item &other = m_items[i];
+        other.summary = tr("with %1").arg(item.name);
+        other.align = align;
+        if (size_t(other.part) < shown.size())
+            other.widthPercent = qBound(1, qRound(100 * shown[size_t(other.part)].rect.width() / column), 100);
+    }
     if (wrap) {
         const qreal gap = wrapGap * m_scale;
         const qreal textWidth = column - boxWidth - gap;
@@ -1613,6 +1849,8 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
     const int n = int(m_rows.size());
     for (int j = index + 1; j < n && y < boxHeight; ++j) {
         Row &r = m_rows[size_t(j)];
+        if (r.joinedTo >= 0) // (In its group, above.)
+            continue;
         if (r.gap) {
             // (The blank between it and the text: the text starts at its top.)
             const int h = owner.beside.empty() ? 0 : r.height;
@@ -1623,7 +1861,7 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
             continue;
         }
         const std::string_view html(r.block.html.data(), r.block.html.size());
-        const bool text = r.block.kind == core::BlockKind::Html && r.item < 0 && !r.noteDefinition && !r.topHeading
+        const bool text = r.block.kind == core::BlockKind::Html && r.item < 0 && r.group < 0 && !r.noteDefinition && !r.topHeading
                           && !r.rule && r.equation == 0 && !html.starts_with("<table") && !r.synthetic;
         if (!text)
             break;
@@ -1701,6 +1939,209 @@ void MarkdownSource::wrapText(int index, const RenderContext &ctx, qreal textWid
         owner.kind = md::RowKind::Unbreakable;
         owner.floats = owner.shrinks = false;
     }
+}
+
+namespace {
+
+// "a" to "z", then "aa", "ab", ...
+QString letterOf(int index)
+{
+    QString text;
+    for (++index; index > 0; index = (index - 1) / 26)
+        text.prepend(QChar(u'a' + (index - 1) % 26));
+    return text;
+}
+
+qreal alignShare(ItemAlign align)
+{
+    return align == ItemAlign::Centre ? 0.5 : align == ItemAlign::Right ? 1 : 0;
+}
+
+} // namespace
+
+// The rows of a group's pictures, with the text under each. `sketch`: only
+// where the pictures go, the text as high as it is now.
+MarkdownSource::GroupLayout MarkdownSource::layOutGroup(int index, const RenderContext &ctx, bool sketch) const
+{
+    const Group &group = m_groups.at(index);
+    const ItemChoices c = groupChoicesFor(index);
+    const QList<int> shown = shownIn(index);
+    const bool letters = c.letters && shown.size() > 1;
+    GroupLayout out;
+    out.width = c.width == FigureWidth::Percent ? qMax<qreal>(1, std::floor(ctx.width * c.widthPercent / 100)) : ctx.width;
+    out.align = c.align == ItemAlign::Automatic ? ItemAlign::Left : c.align;
+    out.x = (ctx.width - out.width) * alignShare(out.align);
+    const qreal line = proportionBase(ctx.font) * ctx.lineHeight;
+    const qreal textGap = qRound(line * 0.3);
+
+    QByteArray html;
+    for (qsizetype i = 0; i < shown.size(); ++i) {
+        const int item = shown.at(i);
+        html += "<p>" + m_groupTags[size_t(index)].at(group.pictures.indexOf(item)) + "</p>";
+        const ItemChoices own = choicesFor(item);
+        const QString text = own.caption ? own.caption->trimmed() : m_options.captions ? m_items.at(item).documentCaption : QString();
+        Row::Cell cell;
+        cell.item = item;
+        if (letters)
+            cell.html = QStringLiteral("<b>(%1)</b>").arg(letterOf(int(i)));
+        if (!text.isEmpty())
+            cell.html += (cell.html.isEmpty() ? QString() : QStringLiteral(" ")) + text.toHtmlEscaped();
+        if (!cell.html.isEmpty())
+            cell.html = QStringLiteral("<p>%1</p>").arg(cell.html);
+        out.cells.push_back(std::move(cell));
+    }
+    out.block = htmlBlock(QString::fromUtf8(html));
+    std::vector<QSizeF> sizes = RenderedBlock::pictureSizes(out.block, ctx);
+    sizes.resize(out.cells.size());
+
+    // The group's own caption, under all of them.
+    const QString text = c.caption ? c.caption->trimmed() : QString();
+    if (group.number > 0)
+        out.captionHtml = QStringLiteral("<b>%1</b>").arg(tr("Figure %1.").arg(group.number).toHtmlEscaped());
+    if (!text.isEmpty())
+        out.captionHtml += (out.captionHtml.isEmpty() ? QString() : QStringLiteral(" ")) + text.toHtmlEscaped();
+    qreal under = 0;
+    if (!out.captionHtml.isEmpty()) {
+        out.captionHtml = QStringLiteral("<p>%1</p>").arg(out.captionHtml);
+        if (!sketch)
+            out.caption = renderCaption(out.captionHtml, ctx, out.width);
+        under = 2 * textGap + (out.caption ? out.caption->height() : line);
+    }
+
+    together::PaperOptions o;
+    o.width = out.width;
+    o.perRow = c.perRow;
+    o.sameHeight = c.sameHeight;
+    o.gap = groupGaps[int(c.space)] * m_scale;
+    o.captionGap = qRound(line * 0.4);
+    o.align = alignShare(out.align);
+    o.enlarge = c.width != FigureWidth::Automatic;
+    o.least = m_scale * (c.together.value_or(m_options.picturesTogether) == PicturesOnPaper::LargeEnough ? largeEnough : leastBeside);
+    o.mostHeight = qMax<qreal>(line, ctx.figureHeight - qMin(under, ctx.figureHeight / 2));
+    for (const int item : shown) {
+        const ItemChoices own = choicesFor(item);
+        o.shares.push_back(own.width == FigureWidth::Full      ? 1
+                           : own.width == FigureWidth::Percent ? qMin(0.99, own.widthPercent / 100.0)
+                                                               : 0);
+    }
+    std::map<std::pair<int, int>, std::shared_ptr<RenderedBlock>> made; // By picture and width
+    const auto textFor = [&](int i, qreal width) {
+        std::shared_ptr<RenderedBlock> &block = made[{i, qRound(width)}];
+        if (!block)
+            block = renderCaption(out.cells[size_t(i)].html, ctx, qRound(width));
+        return block;
+    };
+    const Row *row = nullptr; // (As laid out now.)
+    if (sketch && !group.shown.isEmpty())
+        row = &m_rows[size_t(m_itemRows[size_t(group.shown.constFirst())])];
+    o.captionHeight = [&](int i, qreal width) -> qreal {
+        const Row::Cell &cell = out.cells[size_t(i)];
+        if (cell.html.isEmpty())
+            return 0;
+        if (!sketch)
+            return textGap + textFor(i, width)->height();
+        for (size_t k = 0; row && k < row->cells.size(); ++k) {
+            if (row->cells[k].item == cell.item && !row->cells[k].room.isEmpty())
+                return textGap + row->cells[k].room.height();
+        }
+        return textGap + line;
+    };
+    out.places = together::layOutOnPaper(sizes, o);
+    for (size_t i = 0; i < out.cells.size(); ++i) {
+        Row::Cell &cell = out.cells[i];
+        const together::Cell &place = out.places.cells[i];
+        cell.picture = place.picture;
+        if (place.caption.isEmpty())
+            continue;
+        cell.room = place.caption.adjusted(0, textGap, 0, 0);
+        if (!sketch)
+            cell.text = textFor(int(i), place.caption.width());
+    }
+    return out;
+}
+
+void MarkdownSource::renderGroup(Row &row, const RenderContext &ctx)
+{
+    Group &group = m_groups[row.group];
+    const ItemChoices c = groupChoicesFor(row.group);
+    group.shown = shownIn(row.group);
+    GroupLayout layout = layOutGroup(row.group, ctx, false);
+    RenderContext in = ctx;
+    in.width = layout.width;
+    in.together.emplace();
+    in.together->places = std::make_shared<const together::Layout>(layout.places);
+    in.together->columnWidth = ctx.width;
+    row.block = layout.block;
+    row.rendered = RenderedBlock::create(row.block, sourceOf(row), in);
+    ++m_renderCount;
+    row.pending = row.rendered->isPending();
+    if (remakeable(*row.rendered))
+        row.madeIn = std::make_shared<const RenderContext>(in);
+    row.captionIn = m_madeContext; // (ctx: the rows' context.)
+    row.x = layout.x;
+    row.paintWidth = layout.width;
+    row.scale = 1;
+    row.align = layout.align;
+    row.figureLeft = layout.x;
+    row.figureWidth = layout.width;
+    row.cells = std::move(layout.cells);
+    row.tops = {0};
+    row.cuts.clear();
+    int most = 0;
+    for (size_t r = 0; r < layout.places.rows.size(); ++r) {
+        const together::Row &band = layout.places.rows[r];
+        row.bands.push_back({qFloor(band.top), qCeil(band.bottom)});
+        if (r > 0) {
+            row.tops.append(qFloor(band.top));
+            row.cuts.append(qFloor(band.top));
+        }
+        most = qMax(most, band.last - band.first + 1);
+        qreal room = layout.width - (band.last - band.first) * groupGaps[int(c.space)] * m_scale;
+        for (int i = band.first; i <= band.last; ++i) {
+            Item &item = m_items[row.cells[size_t(i)].item];
+            item.placeInGroup = i;
+            item.groupRow = int(r);
+            item.letter = c.letters && row.cells.size() > 1 ? letterOf(i) : QString();
+            const ItemChoices own = choicesFor(row.cells[size_t(i)].item);
+            item.caption = own.caption ? own.caption->trimmed() : m_options.captions ? item.documentCaption : QString();
+            item.align = layout.align;
+            item.widthPercent = qBound(1, qRound(100 * row.cells[size_t(i)].picture.width() / qMax<qreal>(1, room)), 100);
+            item.summary = tr("row %1").arg(r + 1);
+        }
+    }
+    // (As much room under it as under a picture alone.)
+    const qreal below = row.rendered->height() - layout.places.height;
+    if (layout.caption) {
+        row.captionHtml = layout.captionHtml;
+        row.captionWidth = layout.width;
+        row.caption = std::move(layout.caption);
+        row.captionX = layout.x;
+        row.figureBottom = qCeil(layout.places.height);
+        row.captionTop = row.figureBottom + 2 * qRound(proportionBase(ctx.font) * ctx.lineHeight * 0.3);
+        row.height = row.captionTop + qCeil(row.caption->height() + below / 2);
+    } else {
+        row.height = qCeil(layout.places.height + below);
+    }
+    row.fullHeight = row.height;
+    group.caption = c.caption ? c.caption->trimmed() : QString();
+    group.mostPerRow = most;
+    group.widthPercent = qRound(100 * layout.width / qMax<qreal>(1, ctx.width));
+    group.align = layout.align;
+    group.summary = most == 1 ? tr("one per row") : tr("%1 per row").arg(most);
+    // Numbered, or placed at the top or bottom, it moves whole, as a picture
+    // does, the text after it filling the room; else a page (or column) that
+    // has no room for all of it ends after one of its rows. So does one
+    // higher than a page.
+    row.detached = c.where == FigurePlace::OwnPage;
+    const bool whole = row.height <= m_columnHeight && (group.number > 0 || c.where != FigurePlace::InText);
+    row.kind = whole ? md::RowKind::Picture : md::RowKind::Normal;
+    row.place = !whole                          ? md::Place::InText
+                : c.where == FigurePlace::Top    ? md::Place::Top
+                : c.where == FigurePlace::Bottom ? md::Place::Bottom
+                                                 : md::Place::InText;
+    row.floats = whole;
+    row.shrinks = false;
+    row.headerTop = row.headerHeight = 0;
 }
 
 void MarkdownSource::renderTable(Row &row, RenderContext ctx, const core::Block &block)
@@ -1940,12 +2381,140 @@ qreal MarkdownSource::equationRoom() const
 
 QString MarkdownSource::sourceOf(const Row &row) const
 {
-    const int from = m_lineStarts[size_t(row.firstLine)];
-    const int to = size_t(row.lastLine + 1) < m_lineStarts.size() ? m_lineStarts[size_t(row.lastLine + 1)] - 1
-                                                                   : int(m_text.size());
+    return sourceOfLines(row.firstLine, row.lastLine);
+}
+
+QString MarkdownSource::sourceOfLines(int first, int last) const
+{
+    const int from = m_lineStarts[size_t(first)];
+    const int to = size_t(last + 1) < m_lineStarts.size() ? m_lineStarts[size_t(last + 1)] - 1 : int(m_text.size());
     QString source = m_text.mid(from, to - from);
     source.remove(u'\r');
     return source;
+}
+
+// The groups of the document's pictures. A line of badges is none, nor are
+// pictures none of which is there (each shows as a mark, as alone); found by
+// their sizes, for which their files' first bytes are enough.
+std::vector<figures::PictureGroup> MarkdownSource::groupsIn(std::span<const core::Block> blocks)
+{
+    m_groupsWait = false;
+    m_groupTags.clear();
+    std::vector<figures::PictureGroup> groups;
+    if (m_options.diagram != folding::DiagramLanguage::None)
+        return groups;
+    qreal scale = 1;
+    RenderContext ctx = context(m_options, 600, 1000, &scale);
+    ctx.requestRemoteImages = false; // (Asked for when their rows are rendered.)
+    ctx.keptDownloads = m_downloads;
+    const qreal line = proportionBase(ctx.font) * ctx.lineHeight;
+    for (const figures::PictureGroup &group : figures::pictureGroups(blocks)) {
+        QByteArray html;
+        QList<QByteArray> tags;
+        for (const figures::GroupPicture &picture : group.pictures) {
+            const rust::String &from = blocks[size_t(picture.block)].html;
+            tags.append(QByteArray(from.data() + picture.offset, picture.length));
+            html += "<p>" + tags.constLast() + "</p>";
+        }
+        const std::vector<QSizeF> sizes = RenderedBlock::pictureSizes(htmlBlock(QString::fromUtf8(html)), ctx);
+        const auto unknown = [](const QSizeF &size) { return size.isEmpty(); };
+        m_groupsWait = m_groupsWait || (m_options.remoteImages && std::any_of(sizes.begin(), sizes.end(), unknown));
+        if (sizes.size() != size_t(group.pictures.size())
+            || std::all_of(sizes.begin(), sizes.end(), [line](const QSizeF &size) { return size.height() < 2 * line; }))
+            continue;
+        groups.push_back(group);
+        m_groupTags.push_back(std::move(tags));
+    }
+    return groups;
+}
+
+// The rows of pictures that print side by side made one, that of the first
+// of them; the others' rows are nothing. A picture taken out of the group
+// has its own: before it, if it comes before all others in the document,
+// else after it.
+void MarkdownSource::joinGroupRows()
+{
+    if (std::none_of(m_groups.cbegin(), m_groups.cend(), [](const Group &group) { return group.sideBySide; }))
+        return;
+    std::vector<Row> rows;
+    rows.reserve(m_rows.size() + 16);
+    std::vector<int> moved(m_rows.size()); // The new row of each
+    std::vector<int> itemRows = m_itemRows;
+    std::vector<int> owners(size_t(m_groups.size()), -1);
+    int item = 0; // The first of the next row that has one
+    for (size_t r = 0; r < m_rows.size(); ++r) {
+        moved[r] = int(rows.size());
+        if (m_rows[r].item < 0) {
+            rows.push_back(std::move(m_rows[r]));
+            continue;
+        }
+        item = m_rows[r].item;
+        int end = item + 1;
+        while (end < m_items.size() && m_itemRows[size_t(end)] == int(r))
+            ++end;
+        const int g = m_items.at(item).group;
+        if (g < 0 || !m_groups.at(g).sideBySide) {
+            for (int i = item; i < end; ++i)
+                itemRows[size_t(i)] = int(rows.size());
+            rows.push_back(std::move(m_rows[r]));
+            continue;
+        }
+        const Row whole = m_rows[r];
+        const auto push = [&](Row row, bool prints) {
+            if (int(rows.size()) > moved[r] && prints) {
+                // Another of the same paragraph: the space between blocks.
+                Row gap;
+                gap.firstLine = gap.lastLine = whole.lastLine;
+                gap.gap = gap.spacing = true;
+                gap.stale = false;
+                gap.kind = md::RowKind::Gap;
+                gap.tops = {0};
+                rows.push_back(std::move(gap));
+            } else if (!prints) {
+                // (Nothing shows here: no space before it.)
+                for (auto gap = rows.rbegin(); int(rows.size()) == moved[r] && gap != rows.rend() && gap->gap; ++gap)
+                    gap->spacing = false;
+            }
+            row.addresses = row.tasks = false;
+            rows.push_back(std::move(row));
+        };
+        bool joined = false;
+        for (int i = item; i < end; ++i) {
+            if (!m_groups.at(g).shown.contains(i)) {
+                Row alone = whole;
+                alone.item = i;
+                if (end - item > 1) {
+                    alone.block = htmlBlock(QStringLiteral("<p>%1</p>").arg(QString::fromUtf8(
+                        m_groupTags[size_t(g)].at(m_groups.at(g).pictures.indexOf(i)))));
+                    const std::string_view html(whole.block.html.data(), whole.block.html.size());
+                    const QList<figures::Found> found = figures::findInHtml(html, true);
+                    alone.blockOffset = found.value(m_items.at(i).part).offset;
+                }
+                push(std::move(alone), true);
+                itemRows[size_t(i)] = int(rows.size()) - 1;
+                continue;
+            }
+            if (owners[size_t(g)] < 0) {
+                Row owner = whole;
+                owner.item = -1;
+                owner.group = g;
+                push(std::move(owner), true);
+                owners[size_t(g)] = int(rows.size()) - 1;
+                joined = true; // (All of this paragraph's.)
+            } else if (!joined) {
+                Row other = whole;
+                other.item = -1;
+                other.joinedTo = owners[size_t(g)];
+                push(std::move(other), false);
+                joined = true;
+            }
+            itemRows[size_t(i)] = owners[size_t(g)];
+        }
+    }
+    m_rows = std::move(rows);
+    m_itemRows = std::move(itemRows);
+    for (int &row : m_lineToRow)
+        row = size_t(row) < moved.size() ? moved[size_t(row)] : row;
 }
 
 void MarkdownSource::parse()
@@ -2000,6 +2569,15 @@ void MarkdownSource::parse()
     int figures = 0;
     int tables = 0;
     QHash<QString, int> addresses; // How many pictures so far show each
+    QHash<QString, int> others;    // And of those after the first in a paragraph
+    m_groups.clear();
+    const std::vector<figures::PictureGroup> together = groupsIn(std::span(blocks.data(), blocks.size()));
+    m_groups.resize(qsizetype(together.size()));
+    std::unordered_map<size_t, std::pair<int, int>> inGroup; // Block -> its group, and its first picture there
+    for (size_t g = 0; g < together.size(); ++g) {
+        for (int i = 0; i < together[g].pictures.size(); ++i)
+            inGroup.try_emplace(size_t(together[g].pictures.at(i).block), int(g), i);
+    }
     m_rows.reserve(blocks.size() * 2);
     // Foldable sections are printed open, whether the source or the user has
     // them closed: paper cannot be opened. The summary stands over its text.
@@ -2108,9 +2686,40 @@ void MarkdownSource::parse()
                         item.name = tr("Picture");
                 }
                 row.item = int(m_items.size());
+                const auto group = item.kind == Item::Kind::Picture ? inGroup.find(index) : inGroup.end();
+                if (group != inGroup.end()) {
+                    item.group = group->second.first;
+                    m_groups[item.group].pictures.append(row.item);
+                }
                 m_items.append(item);
                 m_earlierIds.append(earlier);
                 m_itemRows.push_back(int(m_rows.size()));
+                // The other pictures of its paragraph. (They count nowhere
+                // else: the ids of all others are as without them.)
+                for (int i = 1; group != inGroup.end(); ++i) {
+                    const auto &[g, start] = group->second;
+                    if (start + i >= together[size_t(g)].pictures.size()
+                        || together[size_t(g)].pictures.at(start + i).block != int(index))
+                        break;
+                    const QByteArray &tag = m_groupTags[size_t(g)].at(start + i);
+                    const core::HtmlImage image = core::html_image(rust::Str(tag.constData(), size_t(tag.size())));
+                    const QString address = plainOf(QString::fromUtf8(image.src.data(), qsizetype(image.src.size())));
+                    Item other = item;
+                    other.part = i;
+                    const int nth = addresses.value(address) + ++others[address];
+                    other.id = QStringLiteral("figure-%1.%2-%3")
+                                   .arg(figures)
+                                   .arg(i + 1)
+                                   .arg(sourceHash(QStringLiteral("picture\n%1\n%2").arg(address).arg(nth)));
+                    other.name = address.left(address.indexOf(QRegularExpression(QStringLiteral("[?#]")))).section(u'/', -1);
+                    if (other.name.isEmpty())
+                        other.name = tr("Picture");
+                    other.documentCaption = plainOf(QString::fromUtf8(image.alt.data(), qsizetype(image.alt.size())));
+                    m_groups[g].pictures.append(int(m_items.size()));
+                    m_items.append(other);
+                    m_earlierIds.append(QString());
+                    m_itemRows.push_back(int(m_rows.size()));
+                }
             }
         }
         for (int l = first; l <= last; ++l)
@@ -2127,20 +2736,20 @@ void MarkdownSource::parse()
         const QList<DocumentItem> &document = *m_options.documentItems;
         // By place, source and kind (the first with them): looked up, not
         // searched for, with thousands of items.
-        const auto keyOf = [](int firstLine, int lastLine, const QString &hash, QStringView kind) {
-            return QStringLiteral("%1:%2:%3:").arg(firstLine).arg(lastLine).arg(hash) + kind;
+        const auto keyOf = [](int firstLine, int lastLine, const QString &hash, QStringView kind, int part) {
+            return QStringLiteral("%1:%2:%3:%4:").arg(firstLine).arg(lastLine).arg(hash).arg(part) + kind;
         };
         QHash<QString, qsizetype> byPlace;
         for (qsizetype k = 0; k < document.size(); ++k) {
             const DocumentItem &d = document.at(k);
-            byPlace.tryEmplace(keyOf(d.firstLine, d.lastLine, d.sourceHash, QStringView(d.id).left(d.id.indexOf(u'-'))), k);
+            byPlace.tryEmplace(keyOf(d.firstLine, d.lastLine, d.sourceHash, QStringView(d.id).left(d.id.indexOf(u'-')), d.part), k);
         }
         for (int i = 0; i < m_items.size(); ++i) {
             Item &item = m_items[i];
             const QString kind = item.id.section(u'-', 0, 0);
-            const QString hash = sourceHash(sourceOf(m_rows[size_t(m_itemRows[size_t(i)])]));
+            const QString hash = sourceHash(sourceOfLines(item.firstLine, item.lastLine));
             const auto it = byPlace.constFind(keyOf(item.firstLine + m_options.documentLine,
-                                                    item.lastLine + m_options.documentLine, hash, kind));
+                                                    item.lastLine + m_options.documentLine, hash, kind, item.part));
             if (it != byPlace.cend()) {
                 item.id = document.at(*it).id;
                 m_earlierIds[i] = document.at(*it).earlierId;
@@ -2151,17 +2760,28 @@ void MarkdownSource::parse()
             }
         }
         for (const DocumentItem &d : document) {
-            ++m_itemKeys[itemKey(d.id)];
+            ++m_itemKeys[idKey(d.id)];
             if (!d.earlierId.isEmpty())
-                ++m_itemKeys[itemKey(d.earlierId)];
+                ++m_itemKeys[idKey(d.earlierId)];
         }
     } else {
         for (int i = 0; i < m_items.size(); ++i) {
-            ++m_itemKeys[itemKey(m_items.at(i).id)];
+            ++m_itemKeys[idKey(m_items.at(i).id)];
             if (!m_earlierIds.at(i).isEmpty())
-                ++m_itemKeys[itemKey(m_earlierIds.at(i))];
+                ++m_itemKeys[idKey(m_earlierIds.at(i))];
         }
     }
+
+    // Groups: known by their pictures; those side by side one row.
+    for (int g = 0; g < m_groups.size(); ++g) {
+        QStringList keys;
+        for (const int item : std::as_const(m_groups[g].pictures))
+            keys.append(idKey(m_items.at(item).id));
+        m_groups[g].id = QStringLiteral("group-%1-%2").arg(g + 1).arg(sourceHash(keys.join(u'\n')));
+    }
+    matchGroupChoices();
+    planGroups();
+    joinGroupRows();
 
     // Footnotes: the document's (their numbers as written), then links'
     // addresses (numbered after them, the same for the same address).
@@ -2250,7 +2870,7 @@ void MarkdownSource::parse()
     // Each gap row's neighbours (not counting gap rows, nor what prints
     // nothing in the text), for its glue.
     const auto block = [](const Row &r) {
-        return !r.gap && !r.noteDefinition && r.block.kind != core::BlockKind::Hidden;
+        return !r.gap && !r.noteDefinition && r.joinedTo < 0 && r.block.kind != core::BlockKind::Hidden;
     };
     bool heading = false;
     for (Row &r : m_rows) {
@@ -2272,10 +2892,32 @@ void MarkdownSource::numberItems()
 {
     int figures = 0;
     int tables = 0;
+    for (Group &group : m_groups) {
+        group.number = 0;
+        group.page = -1;
+        group.parts.clear();
+        group.summary = group.sideBySide ? QString() : tr("full size");
+    }
+    QSet<int> counted; // Groups
     for (int i = 0; i < m_items.size(); ++i) {
         Item &item = m_items[i];
-        const bool numbered = choicesFor(i).number.value_or(m_options.numberFigures);
-        item.number = !numbered ? 0 : item.kind == Item::Kind::Table ? ++tables : ++figures;
+        const bool beside = item.group >= 0 && m_groups.at(item.group).sideBySide && m_groups.at(item.group).shown.contains(i);
+        bool numbered = choicesFor(i).number.value_or(m_options.numberFigures);
+        if (beside) {
+            // One figure, its pictures parts of it.
+            numbered = groupChoicesFor(item.group).number.value_or(m_options.numberFigures);
+            if (numbered && !counted.contains(item.group))
+                m_groups[item.group].number = ++figures;
+            counted.insert(item.group);
+        } else if (item.part > 0 && !(m_groups.at(item.group).sideBySide)) {
+            numbered = false; // (In its paragraph's figure.)
+        }
+        if (beside)
+            item.number = 0;
+        else
+            item.number = !numbered ? 0 : item.kind == Item::Kind::Table ? ++tables : ++figures;
+        item.placeInGroup = item.groupRow = -1;
+        item.letter.clear();
         item.page = -1;
         item.rect = {};
         item.moved = item.sideways = false;
@@ -2366,6 +3008,12 @@ std::shared_ptr<const RenderedBlock> MarkdownSource::block(const Row &row) const
         row.caption = renderCaption(row.captionHtml, *row.captionIn, row.captionWidth);
         remade = true;
     }
+    for (const Row::Cell &cell : row.cells) {
+        if (!cell.text && !cell.html.isEmpty() && !cell.room.isEmpty()) {
+            cell.text = renderCaption(cell.html, *row.captionIn, qRound(cell.room.width()));
+            remade = true;
+        }
+    }
     if (row.besideIn) {
         for (const Row::Beside &b : row.beside) {
             const Row &text = m_rows[size_t(b.row)];
@@ -2421,6 +3069,7 @@ int MarkdownSource::blocksOf(int key) const
         return bool(m_notes[size_t(-1 - key)].rendered);
     const Row &row = m_rows[size_t(key)];
     int count = bool(row.rendered) + bool(row.caption && !row.captionHtml.isEmpty());
+    count += int(std::count_if(row.cells.begin(), row.cells.end(), [](const Row::Cell &cell) { return bool(cell.text); }));
     if (row.besideIn)
         count += int(std::count_if(row.beside.begin(), row.beside.end(), [](const Row::Beside &b) { return bool(b.block); }));
     return count;
@@ -2460,6 +3109,8 @@ void MarkdownSource::letGo(int key) const
         row.rendered.reset();
         if (!row.captionHtml.isEmpty())
             row.caption.reset();
+        for (const Row::Cell &cell : row.cells)
+            cell.text.reset();
         if (row.besideIn) {
             for (const Row::Beside &b : row.beside)
                 b.block.reset();
@@ -2496,6 +3147,7 @@ int MarkdownSource::blocksKept() const
     int count = 0;
     for (const Row &row : m_rows)
         count += bool(row.rendered) + bool(row.caption)
+                 + int(std::count_if(row.cells.begin(), row.cells.end(), [](const Row::Cell &cell) { return bool(cell.text); }))
                  + int(std::count_if(row.beside.begin(), row.beside.end(), [](const Row::Beside &b) { return bool(b.block); }));
     for (const Note &note : m_notes)
         count += bool(note.rendered);
@@ -2534,6 +3186,11 @@ void MarkdownSource::beginPaginate(const QSizeF &size)
             || m_laidOut.footnotesAtPageBottom != m_options.footnotesAtPageBottom
             || m_laidOut.linkFootnotes != m_options.linkFootnotes || m_laidOut.documentLine != m_options.documentLine
             || m_laidOut.documentItems != m_options.documentItems))
+        m_parsed = false;
+    // (Other pictures side by side, or sizes that were not known: other rows.)
+    if (m_parsed && !m_groups.isEmpty() && planChanged())
+        m_parsed = false;
+    if (m_arrived && m_groupsWait)
         m_parsed = false;
     Options linked = m_laidOut;
     linked.linkAddresses = m_options.linkAddresses;
@@ -2682,11 +3339,12 @@ bool MarkdownSource::mentionMoves(const md::Screen &screen)
     bool changed = false;
     for (const int r : std::as_const(moved)) {
         const int index = m_rows[size_t(r)].item;
-        if (index < 0 || m_items.at(index).number <= 0)
+        const int group = m_rows[size_t(r)].group;
+        const int number = group >= 0 ? m_groups.at(group).number : index >= 0 ? m_items.at(index).number : 0;
+        if (number <= 0)
             continue;
-        const Item &item = m_items.at(index);
-        const QString label = item.kind == Item::Kind::Table ? tr("Table %1").arg(item.number)
-                                                             : tr("Figure %1").arg(item.number);
+        const QString label = group < 0 && m_items.at(index).kind == Item::Kind::Table ? tr("Table %1").arg(number)
+                                                                                       : tr("Figure %1").arg(number);
         int p = r - 1;
         while (p >= 0 && (m_rows[size_t(p)].gap || m_rows[size_t(p)].block.kind == core::BlockKind::Hidden
                           || m_rows[size_t(p)].noteDefinition))
@@ -2798,6 +3456,33 @@ void MarkdownSource::orderSpots(size_t from)
     std::inplace_merge(first, middle, m_spots.end(), order);
 }
 
+// Where the pictures of a group are: its part from yFrom to yTo at y (units)
+// in a column of page `index`.
+void MarkdownSource::placeGroup(const Row &row, int index, int yFrom, int yTo, qreal y, qreal columnLeft)
+{
+    Group &group = m_groups[row.group];
+    if (group.page < 0)
+        group.page = index;
+    const QPointF origin(columnLeft + row.x / m_scale, (y - yFrom) / m_scale);
+    QRectF all;
+    for (const Row::Cell &cell : row.cells) {
+        if (cell.picture.center().y() < yFrom || cell.picture.center().y() >= yTo)
+            continue;
+        Item &item = m_items[cell.item];
+        item.page = index;
+        item.rect = QRectF(cell.picture.topLeft() / m_scale + origin, cell.picture.size() / m_scale);
+        all |= item.rect;
+        if (!cell.room.isEmpty())
+            all |= QRectF(cell.room.topLeft() / m_scale + origin, cell.room.size() / m_scale);
+    }
+    if (row.caption && row.captionTop >= yFrom && row.captionTop < yTo)
+        all |= QRectF(origin + QPointF(0, row.captionTop / m_scale), QSizeF(row.captionWidth, row.caption->height()) / m_scale);
+    if (all.isEmpty())
+        return;
+    // (Two columns: a part in each.)
+    group.parts.append({index, all, QPointF(columnLeft, (y - yFrom) / m_scale)});
+}
+
 // Where the items on a page are, and which moved away from it.
 void MarkdownSource::placeItems(int index)
 {
@@ -2807,6 +3492,8 @@ void MarkdownSource::placeItems(int index)
         const md::Column &column = page.columns[size_t(c)];
         const auto place = [&](const md::Segment &s, int y, int h) {
             const Row &row = m_rows[size_t(s.row)];
+            if (row.group >= 0)
+                placeGroup(row, index, s.yFrom, s.yTo, y, c * columnLeft);
             if (row.item < 0)
                 return;
             Item &item = m_items[row.item];
@@ -2815,6 +3502,15 @@ void MarkdownSource::placeItems(int index)
             item.page = index;
             const qreal width = row.figureWidth > 0 ? row.figureWidth : m_columnWidth * m_scale;
             item.rect = QRectF(c * columnLeft + row.figureLeft / m_scale, y / m_scale, width / m_scale, h / m_scale);
+            if (item.group < 0)
+                return;
+            if (Group &group = m_groups[item.group]; group.page < 0 && !group.sideBySide)
+                group.page = index;
+            // The others of its paragraph are with it.
+            for (int i = row.item + 1; i < m_items.size() && m_items.at(i).part > 0 && m_itemRows[size_t(i)] == s.row; ++i) {
+                m_items[i].page = index;
+                m_items[i].rect = item.rect;
+            }
         };
         int y = 0;
         for (const md::Segment &s : column.segments) {
@@ -2848,6 +3544,28 @@ void MarkdownSource::addDetachedPages(int until)
         const qreal pageWidth = row.sideways ? m_sidewaysSize.width() * m_scale : m_columnWidth * m_scale;
         const int pageHeight = row.sideways ? qMax(1, qFloor(m_sidewaysSize.height() * m_scale)) : m_columnHeight;
         const bool figure = row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table;
+        if (row.group >= 0) {
+            // As many of its rows on each page as fit (all of them in the middle).
+            for (int y = 0; y < row.fullHeight;) {
+                int to = row.fullHeight;
+                if (to - y > pageHeight) {
+                    to = y + pageHeight;
+                    for (const int cut : std::as_const(row.pieceCuts)) {
+                        if (cut > y && cut <= y + pageHeight)
+                            to = cut;
+                    }
+                }
+                Page page;
+                Piece piece{r, y, to};
+                piece.y = y == 0 && to == row.fullHeight ? (pageHeight - row.fullHeight) / 2 : 0;
+                placeGroup(row, int(m_pages.size()), y, to, piece.y, 0);
+                page.pieces.push_back(piece);
+                m_pages.push_back(std::move(page));
+                y = to;
+            }
+            m_spots.push_back({r, 0, first});
+            continue;
+        }
         // The footnotes first referred to in [from, to) of the row and not
         // placed yet, and how high they are with the rule over them: they go
         // at the foot of the page with that part (the flow never sees them:
@@ -3091,6 +3809,22 @@ void MarkdownSource::paintRow(QPainter &painter, const Row &row, qreal top, qrea
     const std::shared_ptr<const RenderedBlock> held = block(row);
     const RenderedBlock &b = *held;
     const qreal room = m_options.numberEquations ? equationRoom() : 0;
+    if (row.group >= 0) {
+        // (Only what shows of it: text cut off is still text in a PDF.)
+        const QRectF clip = painter.hasClipping() ? painter.clipBoundingRect() : QRectF(-1e6, -1e6, 2e6, 2e6);
+        b.paint(painter, QPointF(row.x, top), row.paintWidth);
+        const auto text = [&](const RenderedBlock &block, const QPointF &at) {
+            if (at.y() < clip.bottom() - 0.5 && at.y() + block.height() > clip.top() + 0.5)
+                block.paint(painter, at, block.contentWidth());
+        };
+        for (const Row::Cell &cell : row.cells) {
+            if (cell.text)
+                text(*cell.text, QPointF(row.x, top) + cell.room.topLeft());
+        }
+        if (row.caption)
+            text(*row.caption, QPointF(row.captionX, top + row.captionTop));
+        return;
+    }
     if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table) {
         qreal s = 1;
         if (scaledTo > 0 && row.figureBottom > 0)
@@ -3244,7 +3978,7 @@ void MarkdownSource::paintPage(QPainter &painter, int index) const
                 if (piece.slice < 0) {
                     painter.save();
                     painter.setClipRect(QRectF(-2, top, pageWidth + 4, to - from), Qt::IntersectClip);
-                    if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table) {
+                    if (row.group >= 0 || (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table)) {
                         paintRow(painter, row, top - from, width);
                     } else {
                         if (row.caption && from < row.blockTop)
@@ -3332,9 +4066,18 @@ int MarkdownSource::pageAt(int position) const
         return 0;
     const auto it = std::upper_bound(m_lineStarts.cbegin(), m_lineStarts.cend(), position);
     const int line = qBound(0, int(it - m_lineStarts.cbegin()) - 1, int(m_lineStarts.size()) - 1);
-    const int row = m_source->rowForLine(line);
+    int row = m_source->rowForLine(line);
     int y = 0;
-    if (row < int(m_rows.size()) && m_rows[size_t(row)].firstLine <= line) {
+    if (size_t(row) < m_rows.size() && m_rows[size_t(row)].joinedTo >= 0)
+        row = m_rows[size_t(row)].joinedTo;
+    if (size_t(row) < m_rows.size() && m_rows[size_t(row)].group >= 0) {
+        // The page of the picture the line is of.
+        for (const Item &item : m_items) {
+            if (item.group == m_rows[size_t(row)].group && item.placeInGroup >= 0 && item.page >= 0 && item.firstLine <= line
+                && line <= item.lastLine)
+                return item.page;
+        }
+    } else if (row < int(m_rows.size()) && m_rows[size_t(row)].firstLine <= line) {
         const Row &r = m_rows[size_t(row)];
         y = m_source->yOfLine(row, line);
         // Text and code: the laid-out line holding the character, as the
@@ -3495,8 +4238,9 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
         placed.top = top / m_scale;
         placed.height = height / m_scale;
         placed.item = row.item;
-        placed.left = (row.item >= 0 ? row.figureLeft : 0) / m_scale;
-        placed.width = (row.item >= 0 && row.figureWidth > 0 ? row.figureWidth : qFloor(m_columnWidth * m_scale)) / m_scale;
+        placed.group = row.group;
+        placed.left = (row.item >= 0 || row.group >= 0 ? row.figureLeft : 0) / m_scale;
+        placed.width = ((row.item >= 0 || row.group >= 0) && row.figureWidth > 0 ? row.figureWidth : qFloor(m_columnWidth * m_scale)) / m_scale;
         placed.scale = row.item >= 0 && m_items.at(row.item).kind == Item::Kind::Table ? row.scale : 1;
         return placed;
     };
@@ -3504,12 +4248,12 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
         const Row &row = m_rows[size_t(piece.row)];
         Placed placed = placedOf(row, 0, piece.y, piece.yTo - piece.yFrom + (piece.header ? row.headerHeight : 0));
         placed.kind = row.item >= 0 && m_items.at(row.item).kind == Item::Kind::Table ? md::RowKind::Table
-                      : row.item >= 0                                                   ? md::RowKind::Picture
+                      : row.item >= 0 || row.group >= 0                                 ? md::RowKind::Picture
                                                                                         : md::RowKind::Unbreakable;
         placed.whole = piece.yFrom == 0 && piece.yTo >= row.fullHeight;
         placed.repeatHeader = piece.header;
         placed.left = piece.x / m_scale;
-        if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table)
+        if (row.group >= 0 || (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table))
             placed.left = row.figureLeft / m_scale;
         const std::shared_ptr<const RenderedBlock> b = block(row);
         placed.width = (b ? b->contentWidth() * row.detachedScale : 0) / m_scale;
@@ -3519,7 +4263,7 @@ QList<MarkdownSource::Placed> MarkdownSource::pageContents(int index) const
             const auto [a, e] = row.slices[size_t(piece.slice)];
             placed.width = ((xs[1] - xs[0]) + (xs[size_t(e)] - xs[size_t(a)])) * row.detachedScale / m_scale;
         }
-        if (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table)
+        if (row.group >= 0 || (row.item >= 0 && m_items.at(row.item).kind != Item::Kind::Table))
             placed.width = row.figureWidth / m_scale;
         placed.scale = row.detachedScale;
         result.append(placed);

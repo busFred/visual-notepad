@@ -163,7 +163,8 @@ QList<GroupPicture> onlyPictures(const core::Block &block, int index)
             if (image.source.starts_with("vn-math"))
                 return {};
             const std::string_view text = image.alt.empty() ? image.title : image.alt;
-            found.append({index, int(start), idOf(image.source), attributeText(text).simplified()});
+            found.append({index, int(start), int(qMin(at + 1, html.size()) - start), idOf(image.source),
+                          attributeText(text).simplified()});
         } else if (tag == "p" || tag == "div" || tag == "center" || tag == "a" || tag == "br" || tag == "span") {
             readImageTag(html, at); // (Past its attributes, quoted ones too.)
         } else {
