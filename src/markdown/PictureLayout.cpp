@@ -118,12 +118,19 @@ std::vector<Band> bands(const std::vector<QSizeF> &own, qreal wanted, qreal most
     std::vector<Best> best(n + 1);
     best[0].cost = 0;
     for (int end = 1; end <= n; ++end) {
+        qreal highest = 0; // (None is enlarged: a row of small ones is as high as they are.)
         for (int first = end - 1; first >= qMax(0, end - mostInRow); --first) {
-            const qreal height = fillHeight(own, first, end - 1, most, o);
-            qreal highest = 0; // (None is enlarged: a row of small ones is as high as they are.)
-            for (int i = first; i < end; ++i)
-                highest = qMax(highest, heightIn(own[i], own[i].height(), o));
+            highest = qMax(highest, heightIn(own[first], own[first].height(), o));
             const qreal could = qMin(wanted, highest);
+            // A row too low to be better than the best so far is not looked at
+            // closer: finding its height takes the time in a long group.
+            const qreal allowed = best[end].cost - best[first].cost;
+            if (allowed <= 0)
+                continue;
+            const qreal least = could * (1 - std::sqrt(qMin<qreal>(1, allowed)));
+            if (least > 0 && least < most && widthOf(own, first, end - 1, least, o) > o.width)
+                continue;
+            const qreal height = fillHeight(own, first, end - 1, most, o);
             const qreal low = qMax<qreal>(0, (could - height) / could);
             const qreal empty = qMax<qreal>(0, 1 - widthOf(own, first, end - 1, qMin(height, wanted * 1.25), o) / o.width);
             const qreal cost = best[first].cost + low * low + empty * empty;
