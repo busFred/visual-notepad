@@ -155,7 +155,7 @@ bool confirmLayoutDeletion(QWidget *parent, const QString &name)
 }
 
 bool askLayoutName(QWidget *parent, const QString &title, const QString &note, QString *name,
-                   const std::function<bool(const QString &)> &taken)
+                   const std::function<bool(const QString &)> &taken, const QString &takenNote)
 {
     QDialog dialog(parent);
     dialog.setWindowTitle(title);
@@ -176,7 +176,9 @@ bool askLayoutName(QWidget *parent, const QString &title, const QString &note, Q
     const auto check = [&] {
         const QString clean = layouts::cleanName(edit->text());
         const bool other = !clean.isEmpty() && taken(clean);
-        hint->setText(other ? QObject::tr("There is a layout with this name already.") : note);
+        hint->setText(!other                ? note
+                      : takenNote.isEmpty() ? QObject::tr("There is a layout with this name already.")
+                                            : takenNote);
         buttons->button(QDialogButtonBox::Ok)->setEnabled(!clean.isEmpty() && !other);
     };
     QObject::connect(edit, &QLineEdit::textChanged, &dialog, check);

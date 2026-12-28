@@ -12,7 +12,6 @@
 #include <QRegularExpression>
 
 #include <algorithm>
-#include <climits>
 #include <utility>
 
 #ifdef Q_OS_UNIX
@@ -512,14 +511,6 @@ QList<SettingsFile> settingsFiles(const QString &documentPath)
     return files;
 }
 
-int nextSettingsVersion(const QString &documentPath)
-{
-    const QList<SettingsFile> files = settingsFiles(documentPath);
-    if (files.isEmpty())
-        return 0;
-    return files.constFirst().version < INT_MAX ? files.constFirst().version + 1 : -1;
-}
-
 namespace {
 
 // The file's bytes, if readSettingsFile would take them: never a file it
@@ -553,26 +544,6 @@ bool writeSettingsFile(const QString &path, const PrintSettings &settings, QStri
         return false;
     file.device()->write(*bytes);
     return file.commit(error);
-}
-
-bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error)
-{
-    if (!settingsBytes(settings, error))
-        return false; // (No name taken for nothing.)
-    // The name taken first (only if no file has it), then written whole over
-    // that empty file; taken back if that fails.
-    QFile reserved(path);
-    if (!reserved.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
-        if (error)
-            *error = QFileInfo::exists(path) ? QObject::tr("A file with that name is there already.") : reserved.errorString();
-        return false;
-    }
-    reserved.close();
-    if (!writeSettingsFile(path, settings, error)) {
-        QFile::remove(path);
-        return false;
-    }
-    return true;
 }
 
 std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error, int *schemaVersion)

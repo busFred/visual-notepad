@@ -394,6 +394,7 @@ private:
     bool m_outlineJobRunning = false;
     // A rebuild was asked for while the job ran.
     bool m_outlineJobSkipped = false;
+    QSet<QString> m_printsNotKept; // Documents whose prints could not be recorded: said already
     // Cached key::autoSave, read on every keystroke otherwise.
     QString m_autoSaveMode;
 

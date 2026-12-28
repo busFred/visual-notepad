@@ -686,7 +686,32 @@ settings again changes only "lastPrinted"; "alias" is the name the user gave.
 "settings" is what a print settings file holds (`PrintSettings::toJson`: ids
 and numbers, page ranges and captions the user typed; no printer). The
 `notes.md.v1.vnprint` files from before are listed and read too, never
-changed. The print window does not write records yet.
+changed. "pages" is how many pages were printed the last time, if known.
+
+The Print window adds a record after a Markdown document that has a file was
+printed or saved as PDF, and only then; it asks nothing. The paper, the
+orientation and the pages are those of the system's print window, if they
+were changed there. A record that cannot be written holds nothing up: the
+status bar says so, once for a document. The window starts from the last
+print, else from the last choices used, and "Printed before" lists the
+records (by name, or by date and time as the system writes them), the old
+files, "Defaults" (the last choices used) and "Open Settings File…". Rename…
+and Delete… are for the record chosen. The list is read again when the window
+is activated, and a record is read again when it is chosen.
+
+At most 50 records without a name are kept (`PrintRecords::mostUnnamed`): a
+new one takes the place of the oldest. Named ones, old files and a newer
+version's records only go when the user deletes them.
+
+**Undo in the Print window** (`PrintDialog::endStep`). A step is the whole
+`PrintSettings` before and after, with what they came from ("Printed
+before"), so a new choice is in it by itself. `endStep()` compares the choices
+with those after the last step and makes one if they differ; every control
+calls it. What changes the choices as it goes (a drag) uses
+`setItemChoices(choices, false)` meanwhile and calls `endStep()` once at its
+end. Typing in the page numbers is one step until the field is left. In a
+text field Ctrl+Z undoes the typing there first. The steps go with the window.
+A caption written to the document is the document's own edit, not a step.
 
 ## A document in one file
 

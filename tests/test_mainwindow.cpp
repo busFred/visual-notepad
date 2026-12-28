@@ -182,6 +182,7 @@ private Q_SLOTS:
     void modeButtonsFollowTheActiveGroup();
     void nonMarkdownTabsShowNoModeButtons();
     void diagramFilesHaveTheViewModes();
+    void aPrintThatCannotBeKeptIsSaidOnce();
     void modeScreenshots();
     void columnEditingScreenshots();
     void mermaidScreenshots();
@@ -2533,6 +2534,28 @@ void TestMainWindow::diagramFilesHaveTheViewModes()
     tab->setLanguage(QStringLiteral("dot"));
     QVERIFY(tab->hasVisualView() && modes->isVisible());
     tab->document()->setModified(false);
+}
+
+// A print whose record cannot be written is made all the same: the status bar
+// says so, once for a document.
+void TestMainWindow::aPrintThatCannotBeKeptIsSaidOnce()
+{
+    vn::MainWindow window;
+    const QString path = write(QStringLiteral("unkept.md"), "# Notes\n\nText.\n");
+    QVERIFY(window.openFile(path));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    write(QStringLiteral("unkept.md.layout"), "a file in the way");
+    for (int time = 0; time < 2; ++time) {
+        window.statusBar()->clearMessage();
+        actionFor(window, QStringLiteral("file.print"))->trigger();
+        const std::unique_ptr<vn::print::PrintDialog> dialog(window.findChild<vn::print::PrintDialog *>());
+        QVERIFY(dialog);
+        QString error;
+        QVERIFY2(dialog->writePdf(m_dir.filePath(QStringLiteral("unkept.pdf")), &error), qPrintable(error));
+        const QString said = window.statusBar()->currentMessage();
+        QCOMPARE(said.startsWith(QStringLiteral("unkept.md was printed, but")), time == 0);
+    }
 }
 
 void TestMainWindow::modeScreenshots()

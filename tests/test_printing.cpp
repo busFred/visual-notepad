@@ -13,6 +13,7 @@
 #include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 #include "print/MarkdownPrint.h"
+#include "layouts/PrintRecords.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
@@ -616,13 +617,13 @@ private Q_SLOTS:
     void settingsFileRoundTrip();
     void startFromSettingsFiles();
     void settingsFileNamesShowAsText();
-    void askToSaveSettings();
-    void settingsFilesStayTheDocuments();
+    void nothingIsAskedBeforePrinting();
+    void settingsFilesAreTheDocuments();
     void settingsFilesAreReadSafely();
     void newerSettingsFilesAreKept();
-    void newerSettingsFileWrittenMeanwhileIsKept();
+    void newerRecordWrittenMeanwhileIsKept();
     void settingsTooLargeAreNotSaved();
-    void settingsVersionsRunOut();
+    void settingsVersionsAreAnyNumber();
     void pdfNotWrittenThroughLink();
     void pdfNotWrittenThroughLinkMadeWhileWaiting();
     void printToFileNotThroughLink();
@@ -4126,23 +4127,6 @@ void answerBoxWith(QObject *context, const QString &button, QString *text = null
     timer->start();
 }
 
-// Whether a message box shows within `ms` (it is then closed).
-bool boxShows(int ms = 300)
-{
-    bool shown = false;
-    QTimer timer;
-    timer.setInterval(10);
-    QObject::connect(&timer, &QTimer::timeout, [&shown] {
-        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
-            shown = true;
-            box->reject();
-        }
-    });
-    timer.start();
-    QTest::qWait(ms);
-    return shown;
-}
-
 PrintDocument markdownDocument(const QString &text, const QString &path)
 {
     PrintDocument document;
@@ -4315,8 +4299,8 @@ void TestPrinting::plainTextKeepsOnePage()
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
     QVERIFY(!dialog->findChild<QTabWidget *>());
-    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("startFrom")));
-    QVERIFY(!dialog->savesSettingsFiles());
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("printedBefore")));
+    QVERIFY(!dialog->keepsPrints());
     QVERIFY(dialog->findChild<QWidget *>(QStringLiteral("textSection"))->isVisible());
     QVERIFY(!dialog->findChild<QWidget *>(QStringLiteral("codeLines")));
     // Today's choices, and the preview on the right.
@@ -4325,8 +4309,9 @@ void TestPrinting::plainTextKeepsOnePage()
     auto *scroll = dialog->findChild<QScrollArea *>(QStringLiteral("PrefScroll"));
     QWidget *pane = dialog->findChild<QWidget *>(QStringLiteral("PrintPreviewPane"));
     QVERIFY(pane->mapTo(dialog, QPoint()).x() > scroll->mapTo(dialog, QPoint()).x());
-    // Nothing is asked before printing.
-    QVERIFY(dialog->saveSettingsIfChanged());
+    // Its prints are not kept.
+    QVERIFY(dialog->writePdf(m_dir.filePath(QStringLiteral("lines.pdf"))));
+    QVERIFY(!QFileInfo::exists(document.info.path + QStringLiteral(".layout")));
     dialog.reset();
 }
 
@@ -4843,7 +4828,6 @@ void TestPrinting::settingsFileRoundTrip()
     QTemporaryDir dir;
     const QString document = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
     QCOMPARE(settingsFilePath(document, 0), QDir(dir.path()).filePath(QStringLiteral("notes.md.v0.vnprint")));
-    QCOMPARE(nextSettingsVersion(document), 0);
     QVERIFY(writeSettingsFile(settingsFilePath(document, 0), PrintSettings()));
     QVERIFY(writeSettingsFile(settingsFilePath(document, 2), s));
     QVERIFY(writeSettingsFile(settingsFilePath(document, 10), PrintSettings()));
@@ -4854,7 +4838,6 @@ void TestPrinting::settingsFileRoundTrip()
     QCOMPARE(files[0].version, 10);
     QCOMPARE(files[1].version, 2);
     QCOMPARE(files[2].version, 0);
-    QCOMPARE(nextSettingsVersion(document), 11);
     QCOMPARE(readSettingsFile(files[1].path), std::optional<PrintSettings>(s));
     // Readable JSON.
     QFile file(files[1].path);
@@ -4878,7 +4861,7 @@ void TestPrinting::startFromSettingsFiles()
     const PrintDocument document = markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path);
     // No files yet: from the last choices used, Defaults.
     TestDialog dialog(openDialog(document));
-    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("printedBefore"));
     QVERIFY(start);
     QCOMPARE(start->currentText(), QStringLiteral("Defaults"));
     QCOMPARE(dialog->startedFrom(), QString());
@@ -4894,11 +4877,14 @@ void TestPrinting::startFromSettingsFiles()
     QVERIFY(writeSettingsFile(settingsFilePath(path, 0), v0));
     QVERIFY(writeSettingsFile(settingsFilePath(path, 1), v1));
     dialog.reset(openDialog(document));
-    start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
-    // v1 (newest), v0, Defaults, a separator, Open Settings File….
+    start = dialog->findChild<QComboBox *>(QStringLiteral("printedBefore"));
+    // The two old files (by date), Defaults, a separator, Open Settings File….
     QCOMPARE(start->count(), 5);
-    QCOMPARE(start->itemText(0), QStringLiteral("v1 (newest)"));
-    QCOMPARE(start->itemText(1), QStringLiteral("v0"));
+    QCOMPARE(start->itemData(0, Qt::UserRole + 2).toString(), QStringLiteral("settings file v1"));
+    QCOMPARE(start->itemData(1, Qt::UserRole + 2).toString(), QStringLiteral("settings file v0"));
+    // They cannot be renamed or deleted here.
+    QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("renamePrint"))->isEnabled());
+    QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("deletePrint"))->isEnabled());
     QCOMPARE(start->itemText(2), QStringLiteral("Defaults"));
     QCOMPARE(start->itemText(4), QStringLiteral("Open Settings File…"));
     QCOMPARE(start->itemData(0, Qt::ToolTipRole).toString(), plainToolTip(QStringLiteral("notes.md.v1.vnprint"), 4096));
@@ -4908,7 +4894,6 @@ void TestPrinting::startFromSettingsFiles()
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
     QVERIFY(dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->isChecked());
     QCOMPARE(dialog->settings().items, v1.items); // (Kept for the per-figure settings.)
-    QVERIFY(dialog->saveSettingsIfChanged()); // Nothing changed: nothing asked.
     // v0.
     start->setCurrentIndex(1);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
@@ -4945,15 +4930,14 @@ void TestPrinting::startFromSettingsFiles()
 
     // An untitled document has no files.
     dialog.reset(openDialog(markdownDocument(QStringLiteral("# Notes\n"))));
-    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("startFrom")));
-    QVERIFY(!dialog->savesSettingsFiles());
+    QVERIFY(!dialog->findChild<QComboBox *>(QStringLiteral("printedBefore")));
+    QVERIFY(!dialog->keepsPrints());
     dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
-    QVERIFY(!boxShows(0) && dialog->saveSettingsIfChanged());
     dialog.reset();
 }
 
 // A settings file's name (the document's name in it) is shown as it is, not
-// as HTML: in the Start From tooltips and when the file cannot be read.
+// as HTML: in the Printed before tooltips and when the file cannot be read.
 void TestPrinting::settingsFileNamesShowAsText()
 {
 #ifdef Q_OS_WIN
@@ -4975,7 +4959,7 @@ void TestPrinting::settingsFileNamesShowAsText()
     QVERIFY(writeSettingsFile(settingsFilePath(path, 0), PrintSettings()));
     QVERIFY(writeSettingsFile(settingsFilePath(path, 1), PrintSettings()));
     TestDialog dialog(openDialog(document));
-    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
+    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("printedBefore"));
     QVERIFY(start);
     QCOMPARE(start->count(), 5);
     QCOMPARE(shown(start->itemData(0, Qt::ToolTipRole).toString()), name + QStringLiteral(".v1.vnprint"));
@@ -5012,83 +4996,43 @@ void TestPrinting::settingsFileNamesShowAsText()
 #endif
 }
 
-void TestPrinting::askToSaveSettings()
+// Changed choices print without a question, and no print settings file is
+// written: the print is recorded, and what was there stays as it was.
+void TestPrinting::nothingIsAskedBeforePrinting()
 {
     QTemporaryDir dir;
     const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
+    const QString v0 = settingsFilePath(path, 0);
+    QVERIFY(writeSettingsFile(v0, PrintSettings()));
+    const QByteArray before = fileBytes(v0);
     TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
     dialog->show();
     QVERIFY(QTest::qWaitForWindowExposed(dialog));
-    // A change from what it started from.
-    auto *margins = dialog->findChild<QComboBox *>(QStringLiteral("margins"));
-    margins->setCurrentIndex(margins->findData(QStringLiteral("narrow")));
-    QString text;
-    QString detail;
-    answerBoxWith(dialog, QStringLiteral("Don't Save"), &text, &detail);
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(text, QStringLiteral("Save these print settings?"));
-    QCOMPARE(detail, QStringLiteral("As notes.md.v0.vnprint"));
-    QVERIFY(settingsFiles(path).isEmpty());
-    // Cancel: nothing printed, nothing saved.
-    answerBoxWith(dialog, QStringLiteral("Cancel"));
-    QVERIFY(!dialog->saveSettingsIfChanged());
-    QVERIFY(settingsFiles(path).isEmpty());
-    // Save: as the next version, which the window now starts from.
     auto *columns = dialog->findChild<QComboBox *>(QStringLiteral("columns"));
     columns->setCurrentIndex(columns->findData(2));
-    answerBoxWith(dialog, QStringLiteral("Save"));
-    QVERIFY(dialog->saveSettingsIfChanged());
-    const QString v0 = settingsFilePath(path, 0);
-    QVERIFY(QFileInfo::exists(v0));
-    QCOMPARE(readSettingsFile(v0)->columns, 2);
-    QCOMPARE(dialog->startedFrom(), v0);
-    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
-    QCOMPARE(start->currentText(), QStringLiteral("v0 (newest)"));
-    // Unchanged since: nothing asked.
-    QVERIFY(!boxShows(0));
-    QVERIFY(dialog->saveSettingsIfChanged());
-    // Changed again: over the file it started from, or as the next version.
-    auto *numbers = dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"));
-    numbers->setChecked(true);
-    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, &detail);
-    QString replaceText;
-    QString replaceDetail;
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Save as v1"), &replaceText, &replaceDetail); });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(detail, QStringLiteral("As notes.md.v0.vnprint"));
-    QCOMPARE(replaceText, QStringLiteral("notes.md.v0.vnprint already exists."));
-    QCOMPARE(replaceDetail, QStringLiteral("Replace it?"));
-    QVERIFY(!readSettingsFile(v0)->codeLineNumbers); // Kept as it was.
-    const QString v1 = settingsFilePath(path, 1);
-    QVERIFY(readSettingsFile(v1)->codeLineNumbers);
-    QCOMPARE(dialog->startedFrom(), v1);
-    QCOMPARE(start->itemText(0), QStringLiteral("v1 (newest)"));
-    // Replace.
-    columns->setCurrentIndex(columns->findData(1));
-    answerBoxWith(dialog, QStringLiteral("Save"));
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace")); });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(readSettingsFile(v1)->columns, 1);
-    QCOMPARE(settingsFiles(path).size(), 2);
-    // Cancel at the second question: nothing written, nothing printed.
-    columns->setCurrentIndex(columns->findData(2));
-    answerBoxWith(dialog, QStringLiteral("Save"));
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Cancel")); });
-    QVERIFY(!dialog->saveSettingsIfChanged());
-    QCOMPARE(readSettingsFile(v1)->columns, 1);
-    // Save as PDF asks first; Cancel there opens no file window.
-    answerBoxWith(dialog, QStringLiteral("Cancel"), &text);
-    dialog->findChild<QPushButton *>(QStringLiteral("pdf"))->click();
-    QCOMPARE(text, QStringLiteral("Save these print settings?"));
-    QVERIFY(!QApplication::activeModalWidget());
-    QVERIFY(dialog->isVisible());
+    QStringList asked;
+    answerBoxes(dialog, [&](QMessageBox *box) {
+        asked.append(box->text());
+        box->reject();
+        return true;
+    });
+    QVERIFY(dialog->saveAsPdfTo(QDir(dir.path()).filePath(QStringLiteral("out.pdf"))));
+    QTest::qWait(60);
+    QCOMPARE(asked, QStringList());
+    QCOMPARE(settingsFiles(path).size(), 1);
+    QCOMPARE(fileBytes(v0), before);
+    const QList<PrintRecord> records = PrintRecords(path).list();
+    QCOMPARE(records.size(), 2);
+    QCOMPARE(records.constFirst().settings.columns, 2);
+    QCOMPARE(records.constFirst().pages, 1);
+    QVERIFY(records.constLast().old);
     dialog.reset();
 }
 
-// Settings files are only ever written as the document's own versions, and
-// a new version never replaces a file: not one a pattern in the document's
-// name hid, not another document's file the window started from.
-void TestPrinting::settingsFilesStayTheDocuments()
+// A document's settings files are found by its name as it is, and neither
+// they nor another document's are changed by printing from them, not through
+// a link either.
+void TestPrinting::settingsFilesAreTheDocuments()
 {
     QTemporaryDir dir;
     // Brackets in the name are not a pattern.
@@ -5098,62 +5042,42 @@ void TestPrinting::settingsFilesStayTheDocuments()
     QVERIFY(writeSettingsFile(settingsFilePath(draft, 0), two));
     QVERIFY(writeSettingsFile(QDir(dir.path()).filePath(QStringLiteral("d.md.v4.vnprint")), two));
     QCOMPARE(settingsFiles(draft).size(), 1);
-    QCOMPARE(nextSettingsVersion(draft), 1);
-    // A new version is not written over a file that is there.
-    QString error;
-    QVERIFY(!writeNewSettingsFile(settingsFilePath(draft, 0), PrintSettings(), &error));
-    QVERIFY(!error.isEmpty());
-    QCOMPARE(readSettingsFile(settingsFilePath(draft, 0))->columns, 2);
-    QVERIFY(writeNewSettingsFile(settingsFilePath(draft, 1), PrintSettings()));
-    QCOMPARE(readSettingsFile(settingsFilePath(draft, 1))->columns, 1);
     // A hidden document's files are hidden too: found all the same.
     const QString hidden = QDir(dir.path()).filePath(QStringLiteral(".notes.md"));
     QVERIFY(writeSettingsFile(settingsFilePath(hidden, 0), two));
     QVERIFY(writeSettingsFile(settingsFilePath(hidden, 1), two));
     QCOMPARE(settingsFiles(hidden).size(), 2);
-    QCOMPARE(nextSettingsVersion(hidden), 2);
 
-    // Started from another document's file: saved as this one's next version.
+    // Started from another document's file, changed and printed.
     const QString a = QDir(dir.path()).filePath(QStringLiteral("a.md"));
     const QString b = QDir(dir.path()).filePath(QStringLiteral("b.md"));
+    const QString pdf = QDir(dir.path()).filePath(QStringLiteral("out.pdf"));
     QVERIFY(writeSettingsFile(settingsFilePath(b, 0), two));
+    const QByteArray before = fileBytes(settingsFilePath(b, 0));
     TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# A\n\nText.\n"), a)));
     QVERIFY(dialog->openSettingsFile(settingsFilePath(b, 0)));
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
-    QString text;
-    QString detail;
-    answerBoxWith(dialog, QStringLiteral("Save"), &text, &detail);
-    QString replace; // (Not asked: no file to replace.)
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(replace, QString());
-    QCOMPARE(detail, QStringLiteral("As a.md.v0.vnprint"));
-    QVERIFY(!readSettingsFile(settingsFilePath(b, 0))->codeLineNumbers);
-    QVERIFY(readSettingsFile(settingsFilePath(a, 0))->codeLineNumbers);
-    QCOMPARE(dialog->startedFrom(), settingsFilePath(a, 0));
+    QVERIFY(dialog->writePdf(pdf));
+    QCOMPARE(fileBytes(settingsFilePath(b, 0)), before);
+    QCOMPARE(PrintRecords(b).list().size(), 1);
+    QCOMPARE(PrintRecords(a).list().size(), 1);
+    QVERIFY(PrintRecords(a).list().constFirst().settings.codeLineNumbers);
     dialog.reset();
 
     // One of this document's names, but a link to another document's file:
-    // that file is not replaced through it; a new version is saved.
+    // read, and never written through.
     const QString c = QDir(dir.path()).filePath(QStringLiteral("c.md"));
     if (!makeSymLink(settingsFilePath(b, 0), settingsFilePath(c, 0)))
         QSKIP("No symbolic links here (Windows without the right to make them).");
     dialog.reset(openDialog(markdownDocument(QStringLiteral("# C\n\nText.\n"), c)));
-    QCOMPARE(dialog->startedFrom(), settingsFilePath(c, 0)); // (Read through it.)
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(c, 0));
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
-    detail.clear();
-    answerBoxWith(dialog, QStringLiteral("Save"), &text, &detail);
-    replace.clear();
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(replace, QString());
-    QCOMPARE(detail, QStringLiteral("As c.md.v1.vnprint"));
+    QVERIFY(dialog->writePdf(pdf));
     QVERIFY(QFileInfo(settingsFilePath(c, 0)).isSymLink());
-    QVERIFY(!readSettingsFile(settingsFilePath(b, 0))->codeLineNumbers);
-    QVERIFY(readSettingsFile(settingsFilePath(c, 1))->codeLineNumbers);
-    // Nor written through by anything else.
+    QCOMPARE(fileBytes(settingsFilePath(b, 0)), before);
+    QString error;
     QVERIFY(!writeSettingsFile(settingsFilePath(c, 0), PrintSettings(), &error));
-    QCOMPARE(readSettingsFile(settingsFilePath(b, 0))->columns, 2);
+    QCOMPARE(fileBytes(settingsFilePath(b, 0)), before);
     dialog.reset();
 }
 
@@ -5235,16 +5159,16 @@ void TestPrinting::settingsFilesAreReadSafely()
         QVERIFY(!got);
         QCOMPARE(why, notSettings);
     }
-    // The window starts from the last choices used, without waiting.
+    // The window starts from the newest that can be read, without waiting.
     TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n"), document)));
-    QCOMPARE(dialog->startedFrom(), QString());
+    QCOMPARE(dialog->startedFrom(), settingsFilePath(document, 2));
     dialog.reset();
 #endif
 }
 
 // A file a newer version of the app wrote is read, but never replaced: what
-// this version does not know of it would be lost. Changes are saved as the
-// document's next version.
+// this version does not know of it would be lost. A print with changes is
+// recorded.
 void TestPrinting::newerSettingsFilesAreKept()
 {
     QTemporaryDir dir;
@@ -5265,61 +5189,43 @@ void TestPrinting::newerSettingsFilesAreKept()
     QCOMPARE(dialog->startedFrom(), v0);
     QCOMPARE(dialog->findChild<QComboBox *>(QStringLiteral("columns"))->currentData().toInt(), 2);
     dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
-    QString detail;
-    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, &detail);
-    QString replace; // (Not asked: it is not replaced.)
-    QTimer::singleShot(400, dialog, [&] { answerBoxWith(dialog, QStringLiteral("Replace"), &replace); });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(replace, QString());
-    QCOMPARE(detail, QStringLiteral("As notes.md.v1.vnprint"));
+    QVERIFY(dialog->writePdf(QDir(dir.path()).filePath(QStringLiteral("out.pdf"))));
     QCOMPARE(fileBytes(v0), before);
-    QVERIFY(readSettingsFile(settingsFilePath(path, 1))->codeLineNumbers);
-    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    QCOMPARE(settingsFiles(path).size(), 1);
+    QCOMPARE(dialog->startedFrom(), PrintRecords(path).list().constFirst().file);
+    QVERIFY(PrintRecords(path).list().constFirst().settings.codeLineNumbers);
     dialog.reset();
 }
 
-// Nor one that became a newer version's while the questions were open
-// (another copy of the app saved it meanwhile): looked at again just
-// before writing, and the changes saved as the next version instead.
-void TestPrinting::newerSettingsFileWrittenMeanwhileIsKept()
+// A record a newer version of the app wrote while the window was open keeps
+// what this one does not know, and its version, when it is printed again.
+void TestPrinting::newerRecordWrittenMeanwhileIsKept()
 {
     QTemporaryDir dir;
     const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
-    const QString v0 = settingsFilePath(path, 0);
-    PrintSettings two;
-    two.columns = 2;
-    QVERIFY(writeSettingsFile(v0, two));
     TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
-    QCOMPARE(dialog->startedFrom(), v0);
-    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
-    QJsonObject newer = two.toJson();
-    newer.insert(QStringLiteral("version"), PrintSettings::version + 1);
-    newer.insert(QStringLiteral("somethingNew"), true);
-    const QByteArray newerBytes = QJsonDocument(newer).toJson();
-    QStringList asked;
-    answerBoxes(dialog.get(), [&](QMessageBox *box) {
-        asked.append(box->text());
-        if (asked.size() == 1) {
-            // The newer version's file arrives while the question is open.
-            QFile file(v0);
-            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                file.write(newerBytes);
-            file.close();
-            buttonNamed(box, QStringLiteral("Save"))->click();
-            return true;
-        }
-        if (QAbstractButton *replace = buttonNamed(box, QStringLiteral("Replace")))
-            replace->click();
-        else
-            box->reject();
-        return false;
-    });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(fileBytes(v0), newerBytes);
-    const std::optional<PrintSettings> saved = readSettingsFile(settingsFilePath(path, 1));
-    QVERIFY(saved);
-    QVERIFY(saved->codeLineNumbers);
-    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 1));
+    const PrintRecords records(path);
+    const QString file = records.add(dialog->settings());
+    QVERIFY(!file.isEmpty());
+    const QString full = path + QStringLiteral(".layout/printing/") + file;
+    QJsonObject newer = QJsonDocument::fromJson(fileBytes(full)).object();
+    QJsonObject settings = newer.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("version"), PrintSettings::version + 1);
+    settings.insert(QStringLiteral("somethingNew"), true);
+    newer.insert(QStringLiteral("settings"), settings);
+    newer.insert(QStringLiteral("version"), PrintRecords::version + 1);
+    newer.insert(QStringLiteral("copies"), 3);
+    {
+        QFile out(full);
+        QVERIFY(out.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        out.write(QJsonDocument(newer).toJson());
+    }
+    QVERIFY(dialog->writePdf(QDir(dir.path()).filePath(QStringLiteral("out.pdf"))));
+    QCOMPARE(records.list().size(), 1);
+    const QJsonObject after = QJsonDocument::fromJson(fileBytes(full)).object();
+    QCOMPARE(after.value(QStringLiteral("settings")).toObject(), settings);
+    QCOMPARE(after.value(QStringLiteral("version")).toInt(), PrintRecords::version + 1);
+    QCOMPARE(after.value(QStringLiteral("copies")).toInt(), 3);
     dialog.reset();
 }
 
@@ -5350,12 +5256,11 @@ void TestPrinting::settingsTooLargeAreNotSaved()
     QVERIFY(!writeSettingsFile(v0, big, &error));
     QVERIFY2(error.contains(QStringLiteral("too large")), qPrintable(error));
     QCOMPARE(fileBytes(v0), before);
-    // Nor as a new file: none is left behind.
-    const QString v1 = settingsFilePath(document, 1);
+    // Nor as a record of a print: none is left behind.
     error.clear();
-    QVERIFY(!writeNewSettingsFile(v1, big, &error));
+    QVERIFY(PrintRecords(document).add(big, &error).isEmpty());
     QVERIFY2(error.contains(QStringLiteral("too large")), qPrintable(error));
-    QVERIFY(!QFileInfo::exists(v1));
+    QCOMPARE(PrintRecords(document).list().size(), 1); // (v0)
     // Too many figures and tables.
     PrintSettings many;
     for (qsizetype i = 0; i <= PrintSettings::mostItems; ++i)
@@ -5370,9 +5275,8 @@ void TestPrinting::settingsTooLargeAreNotSaved()
     QCOMPARE(read->items, fits.items);
 }
 
-// Versions past six digits are found (and the next one after them); at the
-// largest int there is none, and saving says so instead of failing.
-void TestPrinting::settingsVersionsRunOut()
+// Versions past six digits are found, up to the largest int.
+void TestPrinting::settingsVersionsAreAnyNumber()
 {
     QTemporaryDir dir;
     const QString path = QDir(dir.path()).filePath(QStringLiteral("notes.md"));
@@ -5380,29 +5284,14 @@ void TestPrinting::settingsVersionsRunOut()
         return QDir(dir.path()).filePath(QStringLiteral("notes.md.v%1.vnprint").arg(version));
     };
     QVERIFY(writeSettingsFile(named(QStringLiteral("999999")), PrintSettings()));
-    QCOMPARE(nextSettingsVersion(path), 1000000);
-    QVERIFY(writeNewSettingsFile(settingsFilePath(path, 1000000), PrintSettings()));
+    QVERIFY(writeSettingsFile(settingsFilePath(path, 1000000), PrintSettings()));
     QCOMPARE(settingsFiles(path).size(), 2);
-    QCOMPARE(nextSettingsVersion(path), 1000001);
     // One past the largest int is no version.
     QVERIFY(writeSettingsFile(named(QStringLiteral("2147483648")), PrintSettings()));
-    QCOMPARE(nextSettingsVersion(path), 1000001);
-    // The largest: no next one.
+    QCOMPARE(settingsFiles(path).size(), 2);
     QVERIFY(writeSettingsFile(named(QString::number(INT_MAX)), PrintSettings()));
-    QCOMPARE(settingsFiles(path).constFirst().version, INT_MAX);
-    QCOMPARE(nextSettingsVersion(path), -1);
-    TestDialog dialog(openDialog(markdownDocument(QStringLiteral("# Notes\n\nText.\n"), path)));
-    QCOMPARE(dialog->startedFrom(), settingsFilePath(path, INT_MAX));
-    auto *start = dialog->findChild<QComboBox *>(QStringLiteral("startFrom"));
-    start->setCurrentIndex(start->findText(QStringLiteral("Defaults")));
-    QCOMPARE(dialog->startedFrom(), QString());
-    dialog->findChild<QAbstractButton *>(QStringLiteral("codeLineNumbers"))->setChecked(true);
-    QString warning;
-    answerBoxWith(dialog, QStringLiteral("OK"), &warning);
-    QVERIFY(!dialog->saveSettingsIfChanged());
-    QVERIFY2(warning.contains(QStringLiteral("every version number")), qPrintable(warning));
     QCOMPARE(settingsFiles(path).size(), 3);
-    dialog.reset();
+    QCOMPARE(settingsFiles(path).constFirst().version, INT_MAX);
 }
 
 // Save as PDF over a link does not write the file it leads to (it may be
@@ -5798,7 +5687,7 @@ void TestPrinting::printWindowScreenshots()
 {
     const QString dir = qEnvironmentVariable("VN_SCREENSHOT_DIR");
     if (dir.isEmpty())
-        QSKIP("Set VN_SCREENSHOT_DIR to save the tabs of the Print window and its questions.");
+        QSKIP("Set VN_SCREENSHOT_DIR to save the tabs of the Print window.");
     QVERIFY(QDir().mkpath(dir));
     QTemporaryDir files;
     makePicture(files.path(), 800, 450);
@@ -5845,13 +5734,6 @@ void TestPrinting::printWindowScreenshots()
     QTest::qWait(100);
     QVERIFY(dialog->grab().save(dir + QStringLiteral("/print-window-zoom-200.png")));
     dialog->setZoom(0);
-    // The questions.
-    dialog->findChild<QComboBox *>(QStringLiteral("columns"))->setCurrentIndex(1);
-    answerBoxWith(dialog, QStringLiteral("Save"), nullptr, nullptr, dir + QStringLiteral("/print-window-ask-save.png"));
-    QTimer::singleShot(400, dialog, [&] {
-        answerBoxWith(dialog, QStringLiteral("Cancel"), nullptr, nullptr, dir + QStringLiteral("/print-window-ask-replace.png"));
-    });
-    QVERIFY(!dialog->saveSettingsIfChanged());
     dialog.reset();
     // A plain-text file: one page.
     PrintDocument text;

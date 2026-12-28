@@ -4091,6 +4091,15 @@ void MainWindow::print(DocumentTab *tab)
     }
     auto *dialog = new print::PrintDialog(document, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
+    // Printed all the same: said once for a document, and quietly.
+    connect(dialog, &print::PrintDialog::printNotKept, this,
+            [this, path = document.info.path, name = document.info.name](const QString &reason) {
+                if (m_printsNotKept.contains(path))
+                    return;
+                m_printsNotKept.insert(path);
+                statusBar()->showMessage(
+                    tr("%1 was printed, but the print could not be added to “Printed before”. %2").arg(name, reason), 8000);
+            });
     dialog->open();
 }
 

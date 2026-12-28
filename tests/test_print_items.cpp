@@ -9,6 +9,7 @@
 #include "Theme.h"
 #include "PrefWidgets.h"
 #include "print/MarkdownPrint.h"
+#include "layouts/PrintRecords.h"
 #include "print/PrintDialog.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
@@ -681,7 +682,7 @@ void TestPrintItems::tableChoices()
     QVERIFY(child<QWidget>(dialog, "fitSection")->isVisible());
     QVERIFY(child<QWidget>(dialog, "tableLayoutSection")->isVisible());
     QCOMPARE(note(dialog, "captionNote")->text(),
-             QStringLiteral("Markdown has no table captions (optionally kept in the saved print settings)."));
+             QStringLiteral("Markdown has no table captions: this one is only for printing."));
     QCOMPARE(child<QLineEdit>(dialog, "itemCaption")->text(), QString());
     auto *fit = child<QComboBox>(dialog, "tableFit");
     auto *grow = child<QAbstractButton>(dialog, "tableGrow");
@@ -757,8 +758,8 @@ void TestPrintItems::tableChoices()
     QCOMPARE(markdown->choicesFor(0).repeatHeader, false);
 }
 
-// A table's caption (Markdown has none) is the item's own, kept in the
-// print settings file and shown again from it.
+// A table's caption (Markdown has none) is the item's own, kept with the
+// print and shown again from it.
 void TestPrintItems::captionKeptInSettings()
 {
     folder();
@@ -770,10 +771,7 @@ void TestPrintItems::captionKeptInSettings()
     int asked = 0;
     answerBoxes(dialog, [&](QMessageBox *box) {
         ++asked;
-        if (box->text() == QStringLiteral("Save these print settings?"))
-            buttonNamed(box, QStringLiteral("Save"))->click();
-        else
-            box->reject();
+        box->reject();
         return true;
     });
     caption->setText(QStringLiteral("All runs."));
@@ -782,15 +780,16 @@ void TestPrintItems::captionKeptInSettings()
     QVERIFY(settle(dialog));
     QCOMPARE(dialog->items()[0].caption, QStringLiteral("All runs."));
     QCOMPARE(asked, 0); // (Not asked about the file: a table's.)
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(asked, 1);
-    const QString saved = settingsFilePath(QDir(m_folder).filePath(QStringLiteral("notes.md")), 0);
-    const std::optional<PrintSettings> read = readSettingsFile(saved);
-    QVERIFY(read);
-    QCOMPARE(read->itemChoices().size(), 1);
-    QCOMPARE(read->itemChoices().constFirst().caption, std::optional<QString>(QStringLiteral("All runs.")));
+    QVERIFY(dialog->writePdf(QDir(m_folder).filePath(QStringLiteral("out.pdf"))));
+    QCOMPARE(asked, 0);
+    const QList<PrintRecord> records = PrintRecords(QDir(m_folder).filePath(QStringLiteral("notes.md"))).list();
+    QCOMPARE(records.size(), 1);
+    const QString saved = records.constFirst().file;
+    const PrintSettings read = records.constFirst().settings;
+    QCOMPARE(read.itemChoices().size(), 1);
+    QCOMPARE(read.itemChoices().constFirst().caption, std::optional<QString>(QStringLiteral("All runs.")));
     delete dialog;
-    // Opened again: it starts from that file.
+    // Opened again: it starts from that print.
     dialog = open(text);
     QVERIFY(settle(dialog));
     QCOMPARE(dialog->startedFrom(), saved);
@@ -1206,8 +1205,8 @@ void TestPrintItems::captionWindowGone()
     QCOMPARE(document.toPlainText(), text);
 }
 
-// Choices of an item are a change to the print settings (asked about
-// before printing); a caption written to the document is not.
+// Choices of an item are a change to the print settings (a step for Undo);
+// a caption written to the document is not.
 void TestPrintItems::settingsChangedDetection()
 {
     folder();
@@ -1231,60 +1230,57 @@ void TestPrintItems::settingsChangedDetection()
     QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 0));
     QCOMPARE(dialog->itemChoices(c.id).widthPercent, 30);
     QStringList asked;
-    answerBoxes(dialog, [&](QMessageBox *box) {
+    QString answer = QStringLiteral("Save to File");
+    const auto answering = [&](QMessageBox *box) {
         asked.append(box->text());
-        if (QAbstractButton *b = buttonNamed(box, QStringLiteral("Save to File")))
-            b->click();
-        else if (QAbstractButton *b = buttonNamed(box, QStringLiteral("Don't Save")))
+        if (QAbstractButton *b = buttonNamed(box, answer))
             b->click();
         else
             box->reject();
         return true;
-    });
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(asked, QStringList());
+    };
+    answerBoxes(dialog, answering);
+    const QStringList captionQuestion{QStringLiteral("Save this caption to the Markdown file too?")};
+    const PrintSettings before = dialog->settings();
+    QVERIFY(!dialog->canUndo());
     // The caption to the file: not a change to the print settings.
     auto *caption = child<QLineEdit>(dialog, "itemCaption");
     caption->setText(QStringLiteral("New"));
     Q_EMIT caption->editingFinished();
-    QCOMPARE(asked, QStringList({QStringLiteral("Save this caption to the Markdown file too?")}));
+    QCOMPARE(asked, captionQuestion);
     QVERIFY(settle(dialog));
     QCOMPARE(dialog->itemChoices(dialog->selectedItem()).widthPercent, 30);
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(asked.size(), 1);
+    QCOMPARE(dialog->settings(), before);
+    QVERIFY(!dialog->canUndo());
     // The item's own choice: a change.
     QVERIFY(choose(child<QComboBox>(dialog, "itemWhere"), QStringLiteral("Top of the page")));
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(asked.size(), 2);
-    QCOMPARE(asked.constLast(), QStringLiteral("Save these print settings?"));
+    QVERIFY(dialog->settings() != before);
+    QVERIFY(dialog->canUndo());
+    dialog->undo();
+    QCOMPARE(dialog->settings(), before);
     // A caption only for printing: a change too.
     delete dialog;
     setText(document, text);
     dialog = open(text, &document);
     QVERIFY(settle(dialog));
     asked.clear();
-    answerBoxes(dialog, [&](QMessageBox *box) {
-        asked.append(box->text());
-        if (QAbstractButton *b = buttonNamed(box, QStringLiteral("Only for Printing")))
-            b->click();
-        else if (QAbstractButton *b = buttonNamed(box, QStringLiteral("Don't Save")))
-            b->click();
-        else
-            box->reject();
-        return true;
-    });
+    answer = QStringLiteral("Only for Printing");
+    answerBoxes(dialog, answering);
     caption = child<QLineEdit>(dialog, "itemCaption");
     caption->setText(QStringLiteral("Mine"));
     Q_EMIT caption->editingFinished();
-    QVERIFY(dialog->saveSettingsIfChanged());
-    QCOMPARE(asked.size(), 2);
-    QCOMPARE(asked.constLast(), QStringLiteral("Save these print settings?"));
+    QCOMPARE(asked, captionQuestion);
+    QVERIFY(dialog->canUndo());
+    dialog->undo();
+    QCOMPARE(dialog->settings(), before);
+    QCOMPARE(caption->text(), QStringLiteral("Old"));
+    QCOMPARE(document.toPlainText(), text);
 }
 
 // A caption written to the document keeps the picture's id: the choices
 // in the print settings file the window started from still apply when it
 // opens again. Choices found under an id from before ids left out a
-// picture's description move to its id, and saving them is asked.
+// picture's description move to its id, a step for Undo.
 void TestPrintItems::captionKeepsSavedChoices()
 {
     for (const bool before : {false, true}) {
@@ -1312,13 +1308,10 @@ void TestPrintItems::captionKeepsSavedChoices()
         QStringList asked;
         answerBoxes(dialog, [&](QMessageBox *box) {
             asked.append(box->text());
-            for (const QString &answer : {QStringLiteral("Save to File"), QStringLiteral("Save"), QStringLiteral("Replace")}) {
-                if (QAbstractButton *button = buttonNamed(box, answer)) {
-                    button->click();
-                    return true;
-                }
-            }
-            box->reject();
+            if (QAbstractButton *button = buttonNamed(box, QStringLiteral("Save to File")))
+                button->click();
+            else
+                box->reject();
             return true;
         });
         auto *caption = child<QLineEdit>(dialog, "itemCaption");
@@ -1328,13 +1321,14 @@ void TestPrintItems::captionKeepsSavedChoices()
         const QString written = QStringLiteral("Before.\n\n![New](profile.png)\n\nAfter.\n");
         QCOMPARE(document.toPlainText(), written);
         QCOMPARE(dialog->itemChoices(dialog->selectedItem()).widthPercent, 30);
-        QVERIFY(dialog->saveSettingsIfChanged());
-        QCOMPARE(asked.size(), before ? 3 : 1);
+        QCOMPARE(dialog->canUndo(), before);
+        QVERIFY(dialog->writePdf(QDir(m_folder).filePath(QStringLiteral("out.pdf"))));
+        QCOMPARE(asked.size(), 1);
         delete dialog;
         // Opened again on the document as it is now: still 30%.
         dialog = open(written, &document);
         QVERIFY(settle(dialog));
-        QCOMPARE(dialog->startedFrom(), settingsFilePath(path, 0));
+        QCOMPARE(dialog->startedFrom(), PrintRecords(path).list().constFirst().file);
         QCOMPARE(dialog->itemChoices(dialog->items()[0].id).widthPercent, 30);
         QCOMPARE(dialog->items()[0].caption, QStringLiteral("New"));
         delete dialog;

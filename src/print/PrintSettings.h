@@ -1,13 +1,13 @@
 // The Print window's choices as data: what a print settings file holds and
 // what the window starts from.
 //
-// A print settings file is JSON beside the document, named
-// "<file name>.v<N>.vnprint" (notes.md.v0.vnprint, notes.md.v1.vnprint, ...),
-// written only when the user agrees to it. The last choices used are also
-// remembered in Settings (print/...), as the window's "Defaults". Nothing
-// else is stored per file.
+// Each print of a document is kept with its choices in the document's layout
+// folder (layouts/PrintRecords.h). Before that, they were in print settings
+// files beside it, "<file name>.v<N>.vnprint" (notes.md.v0.vnprint, ...):
+// still read, but the app writes none any more. The last choices used are
+// also remembered in Settings (print/...), as the window's "Defaults".
 //
-// File format (version 1): an object with "format" set to formatName and
+// The format of both (version 1): an object with "format" set to formatName and
 // "version" to the schema's version, then a group of choices for each part
 // of the window ("pages", "headerFooter", "text", "markdown",
 // "figuresAndTables", "textSizes", "code", "equations", "pageBreaks",
@@ -205,7 +205,7 @@ QString linkAddressesId(LinkAddresses value);
 QString codeLinesId(CodeLines value);
 QString frontMatterId(FrontMatter value);
 
-// Print settings files beside a document.
+// Print settings files beside a document (from before the records of prints).
 struct SettingsFile
 {
     int version = 0;
@@ -215,17 +215,11 @@ struct SettingsFile
 QString settingsFilePath(const QString &documentPath, int version);
 // The document's settings files, newest (highest version) first.
 QList<SettingsFile> settingsFiles(const QString &documentPath);
-// One more than the highest version beside the document (0 if none); -1
-// if the highest is the largest int.
-int nextSettingsVersion(const QString &documentPath);
-// Written whole or not at all (ReplacingFile): an existing file is kept as
+// For tests: the app writes no such files any more. Written whole or not at all (ReplacingFile): an existing file is kept as
 // it was if writing fails. Never through a link (false). Nor settings
 // readSettingsFile would refuse (over mostSettingsFileBytes, or over
 // PrintSettings::mostItems items): false, and why in *error.
 bool writeSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
-// As writeSettingsFile, for a new file: false (and why in *error) if there
-// is a file at `path` already, which is left as it is.
-bool writeNewSettingsFile(const QString &path, const PrintSettings &settings, QString *error = nullptr);
 // Only a file (never a FIFO or a device, which could block) of at most
 // mostSettingsFileBytes. `schemaVersion`: the file's "version".
 std::optional<PrintSettings> readSettingsFile(const QString &path, QString *error = nullptr,

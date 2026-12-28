@@ -25,8 +25,9 @@ QString layoutTitle(const LayoutView &view);
 bool confirmLayoutDeletion(QWidget *parent, const QString &name);
 
 // Asks for a name, `name` to start with; `note` says what it is for. A name
-// `taken` says is another's cannot be chosen. False if the user cancelled.
+// `taken` says is another's cannot be chosen (`takenNote` says so). False if
+// the user cancelled.
 bool askLayoutName(QWidget *parent, const QString &title, const QString &note, QString *name,
-                   const std::function<bool(const QString &)> &taken);
+                   const std::function<bool(const QString &)> &taken, const QString &takenNote = {});
 
 } // namespace vn

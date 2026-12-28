@@ -6,12 +6,14 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "TouchScrollArea.h"
+#include "layouts/LayoutMenu.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/MathRenderer.h"
 #include "markdown/RemoteImages.h"
 
-#include <QCloseEvent>
+#include <QAbstractSpinBox>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -39,6 +41,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QStyledItemDelegate>
@@ -322,8 +325,89 @@ void selectPoints(QComboBox *combo, qreal points)
     combo->setCurrentIndex(at);
 }
 
-enum StartKind { StartFile, StartDefaults, StartOpen };
+enum StartKind { StartPrint, StartDefaults, StartOpen };
 constexpr int kindRole = Qt::UserRole + 1;
+constexpr int detailRole = Qt::UserRole + 2;
+
+// The Printed before list: at the right of each print, muted, its pages.
+class PrintsDelegate : public QStyledItemDelegate
+{
+public:
+    explicit PrintsDelegate(QComboBox *combo)
+        : QStyledItemDelegate(combo)
+        , m_combo(combo)
+    {
+    }
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (isSeparator(index)) {
+            // As a list has them (QComboBoxDelegate, qcombobox_p.h).
+            QStyleOption line;
+            line.rect = option.rect;
+            m_combo->style()->drawPrimitive(QStyle::PE_IndicatorToolBarSeparator, &line, painter, m_combo);
+            return;
+        }
+        const QString detail = index.data(detailRole).toString();
+        const int room = detail.isEmpty() ? 0 : option.fontMetrics.horizontalAdvance(detail) + gap;
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        // (The text ends before it; the row's background goes under both.)
+        const QString text = opt.text;
+        opt.text.clear();
+        QStyle *style = m_combo->style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+        const bool chosen = opt.state & (QStyle::State_Selected | QStyle::State_MouseOver);
+        const QRect rect = option.rect.adjusted(edge, 0, -edge, 0);
+        painter->save();
+        painter->setFont(opt.font);
+        painter->setPen(theme::color(chosen ? theme::Role::menuHoverText : theme::Role::text));
+        painter->drawText(rect, Qt::AlignLeft | Qt::AlignVCenter,
+                          opt.fontMetrics.elidedText(text, Qt::ElideRight, rect.width() - room));
+        if (!chosen)
+            painter->setPen(theme::color(theme::Role::mutedText));
+        painter->drawText(rect, Qt::AlignRight | Qt::AlignVCenter, detail);
+        painter->restore();
+    }
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        if (isSeparator(index)) {
+            const int width = m_combo->style()->pixelMetric(QStyle::PM_DefaultFrameWidth, nullptr, m_combo) + 4;
+            return {width, width};
+        }
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        if (const QString detail = index.data(detailRole).toString(); !detail.isEmpty())
+            size.rwidth() += option.fontMetrics.horizontalAdvance(detail) + gap;
+        return size;
+    }
+
+private:
+    static bool isSeparator(const QModelIndex &index)
+    {
+        return index.data(Qt::AccessibleDescriptionRole).toString() == QLatin1String("separator");
+    }
+    static constexpr int edge = 8; // As the style sheet has the other lists' rows
+    static constexpr int gap = 24;
+    QComboBox *m_combo;
+};
+
+// "2026-12-28 03:15" as the user's system writes it; `seconds` where two
+// prints would read the same.
+QString printTimeText(const QDateTime &time, bool seconds = false)
+{
+    const QLocale locale;
+    const QDateTime local = time.toLocalTime();
+    if (!seconds)
+        return locale.toString(local, QLocale::ShortFormat);
+    QString format = locale.timeFormat(QLocale::ShortFormat);
+    if (!format.contains(u's'))
+        format.replace(QLatin1String("mm"), QLatin1String("mm:ss"));
+    return locale.toString(local.date(), QLocale::ShortFormat) + u' ' + locale.toString(local.time(), format);
+}
+
+QString pagesText(int pages)
+{
+    return pages == 1 ? PrintDialog::tr("1 page") : PrintDialog::tr("%1 pages").arg(pages);
+}
 // The widgets of one item's choices (the Figures and Tables tab).
 constexpr char itemControlProperty[] = "printItemControl";
 
@@ -404,29 +488,20 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     buttons->addWidget(m_nextButton);
     outer->addLayout(buttons);
 
-    // The choices to start from: the newest settings file beside the
-    // document, else the last used.
-    if (savesSettingsFiles()) {
-        const QList<SettingsFile> files = settingsFiles(m_document.info.path);
-        QString path;
-        PrintSettings settings = PrintSettings::lastUsed(true);
-        if (!files.isEmpty()) {
-            if (std::optional<PrintSettings> read = readSettingsFile(files.constFirst().path)) {
-                settings = *read;
-                path = files.constFirst().path;
-            }
-        }
-        fillStartFrom(path);
-        startFrom(settings, path);
-    } else {
+    // The choices to start from: the document's last print, else the last used.
+    if (keepsPrints())
+        m_records = records().list();
+    if (!m_records.isEmpty())
+        startFrom(m_records.constFirst().settings, idOf(m_records.constFirst()));
+    else
         startFrom(PrintSettings::lastUsed(m_document.markdown), {});
-    }
+    m_state = state();
 
     // (An item's own choices change only it: see buildFiguresOptions.)
     const auto itemControl = [](const QWidget *widget) { return widget->property(itemControlProperty).toBool(); };
     const QList<QComboBox *> combos = findChildren<QComboBox *>();
     for (QComboBox *combo : combos) {
-        if (combo != m_startFrom && combo != m_zoom && combo != m_markdownMode && !itemControl(combo))
+        if (combo != m_printedBefore && combo != m_zoom && combo != m_markdownMode && !itemControl(combo))
             connect(combo, &QComboBox::currentIndexChanged, this, &PrintDialog::choicesChanged);
     }
     for (QAbstractButton *button : findChildren<QAbstractButton *>()) {
@@ -440,11 +515,51 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
             makeSources();
             updateSections();
             refreshResets();
+            endStep(m_markdownMode);
             refresh();
         });
     }
-    if (m_startFrom)
-        connect(m_startFrom, &QComboBox::currentIndexChanged, this, &PrintDialog::startFromChosen);
+    if (m_printedBefore) {
+        connect(m_printedBefore, &QComboBox::currentIndexChanged, this, &PrintDialog::printedBeforeChosen);
+        // The one it started from again, after changes: they are taken back.
+        connect(m_printedBefore, &QComboBox::activated, this, [this](int index) {
+            if (m_printedBefore->itemData(index, kindRole).toInt() != StartOpen && settings() != m_started)
+                printedBeforeChosen(index);
+        });
+        connect(m_renameButton, &QPushButton::clicked, this, &PrintDialog::renameRecord);
+        connect(m_deleteButton, &QPushButton::clicked, this, &PrintDialog::deleteRecord);
+    }
+    // Undo and Redo by key. A field being typed into has them first
+    // (eventFilter lets them through once it has nothing to undo).
+    const auto shortcut = [this](QKeySequence::StandardKey key, const QKeySequence &also, void (PrintDialog::*run)()) {
+        QList<QKeySequence> keys = QKeySequence::keyBindings(key);
+        if (!keys.contains(also))
+            keys.append(also);
+        auto *made = new QShortcut(this);
+        made->setKeys(keys);
+        connect(made, &QShortcut::activated, this, run);
+    };
+    shortcut(QKeySequence::Undo, QKeySequence(Qt::CTRL | Qt::Key_Z), &PrintDialog::undo);
+    shortcut(QKeySequence::Redo, QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), &PrintDialog::redo);
+    connect(m_undoButton, &QPushButton::clicked, this, &PrintDialog::undo);
+    connect(m_redoButton, &QPushButton::clicked, this, &PrintDialog::redo);
+    m_custom->installEventFilter(this);
+    // Typed and left (or Enter): what is typed next is another step, and the
+    // field's own undo starts again.
+    connect(m_custom, &QLineEdit::editingFinished, this, [this] {
+        m_typing = nullptr;
+        m_custom->setText(m_custom->text());
+    });
+    if (m_itemCaption) {
+        m_itemCaption->installEventFilter(this);
+        connect(m_itemCaption, &QLineEdit::textChanged, this, &PrintDialog::updateUndo);
+    }
+    connect(qApp, &QApplication::focusChanged, this, [this](const QWidget *old) {
+        if (old && old == m_typing)
+            m_typing = nullptr;
+        updateUndo();
+    });
+    updateUndo();
     // A diagram drawn or a picture downloaded: the pages that show it as
     // its source or as missing for now change. (While printing waits for
     // them, layOutForPrinting lays out the pages being printed, for their
@@ -477,7 +592,7 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_nextButton, &QPushButton::clicked, this, &PrintDialog::next);
 
-    // Room where a row has no reset button (Start from, Page numbers), so that
+    // Room where a row has no reset button (Printed before, Page numbers), so that
     // all the controls keep one right edge, as in Preferences.
     for (QWidget *row : findChildren<QWidget *>(QStringLiteral("PrefRow"))) {
         const auto *layout = qobject_cast<QHBoxLayout *>(row->layout());
@@ -501,7 +616,15 @@ PrintDialog::PrintDialog(const PrintDocument &document, QWidget *parent)
     resize(size.expandedTo(minimumSize()));
 }
 
-PrintDialog::~PrintDialog() = default;
+PrintDialog::~PrintDialog()
+{
+    // (The focus leaves its widgets as they are deleted, when it is no
+    // PrintDialog any more.)
+    disconnect(qApp, &QApplication::focusChanged, this, nullptr);
+    m_custom->disconnect(this);
+    if (m_itemCaption)
+        m_itemCaption->disconnect(this);
+}
 
 QWidget *PrintDialog::buildPreviewPane()
 {
@@ -511,6 +634,24 @@ QWidget *PrintDialog::buildPreviewPane()
     auto *paneLayout = new QVBoxLayout(pane);
     paneLayout->setContentsMargins(0, 0, 0, 10);
     paneLayout->setSpacing(6);
+    // Above the page: Undo and Redo. (They leave the focus in a field being
+    // typed into: what is typed there is undone first.)
+    auto *steps = new QHBoxLayout;
+    steps->setContentsMargins(10, 10, 10, 0);
+    steps->setSpacing(8);
+    m_undoButton = pref::textButton(tr("Undo"), QStringLiteral("undo"));
+    m_redoButton = pref::textButton(tr("Redo"), QStringLiteral("redo"));
+    for (QPushButton *button : {m_undoButton, m_redoButton})
+        button->setFocusPolicy(Qt::TabFocus);
+    m_undoButton->setToolTip(tr("Undo the last change of a choice (%1)")
+                                 .arg(QKeySequence(Qt::CTRL | Qt::Key_Z).toString(QKeySequence::NativeText)));
+    m_redoButton->setToolTip(tr("Redo the change undone last (%1)")
+                                 .arg(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z).toString(QKeySequence::NativeText)));
+    steps->addStretch(1);
+    steps->addWidget(m_undoButton);
+    steps->addWidget(m_redoButton);
+    steps->addStretch(1);
+    paneLayout->addLayout(steps);
     m_previewScroll = new QScrollArea(pane);
     m_previewScroll->setObjectName(QStringLiteral("PrintPreviewScroll"));
     m_previewScroll->setFrameShape(QFrame::NoFrame);
@@ -788,12 +929,16 @@ ItemChoices PrintDialog::itemChoices(const QString &id) const
     return none;
 }
 
-void PrintDialog::setItemChoices(const ItemChoices &choices)
+void PrintDialog::setItemChoices(const ItemChoices &choices, bool step)
 {
     const QJsonArray before = m_items;
     storeItemChoices(choices);
-    if (m_items != before)
-        choicesChanged();
+    if (m_items == before)
+        return;
+    if (step)
+        endStep(qobject_cast<QWidget *>(sender()));
+    refreshResets();
+    refresh();
 }
 
 void PrintDialog::beginPaginate(PageSource &source, int firstLine, const QSizeF &content) const
@@ -828,6 +973,7 @@ void PrintDialog::choicesChanged()
         return;
     updateSizes();
     refreshResets();
+    endStep(qobject_cast<QWidget *>(sender()));
     refresh();
 }
 
@@ -931,10 +1077,10 @@ void PrintDialog::refreshResets()
 
 void PrintDialog::restoreDefaults()
 {
-    // Every choice, those of single figures and tables too. (Start from stays
-    // as it is: it names the settings the window started from, and what is
-    // changed from them is asked about before printing, as for any change.)
+    // Every choice, those of single figures and tables too. (Printed before
+    // stays as it is, as for any change.)
     applySettings(defaults());
+    endStep();
 }
 
 void PrintDialog::updateSizes()
@@ -1313,17 +1459,34 @@ void PrintDialog::buildPageOptions(QVBoxLayout *page)
     const auto combo = namedCombo;
     const auto toggle = namedSwitch;
 
-    if (savesSettingsFiles()) {
-        // Saved settings: the files beside the document, and the last used.
+    if (keepsPrints()) {
+        // The prints of the document, and the last choices used.
         m_savedSection = new QWidget;
         m_savedSection->setObjectName(QStringLiteral("savedSection"));
         auto *saved = new QVBoxLayout(m_savedSection);
         saved->setContentsMargins(0, 0, 0, 0);
         saved->setSpacing(2);
         saved->addWidget(pref::heading(tr("Saved settings")));
-        m_startFrom = combo(QStringLiteral("startFrom"));
-        m_startFrom->setToolTip(tr("Print settings saved beside the file, or the last ones used"));
-        saved->addWidget(pref::row(tr("Start from"), m_startFrom));
+        m_printedBefore = combo(QStringLiteral("printedBefore"));
+        m_printedBefore->setToolTip(tr("Sets every choice as it was for an earlier print of this document"));
+        m_printedBefore->setPlaceholderText(tr("Choose a print…"));
+        // (As wide as the others, however long a name is.)
+        m_printedBefore->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_printedBefore->view()->setItemDelegate(new PrintsDelegate(m_printedBefore));
+        saved->addWidget(pref::row(tr("Printed before"), m_printedBefore));
+        auto *actions = new QWidget;
+        auto *actionsLayout = new QHBoxLayout(actions);
+        actionsLayout->setContentsMargins(pref::rowIndent, 0, 0, 4);
+        actionsLayout->setSpacing(12); // (As a row has: one right edge.)
+        m_renameButton = pref::textButton(tr("Rename…"), QStringLiteral("renamePrint"));
+        m_renameButton->setToolTip(tr("Give the chosen print a name"));
+        m_deleteButton = pref::textButton(tr("Delete…"), QStringLiteral("deletePrint"));
+        m_deleteButton->setToolTip(tr("Take the chosen print out of the list"));
+        actionsLayout->addStretch(1);
+        actionsLayout->addWidget(m_renameButton);
+        actionsLayout->addWidget(m_deleteButton);
+        pref::addResetRoom(actions);
+        saved->addWidget(actions);
         page->addWidget(m_savedSection);
         firstHeading = false;
         page->addSpacing(10);
@@ -2112,7 +2275,7 @@ void PrintDialog::showItemOptions()
                                ? tr("Fetched automatically from the picture's description in the Markdown.")
                            : item.kind == Kind::Diagram
                                ? tr("Fetched automatically from the diagram's title in the Markdown.")
-                               : tr("Markdown has no table captions (optionally kept in the saved print settings)."));
+                               : tr("Markdown has no table captions: this one is only for printing."));
     const bool numbered = m_numberFigures && m_numberFigures->isChecked();
     m_itemNumber->setItemText(0, numbered ? tr("As set for all (on)") : tr("As set for all (off)"));
     m_itemNumber->setCurrentIndex(m_itemNumber->findData(c.number ? (*c.number ? 1 : 0) : -1));
@@ -2241,6 +2404,8 @@ void PrintDialog::captionEdited()
     const MarkdownSource::Item item = items().at(index);
     ItemChoices c = itemChoices(item.id);
     const QString text = m_itemCaption->text().trimmed();
+    // (A choice from here on: the field's own undo starts again.)
+    m_itemCaption->setText(m_itemCaption->text());
     const bool captions = m_captions && m_captions->currentData().toString() != QLatin1String("none");
     const QString fromDocument = captions ? item.documentCaption : QString();
     if (text == (c.caption ? *c.caption : fromDocument))
@@ -2377,7 +2542,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     // Its choices stay under its id, which its description is not part of
     // (a caption written to the file is no change to the print settings),
     // without a caption of their own unless it is kept for printing too.
-    // Found under another id, they move to it: a change, asked about.
+    // Found under another id, they move to it.
     ItemChoices c = itemChoices(item.id);
     c.caption = keepForPrinting ? std::optional<QString>(caption) : std::nullopt;
     storeItemChoices(c);
@@ -2397,6 +2562,7 @@ bool PrintDialog::writeCaption(int index, const QString &caption, bool keepForPr
     m_selectedItem = item.id;
     m_shownItem.clear();
     makeSources();
+    endStep(m_itemCaption); // (Its choices only: the document has its own undo.)
     refresh();
     return true;
 }
@@ -2625,93 +2791,131 @@ void PrintDialog::applySettings(const PrintSettings &s)
     }
     updateSizes();
     // Printed as text or as the Visual view shows it: the sources for it.
-    makeSources();
+    if (!m_source || (dynamic_cast<const MarkdownSource *>(m_source.get()) != nullptr) != printsRendered())
+        makeSources();
     updateSections();
     refreshResets();
     if (m_layoutTimer)
         refresh();
 }
 
-bool PrintDialog::savesSettingsFiles() const
+bool PrintDialog::keepsPrints() const
 {
     return m_document.markdown && !m_document.info.path.isEmpty();
 }
 
-void PrintDialog::startFrom(const PrintSettings &settings, const QString &path)
+void PrintDialog::startFrom(const PrintSettings &settings, const QString &id)
 {
-    m_started = settings;
     applySettings(settings);
     // As the window shows them (a choice it does not have, as it shows instead).
     m_started = this->settings();
-    m_startedFrom = path;
-    m_startIndex = m_startFrom ? m_startFrom->currentIndex() : -1;
+    m_startedFrom = id;
+    fillPrintedBefore();
 }
 
-void PrintDialog::fillStartFrom(const QString &selected)
+QString PrintDialog::idOf(const PrintRecord &record) const
 {
-    if (!m_startFrom)
+    return record.old ? QFileInfo(m_document.info.path).absoluteDir().filePath(record.file) : record.file;
+}
+
+const PrintRecord *PrintDialog::chosenRecord() const
+{
+    const auto it = std::find_if(m_records.cbegin(), m_records.cend(),
+                                 [this](const PrintRecord &record) { return idOf(record) == m_startedFrom; });
+    return it == m_records.cend() ? nullptr : &*it;
+}
+
+void PrintDialog::fillPrintedBefore()
+{
+    if (!m_printedBefore)
         return;
-    const QScopedValueRollback<bool> filling(m_fillingStartFrom, true);
-    const QSignalBlocker blocker(m_startFrom);
-    m_startFrom->clear();
-    const QList<SettingsFile> files = settingsFiles(m_document.info.path);
-    int select = -1;
-    for (const SettingsFile &file : files) {
-        const QString name = QFileInfo(file.path).fileName();
-        m_startFrom->addItem(file.version == files.constFirst().version ? tr("v%1 (newest)").arg(file.version)
-                                                                        : tr("v%1").arg(file.version),
-                             file.path);
-        const int index = m_startFrom->count() - 1;
-        m_startFrom->setItemData(index, StartFile, kindRole);
-        m_startFrom->setItemData(index, plainToolTip(name, 4096), Qt::ToolTipRole);
-        if (QFileInfo(file.path) == QFileInfo(selected))
-            select = index;
-    }
-    if (select < 0 && !selected.isEmpty()) {
-        // A file from elsewhere (Open Settings File…).
-        m_startFrom->addItem(QFileInfo(selected).fileName(), selected);
-        const int index = m_startFrom->count() - 1;
-        m_startFrom->setItemData(index, StartFile, kindRole);
-        m_startFrom->setItemData(index, plainToolTip(QDir::toNativeSeparators(selected), 4096), Qt::ToolTipRole);
-        select = index;
-    }
-    m_startFrom->addItem(tr("Defaults"), QString());
-    m_startFrom->setItemData(m_startFrom->count() - 1, StartDefaults, kindRole);
-    m_startFrom->setItemData(m_startFrom->count() - 1, tr("The choices last used for printing"), Qt::ToolTipRole);
-    if (select < 0)
-        select = m_startFrom->count() - 1;
-    m_startFrom->insertSeparator(m_startFrom->count());
-    m_startFrom->addItem(tr("Open Settings File…"), QString());
-    m_startFrom->setItemData(m_startFrom->count() - 1, StartOpen, kindRole);
-    m_startFrom->setCurrentIndex(select);
-    m_startIndex = select;
-}
-
-bool PrintDialog::loadSettingsFile(const QString &path, QString *error)
-{
-    const std::optional<PrintSettings> read = readSettingsFile(path, error);
-    if (!read)
-        return false;
-    startFrom(*read, path);
-    return true;
-}
-
-void PrintDialog::startFromChosen(int index)
-{
-    if (m_fillingStartFrom || index < 0)
-        return;
-    const int kind = m_startFrom->itemData(index, kindRole).toInt();
-    const auto back = [this] {
-        const QSignalBlocker blocker(m_startFrom);
-        m_startFrom->setCurrentIndex(m_startIndex);
+    const QSignalBlocker blocker(m_printedBefore);
+    m_printedBefore->clear();
+    const auto add = [this](const QString &text, const QString &id, StartKind kind, const QString &detail, const QString &tip) {
+        m_printedBefore->addItem(text, id);
+        const int index = m_printedBefore->count() - 1;
+        m_printedBefore->setItemData(index, kind, kindRole);
+        m_printedBefore->setItemData(index, detail, detailRole);
+        if (!tip.isEmpty())
+            m_printedBefore->setItemData(index, plainToolTip(tip, 4096), Qt::ToolTipRole);
     };
+    // By name, or by date and time: with the seconds for two of one minute.
+    QHash<QString, int> minutes;
+    for (const PrintRecord &record : std::as_const(m_records)) {
+        if (record.alias.isEmpty())
+            ++minutes[printTimeText(record.lastPrinted)];
+    }
+    int selected = -1;
+    for (const PrintRecord &record : std::as_const(m_records)) {
+        const QString time = printTimeText(record.lastPrinted);
+        const QString id = idOf(record);
+        if (id == m_startedFrom)
+            selected = m_printedBefore->count();
+        if (record.old) {
+            add(minutes.value(time) > 1 ? printTimeText(record.lastPrinted, true) : time, id, StartPrint,
+                tr("settings file %1").arg(QFileInfo(record.name).suffix()), record.file);
+            continue;
+        }
+        const QString pages = record.pages > 0 ? pagesText(record.pages) : QString();
+        const QString tip = tr("Printed %1").arg(time);
+        add(!record.alias.isEmpty()      ? record.alias
+            : minutes.value(time) > 1 ? printTimeText(record.lastPrinted, true)
+                                      : time,
+            id, StartPrint, pages, pages.isEmpty() ? tip : tip + QStringLiteral(" · ") + pages);
+    }
+    if (selected < 0 && QFileInfo(m_startedFrom).isAbsolute()) {
+        // A file from elsewhere (Open Settings File…).
+        selected = m_printedBefore->count();
+        add(QFileInfo(m_startedFrom).fileName(), m_startedFrom, StartPrint, {}, QDir::toNativeSeparators(m_startedFrom));
+    }
+    if (m_startedFrom.isEmpty())
+        selected = m_printedBefore->count();
+    add(tr("Defaults"), QString(), StartDefaults, {}, tr("The choices last used for printing"));
+    m_printedBefore->insertSeparator(m_printedBefore->count());
+    add(tr("Open Settings File…"), QString(), StartOpen, {}, {});
+    m_printedBefore->setCurrentIndex(selected);
+    // The list as wide as its rows need, within reason.
+    QAbstractItemView *view = m_printedBefore->view();
+    view->setMinimumWidth(qBound(m_printedBefore->minimumWidth(), view->sizeHintForColumn(0) + 24, 420));
+    const PrintRecord *record = chosenRecord();
+    m_renameButton->setEnabled(record && !record->old);
+    m_deleteButton->setEnabled(record && !record->old);
+}
+
+void PrintDialog::refreshRecords()
+{
+    if (!m_printedBefore || m_printedBefore->view()->isVisible())
+        return;
+    const QList<PrintRecord> now = records().list();
+    if (std::equal(now.cbegin(), now.cend(), m_records.cbegin(), m_records.cend(), [](const PrintRecord &a, const PrintRecord &b) {
+            return a.file == b.file && a.alias == b.alias && a.lastPrinted == b.lastPrinted && a.pages == b.pages;
+        }))
+        return;
+    m_records = now;
+    fillPrintedBefore();
+}
+
+void PrintDialog::changeEvent(QEvent *event)
+{
+    QDialog::changeEvent(event);
+    // (Another window, or another copy of the app, may have printed it.)
+    if (event->type() == QEvent::ActivationChange && isActiveWindow() && !m_busy)
+        refreshRecords();
+}
+
+void PrintDialog::printedBeforeChosen(int index)
+{
+    if (index < 0)
+        return;
+    const int kind = m_printedBefore->itemData(index, kindRole).toInt();
+    const QString id = m_printedBefore->itemData(index).toString();
     if (kind == StartDefaults) {
         startFrom(PrintSettings::lastUsed(true), {});
-        m_startIndex = index;
+        endStep(m_printedBefore);
         return;
     }
     if (kind == StartOpen) {
-        back(); // (Shown as it was while the file window is open.)
+        fillPrintedBefore(); // (Shown as it was while the file window is open.)
         QPointer<PrintDialog> self(this);
         const QString path = QFileDialog::getOpenFileName(this, tr("Open Print Settings"),
                                                           QFileInfo(m_document.info.path).absolutePath(),
@@ -2720,15 +2924,21 @@ void PrintDialog::startFromChosen(int index)
             openSettingsFile(path);
         return;
     }
-    const QString path = m_startFrom->itemData(index).toString();
-    QString error;
-    if (!loadSettingsFile(path, &error)) {
-        back();
-        plainBox(this, QMessageBox::Warning, windowTitle(),
-                 tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
+    if (QFileInfo(id).isAbsolute()) {
+        openSettingsFile(id);
         return;
     }
-    m_startIndex = index;
+    // (As it is now: it may have been printed, or deleted, elsewhere since.)
+    if (const std::optional<PrintRecord> record = records().read(id)) {
+        startFrom(record->settings, id);
+        endStep(m_printedBefore);
+        return;
+    }
+    const QString name = m_printedBefore->itemText(index);
+    m_records = records().list();
+    fillPrintedBefore();
+    plainBox(this, QMessageBox::Warning, windowTitle(),
+             tr("The print “%1” cannot be read any more: it may have been renamed or deleted in another window.").arg(name));
 }
 
 bool PrintDialog::openSettingsFile(const QString &path)
@@ -2736,135 +2946,290 @@ bool PrintDialog::openSettingsFile(const QString &path)
     QString error;
     const std::optional<PrintSettings> read = readSettingsFile(path, &error);
     if (!read) {
+        fillPrintedBefore(); // (What it shows still.)
         plainBox(this, QMessageBox::Warning, windowTitle(),
                  tr("Could not read “%1”.").arg(QFileInfo(path).fileName()) + u' ' + error);
         return false;
     }
-    fillStartFrom(path);
-    startFrom(*read, path);
+    startFrom(*read, QFileInfo(path).absoluteFilePath());
+    endStep(m_printedBefore);
     return true;
 }
 
-bool PrintDialog::saveSettingsIfChanged()
+void PrintDialog::renameRecord()
 {
-    if (!savesSettingsFiles())
-        return true;
-    const PrintSettings now = settings();
-    if (now == m_started)
-        return true;
-    const QString document = m_document.info.path;
-    // Only ever this document's own files: over the one it started from,
-    // else (Defaults, a file of another name, or one of its names that is a
-    // link to another file) as its next version. (By the paths as named:
-    // QFileInfo's == would take a link for the file it leads to.) Nor over
-    // a file of a newer version of the app: what this one does not know of
-    // it would be lost, so that is kept as it is too.
-    const QList<SettingsFile> own = settingsFiles(document);
-    const QString started = QFileInfo(m_startedFrom).absoluteFilePath();
-    const auto newerSchema = [](const QString &path) {
-        int schema = 0;
-        return readSettingsFile(path, nullptr, &schema) && schema > PrintSettings::version;
+    const PrintRecord *chosen = chosenRecord();
+    if (!chosen || chosen->old)
+        return;
+    const QString file = chosen->file;
+    QString name = chosen->alias;
+    const auto taken = [this, file](const QString &other) {
+        return std::any_of(m_records.cbegin(), m_records.cend(), [&](const PrintRecord &record) {
+            return record.file != file && record.alias.compare(other, Qt::CaseInsensitive) == 0;
+        });
     };
-    const bool startedFromOwn = !m_startedFrom.isEmpty() && !QFileInfo(m_startedFrom).isSymLink()
-                                && std::any_of(own.cbegin(), own.cend(),
-                                               [&](const SettingsFile &f) {
-                                                   return QFileInfo(f.path).absoluteFilePath() == started;
-                                               })
-                                && !newerSchema(m_startedFrom);
-    const auto noVersionLeft = [this] {
-        QMessageBox::warning(this, windowTitle(),
-                             tr("Could not save the print settings: this document's settings files have used every "
-                                "version number. Rename or remove the newest."));
-        return false;
-    };
-    const int next = nextSettingsVersion(document);
-    if (!startedFromOwn && next < 0)
-        return noVersionLeft();
-    QString target = startedFromOwn ? m_startedFrom : settingsFilePath(document, next);
-    bool fresh = !startedFromOwn;
     QPointer<PrintDialog> self(this);
-    // As the other questions here: on the heap, were this window deleted
-    // meanwhile (by its parent), the box would go with it.
-    const auto ask = [&](const QString &text, const QString &detail,
-                         const QList<std::pair<QString, QMessageBox::ButtonRole>> &buttons) -> int {
-        QPointer<QMessageBox> box = new QMessageBox(QMessageBox::Question, windowTitle(), text, QMessageBox::NoButton, this);
-        box->setObjectName(QStringLiteral("PrintSettingsQuestion"));
-        box->setInformativeText(detail);
-        makePlainText(*box);
-        box->setWindowModality(Qt::WindowModal);
-        QList<QPushButton *> made;
-        for (const auto &[label, role] : buttons)
-            made.append(box->addButton(label, role));
-        box->setDefaultButton(made.constFirst());
-        box->setEscapeButton(made.constLast());
-        box->exec();
-        if (!self || !box)
-            return -1;
-        const int answer = int(made.indexOf(qobject_cast<QPushButton *>(box->clickedButton())));
-        delete box;
-        return answer;
-    };
-    const int save = ask(tr("Save these print settings?"), tr("As %1").arg(QFileInfo(target).fileName()),
-                         {{tr("Save"), QMessageBox::AcceptRole},
-                          {tr("Don't Save"), QMessageBox::DestructiveRole},
-                          {tr("Cancel"), QMessageBox::RejectRole}});
-    if (save == 1)
-        return true;
-    if (save != 0)
-        return false; // Cancelled, or the window is gone.
-    if (!fresh && QFileInfo::exists(target)) {
-        const int free = nextSettingsVersion(document);
-        QList<std::pair<QString, QMessageBox::ButtonRole>> buttons = {{tr("Replace"), QMessageBox::AcceptRole}};
-        if (free >= 0)
-            buttons.append({tr("Save as v%1").arg(free), QMessageBox::ActionRole});
-        buttons.append({tr("Cancel"), QMessageBox::RejectRole});
-        const int replace = ask(tr("%1 already exists.").arg(QFileInfo(target).fileName()), tr("Replace it?"), buttons);
-        if (replace == 1 && free >= 0) {
-            target = settingsFilePath(document, free);
-            fresh = true;
-        } else if (replace != 0) {
-            return false;
+    if (!askLayoutName(this, tr("Rename Print"), tr("A print with a name stays in the list until you delete it."), &name, taken,
+                       tr("There is a print with this name already."))
+        || !self)
+        return;
+    QString error;
+    const QString renamed = records().rename(file, name, &error);
+    if (!renamed.isEmpty()) {
+        // (Its file goes by its name: the steps know it by that.)
+        const auto follow = [&](QString &id) {
+            if (id == file)
+                id = renamed;
+        };
+        follow(m_startedFrom);
+        follow(m_state.startedFrom);
+        for (Step &step : m_steps) {
+            follow(step.before.startedFrom);
+            follow(step.after.startedFrom);
         }
     }
-    // Looked at again just before writing (the questions may have been open
-    // a while): if a newer version of the app saved the file meanwhile, it
-    // is kept, and these are saved as the next version.
-    if (!fresh && newerSchema(target)) {
-        const int free = nextSettingsVersion(document);
-        if (free < 0)
-            return noVersionLeft();
-        target = settingsFilePath(document, free);
-        fresh = true;
-    }
-    // A new version never replaces a file: one that came meanwhile moves it
-    // on to the next free version.
+    m_records = records().list();
+    fillPrintedBefore();
+    if (renamed.isEmpty())
+        plainBox(this, QMessageBox::Warning, tr("Rename Print"), tr("The print could not be renamed.") + u' ' + error);
+}
+
+void PrintDialog::deleteRecord()
+{
+    const PrintRecord *chosen = chosenRecord();
+    if (!chosen || chosen->old)
+        return;
+    const QString file = chosen->file;
+    QPointer<PrintDialog> self(this);
+    QPointer<QMessageBox> box = new QMessageBox(QMessageBox::Warning, tr("Delete Print"),
+                                                tr("Delete the print “%1” from the list?").arg(m_printedBefore->currentText()),
+                                                QMessageBox::NoButton, this);
+    box->setInformativeText(tr("Its settings are lost, and this cannot be undone. A PDF file made with them stays, and so do "
+                               "the choices in this window."));
+    makePlainText(*box); // Names the print.
+    const QPushButton *remove = box->addButton(tr("&Delete"), QMessageBox::DestructiveRole);
+    box->setDefaultButton(box->addButton(QMessageBox::Cancel));
+    box->exec();
+    if (!self || !box)
+        return;
+    const bool confirmed = box->clickedButton() == remove;
+    delete box;
+    if (!confirmed)
+        return;
     QString error;
-    bool written = false;
-    if (fresh) {
-        for (int tries = 0; tries < 8 && !written; ++tries) {
-            if (tries > 0) {
-                const int free = nextSettingsVersion(document);
-                if (free < 0)
-                    return noVersionLeft();
-                target = settingsFilePath(document, free);
-            }
-            written = writeNewSettingsFile(target, now, &error);
-            if (!written && !QFileInfo::exists(target))
-                break; // (Not that: it could not be written.)
+    const bool removed = records().remove(file, &error);
+    m_records = records().list();
+    fillPrintedBefore();
+    // (Gone already, deleted in another window: as asked.)
+    if (!removed && chosenRecord())
+        plainBox(this, QMessageBox::Warning, tr("Delete Print"), tr("The print could not be deleted.") + u' ' + error);
+}
+
+void PrintDialog::keepPrint(const PrintSettings &used, int pages)
+{
+    if (!keepsPrints())
+        return;
+    QString error;
+    const QString file = records().add(used, QDateTime::currentDateTime(), &error, pages);
+    if (file.isEmpty()) {
+        Q_EMIT printNotKept(error);
+        return;
+    }
+    // The window goes on from it, if it stays open.
+    m_startedFrom = file;
+    m_started = settings();
+    m_state = state();
+    m_records = records().list();
+    fillPrintedBefore();
+}
+
+PrintSettings PrintDialog::usedSettings(const PageSetup &setup, const PageSource &source, const QList<int> &pages,
+                                        QPrinter::PrintRange range, bool asHere) const
+{
+    PrintSettings used = settings();
+    if (setup.paper.isValid() && setup.paper.id() != QPageSize::Custom)
+        used.paper = QPageSize::key(setup.paper.id());
+    used.orientation = setup.orientation == QPageLayout::Landscape ? QStringLiteral("landscape") : QStringLiteral("portrait");
+    if (asHere)
+        return used;
+    used.customPages.clear();
+    if (&source == m_selectionSource.get()) {
+        used.range = QStringLiteral("selection"); // (All of it, or some: there is no choice for that.)
+    } else if (range == QPrinter::CurrentPage) {
+        used.range = QStringLiteral("currentPage");
+    } else if (pages == allPages(source)) {
+        used.range = QStringLiteral("all");
+    } else {
+        used.range = QStringLiteral("custom");
+        used.customPages = toRanges(pages).toString();
+    }
+    return used;
+}
+
+// Undo and Redo ----------------------------------------------------------------
+
+namespace {
+
+// The figure or table whose choices differ, if it is one ("" if not).
+QString changedItem(const PrintSettings &before, const PrintSettings &after)
+{
+    const auto byId = [](const QJsonArray &items) {
+        QHash<QString, QJsonObject> objects;
+        for (const QJsonValue &value : items)
+            objects.insert(value.toObject().value(QStringLiteral("id")).toString(), value.toObject());
+        return objects;
+    };
+    const QHash<QString, QJsonObject> from = byId(before.items);
+    const QHash<QString, QJsonObject> to = byId(after.items);
+    QStringList changed;
+    for (auto it = to.cbegin(); it != to.cend(); ++it) {
+        if (from.value(it.key()) != it.value())
+            changed.append(it.key());
+    }
+    // (One taken out: all of its choices the defaults again. With another
+    // changed, it is that one under the id it had before.)
+    if (changed.isEmpty()) {
+        for (auto it = from.cbegin(); it != from.cend(); ++it) {
+            if (!to.contains(it.key()))
+                changed.append(it.key());
+        }
+    }
+    return changed.size() == 1 ? changed.constFirst() : QString();
+}
+
+} // namespace
+
+void PrintDialog::endStep(QWidget *control)
+{
+    const State now = state();
+    const State before = std::exchange(m_state, now);
+    if (now.settings == before.settings)
+        return;
+    // Typed on (or a number held up or down): the same step, or none if it
+    // is back to what it was.
+    if (control && control == m_typing && m_done > 0 && m_done == m_steps.size()) {
+        m_steps.last().after = now;
+        if (m_steps.constLast().before.settings == now.settings) {
+            m_steps.removeLast();
+            --m_done;
+            m_typing = nullptr;
         }
     } else {
-        written = writeSettingsFile(target, now, &error);
+        m_steps.resize(m_done);
+        m_steps.append({before, now, control});
+        ++m_done;
+        m_typing = control && (control == m_custom || qobject_cast<QAbstractSpinBox *>(control)) ? control : nullptr;
     }
-    if (!written) {
-        plainBox(this, QMessageBox::Warning, windowTitle(),
-                 tr("Could not save the print settings as “%1”.").arg(QFileInfo(target).fileName()) + u' ' + error);
-        return false;
+    updateUndo();
+}
+
+bool PrintDialog::isTypingCaption() const
+{
+    return m_itemCaption && m_itemCaption->hasFocus() && m_itemCaption->isUndoAvailable();
+}
+
+bool PrintDialog::canUndo() const
+{
+    return isTypingCaption() || m_done > 0;
+}
+
+bool PrintDialog::canRedo() const
+{
+    return (m_itemCaption && m_itemCaption->hasFocus() && m_itemCaption->isRedoAvailable())
+           || (!isTypingCaption() && m_done < m_steps.size());
+}
+
+void PrintDialog::updateUndo()
+{
+    m_undoButton->setEnabled(canUndo());
+    m_redoButton->setEnabled(canRedo());
+}
+
+void PrintDialog::undo()
+{
+    if (m_busy || !canUndo())
+        return;
+    if (isTypingCaption()) {
+        m_itemCaption->undo();
+        return;
     }
-    // Saved: the window starts from it now.
-    fillStartFrom(target);
-    m_started = now;
-    m_startedFrom = target;
-    return true;
+    const Step step = m_steps.at(--m_done);
+    showStep(step, step.before);
+}
+
+void PrintDialog::redo()
+{
+    if (m_busy || !canRedo())
+        return;
+    if (m_itemCaption && m_itemCaption->hasFocus() && m_itemCaption->isRedoAvailable()) {
+        m_itemCaption->redo();
+        return;
+    }
+    const Step step = m_steps.at(m_done++);
+    showStep(step, step.after);
+}
+
+void PrintDialog::showStep(const Step &step, const State &to)
+{
+    m_typing = nullptr;
+    m_shownItem.clear(); // (Its caption is shown anew, with the focus in it too.)
+    applySettings(to.settings);
+    m_startedFrom = to.startedFrom;
+    m_started = to.started;
+    fillPrintedBefore();
+    m_state = state();
+    updateUndo();
+    if (!m_tabs)
+        return;
+
+    // What it changed, on the screen: a figure's or table's choices in their
+    // tab, with it chosen and its page shown; another choice in its tab.
+    PrintSettings others = step.after.settings;
+    others.items = step.before.settings.items;
+    if (others == step.before.settings) {
+        if (m_tabs->isTabEnabled(1))
+            m_tabs->setCurrentIndex(1);
+        const QString id = changedItem(step.before.settings, step.after.settings);
+        const QList<MarkdownSource::Item> all = items();
+        if (std::any_of(all.cbegin(), all.cend(), [&](const MarkdownSource::Item &item) { return item.id == id; })) {
+            selectItem(id);
+            m_followedPage = -1;
+            followSelectedItem();
+        }
+    }
+    QWidget *control = step.control;
+    if (!control)
+        return;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (m_tabs->widget(i)->isAncestorOf(control) && m_tabs->isTabEnabled(i))
+            m_tabs->setCurrentIndex(i);
+    }
+    if (m_otherSizes->isAncestorOf(control))
+        m_otherSizesButton->setChecked(true);
+    for (QWidget *parent = control->parentWidget(); parent; parent = parent->parentWidget()) {
+        if (auto *scroll = qobject_cast<QScrollArea *>(parent)) {
+            scroll->widget()->layout()->activate();
+            scroll->ensureWidgetVisible(control);
+            break;
+        }
+    }
+}
+
+bool PrintDialog::eventFilter(QObject *watched, QEvent *event)
+{
+    // A field takes the Undo and Redo keys even with nothing to undo: then
+    // they are the window's.
+    if (event->type() == QEvent::ShortcutOverride) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto *edit = qobject_cast<QLineEdit *>(watched);
+        if (edit
+            && ((key->matches(QKeySequence::Undo) && !edit->isUndoAvailable())
+                || (key->matches(QKeySequence::Redo) && !edit->isRedoAvailable()))) {
+            event->ignore();
+            return true;
+        }
+    }
+    return QDialog::eventFilter(watched, event);
 }
 
 void PrintDialog::saveSettings() const
@@ -3135,6 +3500,7 @@ bool PrintDialog::writePdf(const QString &fileName, QString *error)
         return fail(reason);
     Q_EMIT pagesPrinted(m_pages);
     saveSettings();
+    keepPrint(settings(), int(m_pages.size()));
     return true;
 }
 
@@ -3220,6 +3586,7 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
     }
 
     QList<int> pages;
+    bool asHere = false; // The pages chosen in this window
     switch (printer.printRange()) {
     case QPrinter::AllPages:
     case QPrinter::Selection:
@@ -3239,6 +3606,7 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
         const bool ours = !selection && (range() == Range::CurrentPage || range() == Range::Custom);
         if (ours && !m_pages.isEmpty() && ranges.firstPage() == m_pages.constFirst() + 1
             && ranges.lastPage() == m_pages.constLast() + 1) {
+            asHere = true;
             if (range() == Range::CurrentPage) {
                 pages = {caretPage(chosen)};
             } else {
@@ -3269,8 +3637,10 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
         const auto cupsOptionsKey = QPrintEngine::PrintEnginePropertyKey(0xfe00);
         QStringList options = printer.printEngine()->property(cupsOptionsKey).toStringList();
         const qsizetype before = options.size();
+        const QList<int> all = pages;
         pages = applyCupsPageChoices(
             pages, &options, printer.printRange() == QPrinter::PageRange && printer.fromPage() % 2 == 0);
+        asHere = asHere && pages == all;
         if (options.size() != before)
             printer.printEngine()->setProperty(cupsOptionsKey, options);
     }
@@ -3302,11 +3672,14 @@ bool PrintDialog::printWithSystemChoices(QPrinter &printer, QString *error)
         refresh();
         return false;
     }
+    const PrintSettings used = usedSettings(setup, chosen, pages, printer.printRange(), asHere);
     if (printed)
         Q_EMIT pagesPrinted(order);
     refresh(); // Back to this window's paper, for the preview.
-    if (printed)
+    if (printed) {
         saveSettings();
+        keepPrint(used, int(pages.size()));
+    }
     return printed;
 }
 
@@ -3337,8 +3710,6 @@ void PrintDialog::saveAsPdf()
     if (m_busy)
         return;
     QPointer<PrintDialog> self(this);
-    if (!saveSettingsIfChanged() || !self)
-        return;
     const QString path = QFileDialog::getSaveFileName(this, tr("Save as PDF"), suggestedPdfPath(), tr("PDF files (*.pdf)"));
     if (self && !path.isEmpty() && saveAsPdfTo(path) && self)
         accept();
@@ -3375,8 +3746,6 @@ void PrintDialog::next()
     if (m_busy)
         return;
     QPointer<PrintDialog> self(this);
-    if (!saveSettingsIfChanged() || !self)
-        return;
     // The system window's page count and range come from the pages chosen
     // here (prepareSystemPrint): all laid out first, or it would get the
     // count so far, and no pages while a range is past it.

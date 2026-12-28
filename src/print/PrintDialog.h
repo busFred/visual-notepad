@@ -2,12 +2,14 @@
 // style), a live preview of the pages on the right (with its zoom), Save as
 // PDF, and Next to the system's print window, which picks the printer.
 // A Markdown file's choices are in three tabs (Page and Text, Figures and
-// Tables, Code and More) and can be kept in print settings files beside it
-// (PrintSettings.h): the window starts from the newest, and asks before
-// printing whether to save choices changed from those it started from.
-// A plain-text file has one page of choices.
+// Tables, Code and More), and each print of it is kept with them beside it
+// (layouts/PrintRecords.h): the window starts from the last one, and "Printed
+// before" lists them. A plain-text file has one page of choices.
+// Every change of a choice is a step that Undo and Redo, above the page, go
+// back and forth over while the window is open.
 #pragma once
 
+#include "layouts/PrintRecords.h"
 #include "print/MarkdownPrint.h"
 #include "print/PrintLayout.h"
 #include "print/PrintSettings.h"
@@ -18,6 +20,7 @@
 #include <QJsonArray>
 #include <QEventLoop>
 #include <QPointer>
+#include <QPrinter>
 #include <QTextDocument>
 #include <QUrl>
 
@@ -29,7 +32,6 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPrintDialog;
-class QPrinter;
 class QPushButton;
 class QScrollArea;
 class QTabWidget;
@@ -141,23 +143,34 @@ public:
     // While saving or printing waits for diagrams, the window stays open.
     void done(int result) override;
 
-    // The choices shown, and showing others (as the window opens: those of
-    // the newest settings file beside a Markdown file, else the last used).
+    // The choices shown, and showing others (as the window opens: those a
+    // Markdown file was last printed with, else the last used). Showing
+    // others is no step by itself: see endStep.
     PrintSettings settings() const;
     void applySettings(const PrintSettings &settings);
-    // Print settings files (a Markdown file saved somewhere): the window
-    // starts from one ("Start from"), or from the last choices used (empty).
-    bool savesSettingsFiles() const;
+    // Whether the document's prints are kept beside it: a Markdown file
+    // saved somewhere.
+    bool keepsPrints() const;
+    // What the window's choices came from ("Printed before"): the file name
+    // of a record of a print (PrintRecord::file), the path of a print
+    // settings file, or the last choices used (empty).
     QString startedFrom() const { return m_startedFrom; }
     // Starts from a settings file anywhere (Open Settings File…); shows what
     // went wrong and returns false if it cannot be read.
     bool openSettingsFile(const QString &path);
-    // Before Save as PDF and Next: if the choices differ from those the
-    // window started from, asks whether to save them (as the next version
-    // when it started from Defaults, else over the file it started from, if
-    // the user agrees to replace it) and does. False if the user cancels,
-    // or the file could not be written: nothing is printed then.
-    bool saveSettingsIfChanged();
+
+    // The choices are now as the user left them: one step for Undo from how
+    // they were after the last one, whatever is different (none if nothing
+    // is). `control`: what was changed, for Undo to show again. Every choice
+    // in the window calls it. Something that changes the choices as it goes
+    // (dragging on the page) calls it once, when it ends (setItemChoices).
+    void endStep(QWidget *control = nullptr);
+    bool canUndo() const;
+    bool canRedo() const;
+    // One step back or forth: the choices as they were, and the tab and the
+    // figure or table it changed on the screen. Text being typed goes first.
+    void undo();
+    void redo();
     // The preview's zoom: 0 to fit the page, else 1, 1.5 or 2 (of its size).
     qreal zoom() const;
     void setZoom(qreal zoom);
@@ -171,7 +184,8 @@ public:
     // again (and are kept with the settings: PrintSettings::items).
     QList<MarkdownSource::Item> items() const;
     ItemChoices itemChoices(const QString &id) const;
-    void setItemChoices(const ItemChoices &choices);
+    // `step`: a step for Undo; else the caller ends it (endStep).
+    void setItemChoices(const ItemChoices &choices, bool step = true);
     // The item chosen in the tab's list (its id; empty: none, as when the
     // document has none), and choosing one: the preview goes to its page
     // and, while the tab is shown, outlines it there.
@@ -186,9 +200,13 @@ Q_SIGNALS:
     void previewChanged();
     // Pages were printed or saved: their indices in the order painted (for tests).
     void pagesPrinted(const QList<int> &pages);
+    // Pages were printed or saved, but the record of it could not be written.
+    void printNotKept(const QString &reason);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     // Stops printing's wait, to finish with `result` (see m_printWaiting).
     void stopWaiting(int result);
 
@@ -240,18 +258,49 @@ private:
     QToolButton *addReset(QWidget *row, const QString &name, const std::function<bool()> &changed,
                           const std::function<QString()> &defaultText, const std::function<void()> &restore);
     void refreshResets();
+    // Undo and Redo: the choices and what they came from, before and after.
+    struct State
+    {
+        PrintSettings settings;
+        QString startedFrom;
+        PrintSettings started;
+    };
+    struct Step
+    {
+        State before;
+        State after;
+        QPointer<QWidget> control;
+    };
+    State state() const { return {settings(), m_startedFrom, m_started}; }
+    void showStep(const Step &step, const State &state);
+    void updateUndo();
+    // A caption being typed, not a choice yet: Undo is the field's own.
+    bool isTypingCaption() const;
     // The app's default choices, as the window shows them (Restore all defaults).
     const PrintSettings &defaults() const;
     void restoreDefaults();
     MarkdownSource::Item selectedItemInfo() const;
     QWidget *buildPreviewPane();
-    // The Start from list for the settings files beside the document, with
-    // `selected` (a path; empty: Defaults) chosen.
-    void fillStartFrom(const QString &selected);
-    void startFromChosen(int index);
-    // Shows a file's choices: false (with no message) if it cannot be read.
-    bool loadSettingsFile(const QString &path, QString *error);
-    void startFrom(const PrintSettings &settings, const QString &path);
+    PrintRecords records() const { return PrintRecords(m_document.info.path); }
+    // An old print settings file of the document is known by its path.
+    QString idOf(const PrintRecord &record) const;
+    const PrintRecord *chosenRecord() const;
+    // The Printed before list for m_records, with m_startedFrom chosen
+    // (nothing, if that is a record that is gone).
+    void fillPrintedBefore();
+    // The records again, if another window or program changed them.
+    void refreshRecords();
+    void printedBeforeChosen(int index);
+    void renameRecord();
+    void deleteRecord();
+    void startFrom(const PrintSettings &settings, const QString &id);
+    // Keeps a print of `pages` pages that worked.
+    void keepPrint(const PrintSettings &used, int pages);
+    // The choices as the system print window changed them: `chosen` of
+    // `source` printed on the paper of `setup`; `asHere`: the pages chosen
+    // in this window.
+    PrintSettings usedSettings(const PageSetup &setup, const PageSource &source, const QList<int> &pages,
+                               QPrinter::PrintRange range, bool asHere) const;
     // The sizes the Other sizes rows show and allow, for Scale the other sizes.
     void updateSizes();
     void choicesChanged();
@@ -363,18 +412,23 @@ private:
     bool m_systemGivesSelection = true;
 #endif
 
-    // Where the window started from (Start from): a settings file, or the
-    // last choices used (empty); and its choices as the window showed them.
+    // What the window started from (startedFrom), and its choices as the
+    // window showed them.
     QString m_startedFrom;
     PrintSettings m_started;
+    QList<PrintRecord> m_records;
+    // The steps, the first m_done of them done (the others undone), and the
+    // choices after them.
+    QList<Step> m_steps;
+    qsizetype m_done = 0;
+    State m_state;
+    QPointer<QWidget> m_typing; // Typed into: its changes are one step
     // The items' choices shown (PrintSettings::items).
     QJsonArray m_items;
     // While printing on the system window's paper: its page and the least
     // margins its printer can print in, for the layout (markdownOptions).
     std::optional<PageSetup> m_printing;
     QMarginsF m_printerMargins;
-    int m_startIndex = -1; // In m_startFrom, to go back to
-    bool m_fillingStartFrom = false;
     bool m_applying = false;
 
     QTabWidget *m_tabs = nullptr; // Markdown files only
@@ -402,7 +456,11 @@ private:
     pref::Switch *m_wrap = nullptr;
     QComboBox *m_fontSize = nullptr;
     QWidget *m_savedSection = nullptr;
-    QComboBox *m_startFrom = nullptr;
+    QComboBox *m_printedBefore = nullptr;
+    QPushButton *m_renameButton = nullptr;
+    QPushButton *m_deleteButton = nullptr;
+    QPushButton *m_undoButton = nullptr;
+    QPushButton *m_redoButton = nullptr;
     QComboBox *m_markdownMode = nullptr;
     QWidget *m_renderedRows = nullptr; // Columns and links
     QComboBox *m_columns = nullptr;

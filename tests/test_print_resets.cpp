@@ -68,7 +68,7 @@ private Q_SLOTS:
     void roomForEveryRow();
     void figureAndTableRows();
     void restoreAllDefaults();
-    void restoreAllDefaultsKeepsStartFrom();
+    void restoreAllDefaultsKeepsPrintedBefore();
     void screenshots();
 
 private:
@@ -299,9 +299,9 @@ void TestPrintResets::roomForEveryRow()
         }
         QVERIFY(rows > 0);
     }
-    // Start from and Page numbers have none: their room is there.
+    // Printed before and Page numbers have none: their room is there.
     tabs->setCurrentIndex(0);
-    for (const char *name : {"startFrom", "customPages"}) {
+    for (const char *name : {"printedBefore", "customPages"}) {
         QWidget *control = dialog->findChild<QWidget *>(QString::fromLatin1(name));
         QVERIFY(control);
         auto *layout = qobject_cast<QHBoxLayout *>(control->parentWidget()->layout());
@@ -423,19 +423,17 @@ void TestPrintResets::restoreAllDefaults()
     }
 }
 
-// Start from names the settings the window started from, which what is
-// changed is compared with: it stays as it was, so that the changes are
-// asked about before printing.
-void TestPrintResets::restoreAllDefaultsKeepsStartFrom()
+// Printed before stays as it was, as for any change.
+void TestPrintResets::restoreAllDefaultsKeepsPrintedBefore()
 {
     PrintDialog *dialog = open(true, false);
-    auto *startFrom = child<QComboBox>(dialog, "startFrom");
-    QVERIFY(startFrom);
-    const int index = startFrom->currentIndex();
+    auto *printedBefore = child<QComboBox>(dialog, "printedBefore");
+    QVERIFY(printedBefore);
+    const int index = printedBefore->currentIndex();
     const PrintSettings started = dialog->settings();
     changeSomeRows(dialog);
     child<QPushButton>(dialog, "restoreDefaults")->click();
-    QCOMPARE(startFrom->currentIndex(), index);
+    QCOMPARE(printedBefore->currentIndex(), index);
     QCOMPARE(dialog->settings(), started);
 }
 
