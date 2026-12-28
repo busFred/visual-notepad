@@ -620,6 +620,7 @@ private Q_SLOTS:
     void tableToolbarFitsItsColumn_data();
     void tableToolbarFitsItsColumn();
     void shortTableToolbarActsOnTheSelection();
+    void viewGoesWithACellOpen();
     void columnsEditATableOverTheBreak();
     void columnsKeepWhatIsClicked();
     void columnsOpenContextMenusWhereClicked();
@@ -10891,6 +10892,27 @@ void TestVisualView::shortTableToolbarActsOnTheSelection()
     QVERIFY(remove && remove->isEnabled());
     remove->trigger();
     QCOMPARE(tableCells(m_doc, 4).at(1), (QStringList{"3"}));
+}
+
+// The box of a cell loses the focus as it goes with its view: by then there is
+// no view left to tell.
+void TestVisualView::viewGoesWithACellOpen()
+{
+    const SteadyCaret steady;
+    m_view->setReadOnly(false);
+    m_view->setMarkdownEditing(true);
+    setDocument(QStringLiteral("Text\n\n| A | B |\n|---|---|\n| 1 | 2 |\n"), 0);
+    m_view->activateWindow();
+    m_view->grab();
+    QTest::mouseClick(m_view->viewport(), Qt::LeftButton, {}, m_view->tableCellViewRect(2, 1, 0).center());
+    QPointer<QWidget> box = cellEditor(m_view->viewport());
+    QVERIFY(box);
+    QTRY_VERIFY(box->hasFocus());
+    const QString text = m_doc->toPlainText();
+    delete m_view;
+    m_view = nullptr;
+    QVERIFY(!box);
+    QCOMPARE(m_doc->toPlainText(), text);
 }
 
 // A table in the second column: the cell box over its cell, the toolbar over

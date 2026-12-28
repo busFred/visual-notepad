@@ -915,6 +915,10 @@ int renderedOffsetFor(const QString &rendered, const QString &source, int source
 VisualView::~VisualView()
 {
     delete m_peek;
+    // A cell's box still open: it loses the focus as it is deleted, after all
+    // that is this class's own is gone.
+    if (m_cellEditor)
+        m_cellEditor->disconnect(this);
     if (m_showsPictures && --picturedViews == 0)
         RenderedBlock::releasePictureCaches();
 }
