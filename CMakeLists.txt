@@ -114,6 +114,8 @@ add_library(vn_app STATIC
     src/editor/TextViewColumns.h
     src/editor/TextViewTable.cpp
     src/editor/TextView.h
+    src/layouts/LayoutFolder.cpp
+    src/layouts/LayoutFolder.h
     src/markdown/BareAlgorithms.cpp
     src/markdown/BareAlgorithms.h
     src/markdown/BlockRenderer.cpp
