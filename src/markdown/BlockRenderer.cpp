@@ -53,6 +53,7 @@
 #include <functional>
 #include <atomic>
 #include <deque>
+#include <numeric>
 #include <tuple>
 
 namespace vn {
@@ -3873,11 +3874,34 @@ struct RenderedBlock::Group
     together::Layout layout;
     QFont font; // Of the text under them.
     qreal columnWidth = 0; // Together::columnWidth
-    // As drawn so far: one a picture, and the large one last.
+    // As drawn so far: one a picture, and the large one last; when each was
+    // drawn, and what they may take (see letGo).
     mutable std::vector<QImage> images;
+    mutable std::vector<quint64> drawn;
+    mutable quint64 draws = 0;
+    static constexpr qsizetype mostImageBytes = 12 << 20;
     mutable bool waiting = false;
 
     bool oneLarge() const { return options.together == PicturesTogether::OneLarge; }
+    // Lets go of the pictures drawn longest ago, down to `most` bytes: they
+    // are read again when they are drawn again.
+    void letGo(qsizetype most) const
+    {
+        qsizetype bytes = 0;
+        for (const QImage &image : images)
+            bytes += image.sizeInBytes();
+        if (bytes <= most)
+            return;
+        std::vector<size_t> order(images.size());
+        std::iota(order.begin(), order.end(), size_t(0));
+        std::sort(order.begin(), order.end(), [this](size_t a, size_t b) { return drawn[a] < drawn[b]; });
+        for (const size_t i : order) {
+            if (bytes <= most)
+                break;
+            bytes -= images[i].sizeInBytes();
+            images[i] = QImage();
+        }
+    }
     // The picture whose character is at or before a position of the text.
     int at(int position) const
     {
@@ -4064,6 +4088,7 @@ void RenderedBlock::paintGroup(QPainter &painter, const QPointF &topLeft, const 
     painter.translate(topLeft);
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
     g.images.resize(g.pictures.size() + 1);
+    g.drawn.resize(g.images.size());
     bool waiting = false;
     // On paper a picture beside others has the pixels it would have alone:
     // more than its place needs, for a PDF that is looked at closely. (Not
@@ -4074,6 +4099,7 @@ void RenderedBlock::paintGroup(QPainter &painter, const QPointF &topLeft, const 
     const auto draw = [&](int index, const QRectF &picture, const QRectF &box, QImage &image) {
         if (!box.intersects(clip))
             return;
+        g.drawn[size_t(&image - g.images.data())] = ++g.draws;
         bool later = false;
         QImage large;
         if (allPixels && picture.width() > 0)
@@ -4138,6 +4164,13 @@ void RenderedBlock::paintGroup(QPainter &painter, const QPointF &topLeft, const 
     }
     painter.restore();
     g.waiting = waiting;
+    // (All that is on the screen fits in one of its size: twice that never
+    // lets go of what shows, in columns either. Printing has limits of its own.)
+    if (g.columnWidth <= 0) {
+        const qreal ratio = doc->pixelRatio();
+        const QSize screen = painter.viewport().size();
+        g.letGo(qMax(Group::mostImageBytes, qsizetype(2 * 4 * ratio * ratio * screen.width() * screen.height())));
+    }
 }
 
 std::unique_ptr<RenderedBlock> RenderedBlock::createFrom(const core::Block &block, const QString &source,
@@ -4486,7 +4519,10 @@ std::unique_ptr<RenderedBlock> RenderedBlock::build(const core::Block &block, co
                     pixels += cell.box.width() * cell.box.height();
                 pixels += group->layout.large.width() * group->layout.large.height();
                 r.m_height = group->layout.height + blockGap;
-                r.m_pictureBytes = qsizetype(pixels * context.devicePixelRatio * context.devicePixelRatio * 4);
+                // (No more than it keeps of them, or a long group would be
+                // over the budget of the view's cache: made again at each key.)
+                r.m_pictureBytes = qsizetype(qMin<qreal>(pixels * context.devicePixelRatio * context.devicePixelRatio * 4,
+                                                         Group::mostImageBytes));
                 r.m_pending = doc->hasPendingDownload();
                 r.m_pendingOther = doc->hasPendingOther();
                 // Where the source lines are: the row with a line's first picture.

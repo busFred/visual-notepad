@@ -33,6 +33,7 @@
 #include <QMenu>
 #include <QPainter>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
@@ -136,6 +137,7 @@ private Q_SLOTS:
 
     void missingPicturesKeepAPlace();
     void onlyPicturesOnTheScreenAreRead();
+    void aLongGroupIsKept();
     void aNarrowerWindow();
     void zoomed();
     void inAFoldableSection();
@@ -1327,6 +1329,45 @@ void TestPictureGroups::onlyPicturesOnTheScreenAreRead()
     m_view->scrollToEnd();
     settled();
     QVERIFY(block->heldPictureBytes() > 0);
+}
+
+// Typing beside a group of more pictures than the view's cache could hold
+// does not make the group again; and it keeps those drawn last only.
+void TestPictureGroups::aLongGroupIsKept()
+{
+    QString text;
+    for (int i = 0; i < 200; ++i) {
+        picture(QStringLiteral("p%1.png").arg(i), 640, 420);
+        text += QStringLiteral("![p%1](p%1.png)\n\n").arg(i);
+    }
+    show(text + QStringLiteral("Words\n"));
+    const RenderedBlock *block = m_view->renderedBlockOfLine(0);
+    QVERIFY(block && block->isPictureGroup());
+    QCOMPARE(block->groupCount(), 200);
+    qreal all = 0;
+    for (const auto &figure : figures(0))
+        all += figure.rect.width() * figure.rect.height() * 4;
+    QVERIFY(all > 48 << 20); // (Or this shows nothing.)
+    const qsizetype screen = qsizetype(m_view->viewport()->width()) * m_view->viewport()->height() * 4;
+    for (int y = 0; y <= m_view->verticalScrollBar()->maximum(); y += m_view->viewport()->height() / 2) {
+        m_view->verticalScrollBar()->setValue(y);
+        settled();
+    }
+    block = m_view->renderedBlockOfLine(0);
+    QVERIFY(block->heldPictureBytes() > 0);
+    QVERIFY(block->heldPictureBytes() <= qMax<qsizetype>(12 << 20, 2 * screen));
+
+    QVERIFY(block->isPictureGroup());
+    const int made = m_view->renderCount();
+    for (int i = 0; i < 5; ++i) {
+        QTextCursor cursor(m_doc.get());
+        cursor.movePosition(QTextCursor::End);
+        cursor.movePosition(QTextCursor::PreviousCharacter);
+        cursor.insertText(QStringLiteral("x"));
+        m_model->flush();
+        settled();
+    }
+    QVERIFY2(m_view->renderCount() - made <= 6, qPrintable(QString::number(m_view->renderCount() - made)));
 }
 
 void TestPictureGroups::aNarrowerWindow()
