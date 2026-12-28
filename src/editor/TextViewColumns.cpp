@@ -350,6 +350,7 @@ void TextView::columnsMoved(bool keepOffsets)
     if (!keepOffsets)
         m_columns->offsets.clear();
     hideColumnsNote(); // (Its column shows other lines now.)
+    viewMoved();
     noteColumns();
     viewport()->update();
     Q_EMIT scrolled();
@@ -447,6 +448,7 @@ void TextView::columnsPage(bool forward, bool carry, bool select)
         moved.append({select ? caret.anchor : position, position});
     }
     setCaretRanges(moved, m_primary);
+    viewMoved(); // (The page counts, not where on it the caret landed.)
 }
 
 void TextView::columnsNudge(int lines)

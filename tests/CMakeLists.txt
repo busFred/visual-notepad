@@ -58,6 +58,12 @@ add_test(NAME visualview COMMAND test_visualview)
 set_tests_properties(visualview PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}"
                      TIMEOUT 600)
 
+qt_add_executable(test_follow test_follow.cpp)
+target_link_libraries(test_follow PRIVATE vn_app Qt6::Test)
+add_test(NAME follow COMMAND test_follow)
+set_tests_properties(follow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=${VN_TEST_QPA}"
+                     TIMEOUT 600)
+
 qt_add_executable(test_justify test_justify.cpp)
 target_link_libraries(test_justify PRIVATE vn_app Qt6::Test)
 add_test(NAME justify COMMAND test_justify)

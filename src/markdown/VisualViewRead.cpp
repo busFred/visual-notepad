@@ -523,6 +523,7 @@ void VisualView::readMoved()
     m_readDirty = false;
     keepReadAnchor();
     hideReadNote(); // (Its column shows other lines now.)
+    viewMoved();
     updateReadControls();
     viewport()->update();
     Q_EMIT scrolled();
@@ -698,6 +699,7 @@ void VisualView::readPageWithCarets(bool forward, bool select)
         moved.append(caret);
     }
     setCaretRanges(moved, index);
+    viewMoved(); // (The page counts, not where on it the caret landed.)
 }
 
 // The view moves on (1) or back (-1) by a column.
@@ -949,6 +951,55 @@ void VisualView::showReadAcross(int rowIndex, qreal left, qreal right)
         setWideOffset(rowIndex, qMin(right + margin - width, left));
     else if (left < offset)
         setWideOffset(rowIndex, left - margin);
+}
+
+int VisualView::lastTextRow()
+{
+    int last = int(m_rows.size()) - 1;
+    // (A blank line with the caret on it is a row of source.)
+    const auto blank = [this](const RowInfo &info) {
+        return !info.row.rendered && document()->findBlockByNumber(info.row.firstLine).text().trimmed().isEmpty();
+    };
+    while (last >= 0 && (isSpacerRow(last) || blank(m_rows[last])))
+        --last;
+    return last;
+}
+
+bool VisualView::showsTextEnd()
+{
+    // (Hidden and edited since, its rows are not the text's.)
+    if (m_rowsStale || int(m_lineToRow.size()) != document()->blockCount())
+        return false;
+    if (!readActive())
+        return TextView::showsTextEnd();
+    const int last = lastTextRow();
+    const md::Screen &screen = ensureReadScreen();
+    if (last < 0 || screen.empty() || screen.atEnd)
+        return true;
+    const md::Position end{last, lineTopAt(last, m_readRows->height(last))};
+    return screen.start > end || m_readFlow->shows(end);
+}
+
+// (In columns as typing past the last one moves it on.)
+void VisualView::showTextEnd()
+{
+    if (!readActive())
+        return TextView::showTextEnd();
+    const int last = lastTextRow();
+    if (last < 0 || ensureReadScreen().empty())
+        return;
+    const md::Position end{last, lineTopAt(last, m_readRows->height(last))};
+    const md::Position before = m_readFlow->screen().start;
+    if (!m_readFlow->shows(end) && m_readFlow->showEnd(end, caretMove()).start != before) {
+        const bool following = isFollowing();
+        readMoved();
+        setFollowing(following);
+    }
+}
+
+bool VisualView::canFollow() const
+{
+    return !m_cellEditor && TextView::canFollow();
 }
 
 void VisualView::centerCursor()

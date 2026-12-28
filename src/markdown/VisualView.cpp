@@ -976,6 +976,7 @@ VisualView::VisualView(MarkdownModel *model, QWidget *parent)
         m_editsGeneration = m_model->parseGeneration();
         m_editLines = document()->blockCount();
         relayout();
+        keepFollowing();
     });
     // Before the views hear of it (DocumentLayout::changed comes after).
     connect(document(), &QTextDocument::contentsChange, this, &VisualView::noteEdit);
@@ -1171,6 +1172,7 @@ void VisualView::asyncRenderReady()
         return true;
     });
     relayout();
+    keepFollowing();
 }
 
 void VisualView::asyncMathReady(const QStringList &mathKeys)
@@ -1230,6 +1232,7 @@ void VisualView::asyncMathReady(const QStringList &mathKeys)
         return true;
     });
     refreshRenderedHeights();
+    keepFollowing();
 }
 
 bool VisualView::waitForMath(int timeoutMs)
@@ -2841,6 +2844,7 @@ void VisualView::foldsChanged()
     // The renders are keyed by first line: a chip and its block share one.
     // The top of the view stays at the same source line.
     const Place kept = place();
+    stopFollowing(); // (What is opened may push the end off the screen.)
     m_rowsStale = true;
     hideFigureBar();
     hideCodeBar();
@@ -4647,6 +4651,7 @@ void VisualView::paintEvent(QPaintEvent *event)
         if (estimatedPlace) {
             relayout();
             restorePlace(*estimatedPlace);
+            keepFollowing();
         }
     }
     ++m_frame;
@@ -4659,9 +4664,10 @@ void VisualView::paintEvent(QPaintEvent *event)
             m_paintCarets.push_back(c.position);
         std::sort(m_paintCarets.begin(), m_paintCarets.end());
     }
-    if (readActive())
+    if (readActive()) {
+        followIfDue();
         paintRead(event);
-    else
+    } else
         TextView::paintEvent(event);
     m_paintCarets.clear();
     paintTableOverlay(event);
@@ -6969,6 +6975,24 @@ void VisualView::editStarting()
     m_liveStart.setKeepPositionOnInsert(true);
     m_liveEnd = QTextCursor(doc->findBlockByNumber(qMin(last, doc->blockCount() - 1)));
     m_liveEnd.movePosition(QTextCursor::EndOfBlock);
+}
+
+void VisualView::reloadAppends()
+{
+    // What comes in shows rendered at once, from a parse of its own, where
+    // the document's takes a while (see liveLines); a small one is parsed
+    // again right after the reload.
+    if (!isVisible() || document()->characterCount() <= MarkdownModel::backgroundParseChars
+        || !m_model->hasUsableSpans() || m_model->isAwaitingParse())
+        return;
+    const int line = qMax(0, lastTextLine());
+    int first = line;
+    if (const int s = m_model->spanAt(line); s >= 0)
+        first = m_model->spans()[s].first;
+    m_liveStart = QTextCursor(document()->findBlockByNumber(first));
+    m_liveStart.setKeepPositionOnInsert(true);
+    m_liveEnd = QTextCursor(document());
+    m_liveEnd.movePosition(QTextCursor::End);
 }
 
 bool VisualView::blankAt(const QPointF &point)

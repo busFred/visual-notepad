@@ -1343,6 +1343,28 @@ const Screen &ReadFlow::showCaret(Position place, CaretMove how)
     return m_screen.atEnd ? toEnd() : m_screen; // (Not a screen with its end empty.)
 }
 
+const Screen &ReadFlow::showEnd(Position place, CaretMove how)
+{
+    ensureScreen();
+    constexpr int maxMoves = 4;
+    for (int i = 0; i < maxMoves && !shows(place) && !m_screen.atEnd; ++i) {
+        const Position before = m_screen.start;
+        // The first line below the screen (pictures that wait come first).
+        const Position next = m_screen.end;
+        showCaret(next.floatRow >= 0 ? Position{next.floatRow, 0} : skipGaps(next), how);
+        if (m_screen.start == before)
+            break;
+    }
+    if (shows(place))
+        return m_screen;
+    // With a screenful of blank lines after it: the screen that ends with it.
+    if (toEnd(); !shows(place)) {
+        const auto after = nextLine(place);
+        goTo(startingBefore(after ? *after : endOfDocument(), std::nullopt));
+    }
+    return m_screen;
+}
+
 const Screen &ReadFlow::goToLine(int line)
 {
     return goTo(positionOfLine(line));

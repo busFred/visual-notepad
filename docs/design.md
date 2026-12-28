@@ -430,6 +430,28 @@ processor (`VisualView`, "Rendered editing").
     diagrams and algorithms that show as pictures, nor yet on code inside a
     list or a quote, which is part of that block.
 
+## A file another program writes
+
+A file without unsaved changes takes in what another program writes
+(`TextFile`), at most twice a second, as an edit of what changed. In every
+view, in Scroll and in Columns (`TextViewFollow.cpp`):
+
+- If the last line of text was on the screen (blank lines may follow it) and
+  the text went on from there, the view goes on to the new end: in Scroll no
+  farther than it must, in Columns as typing past the last column would
+  (`md::ReadFlow::showEnd`, the chosen `CaretMove`). It all happens before the
+  next paint: the new lines are parsed (or, in a large document, rendered
+  from a parse of their own) first.
+- Anywhere else the reader's place stays. So it does once the caret was moved
+  away from the end, even with the end in sight, until the view is scrolled or
+  turned with the end on it or the caret goes to the end again; and while the
+  mouse selects, the scroll bar is held or a table's cell is open.
+- A file written again as a whole counts if the old text, up to its last line,
+  is still how it starts. A revert the user asks for does not move the view.
+- The caret, selection and folds are those of any reload.
+- In Source / Visual a half that did not show the end stays level with the one
+  that did. A tab behind another goes to the end when it is shown.
+
 ## Pseudocode
 
 A fenced block whose info string is `pseudocode`, `pseudo` (the name Obsidian's

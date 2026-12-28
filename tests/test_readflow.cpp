@@ -302,6 +302,7 @@ private slots:
     void caretPastTheLastColumnMovesAsChosen();
     void caretBeforeTheFirstColumnMovesAsChosen();
     void caretFarAwayBringsItsPage();
+    void newEndMovesAsChosen();
     void editedRowsFillFromThePlaceGiven();
 };
 
@@ -2101,6 +2102,32 @@ void TestReadFlow::caretFarAwayBringsItsPage()
         flow.showCaret({60, 0}, how);
         QVERIFY2(source.touched.size() < 100, qPrintable(QString::number(source.touched.size())));
     }
+}
+
+// Lines came in after the end (a file another program writes): the last one
+// shows, the screen moved on as typing them would have moved it.
+void TestReadFlow::newEndMovesAsChosen()
+{
+    FakeSource source;
+    source.singles(120);
+    ReadFlow flow(&source);
+    flow.setGeometry(geo(2, 100));
+    const auto after = [&](int last, CaretMove how) {
+        flow.goTo({0, 0});
+        flow.showEnd({last, 0}, how);
+        return flow.screen().start.row;
+    };
+    for (const CaretMove how : {CaretMove::Column, CaretMove::Lines, CaretMove::Page})
+        QCOMPARE(after(19, how), 0); // On the screen: nothing moves.
+    QCOMPARE(after(20, CaretMove::Column), 10);
+    QCOMPARE(after(35, CaretMove::Column), 20); // A column, and another.
+    QCOMPARE(after(20, CaretMove::Lines), 1);
+    // By a page: from the first line that did not show, not from the last.
+    QCOMPARE(after(25, CaretMove::Page), 20);
+    QCOMPARE(after(45, CaretMove::Page), 40);
+    // Very many: the last screen.
+    for (const CaretMove how : {CaretMove::Column, CaretMove::Lines, CaretMove::Page})
+        QCOMPARE(after(119, how), 100);
 }
 
 // An edit made other rows: the screen fills from where its text went, also

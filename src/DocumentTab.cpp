@@ -34,6 +34,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSlider>
+#include <QScopedValueRollback>
 #include <QSplitter>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -150,6 +151,8 @@ DocumentTab::DocumentTab(std::shared_ptr<TextFile> file, QWidget *parent)
     TextFile *f = m_file.get();
     connect(f, &TextFile::modificationChanged, this, &DocumentTab::modificationChanged);
     connect(f, &TextFile::contentsChanged, this, &DocumentTab::textChanged);
+    connect(f, &TextFile::reloadStarting, this, &DocumentTab::reloadStarting);
+    connect(f, &TextFile::reloaded, this, &DocumentTab::reloaded);
     connect(f, &TextFile::contentReset, this, &DocumentTab::resetCarets);
     connect(f, &TextFile::contentReset, this, &DocumentTab::prepareMathWorker);
     connect(f, &TextFile::definitionChanged, this, &DocumentTab::onDefinitionChanged);
@@ -257,6 +260,7 @@ bool DocumentTab::ensureLoaded()
         m_sessionEntry = {};
         if (afterLoad)
             afterLoad(this);
+        forEachView([](TextView *view) { view->viewMoved(); }); // (Placed by the session, not the user.)
     }
     return ok;
 }
@@ -282,6 +286,43 @@ void DocumentTab::resetCarets()
     m_editor->setTextCursor(QTextCursor(m_doc));
     if (m_visual)
         m_visual->setTextCursor(QTextCursor(m_doc));
+    forEachView([](TextView *view) { view->viewMoved(); });
+}
+
+// The half whose place counts: the one scrolled last, else the active one.
+TextView *DocumentTab::leadingHalf() const
+{
+    return m_lastScrolled ? m_lastScrolled : editor();
+}
+
+void DocumentTab::reloadStarting(bool appends)
+{
+    // The halves of Source / Visual go together: they stay if the one read
+    // does not show the end (the same text is not as high in the other), or
+    // if the caret was moved away from the end in either. (A view this mode does not show follows nothing;
+    // a tab behind another goes to the end when it is shown.)
+    bool held = showsBothHalves() && isVisible() && !leadingHalf()->showsTextEnd();
+    forEachView([&](TextView *view) { held = held || (view->isVisibleTo(this) && view->isCaretAway()); });
+    if (appends && m_visual)
+        m_visual->reloadAppends();
+    forEachView([&](TextView *view) { view->reloadStarting(!held && view->isVisibleTo(this)); });
+}
+
+void DocumentTab::reloaded(bool grew)
+{
+    // Parsed now (a large document on a worker), so that what came in is not
+    // seen as source first and rendered a moment later.
+    if (m_visual && m_visual->isVisible())
+        m_file->markdownModel()->flushInBackground();
+    // Each half shows the end if it did; one that did not stays level with
+    // the other.
+    const QScopedValueRollback syncing(m_syncingScroll, true);
+    const bool source = m_editor->followReload(grew);
+    const bool visual = m_visual && m_visual->followReload(grew);
+    if (source == visual || !showsBothHalves() || !isVisible())
+        return;
+    const bool middle = Settings::instance().text(key::syncAnchor) == QLatin1String("middle");
+    source ? m_visual->followScroll(*m_editor, middle) : m_editor->followScroll(*m_visual, middle);
 }
 
 void DocumentTab::convertIndentation(bool toSpaces)
@@ -388,6 +429,7 @@ void DocumentTab::syncScroll(TextView *from, TextView *to)
     if (m_syncingScroll || !to || !to->isVisible() || !from->isVisible())
         return;
     m_syncingScroll = true;
+    m_lastScrolled = from;
     to->followScroll(*from, Settings::instance().text(key::syncAnchor) == QLatin1String("middle"));
     m_syncingScroll = false;
 }
@@ -795,6 +837,8 @@ void DocumentTab::updateColumns(bool switched)
                 syncScroll(view, view == m_editor ? static_cast<TextView *>(m_visual) : m_editor);
         }
     }
+    if (target != old)
+        forEachView([](TextView *view) { view->viewMoved(); });
     applyScrollChars();
     placeOverlays();
     if (target != old || canShowColumns() != m_couldShowColumns) {
@@ -900,6 +944,8 @@ void DocumentTab::setViewMode(ViewMode mode)
         setActiveView(m_editor);
     }
     editor()->setFocus();
+    forEachView([](TextView *view) { view->viewMoved(); }); // (Carets were carried over, not moved.)
+    m_lastScrolled = nullptr;
     Q_EMIT viewModeChanged();
 }
 

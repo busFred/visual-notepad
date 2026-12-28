@@ -283,6 +283,11 @@ Q_SIGNALS:
     void loadFinished(bool ok);
     void savingChanged();
     void saveFailed(DocumentTab *requester, bool automatic);
+    // Around the edit that takes in what another program wrote (a revert the
+    // user asked for is not told of). `grew`: the text goes on where it ended.
+    // `appends`: it only adds to the end.
+    void reloadStarting(bool appends);
+    void reloaded(bool grew);
     void modificationChanged(bool modified);
     void contentsChanged();
     // The text was replaced wholesale (load, backup, encoding reopen): views
@@ -320,9 +325,10 @@ private:
     void cancelReload();
     void finishReload();
     void applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly,
-                              const std::shared_ptr<Pack> &pack);
+                              const std::shared_ptr<Pack> &pack, bool automatic);
     // Replaces the text by the changed middle only, as one undo step.
-    void replaceText(const QString &content);
+    // True if the text only goes on from its last line (see reloaded()).
+    bool replaceText(const QString &content);
     void setPath(const QString &path);
     // `chars`: the length of the text about to be set, or -1: of the text there is.
     void updateDefinition(qsizetype chars = -1);

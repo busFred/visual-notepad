@@ -21,6 +21,9 @@
 // VN_PROBE_EDIT=1 types in the middle of a Markdown file in the Visual Editor,
 // in Scroll and then in Columns: in a paragraph, and new paragraphs (Enter
 // twice and a letter), with the slowest key; each key is painted.
+// VN_PROBE_RELOAD=1 grows a copy of the file by a paragraph 20 times, the end
+// of the text on the screen, and times what taking it in and painting it costs
+// the window's thread: not followed, as before the app did that, and followed.
 // VN_PROBE_JUSTIFY=off, columns or everywhere: "Justify text" as in
 // Preferences (columns is the default).
 #include "DocumentTab.h"
@@ -31,6 +34,8 @@
 #include "markdown/VisualView.h"
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -273,6 +278,69 @@ int main(int argc, char **argv)
                 keys("caret down+paint", 60, {Qt::Key_Down});
             }
             tab.setColumns(false);
+        }
+        if (qEnvironmentVariableIntValue("VN_PROBE_RELOAD") != 0) {
+            using Mode = vn::DocumentTab::ViewMode;
+            const struct { const char *name; Mode mode; bool columns; } layouts[] = {
+                {"source", Mode::Source, false},          {"source, columns", Mode::Source, true},
+                {"visual", Mode::Visual, false},          {"visual, columns", Mode::Visual, true},
+            };
+            for (const auto &layout : layouts) {
+                for (const bool follow : {false, true}) {
+                    QTemporaryDir dir;
+                    const QString copy = dir.filePath(QStringLiteral("grows.md"));
+                    QFile::copy(QString::fromLocal8Bit(argv[i]), copy);
+                    vn::DocumentTab grows;
+                    grows.resize(1400, 900);
+                    grows.load(copy);
+                    if (!follow) {
+                        QObject::disconnect(grows.file(), &vn::TextFile::reloadStarting, nullptr, nullptr);
+                        QObject::disconnect(grows.file(), &vn::TextFile::reloaded, nullptr, nullptr);
+                    }
+                    grows.setViewMode(layout.mode);
+                    grows.setColumns(layout.columns);
+                    grows.show();
+                    (void)QTest::qWaitForWindowExposed(&grows);
+                    const auto settle = [&grows] {
+                        // (The parse of what came in, colours, the painting.)
+                        QTest::qWait(200);
+                        while (grows.isMarkdown() && grows.file()->markdownModel()->isParsingInBackground())
+                            QTest::qWait(10);
+                        QTest::qWait(20);
+                    };
+                    settle();
+                    QTextCursor end(grows.document());
+                    end.movePosition(QTextCursor::End);
+                    grows.editor()->setTextCursor(end);
+                    grows.grab();
+                    settle();
+                    constexpr int count = 20;
+                    double cpu = 0;
+                    double slowest = 0;
+                    for (int k = 0; k < count; ++k) {
+                        QFile file(copy);
+                        if (!file.open(QIODevice::WriteOnly | QIODevice::Append))
+                            return 1;
+                        file.write("\nOne more paragraph of a file that another program goes on writing.\n");
+                        file.close();
+                        const double before = cpuMs();
+                        const int length = grows.document()->characterCount();
+                        grows.file()->checkDisk();
+                        while (grows.document()->characterCount() == length) {
+                            const double turn = cpuMs();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                            slowest = qMax(slowest, cpuMs() - turn);
+                        }
+                        grows.grab();
+                        settle();
+                        cpu += cpuMs() - before;
+                    }
+                    qInfo().noquote() << argv[i] << layout.name << (follow ? "(followed)" : "(not followed)")
+                                      << "reload+paint cpu ms" << QString::number(cpu / count, 'f', 1)
+                                      << "longest turn cpu ms" << QString::number(slowest, 'f', 1) << "end shows"
+                                      << grows.editor()->showsTextEnd();
+                }
+            }
         }
         if (qEnvironmentVariableIntValue("VN_PROBE_COLUMNS") != 0) {
             tab.setViewMode(vn::DocumentTab::ViewMode::Source);

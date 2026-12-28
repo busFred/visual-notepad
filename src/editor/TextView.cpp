@@ -464,6 +464,7 @@ TextView::TextView(QTextDocument *document, QWidget *parent)
             return;
         m_topRow = qBound(0, value, qMax(0, rowCount() - 1));
         m_topOffset = 0;
+        viewMoved();
         viewport()->update();
         Q_EMIT scrolled();
     });
@@ -892,6 +893,7 @@ void TextView::caretsChanged()
     updateScrollBars();
     ensureCursorVisible();
     viewport()->update();
+    noteCaretForFollowing();
     Q_EMIT cursorPositionChanged();
     Q_EMIT selectionChanged();
 }
@@ -963,6 +965,8 @@ void TextView::onDocumentChanged(int from, int charsRemoved, int charsAdded)
     m_boxCache = {};
     m_keptBefore.reset();
     m_reported = false;
+    if (edit.from >= 0 && !m_reloading)
+        stopFollowing();
     shiftSearchRanges(from, charsRemoved, charsAdded);
     // Splice the line cache: [first, first + oldAffected) is replaced by the
     // newAffected lines now covering the change.
@@ -1366,6 +1370,7 @@ bool TextView::isLineShown(int line)
 
 void TextView::scrollToLine(int line)
 {
+    viewMoved();
     if (m_columnsOn) {
         // The screen that starts with it, at the next paint.
         m_columns->startLine = qBound(0, line, m_doc->blockCount() - 1);
@@ -1481,6 +1486,7 @@ bool TextView::isAtScrollEnd()
 
 void TextView::scrollToEnd()
 {
+    viewMoved();
     const Row last = row(rowCount() - 1);
     if (!last.rendered) {
         if (LineLayout *layout = layoutForLine(last.firstLine)) layout->settleAround(layout->length());
@@ -1508,6 +1514,7 @@ qreal TextView::middleLinePosition()
 
 void TextView::followScroll(TextView &leader, bool atMiddle)
 {
+    viewMoved();
     if (leader.isAtScrollEnd() && leader.m_topRow > 0) {
         scrollToEnd();
     } else if (atMiddle) {
@@ -2181,6 +2188,7 @@ void TextView::paintSourceLine(QPainter &painter, int lineNo, const QPointF &ori
 
 void TextView::paintEvent(QPaintEvent *event)
 {
+    followIfDue();
     ensureShownMeasured();
     if (m_columnsOn)
         return paintColumns(event);
@@ -2389,6 +2397,7 @@ void TextView::keyPressEvent(QKeyEvent *event)
     case Qt::Key_PageDown: {
         const int lines = qMax(1, viewport()->height() / m_lineHeight - 1);
         moveCaretsVertically(event->key() == Qt::Key_PageUp ? -lines : lines, shift);
+        viewMoved(); // (Back at the end by pages, wherever the caret landed.)
         return;
     }
     case Qt::Key_Home:
@@ -2937,6 +2946,7 @@ bool TextView::scrollByPixels(qreal pixels)
     updateScrollBars();
     viewport()->update();
     const bool moved = m_topRow != oldRow || m_topOffset != oldOffset;
+    viewMoved();
     Q_EMIT scrolled();
     return moved;
 }
@@ -3526,6 +3536,7 @@ void TextView::scrollPage(bool forward)
     // A page is the window's height less two lines, as in VS Code.
     const int lines = qMax(1, viewport()->height() / m_lineHeight - 2);
     m_topOffset += (forward ? 1 : -1) * lines * m_lineHeight;
+    viewMoved();
     normalizeScroll();
     ensureShownMeasured();
     updateScrollBars();
@@ -3614,6 +3625,7 @@ void TextView::applyCursorHistory(int index, bool undo)
     normalizeScroll();
     updateScrollBars();
     horizontalScrollBar()->setValue(target.scrollX);
+    noteCaretForFollowing();
     viewport()->update();
     Q_EMIT scrolled();
 }

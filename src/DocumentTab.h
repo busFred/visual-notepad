@@ -267,6 +267,11 @@ private:
     void onDefinitionChanged();
     void updatePlainTextColor();
     void resetCarets();
+    // Around a reload: see TextView::reloadStarting().
+    void reloadStarting(bool appends);
+    TextView *leadingHalf() const;
+    TextView *m_lastScrolled = nullptr; // Of the two halves, by the user.
+    void reloaded(bool grew);
     // The visual view's read-only state for the mode and the lock.
     bool visualReadOnly() const;
     void placeOverlays();

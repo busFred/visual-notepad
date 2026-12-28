@@ -178,6 +178,19 @@ public:
     void followScroll(TextView &leader, bool atMiddle = false);
     // The source line position at the middle of the viewport (as topLinePosition() has it).
     qreal middleLinePosition();
+    // Following a file another program writes (TextViewFollow.cpp), told by
+    // the tab around each reload. The first notes whether the end of the text
+    // is on the screen (or `mayFollow` is false); the second, if so and the
+    // text grew, moves the view on to the new end, and says whether it follows.
+    void reloadStarting(bool mayFollow);
+    bool followReload(bool grew);
+    // Whether the last line of text (blank lines may follow it) is on the screen.
+    virtual bool showsTextEnd();
+    // The user moved the caret away from the end while the view stayed: it
+    // does not follow until the view is moved, or the caret goes to the end.
+    bool isCaretAway() const { return m_caretAway; }
+    // The view was moved on purpose: whether the end shows now counts.
+    void viewMoved();
     // Pixels between the top of the content and the top of the viewport.
     // Walks every row above, so it is meant for tests.
     qreal scrollPixels();
@@ -399,6 +412,20 @@ protected:
     // their own, a mouse selection once it ends.
     void realignLeftTable();
 
+    // The last line and row with text (blank lines may follow), or -1, and
+    // moving the view on so that the end of it is on the screen.
+    int lastTextLine() const;
+    virtual int lastTextRow();
+    virtual void showTextEnd();
+    // Whether nothing of the user's holds the view.
+    virtual bool canFollow() const;
+    // Heights changed with nothing edited: the end that was followed stays.
+    void keepFollowing();
+    void stopFollowing();
+    bool isFollowing() const { return m_following; }
+    void setFollowing(bool on) { m_following = on; }
+    // For the start of a paint: a view that was hidden goes to the end now.
+    void followIfDue();
     // The row at viewport y and its top, or -1 past the end.
     int rowAt(qreal y, qreal *top);
     // The row under a viewport point, with where the row's top-left corner is
@@ -616,6 +643,14 @@ private:
     void listenToLayout(int line);
     void rowsMoved(int line, LineLayout *layout, int fromRow, int delta);
     void ensureShownMeasured(bool bottom = false);
+    qreal textEndY(int last);
+    void noteCaretForFollowing();
+    bool m_reloading = false;
+    bool m_followReload = false;
+    bool m_following = false;
+    bool m_followWhenPainted = false;
+    bool m_caretAway = false;
+    bool m_painted = false;
     void settleColumnsScreen();
     void restartSettling();
     // Notes whether lines [first, last] include one long enough for pieces.

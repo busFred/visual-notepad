@@ -112,6 +112,7 @@ add_library(vn_app STATIC
     src/editor/TableSizePicker.h
     src/editor/TextViewColumns.cpp
     src/editor/TextViewColumns.h
+    src/editor/TextViewFollow.cpp
     src/editor/TextViewTable.cpp
     src/editor/TextView.h
     src/layouts/LayoutFolder.cpp

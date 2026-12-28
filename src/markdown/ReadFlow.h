@@ -336,6 +336,10 @@ public:
     // is within a column of the screen; from farther away, the screen that
     // starts with it (the last screen, if that one ends the text).
     const Screen &showCaret(Position place, CaretMove how);
+    // Text came in after what was the end: moves on until its last line, at
+    // `place`, shows, as typing the new lines would (showCaret); the last
+    // screen, if they are many.
+    const Screen &showEnd(Position place, CaretMove how);
 
     // Source line <-> place. Survives reflow because lines do.
     int lineOf(Position position) const;

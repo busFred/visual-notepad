@@ -1589,13 +1589,17 @@ bool TextFile::finishSave(bool reportFailure)
 }
 
 void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, const DiskState &disk, bool appendOnly,
-                                    const std::shared_ptr<Pack> &pack)
+                                    const std::shared_ptr<Pack> &pack, bool automatic)
 {
+    // (Before the pictures may change what is on the screen.)
+    if (automatic)
+        Q_EMIT reloadStarting(appendOnly);
     if (m_pack != pack) {
         // First: the text is shown with its own pictures.
         setPack(pack);
         Q_EMIT pathChanged();
     }
+    bool grew = appendOnly;
     if (appendOnly) {
         if (!content.isEmpty()) {
             QTextCursor cursor(m_doc);
@@ -1605,7 +1609,7 @@ void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, cons
             cursor.endEditBlock();
         }
     } else {
-        replaceText(content);
+        grew = replaceText(content);
     }
     m_doc->setModified(false);
     m_disk = disk;
@@ -1616,6 +1620,8 @@ void TextFile::applyRevertedContent(QString content, LineEnding lineEnding, cons
         m_lineEnding = lineEnding;
         Q_EMIT formatChanged();
     }
+    if (automatic)
+        Q_EMIT reloaded(grew);
 }
 
 void TextFile::cancelReload()
@@ -1671,7 +1677,8 @@ void TextFile::finishReload()
         scheduleDiskCheck();
         return;
     }
-    applyRevertedContent(std::move(job->result.content), result.lineEnding, result.disk, result.appendOnly, result.pack);
+    applyRevertedContent(std::move(job->result.content), result.lineEnding, result.disk, result.appendOnly,
+                         result.pack, true);
 
     const QFileInfo after(m_path);
     if (after.exists() && (after.lastModified() != result.disk.modified || after.size() != result.disk.size))
@@ -1718,17 +1725,17 @@ bool TextFile::revert()
     QString content = encoding::decode(*text, m_encoding);
     LineEnding lineEnding;
     normalizeLineEndings(content, lineEnding);
-    applyRevertedContent(std::move(content), lineEnding, disk, false, pack);
+    applyRevertedContent(std::move(content), lineEnding, disk, false, pack, false);
     return true;
 }
 
-void TextFile::replaceText(const QString &content)
+bool TextFile::replaceText(const QString &content)
 {
     // Like VS Code's ModelService.updateModel: replace only what differs, as
     // one undo step, so carets and scroll positions outside it stay put.
     const QString old = text();
     if (old == content)
-        return;
+        return false;
     const qsizetype common = std::min(old.size(), content.size());
     qsizetype prefix = 0;
     while (prefix < common && old.at(prefix) == content.at(prefix))
@@ -1746,6 +1753,14 @@ void TextFile::replaceText(const QString &content)
     cursor.setPosition(int(old.size() - suffix), QTextCursor::KeepAnchor);
     cursor.insertText(content.mid(prefix, content.size() - prefix - suffix));
     cursor.endEditBlock();
+    // A program that writes the whole file again may have ended the old text
+    // otherwise (a line break, a last line half written).
+    qsizetype lastLine = old.size();
+    while (lastLine > 0 && old.at(lastLine - 1).isSpace())
+        --lastLine;
+    while (lastLine > 0 && old.at(lastLine - 1) != u'\n')
+        --lastLine;
+    return content.size() > old.size() && prefix >= lastLine;
 }
 
 void TextFile::scheduleDiskCheck()
@@ -1841,7 +1856,8 @@ void TextFile::compareWithDisk()
         setChangedOnDisk(true);
         return;
     }
-    applyRevertedContent(std::move(result.content), result.lineEnding, result.disk, result.appendOnly, result.pack);
+    applyRevertedContent(std::move(result.content), result.lineEnding, result.disk, result.appendOnly,
+                         result.pack, true);
 }
 
 void TextFile::setOrphaned(bool orphaned)

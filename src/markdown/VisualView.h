@@ -252,6 +252,9 @@ public:
     bool isReadMode() const { return m_readMode; }
     // The source line the screen starts on in read mode (where leaving it
     // scrolls to).
+    bool showsTextEnd() override;
+    // The file is about to go on at its end (a reload): see liveLines().
+    void reloadAppends();
     int readTopLine() const { return int(m_readLinePosition); }
     // 0: as many columns as fit at the requested width.
     void setReadColumns(int columns);
@@ -300,6 +303,9 @@ public:
     // Locked, the screen moves only to a caret put elsewhere on purpose; a
     // view that is edited follows its caret (setCaretMove).
     void ensureCursorVisible() override;
+    int lastTextRow() override;
+    void showTextEnd() override;
+    bool canFollow() const override;
     void centerCursor() override;
     void scrollPage(bool forward) override;
     void setReadOnly(bool on) override;
