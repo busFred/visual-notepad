@@ -25,10 +25,21 @@ bool isFormula(const QString &text)
 }
 
 // One that could also do something: it calls a function, or asks another
-// program or file for its value. The document may be someone else's.
+// program or file for its value. The document may be someone else's. (Not
+// "+1 (555) 123", "--verbose (optional)" or "-a|--all": a name with a space
+// after it only if text or a cell is given to it.)
 bool mayAct(const QString &text)
 {
-    return isFormula(text) && (text.contains(u'(') || text.contains(u'|') || text.contains(u'!'));
+    static const QRegularExpression acts(QStringLiteral("(?<![\\w.])(?=[\\d.]*[^\\W\\d])[\\w.]++(?:\\(|\\s++\\([^)]*(?:\"|\\$?\\b[A-Za-z]{1,3}\\$?\\d))"
+                                                       "|\\|.*!"
+                                                       "|[\\w.'\\])]!\\$?\\w"
+                                                       "|'\\s*#"),
+                                         QRegularExpression::UseUnicodePropertiesOption
+                                             | QRegularExpression::DotMatchesEverythingOption);
+    if (!isFormula(text))
+        return false;
+    const QRegularExpressionMatch match = acts.match(text);
+    return match.hasMatch() || !match.isValid(); // (One it gives up on, too.)
 }
 
 // What a link may open once it is pasted somewhere else: no script.
