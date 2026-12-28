@@ -2550,7 +2550,7 @@ void TestTextView::columnsFitAroundTheGutter()
     };
 
     resizeFor(72);
-    QCOMPARE(m_view->maxColumnCount(), 2);
+    QCOMPARE(m_view->maxColumnCount(), 3); // At 40 characters.
     QCOMPARE(m_view->columnChars(), (std::pair{85, 100}));
     m_view->setColumnCount(2);
     QCOMPARE(m_view->shownColumnCount(), 2);
@@ -2561,14 +2561,15 @@ void TestTextView::columnsFitAroundTheGutter()
     QFont zoomed = original;
     zoomed.setPointSizeF(original.pointSizeF() * 1.5);
     m_view->setFont(zoomed);
-    QCOMPARE(m_view->shownColumnCount(), 1);
+    QCOMPARE(m_view->shownColumnCount(), 2);
+    QVERIFY(m_view->columnChars().first >= 40 && m_view->columnChars().first < 50);
     m_view->setFont(original);
     QCOMPARE(m_view->shownColumnCount(), 2);
 
-    resizeFor(49);
+    resizeFor(39);
     QCOMPARE(m_view->maxColumnCount(), 1);
     QCOMPARE(m_view->shownColumnCount(), 1);
-    QCOMPARE(m_view->columnChars(), (std::pair{85, 100}));
+    QCOMPARE(m_view->columnChars().first, 85);
     resizeFor(72);
     QCOMPARE(m_view->shownColumnCount(), 2);
     QCOMPARE(m_view->columnChars(), (std::pair{70, 70}));

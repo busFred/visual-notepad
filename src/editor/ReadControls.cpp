@@ -12,18 +12,18 @@ Sizing sizing(int viewWidth, qreal charWidth, int textInset, int wanted, int cha
 {
     const int room = qMax(1, viewWidth - 2 * sideRoom);
     const auto textWidth = [charWidth](int n) { return qMax(1, qRound(n * charWidth)); };
-    // Standalone views also accept widths below the tab's 50-character minimum.
-    const int minimum = qMin(50, chars);
+    // Standalone views also accept widths below the tab's minimum.
+    const int minimum = qMin(minChars, chars);
     const int fit = qMax(1, (room + gap) / (textInset + textWidth(minimum) + gap));
     const int fitAtWish = qMax(1, (room + gap) / (textInset + textWidth(chars) + gap));
     const int count = wanted > 0 ? qMin(wanted, fit) : fitAtWish;
     const int available = qMax(1, (room + gap) / count - gap - textInset);
-    int maxChars = 100;
-    while (maxChars > minimum && textWidth(maxChars) > available)
-        maxChars = qMax(minimum, maxChars - 5);
-    const int shown = qMin(chars, maxChars);
+    int most = maxChars;
+    while (most > minimum && textWidth(most) > available)
+        most = qMax(minimum, most - 5);
+    const int shown = qMin(chars, most);
     // There is always one column, even when it has less room than the minimum.
-    return {count, fit, shown, maxChars, qMin(textWidth(shown), available)};
+    return {count, fit, shown, most, qMin(textWidth(shown), available)};
 }
 
 int spreadGap(int viewWidth, int count, int columnWidth)

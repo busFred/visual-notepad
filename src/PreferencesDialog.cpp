@@ -8,6 +8,7 @@
 #include "Settings.h"
 #include "Theme.h"
 #include "TouchScrollArea.h"
+#include "editor/ReadControls.h"
 
 #include <QAbstractButton>
 #include <QAbstractItemView>
@@ -804,7 +805,7 @@ void PreferencesDialog::addReadModeRows()
     });
     auto *spin = new QSpinBox;
     spin->setObjectName(QString::fromLatin1(key::readChars));
-    spin->setRange(50, 100);
+    spin->setRange(columns::minChars, columns::maxChars);
     spin->setSingleStep(5);
     spin->setKeyboardTracking(false); // one change when typing is done, not one per digit
     spin->setFixedHeight(26);
@@ -812,7 +813,7 @@ void PreferencesDialog::addReadModeRows()
     addReset(addRow(tr("Characters per column"), spin), spin, key::readChars);
     connect(spin, &QSpinBox::valueChanged, this, [spin](int chars) {
         // In steps of 5, as the bar's slider has them.
-        const int stepped = qBound(50, qRound(chars / 5.0) * 5, 100);
+        const int stepped = qBound(columns::minChars, qRound(chars / 5.0) * 5, columns::maxChars);
         Settings::instance().setValue(key::readChars, stepped);
         if (stepped != chars) {
             const QSignalBlocker blocker(spin);

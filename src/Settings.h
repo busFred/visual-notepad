@@ -44,7 +44,7 @@ inline constexpr char syncAnchor[] = "markdown/syncAnchor"; // where Source and 
 inline constexpr char blocksStartCollapsed[] = "markdown/blocksStartCollapsed"; // tables, figures, equations, code
 // Read mode (Visual mode, locked): where a tab starts; its bar changes the tab only.
 inline constexpr char readColumns[] = "markdown/readColumns";       // 0 = as many as fit (once, when a tab opens), else a count
-inline constexpr char readChars[] = "markdown/readChars";           // characters per column, 50 to 100
+inline constexpr char readChars[] = "markdown/readChars";           // characters per column, 40 to 100
 inline constexpr char readStart[] = "markdown/readStart";           // where a tab opened in View Only starts: "scroll" | "columns"
 inline constexpr char scrollChars[] = "markdown/scrollChars";       // View Only in Scroll: characters per line, 50 to 140; 0 = the whole window
 // What the view does when the caret passes the last column: "column" | "lines" | "page" (one tab's: its Columns popup).

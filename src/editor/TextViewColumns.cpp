@@ -183,7 +183,7 @@ int TextView::maxColumnCount()
 
 std::pair<int, int> TextView::columnChars()
 {
-    return m_columnsOn ? columnLayout().chars : std::pair{50, 50};
+    return m_columnsOn ? columnLayout().chars : std::pair{columns::minChars, columns::minChars};
 }
 
 // A character of text: the editor font's (one width for every character in a

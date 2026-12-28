@@ -385,7 +385,7 @@ int VisualView::readColumnCount()
 
 std::pair<int, int> VisualView::readColumnChars()
 {
-    return readActive() ? readLayout().shownChars : std::pair{50, 50};
+    return readActive() ? readLayout().shownChars : std::pair{columns::minChars, columns::minChars};
 }
 
 qreal VisualView::bodyCharWidth() const

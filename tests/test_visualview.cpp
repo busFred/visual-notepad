@@ -7558,7 +7558,7 @@ void TestVisualView::readColumnsFollowWidthCharactersAndZoom()
     const int viewportWidth = 2 * 56 + 2 * 40 + 3 * qRound(55 * charWidth());
     m_view->resize(m_view->width() + viewportWidth - m_view->viewport()->width(), 600);
     m_view->grab();
-    QCOMPARE(m_view->readMaxColumns(), fits(50));
+    QCOMPARE(m_view->readMaxColumns(), fits(40));
     QVERIFY(m_view->readMaxColumns() >= 2);
     QCOMPARE(m_view->readColumnCount(), fits(75));
     QCOMPARE(int(m_view->readScreen().columns.size()), m_view->readColumnCount());
@@ -7587,16 +7587,16 @@ void TestVisualView::readColumnsFollowWidthCharactersAndZoom()
     QCOMPARE(m_view->readColumnChars().first, 75);
     QCOMPARE(m_view->readColumnRect(0).width(), qRound(75 * charWidth()));
     m_view->setReadColumns(fit);
-    m_view->setReadChars(50);
+    m_view->setReadChars(40);
     m_view->grab();
     // Zoomed in, characters are wider: fewer.
-    const int at50 = m_view->readMaxColumns();
+    const int at40 = m_view->readMaxColumns();
     QFont zoomed = m_view->font();
     zoomed.setPointSizeF(zoomed.pointSizeF() * 1.5);
     m_view->setFont(zoomed);
     m_view->grab();
-    QCOMPARE(m_view->readMaxColumns(), fits(50));
-    QVERIFY(m_view->readMaxColumns() < at50);
+    QCOMPARE(m_view->readMaxColumns(), fits(40));
+    QVERIFY(m_view->readMaxColumns() < at40);
     // A number asked for, but never more than fit.
     m_view->setReadColumns(1);
     QCOMPARE(m_view->readColumnCount(), 1);
@@ -7609,7 +7609,7 @@ void TestVisualView::readColumnsFollowWidthCharactersAndZoom()
     QTRY_VERIFY(m_view->viewport()->width() < 450);
     m_view->grab();
     QCOMPARE(m_view->readMaxColumns(), 1);
-    QCOMPARE(m_view->readColumnRect(0).width(), qMin(qRound(50 * charWidth()), m_view->viewport()->width() - 2 * 56));
+    QCOMPARE(m_view->readColumnRect(0).width(), qMin(qRound(40 * charWidth()), m_view->viewport()->width() - 2 * 56));
 }
 
 // View Only in Scroll: the text column is at most the asked characters of body

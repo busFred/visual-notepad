@@ -1537,7 +1537,7 @@ void TestMainWindow::readPopupIsPerTabAndStartsFromPreferences()
     QCOMPARE(slider->value(), 65);
     narrower->click();
     QCOMPARE(slider->value(), 60);
-    slider->setValue(50);
+    slider->setValue(40);
     QVERIFY(!narrower->isEnabled());
     slider->setValue(100);
     QVERIFY(!wider->isEnabled());
@@ -1687,7 +1687,7 @@ void TestMainWindow::readPopupNarrowsAndRestoresWidth()
         window.resize(window.width() + viewportWidth - view->viewport()->width(), window.height());
     };
     resizeFor(72);
-    QTRY_COMPARE(tab->columnsFit(), 2);
+    QTRY_COMPARE(tab->columnsFit(), 3); // (At 40.)
     viewButton(window, true)->click();
     auto *popup = window.findChild<QFrame *>(QStringLiteral("ReadPopup"));
     QVERIFY(popup && popup->isVisible());
@@ -1709,12 +1709,25 @@ void TestMainWindow::readPopupNarrowsAndRestoresWidth()
     QCOMPARE(count->text(), QStringLiteral("2"));
     QCOMPARE(tab->readColumns(), 2);
     QCOMPARE(tab->readChars(), 85);
-    QCOMPARE(slider->minimum(), 50);
+    QCOMPARE(slider->minimum(), 40);
     QCOMPARE(slider->maximum(), 70);
     QCOMPARE(slider->sliderPosition(), 70);
     QCOMPARE(value->text(), QStringLiteral("70"));
     QVERIFY(!wider->isEnabled());
+    // Three, narrower still.
+    QVERIFY(more->isEnabled());
+    more->click();
+    QCOMPARE(count->text(), QStringLiteral("3"));
+    QCOMPARE(tab->columnsShownCount(), 3);
+    QVERIFY(slider->sliderPosition() >= 40 && slider->sliderPosition() < 50);
+    QCOMPARE(tab->readChars(), 85);
     QVERIFY(!more->isEnabled());
+    fewer->click();
+    QCOMPARE(slider->sliderPosition(), 70);
+    // 40 is the least a tab takes.
+    tab->setReadChars(20);
+    QCOMPARE(tab->readChars(), 40);
+    tab->setReadChars(85);
 
     fewer->click();
     QCOMPARE(count->text(), QStringLiteral("1"));
@@ -1722,8 +1735,8 @@ void TestMainWindow::readPopupNarrowsAndRestoresWidth()
     QCOMPARE(slider->sliderPosition(), 85);
     QCOMPARE(value->text(), QStringLiteral("85"));
 
-    // The window loses room for two even at 50, then gets it back.
-    resizeFor(49);
+    // The window loses room for two even at 40, then gets it back.
+    resizeFor(39);
     QTRY_VERIFY(!more->isEnabled());
     QCOMPARE(count->text(), QStringLiteral("1"));
     QCOMPARE(tab->readChars(), 85);
@@ -1745,9 +1758,9 @@ void TestMainWindow::readPopupNarrowsAndRestoresWidth()
     QTest::mousePress(slider, Qt::LeftButton, {}, handle);
     QTest::mouseMove(slider, left);
     QTest::mouseRelease(slider, Qt::LeftButton, {}, left);
-    QCOMPARE(tab->readChars(), 50);
+    QCOMPARE(tab->readChars(), 40);
     fewer->click();
-    QCOMPARE(slider->value(), 50);
+    QCOMPARE(slider->value(), 40);
 }
 
 void TestMainWindow::readPopupFollowsColumnsButtonWhenStatusChanges()

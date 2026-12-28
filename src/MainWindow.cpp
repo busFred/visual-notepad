@@ -12,6 +12,7 @@
 #include "TouchScrollArea.h"
 #include "editor/FindBar.h"
 #include "editor/TableSizePicker.h"
+#include "editor/ReadControls.h"
 #include "editor/TextView.h"
 #include "markdown/BlockRenderer.h"
 #include "markdown/Folding.h"
@@ -331,7 +332,7 @@ public:
         m_narrower = button(QStringLiteral("−"), "ReadNarrower", 1, 1);
         m_slider = new QSlider(Qt::Horizontal, this);
         m_slider->setObjectName(QStringLiteral("ReadCharsSlider"));
-        m_slider->setRange(50, 100);
+        m_slider->setRange(columns::minChars, columns::maxChars);
         m_slider->setSingleStep(5);
         m_slider->setPageStep(5);
         m_slider->setFixedWidth(92);
@@ -415,7 +416,7 @@ private:
         m_slider->setMaximum(maxChars);
         m_slider->setValue(chars);
         m_value->setText(QString::number(chars));
-        m_narrower->setEnabled(chars > 50);
+        m_narrower->setEnabled(chars > columns::minChars);
         m_wider->setEnabled(chars < maxChars);
         // The chosen one has a check mark, as in a menu.
         const QPixmap none = [] {

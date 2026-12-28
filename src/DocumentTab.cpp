@@ -5,6 +5,7 @@
 #include "Theme.h"
 #include "editor/DocumentLayout.h"
 #include "editor/FindBar.h"
+#include "editor/ReadControls.h"
 #include "editor/TextView.h"
 #include "markdown/MarkdownEditing.h"
 #include "markdown/MarkdownModel.h"
@@ -503,7 +504,7 @@ std::pair<int, int> DocumentTab::columnsChars() const
 {
     if (m_columnsView == m_editor)
         return m_editor->columnChars();
-    return isReadMode() ? m_visual->readColumnChars() : std::pair{50, 50};
+    return isReadMode() ? m_visual->readColumnChars() : std::pair{columns::minChars, columns::minChars};
 }
 
 void DocumentTab::resolveReadColumns()
@@ -525,7 +526,7 @@ void DocumentTab::setReadColumns(int columns)
 
 void DocumentTab::setReadChars(int chars)
 {
-    m_readChars = qRound(qBound(50, chars, 100) / 5.0) * 5;
+    m_readChars = qRound(qBound(columns::minChars, chars, columns::maxChars) / 5.0) * 5;
     m_editor->setColumnChars(m_readChars);
     if (m_visual)
         m_visual->setReadChars(m_readChars);

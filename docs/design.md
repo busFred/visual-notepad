@@ -169,7 +169,7 @@ fonts they are drawn in are bundled with the app, not taken from the system:
   slider. Both rows have − and + buttons. The per-tab count and width start
   from the preferences. "As many as fit" picks the count once, at the first
   layout, using the preferred width. Columns narrow in steps of five
-  characters down to 50 to fit the count; if fewer fit even at 50, fewer
+  characters down to 40 to fit the count; if fewer fit even at 40, fewer
   show. The slider ends at the widest setting that fits the shown count.
   Adding or removing columns, resizing, and zooming preserve the requested
   width. The slider and its − and + buttons change it.

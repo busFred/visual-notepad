@@ -16,6 +16,9 @@ namespace vn::columns {
 inline constexpr int topRoom = 44;
 inline constexpr int bottomRoom = 28;
 inline constexpr int sideRoom = 56;
+// The narrowest a column may be, in characters of its text; and the widest.
+inline constexpr int minChars = 40;
+inline constexpr int maxChars = 100;
 inline constexpr int gap = 40; // The least between two columns.
 inline constexpr int pageArrowSize = 36;
 inline constexpr int pageArrowInset = 10;

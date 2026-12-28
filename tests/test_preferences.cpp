@@ -286,11 +286,11 @@ void TestPreferences::readModeRows()
     QVERIFY(popup->findChild<QLabel *>()->text().startsWith(QStringLiteral("With \u201cAs many as fit\u201d")));
     popup->close();
 
-    // Characters per column: 50 to 100 in steps of 5.
+    // Characters per column: 40 to 100 in steps of 5.
     auto *chars = find<QSpinBox>(key::readChars);
     QVERIFY(chars);
     QCOMPARE(chars->value(), 75);
-    QCOMPARE(chars->minimum(), 50);
+    QCOMPARE(chars->minimum(), 40);
     QCOMPARE(chars->maximum(), 100);
     QCOMPARE(chars->singleStep(), 5);
     chars->setValue(73);
