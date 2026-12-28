@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QString>
 
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -21,6 +22,24 @@ namespace vn {
 // diagramId) and which one of that id it is, from 1: relative to the size
 // that fits. Missing: 1. Of a whole document, or of one block.
 using FigureScales = QHash<QString, QMap<int, qreal>>;
+
+// How pictures that stand together are shown (see figures::pictureGroups).
+enum class PicturesTogether { SideBySide, OneLarge, EqualTiles, OneBelowTheOther };
+// As it is kept in the settings (key::picturesTogether) and in a layout file.
+QString togetherName(PicturesTogether together);
+std::optional<PicturesTogether> togetherFrom(const QString &name);
+
+// What the user chose for one group of pictures.
+struct GroupChoice
+{
+    std::optional<PicturesTogether> together; // None: as in Preferences.
+    qreal size = 1; // Of the whole group, relative to the size that fits.
+    int large = 1;  // OneLarge: the picture shown large, from 1.
+    bool isDefault() const { return !together && size == 1 && large == 1; }
+    bool operator==(const GroupChoice &) const = default;
+};
+// By the group's first picture: its id and which one of that id it is.
+using GroupChoices = QHash<QString, QMap<int, GroupChoice>>;
 
 namespace figures {
 
@@ -41,9 +60,35 @@ struct Found
     int offset = 0; // In the block's HTML; 0 for a diagram.
 };
 // The pictures of a block's HTML, or the diagram it is, in order. (Pictures
-// carried in the text, data:, are not figures one can size.)
+// carried in the text, data:, are not figures one can size: only with
+// `carried`.)
 QList<Found> find(const core::Block &block);
-QList<Found> findInHtml(std::string_view html);
+QList<Found> findInHtml(std::string_view html, bool carried = false);
+
+// One picture of a group.
+struct GroupPicture
+{
+    int block = 0;  // The block it is in...
+    int offset = 0; // ... and where, in the block's HTML.
+    QString id;     // pictureId(); of one carried in the text, a hash of it.
+    QString description; // Its alternative text, else its title; may be empty.
+};
+// Pictures that stand together: two or more with nothing but white space
+// between them, in one paragraph or in paragraphs of their own one after the
+// other (the blank lines between them are no blocks).
+struct PictureGroup
+{
+    int firstBlock = 0;
+    int lastBlock = 0;
+    QList<GroupPicture> pictures; // In order.
+};
+// The groups of a document (or of any run of blocks), in order. It looks at
+// the blocks alone, not at the pictures: that those of a line of badges are
+// too small to be laid out as a group, only who draws them knows
+// (RenderedBlock::isPictureGroup). Of more than mostTogether pictures the
+// next ones make a group of their own.
+QList<PictureGroup> pictureGroups(std::span<const core::Block> blocks);
+constexpr int mostTogether = 200;
 
 } // namespace figures
 

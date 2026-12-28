@@ -58,11 +58,21 @@ char lower(char c)
     return c >= 'A' && c <= 'Z' ? char(c + ('a' - 'A')) : c;
 }
 
-// The "src" of the tag whose attributes start at `at`; sets `at` past it.
-QString sourceOfTag(std::string_view html, size_t &at)
+struct ImageTag
 {
-    QString source;
-    bool found = false;
+    std::string_view source; // Raw, each of them: as in the HTML.
+    std::string_view alt;
+    std::string_view title;
+};
+
+// The attributes of the tag that start at `at`; sets `at` to its end.
+ImageTag readImageTag(std::string_view html, size_t &at)
+{
+    ImageTag tag;
+    const auto is = [](std::string_view name, std::string_view wanted) {
+        return name.size() == wanted.size()
+               && std::equal(name.begin(), name.end(), wanted.begin(), [](char a, char b) { return lower(a) == b; });
+    };
     while (at < html.size() && html[at] != '>') {
         if (isSpace(html[at]) || html[at] == '/') {
             ++at;
@@ -93,16 +103,77 @@ QString sourceOfTag(std::string_view html, size_t &at)
                 ++at;
             value = html.substr(valueAt, at - valueAt);
         }
-        if (!found && name.size() == 3 && lower(name[0]) == 's' && lower(name[1]) == 'r' && lower(name[2]) == 'c') {
-            // (One carried in the text can be megabytes, and is not looked at.)
-            source = value.size() > 5 && lower(value[0]) == 'd' && lower(value[1]) == 'a' && lower(value[2]) == 't'
-                             && lower(value[3]) == 'a' && value[4] == ':'
-                         ? QString()
-                         : attributeText(value);
-            found = true;
-        }
+        // (The first of a name counts, an empty one too.)
+        std::string_view *to = is(name, "src") ? &tag.source : is(name, "alt") ? &tag.alt : is(name, "title") ? &tag.title : nullptr;
+        if (to && !to->data())
+            *to = value;
     }
-    return source;
+    return tag;
+}
+
+// A picture carried in the text: it can be megabytes, and is not read whole.
+bool isData(std::string_view source)
+{
+    return source.size() > 5 && lower(source[0]) == 'd' && lower(source[1]) == 'a' && lower(source[2]) == 't'
+           && lower(source[3]) == 'a' && source[4] == ':';
+}
+
+// The id of a picture by its "src", as in the HTML.
+QString idOf(std::string_view source)
+{
+    if (!isData(source))
+        return pictureId(attributeText(source));
+    constexpr size_t part = 4096;
+    QString some = QString::number(source.size()) + QLatin1Char('|')
+                   + QString::fromLatin1(source.data(), qsizetype(std::min(part, source.size())));
+    if (source.size() > part)
+        some += QString::fromLatin1(source.data() + source.size() - part, qsizetype(part));
+    return QStringLiteral("p#") + hashOf(some);
+}
+
+// The pictures of a block of nothing but pictures, in the wrappers
+// folding::classify() takes for a figure's; none for any other block. Most
+// blocks are told by their first letter.
+QList<GroupPicture> onlyPictures(const core::Block &block, int index)
+{
+    if (block.kind != core::BlockKind::Html)
+        return {};
+    const std::string_view html(block.html.data(), block.html.size());
+    QList<GroupPicture> found;
+    for (size_t at = 0; at < html.size();) {
+        if (isSpace(html[at])) {
+            ++at;
+            continue;
+        }
+        if (html[at] != '<')
+            return {};
+        const size_t start = at++;
+        if (at < html.size() && html[at] == '/')
+            ++at;
+        char name[8] = {};
+        size_t length = 0;
+        while (at < html.size() && ((lower(html[at]) >= 'a' && lower(html[at]) <= 'z') || (html[at] >= '0' && html[at] <= '9'))) {
+            if (length + 1 >= sizeof name)
+                return {};
+            name[length++] = lower(html[at++]);
+        }
+        const std::string_view tag(name, length);
+        if (tag == "img") {
+            const ImageTag image = readImageTag(html, at);
+            if (image.source.starts_with("vn-math"))
+                return {};
+            const std::string_view text = image.alt.empty() ? image.title : image.alt;
+            found.append({index, int(start), idOf(image.source), attributeText(text).simplified()});
+        } else if (tag == "p" || tag == "div" || tag == "center" || tag == "a" || tag == "br" || tag == "span") {
+            readImageTag(html, at); // (Past its attributes, quoted ones too.)
+        } else {
+            return {};
+        }
+        if (at >= html.size())
+            return {}; // (A tag without an end.)
+        ++at;
+    }
+    return found;
 }
 
 } // namespace
@@ -151,7 +222,7 @@ QString documentDiagramId()
     return QStringLiteral("d:document");
 }
 
-QList<Found> findInHtml(std::string_view html)
+QList<Found> findInHtml(std::string_view html, bool carried)
 {
     QList<Found> found;
     for (size_t at = html.find('<'); at != std::string_view::npos && at + 4 < html.size(); at = html.find('<', at)) {
@@ -169,9 +240,9 @@ QList<Found> findInHtml(std::string_view html)
         }
         const int offset = int(at);
         at += 4;
-        const QString source = sourceOfTag(html, at);
-        if (!source.isEmpty() && !source.startsWith(QLatin1String("vn-")))
-            found.append({pictureId(source), offset});
+        const std::string_view source = readImageTag(html, at).source;
+        if (!source.empty() && !source.starts_with("vn-") && (carried || !isData(source)))
+            found.append({idOf(source), offset});
     }
     return found;
 }
@@ -185,12 +256,66 @@ QList<Found> find(const core::Block &block)
     return {};
 }
 
+QList<PictureGroup> pictureGroups(std::span<const core::Block> blocks)
+{
+    QList<PictureGroup> groups;
+    PictureGroup run;
+    const auto finish = [&] {
+        if (run.pictures.size() > 1)
+            groups.append(std::move(run));
+        run = {};
+    };
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        const QList<GroupPicture> pictures = onlyPictures(blocks[i], int(i));
+        if (pictures.isEmpty() || (!run.pictures.isEmpty() && run.pictures.size() + pictures.size() > mostTogether))
+            finish();
+        if (pictures.isEmpty())
+            continue;
+        if (run.pictures.isEmpty())
+            run.firstBlock = int(i);
+        run.lastBlock = int(i);
+        run.pictures += pictures;
+    }
+    finish();
+    return groups;
+}
+
 } // namespace figures
+
+QString togetherName(PicturesTogether together)
+{
+    switch (together) {
+    case PicturesTogether::OneLarge:
+        return QStringLiteral("large");
+    case PicturesTogether::EqualTiles:
+        return QStringLiteral("tiles");
+    case PicturesTogether::OneBelowTheOther:
+        return QStringLiteral("below");
+    case PicturesTogether::SideBySide:
+        break;
+    }
+    return QStringLiteral("side");
+}
+
+std::optional<PicturesTogether> togetherFrom(const QString &name)
+{
+    for (const PicturesTogether together : {PicturesTogether::SideBySide, PicturesTogether::OneLarge,
+                                            PicturesTogether::EqualTiles, PicturesTogether::OneBelowTheOther}) {
+        if (togetherName(together) == name)
+            return together;
+    }
+    return std::nullopt;
+}
 
 FigureIndex::FigureIndex(std::span<const core::Block> blocks)
 {
     for (size_t i = 0; i < blocks.size(); ++i) {
-        for (const figures::Found &figure : figures::find(blocks[i]))
+        const core::Block &block = blocks[i];
+        // (Those carried in the text too: a group is known by its first.)
+        const QList<figures::Found> found = block.kind == core::BlockKind::Html
+                                                ? figures::findInHtml({block.html.data(), block.html.size()}, true)
+                                                : figures::find(block);
+        for (const figures::Found &figure : found)
             m_places[figure.id].append({int(i), figure.offset});
     }
 }
