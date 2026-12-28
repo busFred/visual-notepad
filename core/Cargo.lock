@@ -2415,6 +2415,8 @@ dependencies = [
  "layout-rs",
  "mermaid-rs-renderer",
  "merman",
+ "ratex-font",
+ "ratex-parser",
  "resvg",
  "rustybuzz",
  "serde_json",

@@ -24,6 +24,10 @@ mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 # embeds). No ELK, no JavaScript engine, no native fonts (text is measured
 # and drawn with ours).
 merman = { version = "=0.12.3", default-features = false, features = ["all-diagrams", "svg", "layout-dagre", "layout-cytoscape", "math"] }
+# Already built for merman's math; reads the TeX that mathml.rs writes as
+# MathML, and knows the characters of its symbols.
+ratex-font = "0.1.16"
+ratex-parser = "0.1.16"
 resvg = "0.47"
 # Already built for mermaid-rs-renderer; reads a diagram's %%{init: …}%% line.
 serde_json = "1"

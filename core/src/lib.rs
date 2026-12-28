@@ -10,6 +10,7 @@ mod gzip;
 mod html_table;
 mod hyphenation;
 mod links;
+mod mathml;
 mod md;
 mod mermaid;
 mod merman_svg;
@@ -191,6 +192,13 @@ mod ffi {
         last_line: usize,
         /// How many backticks a fence around it needs.
         fence: usize,
+    }
+
+    /// What tex_to_mathml made of a formula.
+    struct MathMl {
+        /// Empty if it cannot be written, for the reason `error` gives.
+        markup: String,
+        error: String,
     }
 
     /// A link, image or definition destination in the source text.
@@ -414,6 +422,8 @@ mod ffi {
         /// Where the English words of `text` (UTF-16) may be divided at the
         /// end of a line: offsets into it, ascending.
         fn hyphen_points(text: &[u16]) -> Vec<u32>;
+        /// A formula (without dollar signs) as MathML.
+        fn tex_to_mathml(tex: &str, display: bool) -> MathMl;
     }
 }
 
@@ -448,6 +458,13 @@ fn unparsed_blocks(markdown: &str) -> Vec<ffi::Block> {
 
 fn gunzip_bounded(data: &[u8], limit: usize) -> Vec<u8> {
     guarded(|| gzip::gunzip_bounded(data, limit), Vec::new)
+}
+
+fn tex_to_mathml(tex: &str, display: bool) -> ffi::MathMl {
+    match guarded(|| mathml::convert(tex, display), || Err("it could not be read".into())) {
+        Ok(markup) => ffi::MathMl { markup, error: String::new() },
+        Err(error) => ffi::MathMl { markup: String::new(), error },
+    }
 }
 
 fn hyphen_points(text: &[u16]) -> Vec<u32> {
