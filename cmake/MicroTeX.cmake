@@ -31,6 +31,16 @@ if(NOT _mt_bad_free EQUAL -1)
     string(REPLACE "delete userdata_fallback;" "free(userdata_fallback);" _mt_latex "${_mt_latex}")
     file(WRITE ${_mt}/src/latex.cpp "${_mt_latex}")
 endif()
+
+# Its search in the fonts' tables starts with a row too many: a character
+# greater than all in a table (such as those of \text{sinc}) was compared
+# with what comes after the table. Changed there too, once.
+file(READ ${_mt}/src/utils/indexed_arr.h _mt_search)
+string(FIND "${_mt_search}" "h = _rows;" _mt_row_too_many)
+if(NOT _mt_row_too_many EQUAL -1)
+    string(REPLACE "h = _rows;" "h = (int)_rows - 1;" _mt_search "${_mt_search}")
+    file(WRITE ${_mt}/src/utils/indexed_arr.h "${_mt_search}")
+endif()
 file(GLOB_RECURSE _mt_sources CONFIGURE_DEPENDS
     ${_mt}/src/atom/*.cpp
     ${_mt}/src/box/*.cpp
