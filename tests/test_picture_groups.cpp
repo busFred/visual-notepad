@@ -32,22 +32,27 @@
 #include <QUrl>
 #include <QMenu>
 #include <QPainter>
+#include <QProcess>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QWheelEvent>
 
+#include <cstdlib>
 #include <memory>
 
 using namespace vn;
 using together::Options;
 
 namespace {
+
+const QString quitWhileReading = QStringLiteral("--quit-while-reading");
 
 struct ProbeView : VisualView
 {
@@ -137,6 +142,7 @@ private Q_SLOTS:
 
     void missingPicturesKeepAPlace();
     void onlyPicturesOnTheScreenAreRead();
+    void quittingWhilePicturesAreRead();
     void aLongGroupIsKept();
     void aNarrowerWindow();
     void zoomed();
@@ -235,6 +241,7 @@ QImage TestPictureGroups::settled()
     // (Large files are read on workers: painted again until nothing changes.)
     QImage last = m_view->grab().toImage();
     for (int i = 0; i < 100; ++i) {
+        QThreadPool::globalInstance()->waitForDone(); // (However long it takes on a busy computer.)
         QTest::qWait(15);
         QImage now = m_view->grab().toImage();
         if (now == last && i > 1)
@@ -1331,6 +1338,29 @@ void TestPictureGroups::onlyPicturesOnTheScreenAreRead()
     QVERIFY(block->heldPictureBytes() > 0);
 }
 
+// In programs of their own, which end soon after the pictures are asked for:
+// they are not read any more by the time the application goes (it would crash
+// now and then: see DiagramNotifier::finishWorkBeforeTheApp()).
+void TestPictureGroups::quittingWhilePicturesAreRead()
+{
+    for (int i = 0; i < 4; ++i)
+        picture(QStringLiteral("p%1.png").arg(i), 5000, 4000);
+    std::vector<std::unique_ptr<QProcess>> programs;
+    for (int round = 0; round < 3; ++round) {
+        auto program = std::make_unique<QProcess>();
+        program->setProcessChannelMode(QProcess::MergedChannels);
+        program->start(QCoreApplication::applicationFilePath(),
+                       {quitWhileReading, m_dir->path(), QString::number(round * 20)});
+        programs.push_back(std::move(program));
+    }
+    for (const auto &program : programs) {
+        QVERIFY(program->waitForFinished(60000));
+        const QByteArray said = program->readAll();
+        QVERIFY2(program->exitStatus() == QProcess::NormalExit, said.constData());
+        QVERIFY2(program->exitCode() == 0, said.constData());
+    }
+}
+
 // Typing beside a group of more pictures than the view's cache could hold
 // does not make the group again; and it keeps those drawn last only.
 void TestPictureGroups::aLongGroupIsKept()
@@ -1667,5 +1697,39 @@ void TestPictureGroups::screenshots()
     QApplication::sendEvent(m_view->viewport(), &event);
 }
 
-QTEST_MAIN(TestPictureGroups)
+// See quittingWhilePicturesAreRead().
+static int runAndQuit(const QStringList &arguments)
+{
+    // (The last added is the first called: this one comes after the app's.)
+    qAddPostRoutine([] {
+        if (QThreadPool::globalInstance()->activeThreadCount() > 0) {
+            qWarning("Still reading as the application goes");
+            std::_Exit(3);
+        }
+    });
+    QTextDocument document;
+    document.setDocumentLayout(new DocumentLayout(&document));
+    auto *model = new MarkdownModel(&document);
+    ProbeView view(model);
+    view.setBaseDirectory(arguments.at(2));
+    view.resize(820, 900);
+    document.setPlainText(QStringLiteral("![](p0.png)\n\n![](p1.png)\n\n![](p2.png)\n\n![](p3.png)\n"));
+    model->flush();
+    view.setReadOnly(true);
+    view.show();
+    view.grab();
+    QTest::qWait(arguments.at(3).toInt());
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    QTEST_MAIN_SETUP()
+    const QStringList arguments = QCoreApplication::arguments();
+    if (arguments.value(1) == quitWhileReading && arguments.size() == 4)
+        return runAndQuit(arguments);
+    TestPictureGroups test;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&test, argc, argv);
+}
 #include "test_picture_groups.moc"

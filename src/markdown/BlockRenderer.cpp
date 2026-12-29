@@ -967,6 +967,7 @@ void readWaiting()
         // Made here, on the GUI thread, so the result is delivered there.
         DiagramNotifier *notifier = &DiagramNotifier::instance();
         const int generation = later.generation;
+        DiagramNotifier::finishWorkBeforeTheApp();
         QThreadPool::globalInstance()->start([request, notifier, generation] {
             QImage fitted, kept;
             bool compact = false;
@@ -1450,6 +1451,7 @@ bool renderedDiagram(const QString &code, const DiagramStyle &style, const Rende
         QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, notifier, &callOffAllRenders,
                          Qt::DirectConnection);
     }
+    DiagramNotifier::finishWorkBeforeTheApp();
     QThreadPool::globalInstance()->start([key, id = render.id, cancel = render.cancel, notifier, utf8 = code.toUtf8(), style] {
         const Diagram diagram = drawDiagram(utf8, style, **cancel);
         QMetaObject::invokeMethod(notifier, [key, id, cancel, diagram]() mutable {
@@ -3334,6 +3336,17 @@ DiagramNotifier &DiagramNotifier::instance()
     // Never deleted: worker threads may post to it while the app quits.
     static auto *notifier = new DiagramNotifier;
     return *notifier;
+}
+
+void DiagramNotifier::finishWorkBeforeTheApp()
+{
+    static bool asked = false;
+    if (std::exchange(asked, true))
+        return;
+    qAddPostRoutine([] {
+        ++laterPictures().generation; // (Those not begun are not read any more.)
+        QThreadPool::globalInstance()->waitForDone();
+    });
 }
 
 // The block as its source in a code box: the fences stay visible (muted) and

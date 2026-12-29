@@ -722,7 +722,7 @@ void TestLinks::otherFileTypesAsk_data()
 void TestLinks::otherFileTypesAsk()
 {
     QFETCH(QString, name);
-    write(name, QByteArray("\x50\x4b\x03\x04 not text \x00\x01\x02", 20));
+    write(name, QByteArrayLiteral("\x50\x4b\x03\x04 not text \x00\x01\x02"));
     QStringList boxes;
     MainWindow::setLaunchConfirmer({});
     MainWindow window;

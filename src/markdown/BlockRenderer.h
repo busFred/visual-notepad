@@ -255,6 +255,12 @@ class DiagramNotifier : public QObject
 public:
     static DiagramNotifier &instance();
 
+    // Before pictures are decoded on the thread pool: when the application
+    // goes, they are waited for first. Qt splits work on a large image among
+    // threads of its own, which QGuiApplication deletes before the pool is
+    // waited for (~QCoreApplication): a worker still at it would crash.
+    static void finishWorkBeforeTheApp();
+
     // For tests: diagrams rendered so far, and the size of the cache holding them.
     static int renderCount();
     static void setCacheLimitKiB(int kib);

@@ -541,6 +541,7 @@ void RemoteImages::onFinished(Job *job)
     const quint64 id = job->id;
     // (The global pool is drained when the application object goes, before
     // this static instance does.)
+    DiagramNotifier::finishWorkBeforeTheApp();
     QThreadPool::globalInstance()->start([this, id, data = job->data] {
         // Downloads are shared. Keep unfamiliar bytes undecoded until a
         // particular document with permission asks for the picture.
