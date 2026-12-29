@@ -1519,7 +1519,8 @@ void TestLayouts::theStatusBarSaysItOnce()
     DocumentTab *second = tab->openAnotherView();
     window->adoptTab(second);
     int said = 0;
-    connect(window->statusBar(), &QStatusBar::messageChanged, this, [&](const QString &message) {
+    const QObject here; // (Nothing is counted once this is over.)
+    connect(window->statusBar(), &QStatusBar::messageChanged, &here, [&](const QString &message) {
         said += message.contains(QStringLiteral("notes.md")) && message.contains(QStringLiteral("reading layouts"));
     });
     ReadingLayouts *layouts = tab->file()->readingLayouts();

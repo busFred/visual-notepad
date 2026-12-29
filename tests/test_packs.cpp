@@ -259,6 +259,8 @@ private Q_SLOTS:
     void linksToFilesAreListed();
     void anUntitledDocumentIsPacked();
     void lineEndingsAreKept();
+    void aWindowGoesWithItsMessageOpen_data();
+    void aWindowGoesWithItsMessageOpen();
     void theCommandIsForMarkdownOnly();
     void aPackThatIsOpenIsNotReplaced();
     void aCleanCopyOfAPack();
@@ -706,6 +708,39 @@ void TestPacks::lineEndingsAreKept()
     const auto pack = packed(QStringLiteral("notes.textpack"));
     QVERIFY(pack);
     QCOMPARE(*pack->savedText(), QByteArray("a\r\n\r\n\xc3\xa4\r\n"));
+}
+
+void TestPacks::aWindowGoesWithItsMessageOpen_data()
+{
+    QTest::addColumn<bool>("message");
+    QTest::newRow("a message") << true;
+    QTest::newRow("the text has the focus") << false;
+}
+
+// Its widgets give up the focus as they are deleted, when the window is no
+// MainWindow any more: it must not look for the group with the focus then.
+void TestPacks::aWindowGoesWithItsMessageOpen()
+{
+    QFETCH(bool, message);
+    QVERIFY(put(path("a.md"), "a\n"));
+    MainWindow *window = makeWindow();
+    DocumentTab *tab = open(window, path("a.md"));
+    QVERIFY(tab);
+    window->activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    tab->editor()->setFocus();
+    QWidget *focus = tab->editor();
+    if (message) {
+        auto *box = new QMessageBox(QMessageBox::Information, QStringLiteral("Packed"), QStringLiteral("Packed."),
+                                    QMessageBox::Ok, window);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->open();
+        QVERIFY(QTest::qWaitForWindowActive(box));
+        focus = box->button(QMessageBox::Ok);
+    }
+    QTRY_COMPARE(QApplication::focusWidget(), focus);
+    delete window;
+    QVERIFY(!QApplication::focusWidget());
 }
 
 void TestPacks::theCommandIsForMarkdownOnly()
@@ -1572,7 +1607,8 @@ void TestPacks::readOnlyFiles()
     QVERIFY(tab);
     // A layout cannot be kept: said at once, not when it is too late.
     QStringList told;
-    connect(tab->file()->readingLayouts(), &ReadingLayouts::couldNotSave, this, [&](const QString &why) { told << why; });
+    const QObject here; // (Nothing is told once this is over.)
+    connect(tab->file()->readingLayouts(), &ReadingLayouts::couldNotSave, &here, [&](const QString &why) { told << why; });
     tab->file()->readingLayouts()->setFigureScale(twoColumns, figures::pictureId(QStringLiteral("assets/a.png")), 1, 0.5);
     tab->file()->readingLayouts()->setFigureScale(twoColumns, figures::pictureId(QStringLiteral("assets/a.png")), 1, 0.6);
     QCOMPARE(told.size(), 1);

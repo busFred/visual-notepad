@@ -605,7 +605,8 @@ void TestFollow::manySmallAdditions()
     QVERIFY(atEnd());
     QSignalSpy reloads(m_tab->file(), &vn::TextFile::reloaded);
     int framesOff = 0;
-    connect(m_tab->file(), &vn::TextFile::reloaded, this, [&] { framesOff += !atEnd(); }, Qt::QueuedConnection);
+    const QObject here; // (A look still queued goes with it, and so with what it counts in.)
+    connect(m_tab->file(), &vn::TextFile::reloaded, &here, [&] { framesOff += !atEnd(); }, Qt::QueuedConnection);
     QElapsedTimer timer;
     timer.start();
     int n = 81;

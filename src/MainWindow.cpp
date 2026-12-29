@@ -585,6 +585,9 @@ MainWindow::~MainWindow()
     }
     m_pendingOpens.clear();
     SessionManager::instance().unregisterWindow(this);
+    // Nor does the focus, which a message open over the window, or the text,
+    // gives up as it is deleted: there is no group to look for by then.
+    disconnect(qApp, &QApplication::focusChanged, this, nullptr);
     // Child widgets are destroyed after this destructor; stop them signalling
     // back into a half-destroyed window (e.g. a tab bar's currentChanged).
     const auto children = findChildren<QObject *>();
