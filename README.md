@@ -34,6 +34,17 @@ Source code:
 
 ![A Python file with syntax highlighting](docs/screenshots/code.png)
 
+## Install on Debian and Ubuntu
+
+For Debian 13, Ubuntu 24.04 and newer. Add the package source once, then
+install. New versions arrive with the normal system updates.
+
+```sh
+sudo wget -O /etc/apt/sources.list.d/visnotepad.sources https://busfred.github.io/visual-notepad/visnotepad.sources
+sudo apt update
+sudo apt install visnotepad
+```
+
 ## Building on Linux
 
 The toolchain lives in the ignored `.toolchain/` directory, so nothing is
