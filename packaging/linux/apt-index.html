@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visual Notepad for Debian and Ubuntu</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1rem; }
+  pre { overflow-x: auto; padding: 1rem; border: 1px solid #8886; border-radius: 6px; }
+</style>
+<h1>Visual Notepad for Debian and Ubuntu</h1>
+<p>For Debian 13, Ubuntu 24.04 and newer. Add the package source once, then install:</p>
+<pre>sudo wget -O /etc/apt/sources.list.d/visnotepad.sources @URL@/visnotepad.sources
+sudo apt update
+sudo apt install visnotepad</pre>
+<p>New versions then arrive with the normal system updates.</p>
+<p>To remove the program and the source:</p>
+<pre>sudo apt remove visnotepad
+sudo rm /etc/apt/sources.list.d/visnotepad.sources</pre>
+<p><a href="https://github.com/busFred/visual-notepad">Visual Notepad on GitHub</a></p>
+</html>

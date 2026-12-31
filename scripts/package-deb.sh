@@ -155,6 +155,12 @@ MimeType=text/plain;text/markdown;text/x-markdown;application/x-textpack;
 Keywords=Text;Editor;Markdown;Notepad;
 EOF
 
+# The oldest glibc that has every function the packaged files use: with less, apt
+# must refuse the package, or it installs a program that does not start.
+glibc="$(find "$opt" -type f \( -name '*.so*' -o -path "$opt/bin/visnotepad" \) -exec objdump -T {} + \
+    | grep -o 'GLIBC_2\.[0-9.]*' | sort -Vu | tail -n 1)"
+glibc="${glibc#GLIBC_}"
+
 installed_kb="$(du -sk "$stage" --exclude=DEBIAN | cut -f1)"
 cat >"$stage/DEBIAN/control" <<EOF
 Package: visnotepad
@@ -162,7 +168,7 @@ Version: $version
 Architecture: $arch
 Maintainer: Hung-Tien Huang <32878707+busFred@users.noreply.github.com>
 Installed-Size: $installed_kb
-Depends: libc6 (>= 2.28), libgl1, libegl1, fontconfig-config, xkb-data, ca-certificates
+Depends: libc6 (>= $glibc), libgl1, libegl1, fontconfig-config, xkb-data, ca-certificates
 Section: editors
 Priority: optional
 Description: Lightweight Notepad replacement with a visual Markdown editor
